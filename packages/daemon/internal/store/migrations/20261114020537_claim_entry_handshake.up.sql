@@ -27,30 +27,13 @@
 -- R8).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
--- (20261111225552_phase_entry.up.sql). It is the way back of the four migrations of contract 146:
--- this one, 20261114061900_phase_entry_verbatim, 20261113182000_architect_entry_upgrade and
--- 20261113181500_architect_stalled_notices, whose headers carry the same block. docs/kubernetes.md
--- carries it as the step an operator runs before the phase entry's, and the header of
--- 20261113182000_architect_entry_upgrade says what each statement prints and why the block runs
+-- .down.sql file exists — so the way back is the one transaction that closes the header of
+-- 20261114061900_phase_entry_verbatim, run with the daemon stopped and before the one the phase
+-- entry's own header carries (20261111225552_phase_entry.up.sql). It is the way back of the four
+-- migrations of contract 146: this one, 20261114061900_phase_entry_verbatim,
+-- 20261113182000_architect_entry_upgrade and 20261113181500_architect_stalled_notices. The header
+-- of 20261113182000_architect_entry_upgrade says what each statement prints and why the block runs
 -- first.
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases drop column if exists entry_verbatim;
---   delete from schema_version where version = 20261114061900;
---   alter table claims drop column if exists handshake_entry;
---   alter table claims drop column if exists handshake_generation;
---   alter table claims drop column if exists handshake_queued_at;
---   alter table claims drop column if exists handshake_confirmed_at;
---   delete from schema_version where version = 20261114020537;
---   delete from schema_version where version = 20261113182000;
---   delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
---   drop table if exists architect_stalled_notices;
---   delete from schema_version where version = 20261113181500;
---   commit;
---   SQL
 --
 -- The four drops and the delete of this migration's row go together. They come second, after the
 -- drop of 20261114061900_phase_entry_verbatim's column and the delete of its row, because that
@@ -65,6 +48,8 @@
 -- version and runs this file again, which adds the four columns again at their defaults: every
 -- claim reads as having no handshake until its role's next start. The drop is also what lets this
 -- file run again at all, since an add of a column that stands fails.
+--
+-- It carries no way back of its own: the way back of 20261114061900_phase_entry_verbatim undoes it.
 alter table claims add column handshake_entry bigint not null default 0;
 alter table claims add column handshake_generation bigint not null default 0;
 alter table claims add column handshake_queued_at timestamptz;

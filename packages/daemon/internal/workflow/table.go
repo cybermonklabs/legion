@@ -19,7 +19,8 @@ const (
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
 	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
-	// the deployment defines: its verdict pass moves the task on, and fail sends the work back.
+	// the deployment or the issue's plan defines: its verdict pass moves the task on, and fail
+	// sends the work back.
 	TriggerStepPassed        TriggerKind = "step_passed"
 	TriggerStepFailed        TriggerKind = "step_failed"
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
@@ -45,8 +46,9 @@ const (
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
-// completion never moves an issue on a pull request closed without merging, nor with none recorded.
+// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
+// implementer's completion never moves an issue on a pull request closed without merging, nor with
+// none recorded (hasOpenOrMergedPR). No other step's completion reads it.
 // CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
 // by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
 // which of the merge's two rows the merge takes.

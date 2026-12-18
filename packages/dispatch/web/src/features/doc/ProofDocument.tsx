@@ -3,7 +3,11 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
-import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import type {
+  DocumentConnection,
+  PendingState,
+  RefusalOutcome,
+} from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -18,8 +22,9 @@ import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
-  isArtifactNotFound,
+  isArtifactDeleted,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
@@ -57,26 +62,32 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { KeptEditsPanel } from "../kept-edits/KeptEdits";
+import { recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
-import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin } from "./connection";
+import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
+import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
@@ -97,6 +108,10 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
+/** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
+ *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
+const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
+
 /**
  * The mark the drawn document carries once its editor has built every one of its blocks, which
  * the `<article>` below stamps.
@@ -116,8 +131,8 @@ export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
  *  costs no read; a block the editor draws twice carries its id twice, which is that one block. */
 function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
   const ids: string[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    ids.push(element.getAttribute("data-block-id") ?? "");
+  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
+    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
   }
   return uniquePrefixMatch(ids, prefix);
 }
@@ -156,9 +171,10 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
  * offers to rebuild, content this build of Dispatch cannot read yet, which the page reads again on
- * its own, or any other failure. */
+ * its own, a document that is gone or deleted, whose saved edits the page shows, or any other
+ * failure. */
 interface AdmissionBlock {
-  readonly kind: "repair" | "rebuild" | "newer" | "failed";
+  readonly kind: "repair" | "rebuild" | "newer" | "removed" | "deleted" | "failed";
   readonly message: string;
 }
 
@@ -172,6 +188,12 @@ function admissionBlock(error: unknown): AdmissionBlock {
   }
   if (isDocumentNewerContent(error)) {
     return { kind: "newer", message };
+  }
+  if (isDocumentRemoved(error)) {
+    return { kind: "removed", message };
+  }
+  if (isArtifactDeleted(error)) {
+    return { kind: "deleted", message };
   }
   return { kind: "failed", message };
 }
@@ -188,12 +210,21 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
  * page says it reloads in a minute. */
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
+/** How long after a document view starts loading, its admission's `/text` read and transport
+ * import included, the page's reads wait for its first sync before they stop waiting for its first
+ * wave of link titles (`ReadTogether`). A socket that connects and never syncs, or an admission that
+ * never ends, would otherwise hold the margin's reads, which Dispatch answers over HTTP, for good. A
+ * document that has synced by then holds them until its first wave mounts, however long its editor
+ * takes to build. */
+const FIRST_SYNC_WAIT_MS = 2_500;
+
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
- * bar's Comment alone): the server admits every socket on a closed issue read-only, so its
- * admission cannot say whether this editor's schema is outdated too. On an open issue a read-only
- * admission means it is, and the document takes nothing until a reload, since this editor's
- * reading of it may not be the server's. A reading column (`page` false) takes neither edits nor
- * comments: a reader who clicks into the text beside a list is only reading. */
+ * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
+ * issue read-only, so its admission cannot say whether this editor's schema is outdated too. On an
+ * open issue a read-only admission means it is, and the document takes nothing until a reload,
+ * since this editor's reading of it may not be the server's. A reading column (`page` false)
+ * takes neither edits nor comments: a reader who clicks into the text beside a list is only
+ * reading. */
 function editorAccess(
   page: boolean,
   isClosed: boolean,
@@ -211,8 +242,10 @@ function editorAccess(
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
+  /** The document the toolbar is of, whose kept rows its connection dot links to. */
+  artifactId: string;
   connection: ConnectionState;
-  pending: PendingState | undefined;
+  pending: ShownPending | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
   copyBlockLink(): Promise<boolean>;
@@ -269,8 +302,6 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
-  /** Uses Yjs history for Undo and Redo in this live editor. */
-  sharedUndo?: boolean;
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -278,6 +309,10 @@ export interface ProofDocumentProps {
    *  (the Inbox's), which claims none of them, publishes no presence and takes no edits; its
    *  decision blocks still host their answer form. Fixed for the life of a mount. */
   surface?: "page" | "pane";
+  /** Which history the editor's Undo and Redo take the reader's edits back from
+   *  (`@legion/proof-editor`'s `undo`): `shared` (default), this reader's changes to the room's
+   *  document, or `local`, the editor's own history. Fixed for the life of a mount. */
+  undo?: EditorOptions["undo"];
   user: AuthenticatedUser;
   version?: number;
 }
@@ -364,9 +399,9 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
-  sharedUndo = false,
   showDiff,
   surface = "page",
+  undo = "shared",
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -383,6 +418,9 @@ export function ProofDocument({
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   /** The live editor's connection, for a reopened issue's re-admission (`readmit`). */
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
+  /** The live connection whose update the server refused, from that refusal until the teardown
+   *  after its drop: its editor takes no edit and it is not admitted again. */
+  const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
   const isClosedRef = useRef(isClosed);
   /** Whether the issue was closed when the access effect last ran, so it sees a reopen. */
   const wasClosedRef = useRef(isClosed);
@@ -408,6 +446,19 @@ export function ProofDocument({
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
+  // How many of the person's edits the server's last refusal of an update cost, and how many of
+  // those the store keeps: they outlive the connection that closed, until this document is opened
+  // again.
+  const [refusedEdits, setRefusedEdits] = useState<
+    Pick<RefusalOutcome, "dropped" | "kept"> | undefined
+  >(undefined);
+  const shownPending = useMemo<ShownPending | undefined>(
+    () =>
+      pending === undefined || refusedEdits === undefined
+        ? pending
+        : { ...pending, refused: refusedEdits.dropped, refusedKept: refusedEdits.kept },
+    [pending, refusedEdits]
+  );
   // Whoever waits for this browser's edits of this document to reach the server
   // (`DocumentBridge.whenSent`), beside the state the toolbar renders: the margin asks from a
   // callback the editor holds for the document's lifetime, and the pending reports below answer
@@ -415,6 +466,11 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  // Whether the page's reads have stopped waiting for this load's first sync: its connection went
+  // offline before it, or `FIRST_SYNC_WAIT_MS` passed without it. Its editor may then never come,
+  // so the page's reads stop waiting for this document's first wave (`ReadTogether`), and the
+  // provider's reconnect tries, which report `connecting` again, do not hold them again.
+  const [syncGivenUp, setSyncGivenUp] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -474,7 +530,11 @@ export function ProofDocument({
       blocked();
       return;
     }
-    connectionRef.current?.readmit();
+    const live = connectionRef.current;
+    if (live === undefined || live === refusedConnectionRef.current) {
+      return;
+    }
+    live.readmit();
   }, []);
   // A reading column offers no repair and no rebuild: it is not the document's page, and a
   // reader beside a list of questions has not come to mend a document. A blocked admission is
@@ -488,6 +548,16 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  /** What the live editor of `connection` lets the reader do: nothing but read while the server
+   *  has refused an update of that connection (`refusedConnectionRef`), else as `editorAccess`
+   *  decides. Like `page`, it is fixed for the life of a mount. */
+  const liveAccess = useCallback(
+    (connection: DocumentConnection | undefined, closed: boolean) =>
+      connection !== undefined && connection === refusedConnectionRef.current
+        ? "read"
+        : editorAccess(page, closed, schemaReadOnlyRef.current),
+    [page]
+  );
   useEffect(() => {
     if (page || admission === undefined) {
       return;
@@ -500,10 +570,18 @@ export function ProofDocument({
   // nothing of it, since it has already reported the block upward and its host shows the
   // question's own card instead.
   const newerContent = page && admission?.kind === "newer";
-  // An admission the page explains in place of the editor: the repair and rebuild offers, and the
-  // newer-content note.
+  // An admission the page explains in place of the editor: the repair and rebuild offers, the
+  // newer-content note, and a document that is gone or deleted (`isDocumentRemoved`,
+  // `isArtifactDeleted`), where the page shows the edits this browser kept of it.
+  const removedAdmission =
+    page && (admission?.kind === "removed" || admission?.kind === "deleted")
+      ? { kind: admission.kind, message: admission.message }
+      : undefined;
   const admissionHidesEditor =
-    repairError !== undefined || rebuildError !== undefined || newerContent;
+    repairError !== undefined ||
+    rebuildError !== undefined ||
+    newerContent ||
+    removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
@@ -530,14 +608,41 @@ export function ProofDocument({
       ),
     [asksQuery.data, artifact.id]
   );
+  // Define reads words where they stand: the document, of an issue or a project, and its
+  // decision blocks' asks for words selected in one. A past version shown below defines its own
+  // (`VersionView`).
+  const definePlace = documentPlace(artifact);
+  const definable = definePlace !== undefined;
+  const defineRetryKey =
+    editorAccess(page, isClosed, schemaReadOnly) === "edit"
+      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
+      : "d";
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace,
+    blockAsks,
+    defineRetryKey
+  );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
-  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
-  // The server's read of the ask each mounted block shows, by block id, read once per render for
-  // the cards below and for the editor's refusal of a reading in an open ask, which reads the
-  // answer states at each edit: a ref, so the editor made once reads the latest asks read.
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`), made once per
+  // block for each read of the asks and the live text it is made from: a card keeps its served ask
+  // across every draw of the document that reads neither again - a redraw of another block's view,
+  // a reference's title - so those draw no card again (`AskBlockCard`). A new read of the asks
+  // makes every block's served ask anew.
+  const servedAsk = useMemo(() => {
+    const asks = asksQuery.data ?? [];
+    const byBlock = new Map<string, ServedAsk | undefined>();
+    return (blockId: string): ServedAsk | undefined => {
+      if (!byBlock.has(blockId)) {
+        byBlock.set(blockId, servedAskOfBlock(asks, liveTextQuery.data, artifact.id, blockId));
+      }
+      return byBlock.get(blockId);
+    };
+  }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  // The served ask of each mounted block, by block id, read for the cards below and for the
+  // editor's refusal of a reading in an open ask, which reads the answer states at each edit: a
+  // ref, so the editor made once reads the latest asks read.
   const servedAsks = new Map(
     askBlockHosts.map((host) => {
       const blockId = String(host.node.attrs.blockId);
@@ -670,16 +775,22 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
-  // drawing around its target, until the reader moves on or the limit passes
-  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
-  // hosted cards and pictures draw after it opened and push a target below them down. The
-  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
-  // newer focus drops an older one's, and so does the editor unbinding.
-  const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
+  // click to a block - runs `focus` now, and again in the frame after each move of the drawing
+  // around its target, until the reader moves on or the limit passes (`refocusWhenSettled`): the
+  // page's mermaid diagrams, and this editor's own blocks, whose hosted cards and pictures draw
+  // after it opened and push a target below them down. The editor's drawn root is what grows, so
+  // it is what is watched. One watch runs at a time: a newer focus drops an older one's, and so
+  // does the editor unbinding. `focus` answers whether it found its target, and is told whether
+  // to open the folds that hide it: every run does until one has found it, since the reader asked
+  // to go there and has not seen it yet, and no run after that does, so a fold the reader closes
+  // over the target again stays closed, in a document where that click moves neither the focus
+  // nor the selection and so ends no watch.
+  const focusInEditor = useCallback((focus: (reveal: boolean) => boolean | undefined) => {
     disposeRefocusRef.current?.();
-    focus();
-    disposeRefocusRef.current = refocusWhenSettled(refocus, editorRef.current?.view.dom);
+    let found = focus(true) === true;
+    disposeRefocusRef.current = refocusWhenSettled(() => {
+      if (focus(!found)) found = true;
+    }, editorRef.current?.view.dom);
   }, []);
   // The fragment the block focus last followed, which the focus of a short id rewrites to the
   // whole block's: an address this document wrote itself is no change for it to follow again.
@@ -701,14 +812,18 @@ export function ProofDocument({
       // The hash the address holds: the one the reader followed until a short id resolves, the
       // whole block's from then on.
       let linkHash = blockLink;
-      const focusLinked = () => {
+      focusInEditor((reveal) => {
+        // The hash names this block at the first run; a re-run lands only while it still does.
+        if (window.location.hash !== linkHash) {
+          return false;
+        }
         // An id written short names the one block of this document it starts; a whole id is
         // the block's own, with nothing to resolve and no read to make.
         const whole = isIdPrefix(linkedBlockId)
           ? wholeBlockId(handle.view.dom, linkedBlockId)
           : linkedBlockId;
         if (whole === undefined) {
-          return;
+          return false;
         }
         if (whole !== linkedBlockId) {
           // The address carries the whole id from here on, so one copied off the page names
@@ -718,11 +833,7 @@ export function ProofDocument({
           followedHashRef.current = linkHash;
           window.history.replaceState(null, "", linkHash);
         }
-        handle.focusBlock(whole);
-      };
-      // The re-run lands only while the hash still names this block.
-      focusInEditor(focusLinked, () => {
-        if (window.location.hash === linkHash) focusLinked();
+        return handle.focusBlock(whole, { reveal });
       });
     },
     [focusInEditor]
@@ -755,33 +866,66 @@ export function ProofDocument({
   // comment composer, an ask card's field, a read-only or historical document, which cannot hold
   // focus - the chord does nothing. `inEditable` because the editor is where it is pressed. A
   // document is its own scope, since the issue page and a project's document page both render
-  // one. A pane pushes no scope and registers no binding: the scope stack belongs to the page the
-  // reader is on, and a pane's editor takes no edits, so it would never offer Comment.
+  // one. A pane pushes no scope: the scope stack belongs to the page the reader is on, and a
+  // pane's editor takes no edits, so it would never offer Comment. Define's `d` is offered on
+  // both, in the page's scope - the document's, or the Inbox's for a pane - while words of this
+  // document are selected outside any text field, and its chord while the editor has the focus.
+  /** Whether this editor takes edits, has the focus and holds a selection: where its chords act. */
+  const editingSelection = () => {
+    const view = editorRef.current?.view;
+    return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+  };
   useKeymapScope(page ? "document" : null);
-  useKeymap(
-    "document",
-    page
+  useKeymap(page ? "document" : "inbox", [
+    ...(page
       ? [
           {
-            effect: "moves the reader",
+            effect: "moves the reader" as const,
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
             label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
-            when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
-            },
+            when: editingSelection,
           },
         ]
-      : []
-  );
+      : []),
+    ...(page && definable
+      ? [
+          {
+            effect: "moves nothing" as const,
+            id: "define-selection-in-editor",
+            inEditable: true,
+            keys: DEFINE_IN_EDITOR_KEYS,
+            label: "Define the selected words",
+            run: () => editorRef.current?.defineSelection(),
+            when: editingSelection,
+          },
+        ]
+      : []),
+    ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+  ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
   }, [openBlockAsks.length]);
 
   const openDecision = openBlockAsks[Math.min(openDecisionIndex, openBlockAsks.length - 1)];
+
+  // The address names this document by owner and slug, which a removal frees: the address's
+  // not-found branch finds the edits this browser kept of it through this record
+  // (`KeptEditsNotFound`). An issue's address takes the slug or the file name.
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    if (owner.kind === "issue") {
+      for (const slug of [artifact.slug, artifact.name]) {
+        recordShownDocument({ issue: owner.key }, slug, artifact.id);
+      }
+    } else {
+      recordShownDocument({ project: owner.project }, owner.slug, artifact.id);
+    }
+  }, [artifact.id, artifact.name, artifact.slug, owner, page]);
 
   // A pane reports no toolbar: the version controls, the connection dot and the block-link copy
   // belong to the page the document is the page of, never to a column beside a list.
@@ -790,16 +934,18 @@ export function ProofDocument({
       return;
     }
     onToolbarChange?.({
+      artifactId: artifact.id,
       connection,
-      pending,
+      pending: shownPending,
       copyBlockLink,
       isNamingVersion: nameVersion.isPending,
       requestNamedVersion,
       versions,
     });
   }, [
+    artifact.id,
     connection,
-    pending,
+    shownPending,
     copyBlockLink,
     nameVersion.isPending,
     onToolbarChange,
@@ -839,19 +985,30 @@ export function ProofDocument({
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
+    // Refusals of an update that changed nothing in the store, in a row since this effect began: a
+    // sync does not end the run, since each admission restores the same rows and is refused again.
+    let updateRefusals = 0;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
     setConnection("connecting");
     setPending(undefined);
+    setRefusedEdits(undefined);
     setLoadError(undefined);
     setAdmission(undefined);
+    setSyncGivenUp(false);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
     // A transport or editor chunk that fails while online (after `DeploymentResilience` has
     // spent its reload) would otherwise leave the document "connecting" forever. Once failed,
     // the live provider's later status events must not repaint the dot over the alert.
     let failed = false;
+    let currentSync: { synced: boolean } | undefined;
+    let syncWaitOver = false;
+    const syncWait = window.setTimeout(() => {
+      syncWaitOver = true;
+      if (mounted && currentSync?.synced !== true) setSyncGivenUp(true);
+    }, FIRST_SYNC_WAIT_MS);
     const reportLoadFailure = (error: unknown) => {
       if (!mounted) {
         return;
@@ -862,6 +1019,8 @@ export function ProofDocument({
     };
     const teardown = () => {
       const tornDown = editor;
+      currentSync = undefined;
+      if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
@@ -875,6 +1034,9 @@ export function ProofDocument({
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
+      }
+      if (refusedConnectionRef.current === document) {
+        refusedConnectionRef.current = undefined;
       }
       // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
@@ -915,10 +1077,10 @@ export function ProofDocument({
           artifactId: artifact.id,
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
-              if (bound) focusInEditor(() => handle.focusBlock(blockId));
+              if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
             });
           },
-          focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
+          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
           removeMark: (markId) => handle.removeMark(markId),
           // The composer keeps the placement it was opened over, or nothing where the editor had
           // none to give; the editor reads an absent one as null. This is where the two meet, so
@@ -934,25 +1096,42 @@ export function ProofDocument({
       const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
       const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
       let frame = 0;
-      const publishPlacements = () => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          // A hidden editor has no layout. Reporting its zero offsets would make the
-          // link hold read a press after the panel is shown again as a placed landing.
-          if (handle.view.dom.getClientRects().length === 0) {
-            marginRef.current.withdrawPlacements();
-            return;
-          }
-          marginRef.current.setMarkPlacements(
-            markPlacements(handle.view.state.doc, handle.markOffsets())
-          );
-          marginRef.current.setBlockPlacements(
-            collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom))
-          );
+      const publish = () => {
+        const report = window.__dispatchPlacementReport;
+        const started = report === undefined ? 0 : performance.now();
+        const reads = places.reads;
+        // A hidden editor has no layout. Reporting its zero offsets would make the
+        // link hold read a press after the panel is shown again as a placed landing.
+        if (handle.view.dom.getClientRects().length === 0) {
+          marginRef.current.withdrawPlacements();
+          return;
+        }
+        const { doc } = handle.view.state;
+        const marks = markPlacements(doc, handle.markOffsets());
+        marginRef.current.setMarkPlacements(marks);
+        const blocks = collectBlockPlacements(doc, places.read());
+        marginRef.current.setBlockPlacements(blocks);
+        report?.({
+          blocks,
+          fullRead: () => ({
+            blocks: collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom)),
+            marks: markPlacements(handle.view.state.doc, handle.markOffsets()),
+          }),
+          marks,
+          ms: performance.now() - started,
+          readBlocks: places.reads !== reads,
         });
       };
-      const resizeObserver = new ResizeObserver(publishPlacements);
-      resizeObserver.observe(handle.view.dom);
+      // The report of a change waits for the frame that draws it to be laid out, when the sizes
+      // that frame changed are known, so it reads every block only where one could have moved.
+      const publishPlacements = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => places.settle());
+      };
+      const places = watchBlockPlaces(handle.view.dom, {
+        changed: publishPlacements,
+        laidOut: publish,
+      });
       publishPlacements();
       fragment.observeDeep(publishPlacements);
       return () => {
@@ -960,7 +1139,7 @@ export function ProofDocument({
         disposeRefocusRef.current?.();
         disposeRefocusRef.current = undefined;
         cancelAnimationFrame(frame);
-        resizeObserver.disconnect();
+        places.dispose();
         unbindRemoteMarks();
         fragment.unobserveDeep(publishPlacements);
         if (page) {
@@ -968,37 +1147,57 @@ export function ProofDocument({
         }
       };
     };
-    // Each admission - this mount, a socket the server refused as outside the Proof schema, and a
-    // blocked admission's re-admission - opens a connection only once its own fresh `/text` read
-    // succeeds, and that read alone decides: a browser editor normalizes a tree it cannot
-    // represent and writes the result back. A read that fails closes nothing already open, since
-    // only an admission opens anything, so a later refetch that fails - an outage during an
-    // artifact event's invalidation, say - leaves a connected editor and its unsent edits alone.
-    // A blocked admission waits for the next successful read of the text, which a repair upload
-    // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
-    // content this build cannot read yet reads the text again on its own timer instead.
+    // A refusal the next admission would meet again: the page reads the text again after the
+    // refusal schedule's `attempt`th wait, and past the schedule's end stops and says `failure`.
+    const backOff = (attempt: number, failure: string) => {
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        reportLoadFailure(new Error(failure));
+        return;
+      }
+      setConnection("connecting");
+      refusalTimer = window.setTimeout(admit, delay);
+    };
+    // What a socket the server closed in place of any sync leaves to do: the server closes one for
+    // a document outside the Proof schema (`onOutsideSchema`), and one whose page read the document
+    // before a delete that has committed since (`onDeletedSinceOpened`). The editor and its
+    // connection go, and the admission reads the text again on the refusal schedule. The run of
+    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
+    // of either kind is given up on after the same five tries.
+    const readAfterRefusal = (sync: { synced: boolean }) => {
+      if (!mounted || currentSync !== sync) {
+        return;
+      }
+      teardown();
+      backOff(refusals, "the server keeps refusing its connection; reload the page to try again");
+      refusals += 1;
+    };
+    // Each admission - this mount, a socket the server closed as outside the Proof schema or as
+    // opened before a delete, a socket closed for an update the server refused, and a blocked
+    // admission's re-admission - opens a connection only once its own fresh `/text` read succeeds,
+    // and that read alone decides: a browser editor normalizes a tree it cannot represent and
+    // writes the result back. A read that fails closes nothing already open, since only an
+    // admission opens anything, so a later refetch that fails - an outage during an artifact
+    // event's invalidation, say - leaves a connected editor and its unsent edits alone. A blocked
+    // admission waits for the next successful read of the text, which a repair upload or a rebuild
+    // brings about, and is admitted again (`readmitRef`). An admission that found content this
+    // build cannot read yet reads the text again on its own timer instead. The read's answer
+    // carries the document's count of deletes, which the connection it opens sends with every
+    // socket, so the server closes a socket whose page read the document before a delete
+    // (`DOCUMENT_DELETED_CLOSE_CODE`).
     const admit = () => {
+      let deleteCount: number | undefined;
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
         .then(
-          () => undefined,
-          async (error: unknown) => {
-            if (isArtifactNotFound(error)) {
-              try {
-                // The transport this admission is loading beside the read (`loadTransport`).
-                const { deletePendingEdits } = await importWhenOnline(
-                  () => import("@legion/proof-editor/transport")
-                );
-                await deletePendingEdits(artifact.id);
-              } catch (deleteError) {
-                console.error(
-                  "Could not delete pending browser edits for a removed document",
-                  deleteError
-                );
-              }
-            }
-            return admissionBlock(error);
-          }
+          (text) => {
+            // A server of the build before the count answers none, and the socket sends none.
+            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+            return undefined;
+          },
+          // An answer that the document is gone or deleted blocks the admission like any other
+          // failure, and deletes no saved row: the block shows the rows the browser kept of it.
+          (error: unknown) => admissionBlock(error)
         );
       void Promise.all([textRead, loadTransport()])
         .then(([block, connect]) => {
@@ -1034,35 +1233,65 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          const sync = { synced: false };
+          currentSync = sync;
+          if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
+            deleteCount,
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
+              construction?.setAccess(liveAccess(connection, isClosedRef.current));
             },
-            onOutsideSchema: () => {
-              if (!mounted) {
+            onOutsideSchema: () => readAfterRefusal(sync),
+            // The document was deleted after this connection's read of it, or this connection
+            // joined a room that did not hold the document the read answered. The editor and its
+            // connection go, and the read that follows answers the count the next connection
+            // sends; that connection keeps every row this browser kept at a lower count and sends
+            // none of them. A read that finds the document deleted or gone shows the rows the
+            // browser kept of it (`admit`).
+            onDeletedSinceOpened: () => readAfterRefusal(sync),
+            onUpdateRefused: (outcome) => {
+              if (!mounted || document !== connection) {
                 return;
               }
-              teardown();
-              const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
-              refusals += 1;
-              if (delay === undefined) {
-                reportLoadFailure(
-                  new Error(
-                    "the server keeps refusing its connection; reload the page to try again"
-                  )
+              refusedConnectionRef.current = connection;
+              // Each edit typed from now on would follow the refused one, so the editor takes
+              // none while the pending store keeps apart what the server refused.
+              construction?.setAccess("read");
+              void outcome.then(({ changed, dropped, kept }) => {
+                if (!mounted || document !== connection) {
+                  return;
+                }
+                teardown();
+                if (changed) {
+                  // The refused content is out of what the store sends, so a fresh read and a new
+                  // document cannot meet the same refusal: no back-off.
+                  if (dropped > 0) {
+                    setRefusedEdits({ dropped, kept });
+                  }
+                  setConnection("connecting");
+                  admit();
+                  return;
+                }
+                // A refusal that changed nothing - no message named the update, or the store
+                // failed - meets the same refusal at the next admission, so it backs off as a
+                // refused socket does, and stops.
+                backOff(
+                  updateRefusals,
+                  "the server keeps refusing this page's edits; reload the page to try again"
                 );
-                return;
-              }
-              setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
+                updateRefusals += 1;
+              });
             },
             onStatus: (status) => {
-              if (!failed) {
+              if (mounted && currentSync === sync && !failed) {
                 setConnection(status);
+              }
+              if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                setSyncGivenUp(true);
               }
             },
             onPending: (state) => {
@@ -1071,7 +1300,23 @@ export function ProofDocument({
                 pendingWaiter.report(artifact.id, state);
               }
             },
+            // Each row this page saves names the signed-in login, whose rows alone, with the rows
+            // of no login, it restores and counts, and the document, so the row can be named once
+            // the document is gone.
+            writer: {
+              document: {
+                issue: owner.kind === "issue" ? owner.key : null,
+                name: artifact.name,
+                slug: artifact.slug,
+              },
+              login: userRef.current.login,
+            },
             onSynced: () => {
+              if (!mounted || currentSync !== sync) return;
+              if (refusedConnectionRef.current === connection) {
+                return;
+              }
+              sync.synced = true;
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1090,6 +1335,7 @@ export function ProofDocument({
                 askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
+                onDefine: definable ? define : undefined,
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":
@@ -1178,11 +1424,9 @@ export function ProofDocument({
                   constructionRef.current = built;
                   // An admission or a close that landed since `createEditor` was called, so the
                   // editor has the access from its first batch.
-                  built.setAccess(
-                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
-                  );
+                  built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
-                undo: sharedUndo ? "shared" : "local",
+                undo,
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1215,6 +1459,7 @@ export function ProofDocument({
     return () => {
       mounted = false;
       window.clearTimeout(refusalTimer);
+      window.clearTimeout(syncWait);
       readmitRef.current = undefined;
       teardown();
     };
@@ -1222,15 +1467,18 @@ export function ProofDocument({
     anchoredBlockId,
     artifact.id,
     createEditor,
+    define,
+    definable,
     documentRef,
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    liveAccess,
     loadTransport,
     page,
     pendingWaiter,
     queryClient,
-    sharedUndo,
+    undo,
     whenSent,
   ]);
 
@@ -1253,12 +1501,12 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    constructionRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
+    constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
     wasClosedRef.current = isClosed;
-  }, [isClosed, page, readmit]);
+  }, [isClosed, liveAccess, readmit]);
 
   // The quote the host asked for, highlighted without changing the document; naming no mark
   // clears whatever the last one highlighted.
@@ -1297,6 +1545,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={nameVersion.isPending}
       />
+      {definition}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}
@@ -1308,6 +1557,20 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {removedAdmission === undefined ? null : (
+        // The document is gone or deleted: no room takes what this browser kept of it, and the
+        // page keeps every such row and shows it here, where the editor was.
+        <div className="space-y-3" data-testid="removed-document">
+          <p className={failedText} role="alert">
+            {removedAdmission.message}
+          </p>
+          <KeptEditsPanel
+            answer={{ kind: removedAdmission.kind }}
+            artifactId={artifact.id}
+            login={user.login}
+          />
+        </div>
+      )}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
           <p className={failedText}>{repairError.message}</p>
@@ -1387,6 +1650,7 @@ export function ProofDocument({
               The question is an ask block of this document, so a `#id` in it names a question
               of this document. */}
           <PlainText
+            taskComments={WHOLE_TEXT}
             markdown={openDecision.question}
             source={textSource}
             surface="document-open-decision"
@@ -1403,7 +1667,7 @@ export function ProofDocument({
                     return;
                   }
                   window.location.hash = blockFragment(blockID);
-                  focusInEditor(() => editorRef.current?.focusBlock(blockID));
+                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
                 // Until the engine has answered, the question as written, so the link is never
                 // left with no words: the reading list's `document-open-decision`.
@@ -1474,30 +1738,42 @@ export function ProofDocument({
         ) : null}
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
-            (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
-        <DocumentRefPicker
-          editor={editorHandle}
-          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
-          issueKey={owner.kind === "issue" ? owner.key : undefined}
-          project={owner.kind === "document" ? owner.project : undefined}
-        />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return (
-            <AskBlockCard
-              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-              host={host}
-              inBody={false}
-              key={host.key}
-              onAnswered={blockAnswered}
-              owner={owner.kind === "document" ? owner : undefined}
-              readOnly={blocksReadOnly}
-              rowResolution={isClosed}
-              served={servedAsks.get(blockId)}
-            />
-          );
-        })}
+            (`DISPATCH_READING_SURFACES`). The link titles and the ask blocks read their records
+            together, in reads of several records (`ReadTogether`), let go once every link title
+            has mounted (`DocumentReferences`), unless the page stops waiting for the first sync
+            that builds the editor they mount in (`FIRST_SYNC_WAIT_MS`). */}
+        <ReadTogether
+          waiting={
+            version === undefined &&
+            shownLoadError === undefined &&
+            !admissionHidesEditor &&
+            !syncGivenUp
+          }
+        >
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentRefPicker
+            editor={editorHandle}
+            enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+            issueKey={owner.kind === "issue" ? owner.key : undefined}
+            project={owner.kind === "document" ? owner.project : undefined}
+          />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                onAnswered={blockAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={blocksReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
@@ -1518,7 +1794,9 @@ export function ProofDocument({
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
-                          focusInEditor(() => editorRef.current?.focusBlock(block.id));
+                          focusInEditor((reveal) =>
+                            editorRef.current?.focusBlock(block.id, { reveal })
+                          );
                         }}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
                         type="button"
@@ -1557,19 +1835,25 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionMarkdown === undefined ? (
+      ) : versionQuery.isPending ? (
         <p>Loading version…</p>
-      ) : showDiff ? (
+      ) : showDiff && versionMarkdown !== undefined ? (
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
+        // A version answered with no text, a stored file's bytes that a document keeps from the
+        // file it was before a Markdown upload made it one, has finished loading: `VersionView`
+        // reads the same answer and says it is no document version, where waiting on its
+        // markdown would say "Loading" for good.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
+            definePlace={definePlace}
             highlight={highlight}
             issueKey={artifact.issue_key}
+            keyScope={page ? "document" : "inbox"}
             owner={owner.kind === "document" ? owner : undefined}
             servedAsk={servedAsk}
             version={version}

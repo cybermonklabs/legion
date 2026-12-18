@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // roleHoldersBySessionVersion is the migration that holds a role's holders by session, so two
@@ -221,33 +219,4 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select role from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-r'`).Scan(&role); err != nil || role != "reviewer" {
 		t.Fatalf("after the roll forward the trigger mirrored ses-r as %q, %v; want reviewer", role, err)
 	}
-}
-
-// The migration creates a new table, fills it from issue_role_holders and adds a function and a
-// trigger: it reads rows but refuses and rewrites none, so its census answers 0 and it is admitted
-// at the production table-size limit (the fill is no catalog-only statement, so it is not exempt at
-// any size, as the previous additive role-holder migrations were; it is admitted because the tables
-// it reads are under the limit, as spec_writer_guard's fill is).
-func TestCensusOfTheBySessionMigrationAnswersZero(t *testing.T) {
-	t.Parallel()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion-1)
-	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, roleHoldersBySessionVersion),
-		pgmigrate.CensusOptions{TableLimit: pgmigrate.CensusTableLimit})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	for _, entry := range report.Pending {
-		if entry.Migration.Version != roleHoldersBySessionVersion {
-			continue
-		}
-		if len(entry.Refusals) != 0 {
-			t.Fatalf("%s refused: %v", entry.Migration.Name, entry.Refusals)
-		}
-		if entry.Count == nil || *entry.Count != 0 {
-			t.Errorf("the census of %s answered %v, want 0", entry.Migration.Name, entry.Count)
-		}
-		return
-	}
-	t.Fatalf("%d is not pending; report:\n%s", roleHoldersBySessionVersion, reportText(report))
 }

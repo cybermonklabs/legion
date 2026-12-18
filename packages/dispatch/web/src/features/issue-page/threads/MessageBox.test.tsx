@@ -1,15 +1,24 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
+import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
-import { agentsQuery } from "../../refs/agent-registry";
+import type { Agent, Message } from "../../../api/types";
+import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
@@ -61,6 +70,18 @@ async function openBoxes(user: UserEvent): Promise<void> {
   await waitFor(() => expect(box(ROOT.id)).toBeDefined());
 }
 
+let states: Mock<typeof api.listAgentStates>;
+beforeEach(() => {
+  states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+});
+afterEach(() => {
+  states.mockRestore();
+});
+
+function seedTarget(client: QueryClient, agents: Agent[]): void {
+  seedChunk(client, [ROOT.target ?? ""], agents);
+}
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -76,7 +97,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     // hold no delivery mode (`deliveryModesOf`), as a session whose plugin cannot reach its
     // conversation advertises.
     const client = signedInAsReader(newQueryClient());
-    client.setQueryData(agentsQuery().queryKey, [plannerAgent({ capabilities: [] })]);
+    seedTarget(client, [plannerAgent({ capabilities: [] })]);
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {
       await openBoxes(user);
@@ -108,6 +129,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
         ],
       ]);
       expect(api.listAgents, "opening the record read the registry").not.toHaveBeenCalled();
+      expect(states, "opening the record read the registry").not.toHaveBeenCalled();
       await act(async () => answered.resolve(CREATED));
       await waitFor(() => expect(box(ROOT.id), "the box stays once sent").toBeUndefined());
     } finally {
@@ -118,36 +140,24 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     }
   });
 
-  /** What the cache holds of the registry as the record opens, in each case where it says
-   *  nothing of a live party that takes no message. */
   const SILENT: readonly (readonly [string, (client: QueryClient) => Promise<void> | void])[] = [
     [
       "the session that holds the thread's role advertises Send",
-      (client) => {
-        client.setQueryData(agentsQuery().queryKey, [plannerAgent()]);
-      },
+      (client) => seedTarget(client, [plannerAgent()]),
     ],
     [
       "no listed session holds the thread's role, beside a listed session that takes no message",
-      (client) => {
-        client.setQueryData(agentsQuery().queryKey, [
-          plannerAgent({ capabilities: [], roles: [] }),
-        ]);
-      },
+      (client) => seedTarget(client, [plannerAgent({ capabilities: [], roles: [] })]),
     ],
     ["the registry was never read", () => undefined],
     [
-      "the registry's last read failed, and the cache keeps the rows of the read before, whose holder of the role takes no message",
+      "the registry's last read failed, and the client keeps the rows of the read before, whose holder of the role takes no message",
       async (client) => {
-        client.setQueryData(agentsQuery().queryKey, [plannerAgent({ capabilities: [] })]);
-        const failing = spyOn(api, "listAgents").mockRejectedValue(
-          new Error("The listener did not answer.")
-        );
-        try {
-          await client.prefetchQuery({ ...agentsQuery(), staleTime: 0 });
-        } finally {
-          failing.mockRestore();
-        }
+        seedTarget(client, [plannerAgent({ capabilities: [] })]);
+        states.mockRejectedValueOnce(new Error("The listener did not answer."));
+        await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
+        // The read that failed is the case's own; what the record sends is counted after it.
+        states.mockClear();
       },
     ],
   ];
@@ -166,6 +176,7 @@ describe("the message boxes of an opened record (R10, R15)", () => {
           "a box warned of a party that nothing shows takes no message"
         ).not.toMatch(FAILED_ATTEMPT);
         expect(api.listAgents, "opening the record read the registry").not.toHaveBeenCalled();
+        expect(states, "opening the record read the registry").not.toHaveBeenCalled();
       } finally {
         drawn.done();
         window.restore();

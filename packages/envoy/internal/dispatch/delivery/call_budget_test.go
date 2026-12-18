@@ -20,7 +20,7 @@ var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + maxAttrib
 
 // pageHeld is the longest readGitHubPage takes on one page: githubPageAttempts attempts of up to
 // githubapp.RequestTimeout each, and after every attempt but the last a wait of
-// githubPageRetryWait times the attempt just made (waitBeforeRetry), which add up to
+// githubPageRetryWait times the attempt just made (githubPageBackoff), which add up to
 // githubPageRetryWait times 1 + 2 + ... + (githubPageAttempts-1).
 func pageHeld() time.Duration {
 	return githubPageAttempts*githubapp.RequestTimeout + githubPageAttempts*(githubPageAttempts-1)/2*githubPageRetryWait

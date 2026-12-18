@@ -92,9 +92,10 @@ func withoutImageWrappers(path string) string {
 // testInput is whether a variable is one a person or CI sets for the tests themselves, which Guard
 // keeps: the LEGION_TEST_* and LEGION_E2E* services and binaries (LEGION_TEST_PG_DSN,
 // LEGION_TEST_OMP), and GITHUB_ACTIONS, which turns a missing prerequisite's skip into a failure.
+// LEGION_GO_JOB_ARTIFACTS is the output directory supplied by scripts/e2e/daemon-go-job.sh.
 func testInput(key string, keep []string) bool {
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E") ||
-		key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
+		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
 }
 
 // guardedKeep is what the last Guard kept beyond the test inputs; nil until a Guard ran.

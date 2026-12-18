@@ -265,7 +265,10 @@ export function ReadingPaneHead({
 
   return (
     <PaneHead>
-      <InboxOwnerLink ask={ask} rowOwner />
+      {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
+          below 1280 px the reading view hides the list, whose rows' ages are that target. On a
+          phone this head stands in the hidden More panel, and the strip's title is the target. */}
+      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
           Open page
@@ -333,8 +336,8 @@ export function ReadingPaneHead({
  * The reading column's head for a Reply or an Agent row: who the thread belongs to, **Open
  * page** - the thread's own page, which the server names in the row's `ref`: the document with
  * the thread open, the issue's conversation, or `/agents/<id>/live` for an Agent row - **Copy
- * ref**, and the **Dismiss** that takes the row out of the Inbox, which in the Dismissed view
- * reads **Move to Inbox** (`DismissControl`).
+ * ref**, and the **Dismiss** that takes the row out of the Inbox, which in Done reads **Move to
+ * Inbox** (`DismissControl`).
  *
  * The Reply thread of a decision block in an issue document is the one exception, once the
  * column shows that document: its `ref` is the ask's page, which sends the reader to the
@@ -374,8 +377,10 @@ export function ThreadPaneHead({
         );
   return (
     <PaneHead>
+      {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+        elementTiming="inbox-content"
         thread={thread}
       />
       <WorkspaceLink
