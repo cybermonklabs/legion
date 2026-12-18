@@ -25,8 +25,8 @@ bun_script_test(
 )
 
 # Job test-x86_64: the site's screenshots and build (scripts/bazel-build.sh), in a copy of the files
-# declared here with the declared install (bazel/bun/runner.sh), followed by the public-only
-# private-name scan of dist/.
+# declared here with the declared install (bazel/bun/runner.sh), in the sandbox with no network, as
+# every target with services runs, followed by the public-only private-name scan of dist/.
 # - The screenshots (`bun run docs:media`) boot Dispatch on the e2e harness against a database of
 #   the run's own, made on the target's own Postgres (the postgres_bun service, LEGION_TEST_PG_DSN)
 #   and dropped at its end. The harness serves the web app and runs the server, the issuer and the
@@ -101,11 +101,7 @@ bun_script_test(
     # source files (bazel/bun/defs.bzl).
     git_index = True,
     services = ["postgres_bun"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
     tools = [
         "playwright_chromium",
         "postgresql",
