@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // Lifetime is a role grant's lifetime: an hour, the life of an App installation token, so a
@@ -470,7 +471,7 @@ func (k *keeper) write(grant *Grant) error {
 	if _, held := bundle.Dirs[bundle.Default]; !held {
 		bundle.Default = bundle.DirNames()[0]
 	}
-	_, err := ghconfig.WriteBundle(k.ghDir, bundle)
+	_, err := ghconfig.WriteBundle(k.ghDir, bundle, paneuser.Modes{})
 	return err
 }
 
