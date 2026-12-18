@@ -196,3 +196,95 @@ func TestTheKeptDecisionsTakeTheirNamesAndTheirWayBackGivesTheOldOnesAgain(t *te
 		t.Fatalf("after the roll forward the version row of the kept decisions' names stands %v times, want once", got)
 	}
 }
+
+// Published notices remain readable by their keys after the queued outbox rows are gone.
+// A database can hold this later table before it applies the names migration; a fresh database
+// applies the names migration first. Both orders preserve every payload field and row identity
+// through the rename, its way back and a second application.
+func TestTheKeptDecisionNamesMovePublishedNoticesAndComeBack(t *testing.T) {
+	t.Parallel()
+	for _, publishedFirst := range []bool{false, true} {
+		name := "published table created after rename"
+		if publishedFirst {
+			name = "published table created before rename"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := emptyStore(t)
+			migrateThrough(t, st, keptDecisionsVersion-1)
+			if !publishedFirst {
+				applyVersion(t, st, keptDecisionsVersion)
+			}
+			applyVersion(t, st, publishedControllerNoticesVersion)
+			fixtures := []struct {
+				before string
+				after  string
+			}{
+				{
+					before: `{"kind":"parked-decision","root":"LEGION-210","decision":"design-approved","ref":"dispatch://LEGION-210/spec","actor":"user:alice","version":3}`,
+					after:  `{"kind":"kept-decision","root":"LEGION-210","decision":"design-approved","ref":"dispatch://LEGION-210/spec","actor":"user:alice","version":3}`,
+				},
+				{
+					before: `{"kind":"tick","held":[{"issue":"LEGION-211","reason":"tree_parked","heldBy":["LEGION-210"]},{"issue":"LEGION-300","reason":"tree_closed","heldBy":["LEGION-299"]},{"issue":"LEGION-212","reason":"tree_parked","heldBy":["LEGION-210"]}]}`,
+					after:  `{"kind":"tick","held":[{"issue":"LEGION-211","reason":"tree_in_backlog_or_icebox","heldBy":["LEGION-210"]},{"issue":"LEGION-300","reason":"tree_closed","heldBy":["LEGION-299"]},{"issue":"LEGION-212","reason":"tree_in_backlog_or_icebox","heldBy":["LEGION-210"]}]}`,
+				},
+				{
+					before: `{"kind":"tick","held":[{"issue":"LEGION-300","reason":"design_gate","heldBy":["LEGION-299"]}]}`,
+					after:  `{"kind":"tick","held":[{"issue":"LEGION-300","reason":"design_gate","heldBy":["LEGION-299"]}]}`,
+				},
+				{
+					before: `{"kind":"tick"}`,
+					after:  `{"kind":"tick"}`,
+				},
+				{
+					before: `{"kind":"tick","held":[]}`,
+					after:  `{"kind":"tick","held":[]}`,
+				},
+			}
+			for index, fixture := range fixtures {
+				payload := fixture.before
+				if !publishedFirst {
+					payload = fixture.after
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into published_controller_notices
+					(id, project, issue, payload, published_at) values ($1::bigint, 'LEGION', 'LEGION-210',
+					$2::jsonb || jsonb_build_object('origin', 'daemon', 'class', 'wake', 'key', 'outbox:' || $1::bigint::text),
+					'2026-12-18T09:00:00Z')`, index+1, payload); err != nil {
+					t.Fatalf("seed published notice %d: %v", index+1, err)
+				}
+			}
+			const identities = `select row(id, project, issue, published_at)::text from published_controller_notices order by id`
+			before := rowsAsText(t, st, identities)
+			assertNotices := func(when string, renamed bool) {
+				t.Helper()
+				if got := rowsAsText(t, st, identities); !reflect.DeepEqual(got, before) {
+					t.Fatalf("%s published notice identities = %v, want %v", when, got, before)
+				}
+				for index, fixture := range fixtures {
+					want := fixture.before
+					if renamed {
+						want = fixture.after
+					}
+					var same bool
+					if err := st.Pool().QueryRow(ctx, `select payload = ($2::jsonb ||
+						jsonb_build_object('origin', 'daemon', 'class', 'wake', 'key', 'outbox:' || $1::bigint::text))
+						from published_controller_notices where id = $1::bigint`, index+1, want).Scan(&same); err != nil {
+						t.Fatalf("%s read published notice %d: %v", when, index+1, err)
+					}
+					if !same {
+						t.Fatalf("%s published notice %d does not match %s", when, index+1, want)
+					}
+				}
+			}
+			applyVersion(t, st, keptDecisionsVersion)
+			assertNotices("after the rename", true)
+			if _, err := st.Pool().Exec(ctx, wayBackOf(t, keptDecisionsVersion, keptDecisionsRelease)); err != nil {
+				t.Fatalf("run the kept decisions' way back: %v", err)
+			}
+			assertNotices("after the way back", false)
+			applyVersion(t, st, keptDecisionsVersion)
+			assertNotices("after the roll forward", true)
+		})
+	}
+}

@@ -200,7 +200,7 @@ var statusFrameShapes = []statusFrameShape{
 	},
 	{
 		name:   "edit-parks",
-		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
+		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room leaves it pending and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
 		expect: []string{frameAcknowledged, frameAcknowledged},
 		arrange: func(t *testing.T) *statusFramePage {
 			service, artifactID, serverURL := statusFrameRoom(t)

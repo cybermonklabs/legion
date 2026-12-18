@@ -980,7 +980,7 @@ export function startPendingSync({
         await report();
         return;
       }
-      const parked: PendingKey[] = [];
+      const pendingKeys: PendingKey[] = [];
       restoring = true;
       try {
         // A recovery row is applied as this page's own update, so the provider sends the diff
@@ -1028,7 +1028,7 @@ export function startPendingSync({
           }
           if (addsPending(scratch, row.update)) {
             // Typed against a history the document no longer holds: kept and marked, never sent.
-            parked.push(row.key);
+            pendingKeys.push(row.key);
             scratch = scratchOf(doc);
             continue;
           }
@@ -1046,8 +1046,8 @@ export function startPendingSync({
         restoring = false;
       }
       // A destroy here leaves the rows; the next first sync judges them again.
-      if (parked.length > 0 && !destroyed) {
-        await edits.holdPending(parked);
+      if (pendingKeys.length > 0 && !destroyed) {
+        await edits.holdPending(pendingKeys);
       }
       await report();
     } catch (error) {
