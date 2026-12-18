@@ -68,10 +68,11 @@ export const TEXT_REWRITE_BY = ["person"] as const;
 
 /** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
  *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
- *  wording before it (`original`), why a failed one failed
- *  (`reason`, which the card shows only as the badge's tooltip), and the instructions the person
- *  gave the run (`instructions`, absent for none), which the card's box reopens with after a
- *  failed run. Absent where no rewrite touched the text, and on every event payload but
+ *  wording before it (`original`), `reason`, which the card shows only as the badge's tooltip -
+ *  why a failed one failed, or, on a written one, the sentence of each rule of what a rewrite
+ *  keeps that the person's instructions asked it to change and it kept - and the instructions
+ *  the person gave the run (`instructions`, absent for none), which the card's box reopens with
+ *  after a failed run. Absent where no rewrite touched the text, and on every event payload but
  *  `ask.rewriting`'s and `ask.rewrite_failed`'s. */
 export const textRewriteFields = {
   state: z.enum(TEXT_REWRITE_STATES),
@@ -416,6 +417,9 @@ export const WrittenAskEditEventPayloadSchema = z
         by: z.enum(TEXT_REWRITE_BY),
         asked_by: ActorSchema,
         reason: z.string(),
+        /** The names of the rules of what a rewrite keeps that the instructions asked this
+         *  rewrite to change and it kept; absent for none. */
+        kept: z.array(z.string()).optional(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
         original: TextWordingSchema.optional(),
