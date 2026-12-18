@@ -31,7 +31,8 @@
 # Checkout mode, the run with neither --release-commit nor both image flags:
 #
 #   prerequisites   amd64, the tools, the flags, and both images by digest
-#   drivers         the driver's static test binary (-tags e2e), the listener of this checkout, and
+#   drivers         the driver's static test binary (-tags e2e), the listener and envoy's
+#                   fixturebuckets of this checkout, and
 #                   the mutant daemon: the checkout's two Go modules copied, configDigestMoved
 #                   (internal/runtime/sandbox/drift.go) given `return false` as its first statement
 #                   and nothing else, the diff kept, built as the daemon image's legion is, and held
@@ -39,8 +40,9 @@
 #   cluster, agent-sandbox, gvisor, image   lib/kind-sandbox.sh's; the worker image in the node's
 #                   containerd and the daemon image in the host's docker
 #   services        one network namespace on the kind network, at one address, holding Postgres
-#                   (databases legion, legion_cmmut and sessions), NATS with JetStream, the listener
-#                   and the stand-ins, each answering there
+#                   (databases legion, legion_cmmut and sessions), NATS with JetStream holding the
+#                   buckets a listener copies (fixturebuckets), the listener and the stand-ins, each
+#                   answering there
 #   stage-files     the before stage's ConfigMaps, legion.yaml and the project's own bundle, written
 #                   and held to configdigest by the stage act, applied to the cluster and kept
 #   bundle-refusals each invalid bundle built from that genuine bundle is refused by
@@ -427,10 +429,15 @@ dispatch_port() {
   esac
 }
 
-# start_nats starts NATS with JetStream in the services' namespace and waits for its health.
+# start_nats starts NATS with JetStream in the services' namespace, waits for its health, and
+# creates the buckets a listener copies and no listener creates (fixturebuckets, run on loopback
+# there, since it refuses any other server).
 start_nats() {
   docker run -d --name "$nats" --network "container:$net" --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
   await "$nats" "http://$addr:8222/healthz?js-enabled-only=true" 60
+  docker run --rm --network "container:$net" --user "$(id -u):$(id -g)" -v "$work:$work" "$kind_busybox" \
+    "$work/fixturebuckets" -url nats://127.0.0.1:4222 >>"$evidence/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not create the listener's buckets on NATS: $(cat "$evidence/fixturebuckets.log")"
 }
 
 # start_listener starts the listener of the checkout in the services' namespace, which reaches NATS
@@ -832,7 +839,8 @@ fi
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/listener" ./cmd/listener
-note "the driver $driver and the listener of $head, $work/listener"
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+note "the driver $driver, and the listener and fixturebuckets of $head, $work/listener and $work/fixturebuckets"
 if [ "$mode" = checkout ]; then
   docker pull -q "$daemon_image" >/dev/null
   image_version=$(docker run --rm "$daemon_image" version)
