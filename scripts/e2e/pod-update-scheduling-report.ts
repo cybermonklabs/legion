@@ -544,9 +544,10 @@ function clone(input: ObjectValue): ObjectValue {
 export function controls(input: ObjectValue): string[] {
   const rows = list(input.claims),
     rounds = list(input.rounds);
-  const held = rows.find(
-    (c) => c.eligible === true && text(c.replacementHeldByOtherClaim) !== undefined
-  );
+  // The claim the controls strip the ask of: an eligible ready claim the head cohort captured with
+  // its committed ask, the late role C of Q first where the cohort holds it.
+  const asked = rows.filter((c) => c.eligible === true && list(c.enqueues).length > 0);
+  const held = asked.find((c) => text(c.issue) === "SCHED-2" && text(c.role) === "tester") ?? asked[0];
   const due = rounds.find(
     (r) =>
       r.dueAtBound === true &&
@@ -557,7 +558,7 @@ export function controls(input: ObjectValue): string[] {
   );
   if (!held || !due)
     throw new Error(
-      "controls require captured fixture H's eligible ready claim and a due unheld round with decision plus completion"
+      "controls require a captured eligible ready claim with its ask and a due unheld round with decision plus completion"
     );
   if (input.source !== "fixture") throw new Error("controls accept captured fixture evidence only");
   const outputs: string[] = [];
@@ -572,10 +573,10 @@ export function controls(input: ObjectValue): string[] {
     askReport.verdict !== "fail"
   ) {
     throw new Error(
-      "missing-ask control did not fail H while retaining its snapshot and the other claim's suspension"
+      "missing-ask control did not fail the claim while retaining its independent ready snapshot"
     );
   }
-  outputs.push("ok missing-ask: H's independent ready snapshot remains; missing ask FAIL");
+  outputs.push("ok missing-ask: the claim's independent ready snapshot remains; missing ask FAIL");
   const missingDecision = clone(input);
   const missingDecisionRound = list(missingDecision.rounds).find((r) => r.id === due.id);
   if (missingDecisionRound === undefined)

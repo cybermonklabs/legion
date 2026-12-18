@@ -24,7 +24,9 @@ cluster=legion-pod-update-$$
 pg=$cluster-pg
 nats=$cluster-nats
 driver=$cluster-driver
-base=b7563a8277b6f7c0f422231635dc920d5f053ce0
+# The slice commit just before the scheduler's port (cybermonklabs/legion#8914, INFRA-8862): the
+# update rounds still ride the orphan sweep there, and each replacement runs inline in the walk.
+base=502911c20016f875180605af5b063ac69eee5f1a
 head_revision=$(git -C "$root" rev-parse HEAD)
 image=${LEGION_E2E_IMAGE:-}
 failed=0
@@ -86,13 +88,12 @@ cp -a "$work/base/." "$work/partial/"
 tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
 
 # Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
-# seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
-# and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
-# has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
-# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The partial-fix
-# loop deliberately leaves runtime replacements inline in unchanged reconcilePodUpdates. The H
-# mutant bypasses the preserved suspension gate shared by the new scheduling entry point; the
-# runtime's final check stays real.
+# seams the base daemon lacks: the Sandbox agent options, the post-probe runtime wrapper, and the
+# image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already has.
+# The partial-fix loop moves the walk onto a loop of its own but deliberately leaves the runtime
+# replacements inline in unchanged reconcilePodUpdates. The hold-gate mutant lets the walk read a
+# pod it cannot read past its round's bound as read, so the unread hold no longer holds the
+# round's decision; the runtime's final check stays real.
 bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
 const [base,partial,holdgate]=process.argv.slice(2);
@@ -123,10 +124,6 @@ for(const tree of [base,partial]){
 \treturn nil
 }`,"image probe stand-in seam");
   writeFileSync(kube,source);
-  const fixture=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_holds_test.go";
-  source=readFileSync(fixture,"utf8");
-  source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
-  writeFileSync(fixture,source);
 }
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
@@ -147,18 +144,11 @@ source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Con
 writeFileSync(daemon,source);
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
 source=readFileSync(pod,"utf8");
-for(const name of ["completePodUpdate","replacePodForRound"]){
-  const entry="func (s *supervision) "+name+"(";
-  const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
-  if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");
-  const gate="\treading := readReplacement(live, round, clock)";
-  const block=replaceOne(source.slice(start,end),gate,gate+`
-  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 {
-    reading.wait = replacementReady
-    reading.through, _ = podProcess(live, round)
-  }`,name+" preserved hold gate");
-  source=source.slice(0,start)+block+source.slice(end);
-}
+const unread="\tif drift.reading != podRead {\n\t\t// The unread pod decides nothing";
+source=replaceOne(source,unread,`\tif drift.reading == podUnread && open != "" && clock.pastBound(group, open) {
+\t\tdrift.reading = podRead
+\t}
+`+unread,"walk's unread hold gate");
 writeFileSync(pod,source);
 JS
 CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
@@ -218,7 +208,7 @@ run_case() {
       note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
     fi
     if [ "$arm" = holdgate ]; then
-      grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
+      grep -Fq 'FAIL hold-crossed/unread:' "$dir/driver.log" || { note 'hold control did not reject crossing the unread hold'; failed=1; }
     else
       grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
       grep -Eq 'FAIL ask-row/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing Q C enqueue'; failed=1; }
@@ -238,20 +228,18 @@ run_case() {
 # fault that every case shares shows in the first case's log; the controls' expected failures come
 # last.
 run_case head main TestPodUpdateSchedulingLive
-for variant in gone fallback restart nearbound holding noprocess unread split pause; do
+for variant in gone fallback restart nearbound noprocess unread split pause; do
   run_case head "$variant" TestPodUpdateSchedulingHoldsLive
 done
 run_case base main TestPodUpdateSchedulingLive
 run_case partial main TestPodUpdateSchedulingLive
-run_case holdgate holding TestPodUpdateSchedulingHoldsLive
+run_case holdgate unread TestPodUpdateSchedulingHoldsLive
 
 begin report-controls
-if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then
-  jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
-    "$evidence/head-main/cohort.json" "$evidence/head-holding/cohort.json" >"$evidence/cohort.json"
-  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" || failed=1
+if [ -f "$evidence/head-main/cohort.json" ]; then
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/head-main/cohort.json" | tee "$evidence/report-controls.log" || failed=1
 else
-  note 'captured main and H cohorts are required for report controls'; failed=1
+  note 'the captured main cohort is required for report controls'; failed=1
 fi
 begin verdict
 [ "$failed" -eq 0 ] || exit 1

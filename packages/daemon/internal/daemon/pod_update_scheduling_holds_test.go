@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -29,7 +28,7 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 	const issue = "SCHED-10"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
 	roles := []claim.Role{a, b}
-	if variant == "nearbound" || variant == "pause" {
+	if variant == "nearbound" {
 		roles = append(roles, c)
 	}
 	r := newSchedulingRig(t, variant != "noprocess", map[string][]claim.Role{issue: roles})
@@ -40,11 +39,10 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		}
 	}
 	r.assertPod(r.token(issue, a))
-	if variant == "holding" {
-		r.suspendBy(r.token(issue, b), supervise.SuspendedByOperator)
-	}
 	if variant == "nearbound" {
-		r.suspendBy(r.token(issue, c), supervise.SuspendedByReleased)
+		// C's session ends before the round: it is queued with its session kept, which the round
+		// passes over, until a start brings it into the pod a minute before the bound.
+		r.stop(r.token(issue, c))
 	}
 	if variant == "restart" {
 		r.mu.Lock()
@@ -53,9 +51,7 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 	}
 	// A live turn is only a SETUP barrier. Each variant establishes its named hold before this
 	// turn ends. The state assertions below refuse unrelated holds after that point.
-	if variant != "holding" {
-		r.tell(r.token(issue, b), schedulingPlan{Turn: "open"})
-	}
+	r.tell(r.token(issue, b), schedulingPlan{Turn: "open"})
 	round, opened, bound := r.open(issue)
 	row := r.newRoundRow(issue, round, opened, bound)
 	if variant == "restart" {
@@ -64,9 +60,6 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		return
 	}
 	candidate := r.selectClaim(r.token(issue, a), round, opened, bound)
-	if variant == "holding" {
-		candidate["replacementHeldByOtherClaim"] = string(r.token(issue, b))
-	}
 	r.checkAsk(candidate, opened.Add(schedulingLimit))
 	r.tell(r.token(issue, a), schedulingPlan{Answer: round, Report: true})
 	if variant == "nearbound" {
@@ -99,33 +92,29 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		r.finish()
 		return
 	}
-	if variant == "pause" {
-		r.pauseCase(issue, round, opened, bound, row)
-		r.finish()
-		return
-	}
-	if variant != "holding" && variant != "unread" && variant != "noprocess" && variant != "fallback" {
+	if variant != "unread" && variant != "noprocess" && variant != "fallback" && variant != "pause" {
 		t.Fatalf("unknown hold variant %q", variant)
 	}
-	// The temporary unread setup barrier closes the race between the last settled answer and
-	// process removal. It is cleared before observing the no-process hold/fallback.
-	if variant != "holding" {
-		r.rt.mu.Lock()
-		r.rt.unread[issue] = true
-		r.rt.mu.Unlock()
-	}
+	// The temporary unread setup barrier closes the race between the last settled answer and the
+	// hold the variant sets: the removal of every process, or the project's pause. Each of those
+	// variants clears it once its own hold stands; the unread variant keeps it as its hold.
+	r.rt.mu.Lock()
+	r.rt.unread[issue] = true
+	r.rt.mu.Unlock()
 	r.tell(r.token(issue, b), schedulingPlan{Answer: round, Report: true})
+	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, round, "") }) {
+		t.Fatal("setup: the answered processes did not settle before the hold")
+	}
 	var usable runtime.Locator
 	if variant == "noprocess" || variant == "fallback" {
-		if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, round, "") }) {
-			t.Fatal("setup: answered processes did not settle before removal")
-		}
+		// Each role's session ends: the operator stops it, which leaves it queued with its session
+		// kept and no process, as a claim whose session ended stands.
 		usable = *r.stored(r.token(issue, a)).Locator
-		r.suspendBy(r.token(issue, a), supervise.SuspendedByDaemon)
-		r.suspendBy(r.token(issue, b), supervise.SuspendedByDaemon)
+		r.stop(r.token(issue, a))
+		r.stop(r.token(issue, b))
 		for _, x := range r.group(issue) {
 			if x.Locator != nil || !x.PassedOverByRound() {
-				t.Fatal("setup: no-process fixture has a process or holding suspension")
+				t.Fatal("setup: the no-process fixture has a process or a claim the round does not pass over")
 			}
 		}
 		pod, read := r.rt.real.IssuePod(issue)
@@ -154,32 +143,26 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 			return
 		}
 	}
-	if variant == "holding" {
-		x := r.stored(r.token(issue, b))
-		if x.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatal("setup: H's operator suspension is absent")
+	if variant == "pause" {
+		// The project's pause stops admission and delivery and cuts no turn; it holds the
+		// replacement, which reads it again before it decides, with no move of the bound.
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across the round's bound"}, true); status != http.StatusOK {
+			t.Fatalf("pause: %d %s", status, body)
 		}
-		if !r.until(time.Now().Add(time.Minute), func() bool {
-			x := r.stored(r.token(issue, a))
-			return x.State != supervise.StateWorking && x.UpdateSignalledAt != nil && claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) == claim.WorkSettled
-		}) {
-			t.Fatal("setup: H ready claim still has unrelated answer/turn/report hold")
+		if _, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || !found {
+			t.Fatalf("setup: the project's pause is not open: found %t, %v", found, err)
 		}
-	}
-	if variant == "unread" && !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, round, "") }) {
-		t.Fatal("setup: unread fixture has another answer/turn/report hold")
-	}
-	if pause, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || found {
+		r.rt.mu.Lock()
+		r.rt.unread[issue] = false
+		r.rt.mu.Unlock()
+	} else if pause, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || found {
 		t.Fatalf("setup: unrelated project pause %+v %v", pause, err)
 	}
 	holdStart := time.Now().UTC()
-	if variant == "holding" {
-		holdStart = opened
-	}
 	r.snapshot(issue)
 	row["holds"] = []map[string]any{{"kind": variant, "startedAt": holdStart, "endedAt": nil, "evidence": "independent claims and real runtime read; snapshots in this cohort"}}
 	// Observe continuously, not only at the final timestamp: a crossing followed by recovery
-	// still fails. This is the H mutant's failure boundary, never a setup timeout.
+	// still fails. This is the hold-gate mutant's failure boundary, never a setup timeout.
 	deadline := bound.Add(schedulingLimit + time.Second)
 	for time.Now().Before(deadline) {
 		if len(r.logLines(schedulingDecisionLog, round)) > 0 || len(r.calls(issue)) > 0 {
@@ -189,8 +172,10 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 	}
 	r.snapshot(issue)
 	cleared := time.Now().UTC()
-	if variant == "holding" {
-		r.action(r.token(issue, b), "resume")
+	if variant == "pause" {
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {
+			t.Fatalf("resume: %d %s", status, body)
+		}
 	}
 	if variant == "unread" {
 		r.rt.mu.Lock()
@@ -204,11 +189,13 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		r.rt.mu.Lock()
 		r.rt.awaiting = map[claim.Token]runtime.Locator{r.token(issue, a): usable}
 		r.rt.mu.Unlock()
-		r.action(r.token(issue, a), "resume")
+		r.start(r.token(issue, a))
 	}
 	row["holds"] = []map[string]any{{"kind": variant, "startedAt": holdStart, "endedAt": cleared, "evidence": "fixture established sole hold before setup barrier release, then cleared it"}}
 	row["dueAtBound"] = true
 	row["lastHoldClearedAt"] = cleared
+	// The decision names the round's own bound, its opening plus the grace: a hold that stood
+	// past the bound moved nothing (decide holds the line to row's effectiveBound).
 	r.decide(row, cleared, cleared.Add(schedulingLimit))
 	r.completed(row)
 	r.finish()
@@ -254,7 +241,7 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 	if wait := time.Until(bound.Add(-time.Minute)); wait > 0 {
 		time.Sleep(wait)
 	}
-	r.action(r.token(issue, c), "resume")
+	r.start(r.token(issue, c))
 	r.ready(r.token(issue, c), bound.Add(30*time.Second))
 	x := r.stored(r.token(issue, c))
 	r.snapshot(issue)
@@ -271,129 +258,3 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 	}
 }
 
-func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Time, row map[string]any) {
-	// B stays unanswered. Pause stops the agents and records the real pod hold. Its running
-	// bound moves; do not try to outwait it while the pause stands. A pause stop owes a launch
-	// only for a claim that holds a task no turn has taken (supervise's holdsTask): B holds the
-	// round's ask, sent inside its open turn, and C is given an operator's task inside an open
-	// turn of its own. The resume lets those two held launches out one a minute
-	// (WorkerWakesPerMinute), so the first ends the hold and the second, let out after it, carries
-	// the pause clock past the hold's end, which the case must observe. No stop lands, and so no
-	// pod hold is recorded, until the roles end their turns, so the hold is read after that.
-	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
-		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
-	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		for _, x := range r.group(issue) {
-			if x.State != supervise.StateWorking {
-				return false
-			}
-		}
-		return true
-	}) {
-		r.t.Fatal("setup: not every role held a turn open before the pause")
-	}
-	c := r.token(issue, schedulingRoles.C)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(c)+"/deliver",
-		map[string]any{"task": "fixture task held across the pause"}, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("deliver %s: %d %s", c, status, body)
-	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		p := r.stored(c).Pending
-		return p != nil && p.ConfirmedAt.IsZero()
-	}) {
-		r.t.Fatalf("setup: %s holds no task its open turn has not taken", c)
-	}
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across original wall-clock bound"}, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("pause: %d %s", status, body)
-	}
-	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.B, schedulingRoles.C} {
-		r.tell(r.token(issue, role), schedulingPlan{Report: true})
-	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool {
-		for _, x := range r.group(issue) {
-			if x.State != supervise.StateSuspended {
-				return false
-			}
-		}
-		return true
-	}) {
-		r.t.Fatal("setup: pause did not stop all roles after setup turn ended")
-	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool { h, err := r.st.OpenPausePodHolds(r.ctx, r.cfg.Project); return err == nil && len(h) > 0 }) {
-		r.t.Fatal("setup: actual pause recorded no pod hold")
-	}
-	owed := 0
-	for _, line := range r.logLines("pause: a role stopped", "") {
-		if line["launch_owed"] == true {
-			owed++
-		}
-	}
-	if owed < 2 {
-		r.t.Fatalf("setup: the pause owes %d held launches, want B's and C's so the resume paces the second", owed)
-	}
-	if wait := time.Until(original.Add(time.Second)); wait > 0 {
-		time.Sleep(wait)
-	}
-	r.require("pause-original-bound", len(r.logLines(schedulingDecisionLog, round)) == 0 && len(r.calls(issue)) == 0, "pause must prevent decision/replacement across original bound")
-	moving := r.effectiveBound(issue, opened)
-	r.require("pause-moving-bound", moving.After(original), "standing pause must move the effective bound")
-	if status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {
-		r.t.Fatalf("resume: %d %s", status, body)
-	}
-	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.B, schedulingRoles.C} {
-		r.ready(r.token(issue, role), time.Now().Add(4*time.Minute))
-		r.tell(r.token(issue, role), schedulingPlan{Report: true})
-	}
-	final := r.effectiveBound(issue, opened)
-	holds, err := r.pausePodHolds(opened, time.Now(), issue)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	paced := false
-	var evidence []map[string]any
-	for _, h := range holds {
-		if h.LetOut.Sub(h.EndedAt) > 30*time.Second {
-			paced = true
-		}
-		evidence = append(evidence, map[string]any{"kind": "pause", "startedAt": h.HeldAt, "endedAt": h.EndedAt, "letOut": h.LetOut, "evidence": "store.PausePodHoldsSince, actual pause and paced launches"})
-	}
-	r.require("pause-paced-letout", paced, "case must observe a paced held-launch let-out extending the pause clock")
-	row["holds"] = evidence
-	row["effectiveBound"] = final
-	row["dueAtBound"] = true
-	fmt.Printf("PAUSE original=%s moving=%s final=%s\n", original.Format(time.RFC3339Nano), moving.Format(time.RFC3339Nano), final.Format(time.RFC3339Nano))
-	r.decide(row, final, final.Add(schedulingLimit))
-}
-func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time {
-	now := time.Now()
-	holds, err := r.pausePodHolds(opened, now, issue)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	// One fixture pause, read independently from its stored timestamps and paced let-outs.
-	bound := opened.Add(schedulingGrace)
-	for _, h := range holds {
-		start := h.HeldAt
-		if start.Before(opened) {
-			start = opened
-		}
-		end := h.EndedAt
-		if end.IsZero() {
-			end = now
-		}
-		if h.LetOut.After(end) {
-			end = h.LetOut
-		}
-		if end.After(start) {
-			bound = bound.Add(end.Sub(start))
-		}
-	}
-	return bound
-}
-
-// pausePodHolds reads issue's pause holds from since to now through the store's own read.
-func (r *schedulingRig) pausePodHolds(since, now time.Time, issue string) ([]store.PausePodHold, error) {
-	return r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})
-}

@@ -62,7 +62,7 @@ Each `claims` element contains:
   The expected topic is `notifications.role.<full claim token>`.
 
 The ask deadline is `max(openedAt, lastReady) + 2 minutes`.
-Once that deadline has passed, a missing known enqueue is a failure, including H's ready role while a different role remains suspended.
+Once that deadline has passed, a missing known enqueue is a failure, including a role that a start brought into the pod after the round opened.
 A readiness at or after the effective bound is recorded as near-bound behavior, not given a fresh grace period.
 The report does not convert unknown eligibility into a pass.
 
@@ -96,22 +96,22 @@ Unknown bound, hold, clock, readiness, identity or deployment evidence makes the
 
 ## Captured fixture controls
 
-The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for its main case and H.
-Its runner combines those captured cohorts and runs the controls.
-The command refuses an input that is not marked `source: fixture`, lacks H's independently selected eligible ready role, or lacks a due unheld round with decision and later completion.
+The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for each case.
+Its runner runs the controls on the main case's captured cohort.
+The command refuses an input that is not marked `source: fixture`, lacks an independently selected eligible ready role with its committed ask (the late role C of Q first), or lacks a due unheld round with decision and later completion.
 It does not generate successful evidence to make its controls run.
 
 The expected output is:
 
 ```text
-ok missing-ask: H's independent ready snapshot remains; missing ask FAIL
+ok missing-ask: the claim's independent ready snapshot remains; missing ask FAIL
 ok missing-decision: later completion remains; missing due decision FAIL
 ok delayed-completion: completion moved five minutes; timely decision PASS
 ok missing-input: missing eligibility/bound input INCONCLUSIVE; no pass
 pod update scheduling report controls: PASS
 ```
 
-The first control removes every enqueue and publication for H's eligible ready claim while keeping its snapshot and the other claim's suspension.
+The first control removes every enqueue and publication for that eligible ready claim while keeping its snapshot.
 The second removes the due unheld round's decision while retaining completion.
 The third moves only completion five minutes later and requires the timely decision case to remain a pass.
 The fourth independently removes readiness and bound inputs and requires the affected cases to be inconclusive and the overall report not to pass.
@@ -126,7 +126,7 @@ If the scheduler proof is still red and supplies no timely decision, the control
 2. Before looking for successful asks, explicitly choose named issues from the daemon's read-only state/claim listing or an existing observed round-opening event.
    Record why each issue was selected and preserve the complete selected list.
    Record current claim token, role, session, state, pod UID, round, opening, last ready and delivery/answer marks.
-   Keep an eligible ready role in the cohort even when another claim is suspended.
+   Keep an eligible ready role in the cohort even when another claim is queued with no process.
 
 3. Re-read those selected claims through the existing read-only operator/state surfaces while the rounds are open.
    With an authorized read-only database connection, the same bounded collection can use the following transaction, supplying the project token and the already selected issue keys through psql variables.
@@ -136,7 +136,7 @@ If the scheduler proof is still red and supplies no timely decision, the control
    BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
    SELECT clock_timestamp() AS observed_at, token, issue, role, session, state,
           locator, update_round, update_opened_at, last_ready,
-          update_tasked_at, update_signalled_at, suspended_by,
+          update_tasked_at, update_signalled_at,
           last_turn_start, last_turn_end, activity_at, activity_background
    FROM claims
    WHERE project = :'project_token'
@@ -147,8 +147,8 @@ If the scheduler proof is still red and supplies no timely decision, the control
    COMMIT;
    ```
 
-   Preserve applicable pause/resume and paced-launch let-out evidence from the existing state/store records alongside those snapshots.
-   Compute and retain the effective bound from opening plus configured grace plus the actual pause-clock extension.
+   Preserve applicable pause and resume evidence from the existing state/store records alongside those snapshots.
+   Compute and retain the effective bound as the opening plus the configured grace: no hold moves it.
    Capture independent Kubernetes pod reads for split, unreadable and gone evidence where relevant.
    If any required timing or hold input cannot be established, retain the selected case as inconclusive.
 

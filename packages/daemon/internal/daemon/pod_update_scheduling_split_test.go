@@ -115,7 +115,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	r.resumeAgentPosts()
 	r.snapshot(issue)
 	for _, x := range r.group(issue) {
-		if x.SuspendedBy != "" || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
+		if x.PassedOverByRound() || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
 			claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) != claim.WorkSettled {
 			r.t.Fatal("setup: unrelated hold masks split")
 		}
