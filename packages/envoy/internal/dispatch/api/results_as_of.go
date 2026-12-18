@@ -60,6 +60,16 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
+// checkBlocksOfRendering is checkBlocksOfTree of markdown, a live rendering of document
+// artifactID, parsed as every read of the live text parses it (parseTypedBlocks).
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	tree, err := parseTypedBlocks(artifactID, "check", markdown)
+	if err != nil {
+		return nil, err
+	}
+	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
+}
+
 // checkBlocksOfTree is checkBlocksIn of tree, the parse of a rendering of document artifactID,
 // with texts the text the block index stores for each block, by id (visitTypedBlocks).
 func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *displayTreeReader) []displaymodel.CheckBlock {

@@ -515,11 +515,10 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	if err != nil {
 		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
 	}
-	tree, err := parseTypedBlocks(artifact.ID, "check", markdown)
+	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	all := checkBlocksOfTree(artifact.ID, tree, nil, nil)
 	type indexed struct {
 		version int
 		sha256  string
