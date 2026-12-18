@@ -47,13 +47,15 @@ const levelTwoWorkGrowth = 6
 // document with every statement clean, is judged in work in proportion to its statements. The
 // judgment (specFormOf) of a document of four times as many statements sends as many statements to
 // the database, so it reads the database once for the document and not once for each text, and
-// its counted work grows less than levelTwoWorkGrowth times, so it does no counted work for each
-// pair of texts.
+// its counted work grows less than levelTwoWorkGrowth times, in total and in each counted package
+// (requireLinearCount), so it does no counted work for each pair of texts.
 // The work is the statements the judgment executes in the API, in the text package and in the
 // standard-library helpers countedWalkPackages names (slices, sort, maps, strings, bytes, regexp),
 // counted in the walks' counted test binary; work under them that holds no statement, an assembly
-// scan of strings or bytes, counts as the one call that reaches it. The form's own work table
-// counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
+// scan of strings or bytes, counts as the one call that reaches it. Each package is judged by itself
+// as well as in the total, since the linear work of one package would hide a quadratic in another.
+// The form's own work table counts its parsing
+// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
 // counted run opens the parent's settled database without a document service or background
 // workers, and the run that only opens its input is subtracted from the run that also judges; no
 // clock decides the result. The SQL count bounds database work.
@@ -120,8 +122,8 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			if raceEnabled {
 				t.Logf("the judgment sent %d statements at both sizes; the race build counts no work, the plain run does", statements[small])
 			} else {
-				work := map[int]uint64{}
-				for _, count := range sizes {
+				work := make([]countedWork, len(sizes))
+				for i, count := range sizes {
 					fixture := []string{
 						countedWalkDBEnv + "=" + tree.database.Pool.Config().ConnString(),
 						countedWalkRootsEnv + "=" + strings.Join(served.roots, ","),
@@ -133,20 +135,14 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 					want := fmt.Sprintf("findings=%d statements=%d", findings[count], statements[count])
 					built := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, false, "built", fixture)
 					judged := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, true, want, fixture)
-					if judged <= built {
+					if judged.total() <= built.total() {
 						t.Fatalf("the counted judgment of %d statements executed %d statements, no more than the %d of the run that only opened its input",
-							count, judged, built)
+							count, judged.total(), built.total())
 					}
-					work[count] = judged - built
+					work[i] = judged.less(built)
 				}
-				smallWork, largeWork := work[small], work[large]
-				grows := float64(largeWork) / float64(smallWork)
-				t.Logf("small=%d statements: work=%d SQL=%d; large=%d statements: work=%d SQL=%d; ratio=%.3f",
-					small, smallWork, statements[small], large, largeWork, statements[large], grows)
-				if grows >= levelTwoWorkGrowth {
-					t.Errorf("the work of the judgment grew %.3f times, from %d for %d statements to %d for %d, want less than %d times",
-						grows, smallWork, small, largeWork, large, levelTwoWorkGrowth)
-				}
+				t.Logf("the judgment sent %d statements to the database at both sizes", statements[small])
+				requireLinearCount(t, "the judgment", sizes, work)
 			}
 			want := map[bool]int{true: http.StatusConflict, false: http.StatusCreated}[test.broken]
 			if response := requestFormApproval(t, tree.handler, issues[small].PrimaryArtifactID, nil); response.Code != want {

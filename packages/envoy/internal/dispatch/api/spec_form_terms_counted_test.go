@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -154,25 +155,52 @@ func countedWalkCommand(t *testing.T, what string, env []string, name string, ar
 	return out
 }
 
+// countedWork is the statements a counted run executed, by the package of countedWalkPackages that
+// holds them (the directory of the block's file in the coverage profile: an import path for this
+// module, the package's own path for the standard library).
+type countedWork map[string]uint64
+
+// total is the statements of every package of work.
+func (work countedWork) total() uint64 {
+	var total uint64
+	for _, statements := range work {
+		total += statements
+	}
+	return total
+}
+
+// less is the work of the run that walked, work, less that of the run that only built its input,
+// built, package by package. A package the walking run executed less of than the building one did
+// is one the walk added nothing to, and counts none.
+func (work countedWork) less(built countedWork) countedWork {
+	walked := countedWork{}
+	for pkg, statements := range work {
+		if before := built[pkg]; statements > before {
+			walked[pkg] = statements - before
+		}
+	}
+	return walked
+}
+
 // countedWalk counts walk at n in the counted test binary, binary: the run that builds its input
-// and walks it, less the run that only builds it. want is what this build's own walk of the same
-// input found, which the counted build's must be.
-func countedWalk(t *testing.T, binary, walk string, n, want int, fixture ...string) uint64 {
+// and walks it, less the run that only builds it, by package. want is what this build's own walk of
+// the same input found, which the counted build's must be.
+func countedWalk(t *testing.T, binary, walk string, n, want int, fixture ...string) countedWork {
 	t.Helper()
 	built := countedWalkRun(t, binary, walk, n, false, "built", fixture)
 	walked := countedWalkRun(t, binary, walk, n, true, strconv.Itoa(want), fixture)
-	if walked < built {
-		t.Fatalf("the counted run that walked %q at %d units executed %d statements, fewer than the %d of the run that only built its input",
-			walk, n, walked, built)
+	if walked.total() <= built.total() {
+		t.Fatalf("the counted run that walked %q at %d units executed %d statements, no more than the %d of the run that only built its input",
+			walk, n, walked.total(), built.total())
 	}
-	return walked - built
+	return walked.less(built)
 }
 
 // countedWalkRun runs walk at n in the counted test binary, binary, walking it when walking is set
 // and only building its input otherwise, and reads the statements the run counted from the
 // coverage profile it writes. It fails t unless the run wrote countedWalkMark with want, what its
 // walk found.
-func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want string, fixture []string) uint64 {
+func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want string, fixture []string) countedWork {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "profile.out")
 	what := fmt.Sprintf("the counted run of %q at %d units", walk, n)
@@ -196,22 +224,22 @@ func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want
 		t.Fatalf("%s did not write %q: it ran nothing, or a counter changed what it reads, so its count is of another path:\n%s",
 			what, line, out)
 	}
-	statements, err := profileStatements(profile)
+	work, err := profileStatements(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return statements
+	return work
 }
 
-// profileStatements is the statements a coverage profile counts: each block's statements times the
-// times it ran.
-func profileStatements(path string) (uint64, error) {
+// profileStatements is the statements a coverage profile counts, by package: each block's
+// statements times the times it ran.
+func profileStatements(path string) (countedWork, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer file.Close()
-	var total uint64
+	work := countedWork{}
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		line := lines.Text()
@@ -220,19 +248,23 @@ func profileStatements(path string) (uint64, error) {
 		}
 		fields := strings.Fields(line)
 		if len(fields) != 3 {
-			return 0, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
+			return nil, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
+		}
+		block, _, found := strings.Cut(fields[0], ":")
+		if !found {
+			return nil, fmt.Errorf("%s: a block's file and position wanted, got %q", path, fields[0])
 		}
 		statements, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %q: %w", path, line, err)
+			return nil, fmt.Errorf("%s: %q: %w", path, line, err)
 		}
 		count, err := strconv.ParseUint(fields[2], 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %q: %w", path, line, err)
+			return nil, fmt.Errorf("%s: %q: %w", path, line, err)
 		}
-		total += statements * count
+		work[pathpkg.Dir(block)] += statements * count
 	}
-	return total, lines.Err()
+	return work, lines.Err()
 }
 
 // TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it

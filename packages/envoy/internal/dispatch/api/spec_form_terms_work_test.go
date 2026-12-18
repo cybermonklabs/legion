@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,26 +17,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These rows compare the statements executed at n and 4n, not processor time.
-// Count slices, sort and maps as well as the API: a scan inside slices.Contains
-// costs one comparison per element, not one per call. The race build still runs
-// the same inputs and checks the answers; the plain CI job measures the work.
+// These rows compare the statements executed at n and 4n, not processor time, in the packages
+// countedWalkPackages names: a scan inside slices.Contains costs one comparison per element, not
+// one per call. The race build still runs the same inputs and checks the answers; the plain run
+// measures the work.
 
-// requireLinearCount fails t when the count of the work of the larger of two sizes grows
-// levelTwoWorkGrowth times or more over the count of the smaller. A count of none at the smaller
-// size fails, since a growth from nothing says nothing and a counter that sees nothing of the walk
-// passes any growth, and so does a larger count below the smaller, which is a counter that wrapped.
-func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
+// requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
+// levelTwoWorkGrowth times or more over its work at the smaller: in total, and in each counted
+// package the smaller size runs. Each package is judged by itself so that a quadratic in one
+// package fails however much linear work the others do: the text package and regexp hold most of
+// a judgment's statements, and beside them a pair loop of the API grows the total by less than the
+// bound. A package the smaller size never runs is judged in the total alone. A total of none at the
+// smaller size fails, since a growth from nothing says nothing and a counter that sees nothing of
+// the work passes any growth, and so does a larger total below the smaller, which is a counter that
+// wrapped.
+func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
 	t.Helper()
-	if counts[0] == 0 || counts[1] < counts[0] {
-		t.Fatalf("the walk of %d units counted %d statements and the walk of %d counted %d, so their growth says nothing",
-			sizes[0], counts[0], sizes[1], counts[1])
+	small, large := counts[0].total(), counts[1].total()
+	if small == 0 || large < small {
+		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
+			what, sizes[0], small, sizes[1], large)
 	}
-	grows := float64(counts[1]) / float64(counts[0])
-	t.Logf("%d units: %d statements; %d units: %d statements; %.2f times", sizes[0], counts[0], sizes[1], counts[1], grows)
+	grows := float64(large) / float64(small)
+	t.Logf("%s: %d units: %d statements; %d units: %d statements; %.3f times", what, sizes[0], small, sizes[1], large, grows)
 	if grows >= levelTwoWorkGrowth {
-		t.Errorf("the work grew %.2f times, from %d statements for %d units to %d for %d, want less than %d times",
-			grows, counts[0], sizes[0], counts[1], sizes[1], levelTwoWorkGrowth)
+		t.Errorf("the work of %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times",
+			what, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth)
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
+		small, large := counts[0][pkg], counts[1][pkg]
+		grows := float64(large) / float64(small)
+		t.Logf("%s, %s: %d statements; %d statements; %.3f times", what, pkg, small, large, grows)
+		if grows >= levelTwoWorkGrowth {
+			t.Errorf("the work of %s in %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times",
+				what, pkg, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth)
+		}
 	}
 }
 
@@ -168,7 +185,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				t.Logf("the walk found %v at %v units; the race build counts no work, the plain run does", found, sizes)
 				return
 			}
-			requireLinearCount(t, sizes, []uint64{
+			requireLinearCount(t, "the walk "+row.name, sizes, []countedWork{
 				countedWalk(t, binary, row.name, sizes[0], found[0]),
 				countedWalk(t, binary, row.name, sizes[1], found[1]),
 			})
@@ -228,11 +245,11 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 		return
 	}
 	binary := countedWalkBinary(t)
-	counts := make([]uint64, len(sizes))
+	counts := make([]countedWork, len(sizes))
 	rootList := strings.Join(roots, ",")
 	for i, n := range sizes {
 		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, listed[i],
 			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
 	}
-	requireLinearCount(t, sizes, counts)
+	requireLinearCount(t, "the read of the list of two documents", sizes, counts)
 }
