@@ -2925,10 +2925,11 @@ For a client that sends no `Accept-Encoding`, it asks the app for gzip, decodes 
 keeps the gzip representation's `ETag` on the identity bytes. A conditional read of an answer
 with a strong `ETag`, such as `GET /api/v2/openapi`, then gets the wrong `304` or `200`. That
 image is upstream's image at the same version
-(`.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`), with only tailscaled rebuilt with
-that decompression off, by upstream's own Go toolchain, whose Go version line the build holds to
-upstream's. Its build first runs a test that reads each representation through the proxy.
-Rebuild it, and move this pin, at each Tailscale upgrade.
+(`packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`), with only tailscaled
+rebuilt with that decompression off, by upstream's own Go toolchain, whose version output the build
+holds to upstream's, and built for linux/amd64 only, where upstream's index carries other
+platforms too. Its build runs a test that reads each representation through the tailscaled it
+built. Rebuild it, and move this pin, at each Tailscale upgrade.
 
 The front door's `frontDoorReplicas` pods each run a tailnet node of their own, registered under
 the pod's name (`TS_HOSTNAME` from `metadata.name`), and all of them host one Tailscale Service,
@@ -4673,7 +4674,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
 | `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
-| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
+| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
 | `agentTokenSecretArn`, `signingKeySecretArn` | random values in secrets it makes | secrets you hold |
 | `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |

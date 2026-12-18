@@ -2,20 +2,15 @@
 // through Tailscale Serve's HTTP proxy, the code tailscaled runs for the front door, must reach the
 // client with the representation the backend chose and that representation's own validator.
 //
-// The test runs the proxy of the tailscale.com module this go.mod requires. Against upstream
-// v1.104.7 it fails: the proxy asks the backend for gzip on behalf of a client that sent no
-// Accept-Encoding, decodes the answer and keeps the gzip coding's ETag. frontdoor-tailscale.Dockerfile
-// runs it against the patched source (go mod edit -replace) before it builds tailscaled, and again
-// with the tailscaled it built.
+// The front door is a tsnet node of the tailscale.com module this go.mod requires, or, with
+// SERVETEST_TAILSCALED set to the path of a tailscaled binary, that binary, run as its own process
+// in userspace networking, as the image runs it. Through upstream v1.104.7 the test fails: the
+// proxy asks the backend for gzip on behalf of a client that sent no Accept-Encoding, decodes the
+// answer and keeps the gzip coding's ETag.
 //
-// By default the front door is a tsnet node of that module. With SERVETEST_TAILSCALED set to the
-// path of a tailscaled binary, the front door is that binary, run as its own process in userspace
-// networking, as the image runs it.
-//
-// By default the backend is a model of Dispatch's document route. With SERVETEST_ORIGIN set to the
-// base URL of a running Dispatch server, such as http://127.0.0.1:8766, the proxy forwards to that
-// server instead: the test first reads it directly for each representation, and every read
-// through the proxy must answer what the same read answers directly.
+// The backend is a model of Dispatch's document route, or, with SERVETEST_ORIGIN set to the base
+// URL of a running Dispatch server, such as http://127.0.0.1:8766, that server. Each read through
+// the proxy must answer what the same read answers from the backend directly.
 package servetest
 
 import (
@@ -168,12 +163,22 @@ func read(ctx context.Context, t *testing.T, transport *http.Transport, url, hos
 }
 
 // startTailscaled runs the tailscaled binary as the front door: its own process in userspace
-// networking, with its state and LocalAPI socket in a directory of the test, logged in to the
-// test's control server. It returns the client of that LocalAPI.
+// networking, with its state in a directory of the test, logged in to the test's control server.
+// It returns the client of its LocalAPI.
 func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL string) *local.Client {
 	t.Helper()
 	dir := t.TempDir()
-	socket := filepath.Join(dir, "tailscaled.sock")
+	// The socket's directory is short, not t.TempDir(), whose path holds the test's name: Linux
+	// refuses a unix socket path over 107 bytes (docs/testing/unix-sockets-in-go-tests.md).
+	socketDir, err := os.MkdirTemp("", "ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "s")
+	if len(socket) > 107 {
+		t.Fatalf("the socket path %s passes the 107 bytes a unix socket path holds: run with a shorter TMPDIR", socket)
+	}
 	logPath := filepath.Join(dir, "tailscaled.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
@@ -336,19 +341,13 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 		}
 	}
 
-	// The two representations and their tags: the model's own, or what the server answers
-	// directly to a read with no Accept-Encoding and to one with gzip.
-	var identity, gzipped answer
-	if model != nil {
-		identity = answer{status: http.StatusOK, etag: strongTag(model.identity), cacheControl: cacheControl, link: serviceDesc, vary: "Accept-Encoding", body: model.identity}
-		gzipped = answer{status: http.StatusOK, etag: strongTag(model.gzipped), coding: "gzip", cacheControl: cacheControl, link: serviceDesc, vary: "Accept-Encoding", body: model.gzipped}
-	} else {
-		identity, gzipped = readDirect(t, "", ""), readDirect(t, "gzip", "")
-		if identity.status != http.StatusOK || gzipped.status != http.StatusOK || identity.coding != "" || gzipped.coding != "gzip" ||
-			!strings.HasPrefix(identity.etag, `"`) || !strings.HasPrefix(gzipped.etag, `"`) || identity.etag == gzipped.etag {
-			t.Fatalf("%s does not serve two representations with strong tags of their own: identity %d %q %s, gzip %d %q %s",
-				backendURL+documentPath, identity.status, identity.coding, identity.etag, gzipped.status, gzipped.coding, gzipped.etag)
-		}
+	// The two representations and their tags, as the backend answers a read with no
+	// Accept-Encoding and one with gzip.
+	identity, gzipped := readDirect(t, "", ""), readDirect(t, "gzip", "")
+	if identity.status != http.StatusOK || gzipped.status != http.StatusOK || identity.coding != "" || gzipped.coding != "gzip" ||
+		!strings.HasPrefix(identity.etag, `"`) || !strings.HasPrefix(gzipped.etag, `"`) || identity.etag == gzipped.etag {
+		t.Fatalf("%s does not serve two representations with strong tags of their own: identity %d %q %s, gzip %d %q %s",
+			backendURL+documentPath, identity.status, identity.coding, identity.etag, gzipped.status, gzipped.coding, gzipped.etag)
 	}
 
 	for _, rep := range []struct {
@@ -373,27 +372,20 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 			{name: "the other representation's tag", ifNoneMatch: rep.other.etag},
 		} {
 			t.Run(rep.name+", "+c.name, func(t *testing.T) {
-				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
-				want := rep.own
+				// The backend's own answer to the same read, which the proxy must pass on as it is.
+				want := readDirect(t, rep.acceptEncoding, c.ifNoneMatch)
+				wantStatus, wantCoding, wantBody := http.StatusOK, rep.own.coding, rep.own.body
 				if c.notModified {
-					want.status, want.body = http.StatusNotModified, nil
+					wantStatus, wantCoding, wantBody = http.StatusNotModified, "", nil
 				}
+				if want.status != wantStatus || want.etag != rep.own.etag || want.coding != wantCoding || !bytes.Equal(want.body, wantBody) {
+					t.Fatalf("read directly, the backend answers %d with ETag %s, Content-Encoding %q and %d bytes, want %d with %s, %q and %d bytes",
+						want.status, want.etag, want.coding, len(want.body), wantStatus, rep.own.etag, wantCoding, len(wantBody))
+				}
+				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
 				if model != nil {
 					if received := model.last(); received != rep.acceptEncoding {
 						t.Errorf("the origin received Accept-Encoding %q, the client sent %q", received, rep.acceptEncoding)
-					}
-					if c.notModified {
-						want.coding = ""
-					}
-				} else {
-					// The server's own answer to the same read, which the proxy must pass on as it is.
-					want = readDirect(t, rep.acceptEncoding, c.ifNoneMatch)
-					wantStatus := http.StatusOK
-					if c.notModified {
-						wantStatus = http.StatusNotModified
-					}
-					if want.status != wantStatus || want.etag != rep.own.etag {
-						t.Fatalf("read directly, the server answers %d with ETag %s, want %d with %s", want.status, want.etag, wantStatus, rep.own.etag)
 					}
 				}
 				if got.status != want.status {

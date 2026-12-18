@@ -465,7 +465,7 @@ REACH = (
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
-    ".github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
+    "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/daemon/internal/ompsessions/searchpath_test.go",
     "packages/envoy/internal/testnats/nats.go",

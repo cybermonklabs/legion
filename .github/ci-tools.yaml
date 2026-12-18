@@ -149,16 +149,14 @@
 # sentence.
 # WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
 # are the whole of what a program can check.
-# THE LIST HOLDS FOUR ENTRIES TODAY, the release lane's gitleaks, the Oh My Pi archive
-# .github/actions/install-omp fetches, and the two archives of Tailscale's Go that the front-door
-# Tailscale image's build fetches. It held elan, uv and the docker provider plugin as well,
+# THE LIST HOLDS TWO ENTRIES TODAY, the release lane's gitleaks and the Oh My Pi archive
+# .github/actions/install-omp fetches. It held elan, uv and the docker provider plugin as well,
 # and dispatch://INFRA-1986 gave each of those three a row with a second source, which is what
 # made each of those entries false and deleted it. gitleaks waits on something else: not a copy
 # of those bytes, but a way for a job holding the release credentials to read one, which its own
-# `why` sets out; Oh My Pi's and Tailscale's Go's `why` say why they have no copy. The next entry
-# is for the next install whose bytes one publisher serves and no other: it is written when that
-# install lands, and it is deleted the day a second address for those bytes is found and can be
-# reached, as the three were.
+# `why` sets out; Oh My Pi's `why` says why it has no copy. The next entry is for the next install
+# whose bytes one publisher serves and no other: it is written when that install lands, and it is
+# deleted the day a second address for those bytes is found and can be reached, as the three were.
 
 # The package every ghcr-mirror copy lives in: the one .github/ci-images.yaml publishes, which is
 # public and which a job pulls with no login (sjawhar/legion#2512).
@@ -1252,27 +1250,3 @@ no_second_source:
       pin, which this fetch, from the release's download address with no token, does not spend.
       An outage of release assets fails this install by name; the job is then re-run, as any job
       a GitHub outage failed is.
-
-  # Tailscale's Go, the toolchain upstream builds tailscaled with, at the revision
-  # tailscale.com v1.104.7's go.toolchain.rev names: the archive for each architecture that
-  # .github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile builds the front door's tailscaled
-  # and runs servetest with. The digests are the ones GitHub lists for these release assets, and
-  # `pinned_as` names the ARG the build checks each archive against.
-  - url: https://github.com/tailscale/go/releases/download/build-1635316a95598e9fe1bff7267604daa94aa1c8ec/linux-amd64.tar.gz
-    digest: 366968d5a7a240585533149572b8becc9bac8d9e6ff2712a4865a21c16b9f814
-    pinned_in: .github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile
-    pinned_as: ARG TAILSCALE_GO_AMD64_SHA256
-    why: >-
-      Tailscale publishes these archives as release assets of tailscale/go, and its own build
-      fetches them from there (tool/gocross/gocross-wrapper.sh in tailscale.com v1.104.7). A ghcr
-      copy would be read through .github/scripts/ci-tools.sh, which a docker build's RUN step
-      does not run, so a second source here is a copy and a way for the image build to read it.
-      That build runs only on a change to its recipe, so an outage of release assets fails it by
-      name, and it is then re-run, as any job a GitHub outage failed is.
-
-  - url: https://github.com/tailscale/go/releases/download/build-1635316a95598e9fe1bff7267604daa94aa1c8ec/linux-arm64.tar.gz
-    digest: 27044b682bc337575bb31d45c3322ea906e6870665414a97442c7f17b4b739d5
-    pinned_in: .github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile
-    pinned_as: ARG TAILSCALE_GO_ARM64_SHA256
-    why: >-
-      The archive of the entry above for arm64, from the same release, with the same reason.

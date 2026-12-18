@@ -1,12 +1,12 @@
 name: Front-door Tailscale Image
 
 # Builds the image of the Dispatch front door's tailscale container
-# (.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, whose header says what it changes
-# and why) and, on main, pushes it to its own package, labels it with the commit it was built from
-# and attests it. A deployment pins that digest as envoy-infra's tailscaleImage
+# (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, whose header says what
+# it changes and why) and, on main, pushes it to its own package, labels it with the commit it was
+# built from and attests it. A deployment pins that digest as envoy-infra's tailscaleImage
 # (packages/envoy/infra/README.md, "The front door"); a deployment's pin check can then hold the
 # pin to a build of a main commit by this workflow. The Dockerfile's build runs the Serve proxy
-# regression before it builds tailscaled, so a push is an image whose proxy passed it.
+# regression against the tailscaled it builds, so a push is an image whose proxy passed it.
 #
 # On a pull request that changes the recipe or this file, it builds the pull request's head and
 # pushes nothing, so the regression runs before the merge. On a push to main that changes them,
@@ -15,12 +15,15 @@ name: Front-door Tailscale Image
 on:
   pull_request:
     paths:
-      - .github/frontdoor-tailscale/**
+      - packages/envoy/infra/frontdoor-tailscale/**
+      # The Bazel file that exports the Dockerfile to CI's image checks, which the build does not read.
+      - "!packages/envoy/infra/frontdoor-tailscale/BUILD.bazel"
       - .github/workflows/frontdoor-tailscale-image.yaml
   push:
     branches: [main]
     paths:
-      - .github/frontdoor-tailscale/**
+      - packages/envoy/infra/frontdoor-tailscale/**
+      - "!packages/envoy/infra/frontdoor-tailscale/BUILD.bazel"
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
@@ -65,13 +68,17 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
+          cleanup: false
           # provenance-add-gha=false keeps $GITHUB_EVENT_PATH's JSON out of any provenance
           # predicate. image= is the copy of moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
+      # A pull request's run pushes nothing and pulls only public images.
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -84,8 +91,8 @@ jobs:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          context: .github/frontdoor-tailscale
-          file: .github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile
+          context: packages/envoy/infra/frontdoor-tailscale
+          file: packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile
           # The front door's nodes are linux/amd64.
           platforms: linux/amd64
           provenance: false

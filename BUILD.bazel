@@ -39,10 +39,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the order of that file's lists.
 # gazelle:exclude .github/scripts
 #
-# .github/frontdoor-tailscale/servetest is a Go module of its own, outside go.work, that requires
-# tailscale.com, which no Bazel repository holds: only its image's build runs its test
-# (.github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
-# gazelle:exclude .github/frontdoor-tailscale
+# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
+# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
+# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
 # The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
@@ -500,17 +500,6 @@ filegroup(
 filegroup(
     name = "github_tar_build",
     srcs = glob([".github/tar-build/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# The front-door Tailscale image's Dockerfile, a file of CI's reach (check-ci-images.sh), whose
-# FROMs the package mode reads.
-# keep
-filegroup(
-    name = "github_frontdoor_tailscale",
-    srcs = [".github/frontdoor-tailscale/frontdoor-tailscale.Dockerfile"],
     visibility = [
         "//.github/scripts:__pkg__",
     ],

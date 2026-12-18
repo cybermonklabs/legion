@@ -1,0 +1,6 @@
+# The front-door Tailscale image's Dockerfile, a file of CI's reach (check-ci-images.sh), whose
+# FROMs the package mode reads.
+exports_files(
+    ["frontdoor-tailscale.Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
