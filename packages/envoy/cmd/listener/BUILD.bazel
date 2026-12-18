@@ -682,6 +682,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
+        "//packages/contracts:fixtures/late-forward-duplicates.json",  # keep
         "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep

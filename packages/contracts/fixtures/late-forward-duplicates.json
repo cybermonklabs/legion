@@ -1,0 +1,206 @@
+[
+  {
+    "case": "TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame: after the retry",
+    "frames": [
+      {
+        "event_id": "4cb363b266db0ccfc81cd67617e3b13e",
+        "source": "agent",
+        "source_event_id": "c06077637840d82ffe8699b6b38ec7f7",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry-reuse",
+        "dedupe_key": "envoy.role.forward.publish.1e6e55ba-2a09-4e60-ab89-2a245b1cefc4",
+        "issued_at": 1797631292834,
+        "payload_summary": "a key a sender reused for another role",
+        "trace_id": "38983ae731201c4076c68c94a2448c13",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "4cb363b266db0ccfc81cd67617e3b13e",
+        "source": "agent",
+        "source_event_id": "c06077637840d82ffe8699b6b38ec7f7",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry-reuse",
+        "dedupe_key": "envoy.role.forward.publish.5bb8c15e83179ea884a5cec921782e8d",
+        "issued_at": 1797631292834,
+        "kept_at": 1797634652872,
+        "payload_summary": "a key a sender reused for another role",
+        "trace_id": "38983ae731201c4076c68c94a2448c13",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  },
+  {
+    "case": "TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce/(1)_the_role_moved_from_A_to_B: after the retry",
+    "frames": [
+      {
+        "event_id": "1c4cd230cdcc2c64f3d37460260e83ec",
+        "source": "agent",
+        "source_event_id": "ed20767f8a0fa6ba610acfb39a698d60",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.ad8bcac0-e3f3-4060-a774-0fb95f5b1f77",
+        "issued_at": 1797631292836,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "5f06e9dc2182a39c258c8934e8dd91dd",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "1c4cd230cdcc2c64f3d37460260e83ec",
+        "source": "agent",
+        "source_event_id": "ed20767f8a0fa6ba610acfb39a698d60",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.9289fcf5cea41ccd370693ff5498a2c7",
+        "issued_at": 1797631292836,
+        "kept_at": 1797634652877,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "5f06e9dc2182a39c258c8934e8dd91dd",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  },
+  {
+    "case": "TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce/(2)_the_role_moved_from_A_to_B_and_back_to_A: after the second retry",
+    "frames": [
+      {
+        "event_id": "4fcd28d84bc22440f834ebcd71e073ad",
+        "source": "agent",
+        "source_event_id": "7a1990d46c7d418c059eb7056f678840",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.467f30cd-b572-4654-b84e-5629c8ff3cce",
+        "issued_at": 1797631297446,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "cebbe9c2c1d195911e00ad43e3144bdd",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "4fcd28d84bc22440f834ebcd71e073ad",
+        "source": "agent",
+        "source_event_id": "7a1990d46c7d418c059eb7056f678840",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.14585bf5ac84cbfffb631f45144edeeb",
+        "issued_at": 1797631297446,
+        "kept_at": 1797634660545,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "cebbe9c2c1d195911e00ad43e3144bdd",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  },
+  {
+    "case": "TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce/(3)_no_session_held_the_role_at_the_withdrawal,_and_A_holds_it_again: after the retry",
+    "frames": [
+      {
+        "event_id": "a6d135d338ccd2bffe4b448106aac5e2",
+        "source": "agent",
+        "source_event_id": "efadfa8805d4dc06da38bb77977e66e6",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.13975ebc-ceef-411f-a2e1-24da7f275f9c",
+        "issued_at": 1797631306292,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "eaaf400cbc34877bfe250db48ef43ca5",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "a6d135d338ccd2bffe4b448106aac5e2",
+        "source": "agent",
+        "source_event_id": "efadfa8805d4dc06da38bb77977e66e6",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.177ef529d279356bb558767713661006",
+        "issued_at": 1797631306292,
+        "kept_at": 1797634667334,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "eaaf400cbc34877bfe250db48ef43ca5",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  },
+  {
+    "case": "TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce/(6)_as_(2),_the_retry_more_than_an_hour_after_the_withdrawal: after the second retry",
+    "frames": [
+      {
+        "event_id": "3fdbbf7fc2eb967b56c86728c2c933e0",
+        "source": "agent",
+        "source_event_id": "ee953034b34b941e8a9da604e57101ee",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.7dba2a11-8584-41c0-b7eb-435535da89a9",
+        "issued_at": 1797631332698,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "b1922e06885f378e95aa4c450f2c4a5e",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "3fdbbf7fc2eb967b56c86728c2c933e0",
+        "source": "agent",
+        "source_event_id": "ee953034b34b941e8a9da604e57101ee",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry",
+        "dedupe_key": "envoy.role.forward.publish.9d0220434be96ee1130a953683f1a419",
+        "issued_at": 1797631332698,
+        "kept_at": 1797638355850,
+        "payload_summary": "a publish whose late forward was withdrawn",
+        "trace_id": "b1922e06885f378e95aa4c450f2c4a5e",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  },
+  {
+    "case": "TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal: after the second send",
+    "frames": [
+      {
+        "event_id": "27c752e2e1c7312ac39c23b21af29377",
+        "source": "agent",
+        "source_event_id": "898891231f2930441dc6a242fdd60689",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry-twice",
+        "dedupe_key": "envoy.role.forward.publish.6f24645a-bfc1-4bc5-9aed-b2e11a17ce47",
+        "issued_at": 1797631292822,
+        "payload_summary": "a frame two late sends meet",
+        "trace_id": "88ac61aa477cb8c842266cab525bcfc0",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      },
+      {
+        "event_id": "27c752e2e1c7312ac39c23b21af29377",
+        "source": "agent",
+        "source_event_id": "898891231f2930441dc6a242fdd60689",
+        "source_session": "ses_crash_sender",
+        "topic": "notifications.role.lateretry-twice",
+        "dedupe_key": "envoy.role.forward.publish.f72006fbe521e611e1add5cd0d642cc5",
+        "issued_at": 1797631292822,
+        "kept_at": 1797634652859,
+        "payload_summary": "a frame two late sends meet",
+        "trace_id": "88ac61aa477cb8c842266cab525bcfc0",
+        "sender": {
+          "session_id": "ses_crash_sender"
+        }
+      }
+    ]
+  }
+]

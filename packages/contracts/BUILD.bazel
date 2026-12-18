@@ -171,6 +171,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/late-forward-duplicates.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -483,6 +484,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/late-forward-duplicates.json",
         "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [

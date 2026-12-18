@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
-import { createDeliveryDedupe, DELIVERY_DEDUPE_KEY_LIMIT } from "../delivery";
+import { createDeliveryDedupe, DELIVERY_DEDUPE_KEY_LIMIT, type DedupeIdentity } from "../delivery";
 
 // The listener mints a fresh event id for every send, so a re-send of one message - a Dispatch
 // Retry, an outbox re-publish, a webhook redelivery - carries the first send's dedupe key and
@@ -299,4 +300,29 @@ test("a key that does not name its event never makes another frame pending", () 
 
   expect(dedupe.pending(bridge)).toBe(true);
   expect(dedupe.pending({ ...bridge, event_id: "evt-b2" })).toBe(false);
+});
+
+// The pairs of frames of one message the listener's late-forward rows hand one role holder, as the
+// listener sent them (`packages/contracts/fixtures/late-forward-duplicates.json`, which
+// `shownOnceByItsHost` in `packages/envoy/cmd/listener` holds each pair it sees to): the forward
+// the holder took first, then the takeover copy a later send's duplicate stored, which carries the
+// first frame's event id under a dedupe key of its own. The host shows the message once: it hands
+// the agent the first frame and drops the second. The control is a host that never took the
+// first frame, which hands the agent the second.
+const lateForwardDuplicates = JSON.parse(
+  readFileSync(new URL("../../../contracts/fixtures/late-forward-duplicates.json", import.meta.url), "utf8")
+) as { case: string; frames: DedupeIdentity[] }[];
+
+test("a frame the listener's late-forward rows hand a holder again is one the host drops", () => {
+  expect(lateForwardDuplicates.length).toBeGreaterThan(0);
+  for (const { case: name, frames } of lateForwardDuplicates) {
+    const [first, ...later] = frames;
+    expect(later.length, name).toBeGreaterThan(0);
+    const dedupe = createDeliveryDedupe();
+    expect(dedupe.claim(first), name).toBeDefined();
+    for (const frame of later) {
+      expect(dedupe.claim(frame), name).toBeUndefined();
+      expect(createDeliveryDedupe().claim(frame), `${name}, control`).toBeDefined();
+    }
+  }
 });
