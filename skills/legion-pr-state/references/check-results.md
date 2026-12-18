@@ -1,12 +1,10 @@
 # Check results
 
-Read it before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Read it before you decide, qualify, record, carry or mark a check result, and before a neutral cleanup.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
-   `--at` substitutes one named commit for the issue's required heads, including its supported repository scope.
-   Use it only for diagnosis, then return to the ordinary read for decisions.
+   `--at` substitutes one named commit for the issue's required heads and repository scope: use it only for diagnosis.
    A `before_merge` check needs a pass at every open issue pull-request head.
    With none open, it needs a pass at the final head of the last pull request to merge.
    `ci_repo` limits a CI check to that repository's heads.
@@ -19,32 +17,29 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
 2. **Qualify the evidence before using a pass.**
    Require current check words, correct placement, no retraction and no exclusion.
    An ordinary pass and fail at one required head leave the answer unknown until the false evidence is retracted.
-   Read recording sessions in `dispatch results --issue <issue> --json`.
-   Plain output hides the session of a result that names a role.
+   Plain output hides the session of a result that names a role, so read sessions with `--json`.
    Read implementation sessions with `git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>`.
    `Legion-Role: implementer` marks implementation commits, and `Omp-Session:` names their sessions.
    Exclude those sessions' passes from tester and reviewer decisions and from architect acceptance.
    Dispatch does not enforce that exclusion.
    Neither a role name nor an aggregate standing-pass answer proves independence.
    If your deciding session authored implementation, disqualify yourself at that head.
-   Decide no check, review or acceptance there, and tell the architect responsible for independent acceptance.
+   Decide no check, review or acceptance there, and tell the architect.
    Judge implementation proof separately from independent evidence.
-   A `ci_check` remains CI's: read its derived result, and never manually run or record it.
-   A CI-derived pass counts for both implementer and tester.
+   A `ci_check` remains CI's: read its derived result, never run or record it; its pass counts for implementer and tester.
+   Only the CI App's run counts: the App `.dispatch/ci-checks.yaml` names for the name under `apps`, else its `app_id`, else GitHub Actions.
+   A `skipped` run never replaces a run of its name; else the highest id decides, even across workflows.
+   A pull request that renames a CI job maps the old name to the new ones under `checks` there, and each must pass; the newest import sets its version.
 
 3. **Record what the run observed.**
-   Run checks from one fixed-path clone for your role under `$TMPDIR`.
-   Check out each head there.
-   If the check needs the workspace itself, run it there instead.
-   Without `-trimpath`, Go's build-cache key includes the package's directory.
-   A new checkout path recompiles it even with a shared `GOCACHE`.
-   Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.
-   Run it in the tree that the check used.
+   Run checks from one fixed-path clone for your role under `$TMPDIR`, checking out each head there, unless the check needs the workspace itself.
+   Without `-trimpath`, Go's build cache keys on the directory, so a new checkout path recompiles even with a shared `GOCACHE`.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>` in the tree that the check used.
    If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
    Read observed values from the tested head's own output, never an external expected list or file.
    Expected values can come from outside the head.
    A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
-   Merely wrong, empty or missing input is insufficient.
+   Merely wrong, empty or missing input is insufficient, and Dispatch refuses a pass with none.
 
 4. **At a changed head, run each check whose inputs the change can affect.**
    Use the diff from each check's own qualifying prior pass.
@@ -59,7 +54,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
 5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
    Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
-   A reviewer's deletion of the comment, doc and prompt lines that its prompt names (false, or restating the code, narrating the change, recording history or an incident, quoting a Dispatch issue or leaving a TODO) is a second commit that holds only those deletions.
+   A reviewer's deletion of the comment, doc and prompt lines that its prompt names is a second commit that holds only those deletions.
    The tester first runs its checks at the original head.
    Before passing the cleanup head, give an independent subagent each cleanup commit's SHA and `git show <sha>`, and every applicable non-CI `before_merge` check.
    Ask whether behaviour changes and which checks the commit can affect.
