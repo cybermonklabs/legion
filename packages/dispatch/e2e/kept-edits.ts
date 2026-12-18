@@ -38,7 +38,7 @@ export interface StoredEditRow {
   readonly at: number;
   readonly update: readonly number[];
   readonly login?: string;
-  readonly keptForTree?: boolean;
+  readonly parked?: boolean;
 }
 
 /** The key a row of the release that keeps rows names its document by. */
@@ -104,13 +104,13 @@ export async function seedRows(page: Page, rows: readonly StoredEditRow[]): Prom
 /** A row of the browser's store of unsent document edits (`dispatch-pending-edits`,
  *  `packages/proof-editor/src/pending-edits.ts`), as a row reads it: its key, in whichever key
  *  form it is stored, the Yjs update it holds, when it was recorded, `kind` for a recovery row and
- *  `setAside` for a row set aside, which no page sends. */
+ *  `parked` for a row kept unsent, which no page sends. */
 export interface PendingEditRow {
   readonly key: readonly [artifactId: string, clientId: number, seq: number];
   readonly update: Uint8Array;
   readonly at: number;
   readonly kind?: string;
-  readonly keptForTree?: true;
+  readonly parked?: true;
 }
 
 /** Writes `rows` into the page's store of unsent document edits as the next rows of Yjs client
@@ -197,7 +197,7 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
                   at: number;
                   clientId: number;
                   kind?: string;
-                  keptForTree?: true;
+                  parked?: true;
                   seq: number;
                   update: Uint8Array;
                 }[]
@@ -208,10 +208,10 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
             return read.promise;
           })
         );
-        return forms.flat().map(({ artifactId, at, clientId, kind, keptForTree, seq, update }) => {
+        return forms.flat().map(({ artifactId, at, clientId, kind, parked, seq, update }) => {
           let binary = "";
           for (const byte of update) binary += String.fromCharCode(byte);
-          return { artifactId, at, clientId, kind, keptForTree, seq, update: btoa(binary) };
+          return { artifactId, at, clientId, kind, parked, seq, update: btoa(binary) };
         });
       } finally {
         database.close();
@@ -219,12 +219,12 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
     },
     [keptKey(artifactId), artifactId]
   );
-  return rows.map(({ artifactId: storedId, at, clientId, kind, keptForTree, seq, update }) => ({
+  return rows.map(({ artifactId: storedId, at, clientId, kind, parked, seq, update }) => ({
     at,
     key: [storedId, clientId, seq] as const,
     update: Uint8Array.from(Buffer.from(update, "base64")),
     ...(kind === undefined ? {} : { kind }),
-    ...(keptForTree === true ? { keptForTree } : {}),
+    ...(parked === true ? { parked } : {}),
   }));
 }
 

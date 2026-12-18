@@ -66,7 +66,7 @@ function scrollerName(scroller: HTMLElement): string {
 /**
  * - `"name-only"`: names each owned overflowing scroller (`aria-label`, plus `role="region"`
  *   unless it is a `<table>`), writing neither `tabindex` nor a mark (`KEPT_SCROLLER`,
- *   `RESTING_SCROLLER`).
+ *   `HELD_SCROLLER`).
  * - `"out-of-tab-order"`: takes every owned scroller out of the tab order (`tabIndex = -1`),
  *   except when `rowFocus` is `"held"` and the scroller overflows, in which case it keeps
  *   `tabIndex = 0`, `data-kept-scroller=""`, `aria-label` and (for non-`table`) `role="region"`.
@@ -86,7 +86,7 @@ interface ObserveScrollersOptions {
   /** Applies only to `"out-of-tab-order"`, and says how the focus of the row that draws the
    *  scrollers stands. `"held"`: the row holds the focus, and overflowing scrollers stay in the
    *  tab order. `"elsewhere"`: the row passes its focus on but does not hold it, so the
-   *  scrollers are taken out and marked `RESTING_SCROLLER`. Left out: no row's focus is wired to
+   *  scrollers are taken out and marked `HELD_SCROLLER`. Left out: no row's focus is wired to
    *  the scrollers, so they are taken out and marked with nothing. */
   readonly rowFocus?: RowFocus;
   /** For a `selfOnly` box, the name it carries while it overflows, in place of the one
@@ -195,7 +195,7 @@ export function observeScrollers(
   // Each scroller this run named, with its own name and role as they stood before.
   const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
 
-  // Each scroller this run marked `RESTING_SCROLLER`.
+  // Each scroller this run marked `HELD_SCROLLER`.
   const restingScrollers = new Set<HTMLElement>();
   const unmarkResting = (scroller: HTMLElement): void => {
     restingScrollers.delete(scroller);
@@ -374,7 +374,7 @@ const EMPTY_KEPT: ReadonlySet<HTMLElement> = new Set();
 /**
  * Names every overflowing scroll box inside `box` (or `box` itself with `selfOnly`) by the shared
  * `scrollerName` rule, or a `selfOnly` box by `name` where one is given, without writing any
- * `tabindex` or mark (`KEPT_SCROLLER`, `RESTING_SCROLLER`). Yields to an enclosing
+ * `tabindex` or mark (`KEPT_SCROLLER`, `HELD_SCROLLER`). Yields to an enclosing
  * `useOutOfTabOrder` when one manages the same subtree.
  */
 export function useNamedScrollers(

@@ -314,8 +314,8 @@ var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 // StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
 // transaction holds update once the call returns (websocket.PersistenceAdapterStored): ygo answers
 // a browser's edit 1 only once what the room integrated of it is reported stored
-// (Server.AnswerOnceStored). The bytes a frame blockedAt are outside the report: ygo hands the room's
-// persistence only what a commit integrated, and storePendingBytes stores the pendingEntry bytes on their
+// (Server.AnswerOnceStored). The bytes a frame leaves pending are outside the report: ygo hands the
+// room's persistence only what a commit integrated, and storePendingBytes stores the pending bytes on their
 // own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo answers such a
 // frame on the room's integrated commits alone. StoreUpdateStored reads, in this order, since a
 // repair's class is marked stored before the repair's transaction commits and a discarded slot is
@@ -1081,8 +1081,8 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 
 // storePendingBytes appends the pending bytes its drains queued, taking them in the order they were queued
 // (classifyDrained), each on its own and gated on the cursor of the room instance that took
-// it: ordinary pendingEntry bytes with AppendPendingBytes, and the guarded bytes a page's judged apply
-// pendingEntry with AppendGuardedUpdate, which stores their markers in the same transaction. It stores
+// it: ordinary pending bytes with AppendPendingBytes, and the guarded bytes a page's judged apply
+// holds back with AppendGuardedUpdate, which stores their markers in the same transaction. It stores
 // them with no class, no credit and no settlement owed: they changed nothing the room renders, and
 // the commit that integrates them marks the document owed. A load of the stored history keeps
 // ordinary bytes again and integrates them once their predecessor arrives, which a browser that
@@ -1146,7 +1146,7 @@ func (s *Service) storePendingBytes(room string) {
 // room's deliver. It reports whether a settlement follows the update, which is every update but a
 // repair's, whether it changed the content, and whether this process made it - a peer's update or
 // a published live write's, rather than another process's append a catch-up applied. A replay,
-// which takes no position (seq 0), only queues its pendingEntry bytes.
+// which takes no position (seq 0), only queues its pending bytes.
 //
 // A commit can leave bytes pending - structs or deletions that wait for an edit the room has not received -
 // and ygo logs them in Parked, beside an Update that carries only what the commit integrated, the
@@ -1176,7 +1176,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			state.pendingBytes = append(state.pendingBytes, pendingCommit{update: logged.Parked, instance: instance})
 		}
 		if len(logged.Guarded) > 0 {
-			state.pendingEntry = append(state.pendingEntry, pendingCommit{update: logged.Guarded, instance: instance, guarded: true})
+			state.pendingBytes = append(state.pendingBytes, pendingCommit{update: logged.Guarded, instance: instance, guarded: true})
 		}
 		s.unlockState(room, state)
 	}

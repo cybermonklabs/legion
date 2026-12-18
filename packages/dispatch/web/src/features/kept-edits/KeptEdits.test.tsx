@@ -81,7 +81,7 @@ async function keepAll(artifactId: string, login: string): Promise<void> {
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
   try {
     const held = await listKeptDocuments(login);
-    await store.markStillPending(
+    await store.holdPending(
       held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
     );
   } finally {
@@ -366,7 +366,7 @@ test("a document's connection dot links to its kept rows, and its read-only noti
 
 test("keptGroups keeps every row of a removed or deleted document, and of a read that said nothing only the signed-in login's own", () => {
   const row = (
-    overrides: Partial<{ deletes: number; stillPending: boolean; login: string; seq: number }>
+    overrides: Partial<{ deletes: number; parked: boolean; login: string; seq: number }>
   ) => ({
     at: 1,
     clientId: 1,
@@ -374,11 +374,11 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
     document: undefined,
     key: ["\u0001doc", 1, overrides.seq ?? 1] as [string, number, number],
     login: overrides.login,
-    stillPending: overrides.stillPending ?? false,
+    parked: overrides.parked ?? false,
     seq: overrides.seq ?? 1,
     update: new Uint8Array(),
   });
-  const rows = [row({ deletes: 0 }), row({ stillPending: true }), row({ deletes: 2 })];
+  const rows = [row({ deletes: 0 }), row({ parked: true }), row({ deletes: 2 })];
   const reasons = (answer: DocumentAnswer, readOnly = false) =>
     keptGroups(rows, answer, readOnly).map((group) => [group.reason, group.rows.length]);
 

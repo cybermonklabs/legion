@@ -371,7 +371,7 @@ var rebuildFields = map[string]string{
 	"podStartWait":           "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"queueTold":              "kept: settled by unlock against the rebuilt claim",
-	"delayedWake":             "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
+	"delayedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":               "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":        "kept: goes with previous",
 	"registration":           "kept: where the row records its process, whose shim sends no second hello",

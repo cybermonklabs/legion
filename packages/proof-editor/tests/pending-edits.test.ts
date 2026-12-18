@@ -340,7 +340,7 @@ test("a store of count 0, or of none, restores every row, one that names no coun
 // that first reads the row, so a row another page sent and cleared meanwhile does not come back;
 // a row of v36.7.0's form moves to this build's in that same transaction, with no login added,
 // so no path of v36.7.0 reaches it once it is set aside.
-test("setAside marks a row of this build's form and moves a row of v36.7.0's form to it, and brings back no cleared row", async () => {
+test("holdPending marks a row of this build's form and moves a row of v36.7.0's form to it, and brings back no cleared row", async () => {
   const artifact = artifactId();
   const oldUpdate = edit(61, "old");
   await putOldFormRow({ artifactId: artifact, at: 7, clientId: 61, seq: 1, update: oldUpdate });
@@ -348,11 +348,11 @@ test("setAside marks a row of this build's form and moves a row of v36.7.0's for
   await writer.record(edit(62, "new")).written;
   const reader = await open(artifact, 9, 0, alice);
 
-  await reader.setAside([[artifact, 61, 1], newFormKey(artifact, 62, 1), newFormKey(artifact, 63, 1)]);
+  await reader.holdPending([[artifact, 61, 1], newFormKey(artifact, 62, 1), newFormKey(artifact, 63, 1)]);
 
   expect(await v36Reach(artifact)).toBe(0);
   const stored = await storedRowsOf(artifact);
-  expect(stored.map((row) => [row.artifactId, row.clientId, row.setAside, row.login])).toEqual([
+  expect(stored.map((row) => [row.artifactId, row.clientId, row.parked, row.login])).toEqual([
     [newFormKey(artifact, 0, 0)[0], 61, true, undefined],
     [newFormKey(artifact, 0, 0)[0], 62, true, "alice"],
   ]);
@@ -400,7 +400,7 @@ test("the kept documents name each document holding rows once, in either form, w
 
   expect(listed.map((entry) => entry.artifactId).sort()).toEqual([named, oldOnly].sort());
   const namedRows = listed.find((entry) => entry.artifactId === named)?.rows ?? [];
-  expect(namedRows.map((row) => [row.seq, row.login, row.document, row.setAside])).toEqual([
+  expect(namedRows.map((row) => [row.seq, row.login, row.document, row.parked])).toEqual([
     [1, "alice", alice.document, false],
     [2, "alice", alice.document, false],
   ]);

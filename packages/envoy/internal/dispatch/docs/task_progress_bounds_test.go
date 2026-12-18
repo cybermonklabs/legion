@@ -628,9 +628,9 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 // cleanup frees it, so a row that fails leaves no batch paused.
 type stopOnce struct {
 	pendingEntry chan uint32
-	freed  chan struct{}
-	taken  atomic.Bool
-	free   func()
+	freed        chan struct{}
+	taken        atomic.Bool
+	free         func()
 }
 
 func newPauseOnce(t *testing.T) *stopOnce {

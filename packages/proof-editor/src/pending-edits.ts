@@ -143,8 +143,8 @@ export interface PendingEdits {
   restoreRows(): Promise<readonly RestoredEdit[]>;
   /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
-  /** In one transaction, created at the call: marks each row `keep` names that is still stored as
-   * one kept unsent (as `keep` does), and appends each of `add` as this client's next row. The
+  /** In one transaction, created at the call: marks each row `holdPending` names that is still stored as
+   * one kept unsent (as the method `holdPending` does), and appends each of `add` as this client's next row. The
    * store holds every change or, should the transaction fail, none. */
   replace(change: { holdPending: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
   /** Marks each row `keys` names that is still stored as one kept unsent, in one transaction, and
@@ -199,7 +199,7 @@ export function rowBelowDeleteCount(
 
 /** Whether a reader at `deleteCount` keeps a row it can see but never sends it: one kept unsent or
  *  one below the count. The view of kept rows groups them by which of the two it is
- *  (`features/kept-edits/kept-rows.ts`, through `rowKept` and `rowBelowDeleteCount`). */
+ *  (`features/kept-edits/kept-rows.ts`, through `rowStillPending` and `rowBelowDeleteCount`). */
 function keptUnsent(
   row: { parked?: boolean; deletes?: number | undefined },
   deleteCount: number | undefined

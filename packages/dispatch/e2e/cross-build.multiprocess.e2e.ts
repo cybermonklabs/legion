@@ -2580,14 +2580,14 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const names = new Set(rows.map(rowName));
     const setAsideRows = async () =>
       (await storedRows(ours, document.id)).filter(
-        (row) => names.has(rowName(row)) && row.keptForTree === true
+        (row) => names.has(rowName(row)) && row.parked === true
       );
     await expect
       .poll(async () => (await setAsideRows()).length, {
         message: `the rows ${builds.a}'s page typed on the lost edit, kept and set aside`,
       })
       .toBeGreaterThanOrEqual(typed.length);
-    const keptForTree = await setAsideRows();
+    const setAside = await setAsideRows();
     await ours.close();
 
     // A tab's typing that a page of A then restores, which the document stores: the read-only
@@ -2622,7 +2622,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     // closed - deletes them, its socket granted read-write while the issue is open and read-only
     // once it is closed (`documentAdmissions`). Each pass holds the page to B's build and its
     // document sockets to that pass's server (`expectServedBy`).
-    const restoredCopies = olderBuildCopies(document.id, keptForTree, controlClients[0]);
+    const restoredCopies = olderBuildCopies(document.id, setAside, controlClients[0]);
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
     let seeding = restoring;
     let older = restoring;
@@ -2653,7 +2653,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await rowsStay(
         older,
         document.id,
-        keptForTree,
+        setAside,
         `the rows ${builds.a}'s page set aside, after ${against} restored the document`
       );
 
@@ -2682,7 +2682,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await rowsStay(
         older,
         document.id,
-        keptForTree,
+        setAside,
         `the rows ${builds.a}'s page set aside, after ${against} was admitted read-only`
       );
       seeding = older;

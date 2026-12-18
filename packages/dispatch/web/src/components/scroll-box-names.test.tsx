@@ -402,7 +402,7 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
 });
 
 /** Whether `element` carries the mark of a scroller held out of the tab order for its row's keys
- *  (`RESTING_SCROLLER`). */
+ *  (`HELD_SCROLLER`). */
 function isResting(element: Element | null): boolean {
   if (element === null) throw new Error("expected scroller element to exist");
   return element.hasAttribute(HELD_SCROLLER);

@@ -28,7 +28,7 @@ import (
 // (seq), the fragment generation of the resident read (resident) and the schema verdict of its
 // rendering (verdict). The commit note (note) writes them, under the document's write lock, for
 // each commit ygo notes (crdt.WithCommitNote): every transaction that commits a change, a remote
-// apply that only blockedAt included, and ygo's format cleanup in a commit of its own. The load writes
+// apply that only leaves bytes pending included, and ygo's format cleanup in a commit of its own. The load writes
 // them first, before it arms the note and before ygo hands the room to anyone (keepRendering, arm).
 // They are read inside the note, or inside a read of the live document (crdt.Doc.View), which
 // holds the read lock no commit runs beside; the verdict alone is also read without a lock
@@ -770,9 +770,9 @@ type takenPublish struct {
 // (crdt.Doc.Clone). A state vector counts only integrated structs, a struct a drain integrates
 // moves its client's clock, and the fork's own transactions never retry its pending queue, which
 // only a remote apply retries: so equal vectors say the publish integrated the operation's structs
-// and released no pendingEntry struct, whichever client a pendingEntry struct waits on. A pendingEntry delete range
+// and released no pending struct, whichever client a pending struct waits on. A pending delete range
 // applies when a struct of its client integrates and moves no clock, which no vector shows, hence
-// the condition on delete ranges at p. An update made on the room's own state blockedAt nothing, and
+// the condition on delete ranges at p. An update made on the room's own state leaves nothing pending, and
 // by induction each later publish of the write lands on the state the fork held before that
 // operation. Any other commit since p - a format cleanup after a publish, a browser's keystroke -
 // breaks the chain, and the commit is classified from the state it left. The rendering leaves the
@@ -1006,8 +1006,8 @@ func (r *roomRendering) dropLogBase(live *crdt.Doc) {
 // the markdown and, where it did, a copy of its ask set, which the classifier may keep - having
 // first handed it to the test's delivery hook (commitHooks.afterClassDelivered). An entry with no
 // note whose update is the empty update is a replay (ygo logs one for a commit that changed
-// nothing and pendingEntry only delete ranges the room held pendingEntry already): it commits nothing of the
-// room's state, so it takes no position and no class, and only its pendingEntry bytes are queued for
+// nothing and left pending only delete ranges the room held pending already): it commits nothing of the
+// room's state, so it takes no position and no class, and only its pending bytes are queued for
 // the store (classifyDrained). An entry with no note and an update is no commit ygo leaves
 // unnoted: it is delivered as a content change with no ask blocks known, at the next position,
 // and logged. Outcomes of entries with seq > split accumulate into after rather than through;

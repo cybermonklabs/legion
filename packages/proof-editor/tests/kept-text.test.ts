@@ -44,7 +44,7 @@ function rowsOf(
       document: undefined,
       key: newFormKey(ARTIFACT, clientId, seq),
       login: undefined,
-      setAside: false,
+      parked: false,
       seq,
       update,
     };
@@ -187,7 +187,7 @@ test("an entry of a million rows reads its time range without overflowing the ca
     document: undefined,
     key: newFormKey(ARTIFACT, 7, index + 1),
     login: undefined,
-    setAside: false,
+    parked: false,
     seq: index + 1,
     update: empty,
   }));

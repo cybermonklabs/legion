@@ -191,7 +191,7 @@ type streamEntry struct {
 	// update (emptyUpdateV1), it guards no struct (crdt.LoggedUpdate.Guarded), and its update and
 	// pending bytes, applied to the replay, change neither the replay's encoded state nor what it
 	// holds pending. ygo logs one, with no note, for a commit that changed nothing and left pending only
-	// delete ranges the document already held pending (crdt/live_document_test.go, "pendingEntry delete
+	// delete ranges the document already held pending (crdt/live_document_test.go, "parked delete
 	// without new clocks"). A commit that guards a page's structs (crdt.Doc.SetGuardedParking,
 	// installPageUpdateCheck) leaves something new pending, and ygo notes it.
 	replay bool
@@ -3380,22 +3380,22 @@ func releasedPendingRows() []releasedPendingRow {
 			released: "Released Charlie paragraph holds words.",
 		},
 		{
-			name:     "an agent edit's publish that releases a pending edit of an ask block",
-			markdown: classifiedProse + "\n" + classifiedAsk,
-			pausedWrite:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
-			write:    agentOperations(askEdit),
-			direct:   []string{originDirectPeer, originLiveWrite},
-			guarded:  []string{originPeer, originLiveWrite, originLanding},
-			released: releasedQuestion,
+			name:        "an agent edit's publish that releases a pending edit of an ask block",
+			markdown:    classifiedProse + "\n" + classifiedAsk,
+			pausedWrite: func([]string) (docEdit, docEdit) { return releasedAskEdits() },
+			write:       agentOperations(askEdit),
+			direct:      []string{originDirectPeer, originLiveWrite},
+			guarded:     []string{originPeer, originLiveWrite, originLanding},
+			released:    releasedQuestion,
 		},
 		{
-			name:     "a write of two operations whose first publish releases a pending edit of an ask block and whose second changes another block",
-			markdown: classifiedProse + "\n" + classifiedAsk,
-			pausedWrite:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
-			write:    agentOperations(askEdit, replaceOp("Bravo paragraph holds", "Bravo paragraph now holds")),
-			direct:   []string{originDirectPeer, originLiveWrite, originLiveWrite},
-			guarded:  []string{originPeer, originLiveWrite, originLanding, originLiveWrite},
-			released: releasedQuestion,
+			name:        "a write of two operations whose first publish releases a pending edit of an ask block and whose second changes another block",
+			markdown:    classifiedProse + "\n" + classifiedAsk,
+			pausedWrite: func([]string) (docEdit, docEdit) { return releasedAskEdits() },
+			write:       agentOperations(askEdit, replaceOp("Bravo paragraph holds", "Bravo paragraph now holds")),
+			direct:      []string{originDirectPeer, originLiveWrite, originLiveWrite},
+			guarded:     []string{originPeer, originLiveWrite, originLanding, originLiveWrite},
+			released:    releasedQuestion,
 			check: func(t *testing.T, room *classifiedRoom, from int) {
 				last := len(room.stream.entries) - 1
 				if second := room.stream.entries[last]; !slices.Contains(second.rendering.asks, releasedAsk) {

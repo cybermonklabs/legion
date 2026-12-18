@@ -68,7 +68,7 @@ async function noLongerPending(
   return {
     missing: await missingRows(page, id, rows),
     backInWorkflow: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.keptForTree !== true)
+      .filter((row) => names.has(rowName(row)) && row.parked !== true)
       .map(rowName),
   };
 }
@@ -362,7 +362,7 @@ test("a row that names no login shows on a live document only once the reader's 
       artifactId: keptKey(document.id),
       at,
       clientId: 4_000_000_005,
-      keptForTree: true,
+      parked: true,
       seq,
       update,
     }));

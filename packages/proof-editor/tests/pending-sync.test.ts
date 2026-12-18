@@ -591,7 +591,7 @@ test("a restore that sets its row aside keeps it, marked to send no more, report
   expect(doc.store.pendingStructs).toBeNull();
   expect(paragraphText(doc).toString()).toBe("shared");
   expect(await rowsOf(artifact)).toEqual([saved?.key]);
-  expect((await storedRowsOf(artifact)).map((row) => row.setAside)).toEqual([true]);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
   expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
 
   // The next writable load neither applies nor drops it.
@@ -621,7 +621,7 @@ test("a restore that sets aside a row of v36.7.0's form moves it to this build's
   const clientId = old?.key[1] ?? -1;
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 1)]);
   const [moved] = await storedRowsOf(artifact);
-  expect([moved?.setAside, moved?.login, moved?.update]).toEqual([true, undefined, old?.update]);
+  expect([moved?.parked, moved?.login, moved?.update]).toEqual([true, undefined, old?.update]);
   expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
 });
 
@@ -643,7 +643,7 @@ test("a restore of a row of v36.7.0's form that applies moves it out of that bui
   expect(await v36Reach(artifact)).toBe(0);
   const moved = newFormKey(artifact, old.key[1], old.key[2]);
   expect(await rowsOf(artifact)).toEqual([moved]);
-  expect((await storedRowsOf(artifact))[0]?.setAside).toBeUndefined();
+  expect((await storedRowsOf(artifact))[0]?.parked).toBeUndefined();
   expect(sent).toEqual([old.update]);
 
   sync.socketOpened();
@@ -736,7 +736,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
   sync.authenticated(false);
   const synced = sync.synced();
   await reading.promise;
-  await (await storeFor(artifact, 7301)).replace({ add: [], setAside: [saved.key] });
+  await (await storeFor(artifact, 7301)).replace({ add: [], holdPending: [saved.key] });
   release.resolve();
   await synced;
 
@@ -839,16 +839,16 @@ test("a first sync sets aside every row that cannot apply in one IndexedDB write
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
   const edits = await storeFor(artifact, doc.clientID);
   const drops: (readonly PendingKey[])[] = [];
-  const setAsideCalls: (readonly PendingKey[])[] = [];
+  const holdPendingCalls: (readonly PendingKey[])[] = [];
   const store: PendingEdits = {
     ...edits,
     drop(keys) {
       drops.push(keys);
       return edits.drop(keys);
     },
-    setAside(keys) {
-      setAsideCalls.push(keys);
-      return edits.setAside(keys);
+    holdPending(keys) {
+      holdPendingCalls.push(keys);
+      return edits.holdPending(keys);
     },
   };
   const sync = startPendingSync({
@@ -863,7 +863,7 @@ test("a first sync sets aside every row that cannot apply in one IndexedDB write
 
   await admit(sync, false);
 
-  expect(setAsideCalls).toEqual([[stale?.key]]);
+  expect(holdPendingCalls).toEqual([[stale?.key]]);
   expect(drops).toEqual([]);
   expect(byClient(await rowsOf(artifact))).toEqual(byClient([stale?.key, one?.key, two?.key]));
 });
@@ -1045,7 +1045,7 @@ async function storedRecovery(
 ): Promise<PendingKey> {
   await (await storeFor(artifact, clientId)).replace({
     add: [{ kind: "recovery", update }],
-    setAside: [],
+    holdPending: [],
   });
   return newFormKey(artifact, clientId, 1);
 }
@@ -1220,7 +1220,7 @@ async function expectTheSceneKept(scene: RefusalScene, answered: RefusalOutcome)
   const recovery = newFormKey(artifact, page.doc.clientID, 4);
   expect(answered).toEqual(outcome(3));
   expect(replaced).toHaveLength(1);
-  expect(sortedKeys(replaced[0]?.setAside ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
+  expect(sortedKeys(replaced[0]?.holdPending ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
@@ -1325,7 +1325,7 @@ test("a refusal sets aside a row of v36.7.0's form built on the refused update a
     sortedKeys([moved, refused, recovery, independent])
   );
   expect(sortedKeys(await sendableKeys(artifact))).toEqual(sortedKeys([recovery, independent]));
-  const setAside = (await storedRowsOf(artifact)).filter((row) => row.setAside === true);
+  const setAside = (await storedRowsOf(artifact)).filter((row) => row.parked === true);
   expect(setAside.map((row) => [row.clientId, row.seq, row.update])).toEqual(
     expect.arrayContaining([
       [old.key[1], old.key[2], old.update],

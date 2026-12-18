@@ -682,9 +682,9 @@ func TestACancelRacingAMoveToBacklogLeavesNoResumeAboveTheClose(t *testing.T) {
 	if err := treelifecycle.Serialize(ctx, toBacklog); err != nil {
 		t.Fatal(err)
 	}
-	// The toBacklog stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
+	// The move stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
 	// the backlog move's own transaction.
-	if err := moveIssueTx(ctx, backlogTx, rootIssue, phase.Done, func(root *record.Issue) {
+	if err := moveIssueTx(ctx, toBacklog, rootIssue, phase.Done, func(root *record.Issue) {
 		until := time.Now().Add(time.Hour)
 		root.Status, root.LingerUntil = "backlog", &until
 	}); err != nil {

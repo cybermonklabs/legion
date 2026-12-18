@@ -264,8 +264,8 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
   // And one in flight under no priority, so the priorities page's issues table has a row to mark.
   const loose = await createIssue({ project: "BOOKS", title: SURFACE_LOOSE_WORK.title });
   await patchIssue(loose.key, { status: "in_progress" });
-  const keptForTree = await createIssue({ project: "BOOKS", title: SURFACE_BACKLOG_WORK.title });
-  await patchIssue(keptForTree.key, { advances: [priority.id], status: "backlog" });
+  const inBacklog = await createIssue({ project: "BOOKS", title: SURFACE_BACKLOG_WORK.title });
+  await patchIssue(inBacklog.key, { advances: [priority.id], status: "backlog" });
   return { issue, priority: priority.id, project: "CORE" };
 }
 

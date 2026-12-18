@@ -16,8 +16,8 @@ import (
 // been handed over. A ready channel send alone cannot establish this: bytes may still be in the
 // pipe, bufio's buffer, or a ReadBytes assembling a line.
 //
-// drained means the reader reached an empty pipe after handing over every byte it read. Before
-// each read it clears drained under mu, then reads without the lock. With mu held, unread can
+// blockedRead means the reader reached an empty pipe after handing over every byte it read. Before
+// each read it clears blockedRead under mu, then reads without the lock. With mu held, unread can
 // therefore check the pipe without racing a read that moves bytes into the reader's buffers.
 // No lock is held while waiting for I/O or handing over a line.
 type claudeOutput struct {
@@ -27,9 +27,9 @@ type claudeOutput struct {
 	// the probe fail without depending on how any kernel answers FIONREAD.
 	queued func(fd int) (int, error)
 
-	mu            sync.Mutex
+	mu                 sync.Mutex
 	blockedRead, ended bool
-	failure       error
+	failure            error
 	// held counts bytes read but not yet handed over, including partial lines and whitespace.
 	// Only the reader goroutine uses it.
 	held int

@@ -402,7 +402,7 @@ async function storedSetAside(
     const holding = stored.filter((pending) => updateHolds(pending.update, row.range));
     expect(holding.length, `a stored row holds ${JSON.stringify(row.range)}`).toBeGreaterThan(0);
     expect(
-      holding.filter((pending) => pending.keptForTree !== true).map((pending) => pending.key),
+      holding.filter((pending) => pending.parked !== true).map((pending) => pending.key),
       `each row that holds ${JSON.stringify(row.range)} is set aside`
     ).toEqual([]);
   }
@@ -816,7 +816,7 @@ async function secondRefusalAndDiscard(
     .poll(
       async () =>
         (await pendingEditRows(page, document.id)).some(
-          (row) => row.keptForTree !== true && updateHolds(row.update, typed.range)
+          (row) => row.parked !== true && updateHolds(row.update, typed.range)
         ),
       { message: "the server's acknowledgement of E retired E's rows", timeout: 30_000 }
     )
@@ -1025,7 +1025,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       .poll(
         async () =>
           (await pendingEditRows(second.page, document.id)).some(
-            (row) => row.keptForTree === true && updateHolds(row.update, range)
+            (row) => row.parked === true && updateHolds(row.update, range)
           ),
         { message: "the second tab set the row aside in the browser's store" }
       )
@@ -1213,7 +1213,7 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
       expect(
         rows.some(
           (pending) =>
-            pending.keptForTree !== true && Buffer.from(pending.update).equals(Buffer.from(row.update))
+            pending.parked !== true && Buffer.from(pending.update).equals(Buffer.from(row.update))
         ),
         "the store keeps the row's bytes, pending"
       ).toBe(true);

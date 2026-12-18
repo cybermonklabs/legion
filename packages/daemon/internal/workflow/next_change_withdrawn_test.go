@@ -175,9 +175,9 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 		{name: "boot", fact: intake.DaemonBooted{Boot: 1}},
 	} {
 		for _, tc := range []struct {
-			name        string
-			otherReason bool
-			movedToBacklog      bool
+			name           string
+			otherReason    bool
+			movedToBacklog bool
 		}{
 			{name: "already withdrawn held change"},
 			{name: "held change with another open reason", otherReason: true},

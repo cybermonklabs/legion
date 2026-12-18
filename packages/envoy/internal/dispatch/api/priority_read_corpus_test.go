@@ -265,19 +265,19 @@ func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 // walk, the rows whose stored fields are not their issue's, and the database's size.
 type readCorpusCensus struct {
 	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, inBacklog int
-	walkRows, pairs, largestPriority, smallestPriority                                     int
-	unplaced, backlogSeeds                                                                 int
-	events, eventsMedian, eventsMost                                                       int
-	eventsMean                                                                             float64
-	heapPages, toastPages                                                                  int
-	rowBytes                                                                               float64
-	collation                                                                              string
-	filled                                                                                 int
-	unordered, lastSeqOff                                                                  int
-	stored, storedDiffering, fieldsDiffering                                               int
-	storedFilled, fieldsFilled                                                             bool
-	databaseBytes                                                                          int64
-	took                                                                                   time.Duration
+	walkRows, pairs, largestPriority, smallestPriority                                        int
+	unplaced, backlogSeeds                                                                    int
+	events, eventsMedian, eventsMost                                                          int
+	eventsMean                                                                                float64
+	heapPages, toastPages                                                                     int
+	rowBytes                                                                                  float64
+	collation                                                                                 string
+	filled                                                                                    int
+	unordered, lastSeqOff                                                                     int
+	stored, storedDiffering, fieldsDiffering                                                  int
+	storedFilled, fieldsFilled                                                                bool
+	databaseBytes                                                                             int64
+	took                                                                                      time.Duration
 }
 
 func (c readCorpusCensus) String() string {

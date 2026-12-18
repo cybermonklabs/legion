@@ -124,14 +124,14 @@ export function hookAt(
 const pausePath = (artifactId: string) =>
   `/api/v1/artifacts/${artifactId}/_test/live-write-pauses/after-first-append`;
 
-/** What a pause hook answered about a paused write: its `writePaused`, refused where the hook answered
+/** What a pause hook answered about a paused write: its `paused`, refused where the hook answered
  *  anything else. */
-function blockedOf(answer: Answer, what: string): boolean {
-  const writePaused = (answer.body as { writePaused?: unknown } | null)?.writePaused;
-  if (answer.status !== 200 || typeof writePaused !== "boolean") {
+function pausedOf(answer: Answer, what: string): boolean {
+  const paused = (answer.body as { paused?: unknown } | null)?.paused;
+  if (answer.status !== 200 || typeof paused !== "boolean") {
     throw new Error(`${what} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
   }
-  return writePaused;
+  return paused;
 }
 
 /** Arms `process`'s pause of the document's next live write after its first append, while that
@@ -152,7 +152,7 @@ export async function appendPending(
 ): Promise<boolean> {
   const path = `${pausePath(artifactId)}?wait=${wait}`;
   const answer = await processHook(process, "GET", path, { timeoutMs: 60_000 });
-  return blockedOf(answer, `the wait for ${process}'s append pause`);
+  return pausedOf(answer, `the wait for ${process}'s append pause`);
 }
 
 /** Disarms `process`'s pause and lets a write paused there go on; answers whether one had. */
@@ -161,7 +161,7 @@ export async function releaseAppendPause(
   process: DispatchProcess
 ): Promise<boolean> {
   const answer = await processHook(process, "DELETE", pausePath(artifactId));
-  return blockedOf(answer, `releasing ${process}'s append pause`);
+  return pausedOf(answer, `releasing ${process}'s append pause`);
 }
 
 /** What `process` did with the document's rooms (`GET .../_test/room-counters`). */

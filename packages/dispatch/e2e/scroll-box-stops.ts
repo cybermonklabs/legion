@@ -118,7 +118,7 @@ type PageRequest = keyof PageAnswers;
  *  take to settle, in milliseconds. */
 interface AskedOfPage {
   readonly asked: PageRequest;
-  readonly keptForTree: string;
+  readonly heldScroller: string;
   readonly settleMs: number;
   readonly what: string;
 }
@@ -162,12 +162,12 @@ function askIn<K extends PageRequest>(
 ): Promise<PageAnswers[K]> {
   const sent: AskedOfPage = {
     asked: request,
-    keptForTree: HELD_SCROLLER,
+    heldScroller: HELD_SCROLLER,
     settleMs: expectTimeout,
     what,
   };
   return target.evaluate(async (element: Element, asking: AskedOfPage) => {
-    const { asked, keptForTree, settleMs, what } = asking;
+    const { asked, heldScroller, settleMs, what } = asking;
     type Walk = { readonly ids: WeakMap<Element, number>; next: number };
     const walks = window as unknown as Record<string, Walk | undefined>;
     const WALK = "__dispatchE2eTabWalk";
@@ -328,7 +328,7 @@ function askIn<K extends PageRequest>(
     // never excused, and neither is one in the row that holds the focus: there every scroller
     // that runs past its box is already kept, so a mark there is no row's doing.
     const reachedByRowKeys = (node: Element): boolean => {
-      if (!node.hasAttribute(keptForTree)) return false;
+      if (!node.hasAttribute(heldScroller)) return false;
       const row = node.closest("[data-node-row], [data-spec-cell]");
       return row !== null && !row.contains(focused());
     };

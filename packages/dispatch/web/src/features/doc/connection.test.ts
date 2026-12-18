@@ -1821,7 +1821,7 @@ test("a recovery row built on a history a rebuild replaced is withheld when the 
   typeInto(recovered, " recovered");
   await (await storeFor(artifact, 8201)).replace({
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    withhold: [],
+    holdPending: [],
   });
   const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);

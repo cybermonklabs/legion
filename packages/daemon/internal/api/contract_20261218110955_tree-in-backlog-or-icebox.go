@@ -2,7 +2,7 @@ package api
 
 import "github.com/sjawhar/legion/daemon/internal/record"
 
-// 20261204161426 tree-in-backlog-or-icebox: the held word of a member of a tree whose root
+// 20261218110955 tree-in-backlog-or-icebox: the held word of a member of a tree whose root
 // stands in backlog or icebox is `tree_in_backlog_or_icebox` (record.HeldTreeInBacklogOrIcebox),
 // and the route table names no child route of a removed operation by its path.
 //
@@ -29,7 +29,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // RemovedRoutes names the pattern at the historical removal boundary, 205. The request gate
 // resolves each recorded route through the server's mux, so the request records of 193, 199 and
 // 202 still pass. This entry changes no plugin request: its request shapes are inherited.
-const treeInBacklogOrIceboxContract = 20261204161426
+const treeInBacklogOrIceboxContract = 20261218110955
 
 func init() {
 	registerEntry(contractEntry{

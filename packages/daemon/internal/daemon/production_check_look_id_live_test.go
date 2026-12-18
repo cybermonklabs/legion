@@ -1888,8 +1888,8 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(7, "a merged root set back to todo inside its tree's linger while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn is refused", r.rootRunsAgain)
 	r.part(8, "a merged child set back to todo under its live tree while the late turn of look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn, and its pass from the new run's testing turn, are refused", r.childRunsAgain)
 	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
-	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childMovesToBacklog)
-	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootMovesToBacklog)
+	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childMovedToBacklog)
+	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootMovedToBacklog)
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
