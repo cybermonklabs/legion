@@ -455,12 +455,14 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 }
 
 // ReviewRule is what a branch's pull_request rules require of reviews: the most approvals any of
-// them requires (required_approving_review_count), and each of require_code_owner_review,
-// require_last_push_approval and required_review_thread_resolution that any of them turns on,
-// since GitHub holds a pull request to every rule that applies to its base.
+// them requires (required_approving_review_count), each of require_code_owner_review,
+// require_last_push_approval and required_review_thread_resolution that any of them turns on, and
+// RequiredReviewers where any required_reviewers entry asks at least one approval
+// (minimum_approvals), since GitHub holds a pull request to every rule that applies to its base.
 type ReviewRule struct {
 	Approvals                                      int
 	CodeOwners, LastPushApproval, ThreadResolution bool
+	RequiredReviewers                              bool
 }
 
 // BranchRuleResult is a branch's required checks, what its pull_request rules require of reviews,
@@ -522,6 +524,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				CodeOwners       bool `json:"require_code_owner_review"`
 				LastPushApproval bool `json:"require_last_push_approval"`
 				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
 
 				Checks []struct {
 					Context string `json:"context"`
@@ -550,6 +555,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
 				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
 				reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
+				for _, reviewer := range p.Reviewers {
+					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
+				}
 			case "required_status_checks":
 				for _, check := range rule.Parameters.Checks {
 					names[check.Context] = struct{}{}
