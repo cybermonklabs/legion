@@ -17,3 +17,6 @@ alter table public.events add column subject_owner text;
 alter table public.events add column subject_parties text[];
 create trigger events_keys before insert on public.events
 	for each row execute function public.dispatch_keys_of_event();
+-- CONTROL 3: events_one_subject added not valid, holding each event the outbox records published.
+alter table public.events add constraint events_one_subject
+	check (published_at is null or num_nonnulls(subject_project, subject_owner) = 1) not valid;

@@ -33,20 +33,16 @@ returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
+  -- CONTROL 13: rows that hold no key skipped.
   update public.events set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
     where artifact_id = document
+      and (subject_project is not null or subject_owner is not null)
       and (subject_project, subject_owner, subject_parties) is distinct from (key_project, key_owner, key_parties);
   update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
     where x.event_id in (select e.id from public.events e where e.artifact_id = document)
+      and (x.project_key is not null or x.owner is not null)
       and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
-  update public.events set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
-    where public.dispatch_document_reference_of_event(project_key, issue_key, artifact_id, type, payload) = document
-      and (subject_project, subject_owner, subject_parties) is distinct from (key_project, key_owner, key_parties);
-  update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
-    where x.event_id in (
-        select e.id from public.events e
-        where public.dispatch_document_reference_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) = document)
-      and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
+  -- CONTROL 15: a document's references.published events not re-keyed.
 end $$;
 revoke execute on function public.dispatch_rekey_document_events(uuid, text, text, text[]) from public;
 grant execute on function public.dispatch_rekey_document_events(uuid, text, text, text[]) to dispatch_app;
@@ -61,6 +57,4 @@ end $$;
 revoke execute on function public.dispatch_rekey_artifact_events() from public;
 grant execute on function public.dispatch_rekey_artifact_events() to dispatch_app;
 
-create trigger artifacts_rekey_events after update of project_key, session_id, issue_key on public.artifacts
-	for each row when ((old.project_key, old.session_id, old.issue_key) is distinct from (new.project_key, new.session_id, new.issue_key))
-	execute function public.dispatch_rekey_artifact_events();
+-- CONTROL 11: artifacts_rekey_events not made.

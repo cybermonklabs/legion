@@ -326,9 +326,6 @@ var eventsFill = `
 func eventSubjectMismatch(project, owner, parties string) string {
 	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
 				or (e.project_key is not null and ` + project + ` is distinct from e.project_key)
-				or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
-				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (d.project_key, d.owner, d.parties))
-				or (r.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (r.project_key, r.owner, r.parties))
 				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
 				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
 					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')

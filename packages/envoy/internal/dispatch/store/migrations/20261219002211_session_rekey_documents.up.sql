@@ -58,9 +58,7 @@ end $$;
 revoke execute on function public.dispatch_lock_session_key() from public;
 grant execute on function public.dispatch_lock_session_key() to dispatch_app;
 
-create trigger agent_sessions_lock_session_key_placed before insert on public.agent_sessions
-	for each row when (new.project_key is not null)
-	execute function public.dispatch_lock_session_key('id');
+-- CONTROL 17: agent_sessions_lock_session_key_placed not made.
 create trigger agent_sessions_lock_session_key_moved before update of project_key on public.agent_sessions
 	for each row when (old.project_key is distinct from new.project_key)
 	execute function public.dispatch_lock_session_key('id');

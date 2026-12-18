@@ -91,6 +91,7 @@ declare
   found_author jsonb;
   found_target text;
   found_parent uuid;
+  depth integer := 0;
   author_session text;
   target_session text;
   author_party text;
@@ -99,15 +100,15 @@ begin
     project_key := (select i.project_key from public.issues i where i.key = message_issue_key);
     return;
   end if;
-  -- in_reply_to is set once at insert and names an older message, so the walk to the root ends,
-  -- as main's own thread walk relies on (api.messageThreadCTE).
-  while parent is not null loop
+  -- CONTROL 9: the walk stopped after 64 replies.
+  while parent is not null and depth < 64 loop
     select m.author, m.target, m.in_reply_to into found_author, found_target, found_parent
     from public.messages m where m.id = parent;
     exit when not found;
     root_author := found_author;
     root_target := found_target;
     parent := found_parent;
+    depth := depth + 1;
   end loop;
   author_session := case when root_author ->> 'kind' = 'session' then nullif(root_author ->> 'id', '') end;
   author_party := case root_author ->> 'kind'
@@ -164,11 +165,7 @@ begin
   if named_document is not null then
     select s.subject_project, s.subject_owner, s.subject_parties into subject_project, subject_owner, subject_parties
     from public.dispatch_subject_of_event(null, null, named_document, null, null) s;
-  elsif event_type like 'message.%' and named_message ~* uuid_form then
-    select s.project_key, s.owner, s.parties into subject_project, subject_owner, subject_parties
-    from public.messages m
-    cross join lateral public.dispatch_subject_of_message(m.issue_key, m.author, m.target, m.in_reply_to) s
-    where m.id = named_message::uuid;
+  -- CONTROL 1: the message.* arm removed.
   end if;
   -- A message.* event whose message row is not found takes the session its payload names: the
   -- narrower audience, as the rule before this one gave such an event (the target session's
@@ -186,7 +183,8 @@ begin
   end if;
   if subject_project is null and subject_owner is null and event_type in ('message.accepted', 'message.answered',
       'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn',
-      'references.published', 'user_agent_state.updated') then
+      'references.published', 'user_agent_state.updated', 'user_state.updated') then
+    -- CONTROL 8: user_state.updated added to the kinds that fall to the deployment.
     subject_owner := 'deployment';
     subject_parties := '{}';
   end if;
@@ -204,8 +202,9 @@ declare
 begin
   document := coalesce(event_artifact_id,
     public.dispatch_document_reference_of_event(event_project_key, event_issue_key, event_artifact_id, event_type, event_payload));
+  -- CONTROL 19: a document's event takes no lock.
   if document is not null then
-    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = document;
+    session := null;
   else
     session := public.dispatch_session_subject_of_event(event_project_key, event_issue_key, event_artifact_id, event_type,
       event_payload);
@@ -254,9 +253,9 @@ begin
   perform 1 from public.events e join public.artifacts a on a.id = e.artifact_id
   where e.id = new.event_id
   for key share of a;
-  select s.subject_project, s.subject_owner, s.subject_parties into event_project, event_owner, event_parties
+  -- CONTROL 4: the key read from the event's own new key columns.
+  select e.subject_project, e.subject_owner, e.subject_parties into event_project, event_owner, event_parties
   from public.events e
-  cross join lateral public.dispatch_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) s
   where e.id = new.event_id;
   new.project_key := event_project;
   if tg_nargs > 0 and tg_argv[0] = 'owner' then

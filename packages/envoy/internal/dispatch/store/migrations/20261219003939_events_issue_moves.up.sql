@@ -35,8 +35,7 @@ end $$;
 revoke execute on function public.dispatch_events_move_lock_order() from public;
 grant execute on function public.dispatch_events_move_lock_order() to dispatch_app;
 
-create trigger issues_move_lock_order_events before update of project_key on public.issues
-	for each statement execute function public.dispatch_events_move_lock_order();
+-- CONTROL 6: issues_move_lock_order_events not made.
 
 create function public.dispatch_rekey_issue_events() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
@@ -51,6 +50,4 @@ end $$;
 revoke execute on function public.dispatch_rekey_issue_events() from public;
 grant execute on function public.dispatch_rekey_issue_events() to dispatch_app;
 
-create trigger issues_rekey_events after update of project_key on public.issues
-	for each row when (old.project_key is distinct from new.project_key)
-	execute function public.dispatch_rekey_issue_events();
+-- CONTROL 5: issues_rekey_events not made.
