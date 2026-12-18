@@ -348,6 +348,17 @@ func constantPartMatches(key KeyPart, args []token) bool {
 			args = args[2:]
 		}
 		return slices.Equal(args, []token{{"hashtext", 'w'}, {"(", 'p'}, {key.Text, 's'}, {")", 'p'}})
+	case ExtendedHashInput:
+		// hashtextextended(<prefix> || <the entity's text>, 0): the prefix is the key's constant part.
+		if wordAt(args, 0, "pg_catalog") && punctuationAt(args, 1, ".") {
+			args = args[2:]
+		}
+		if key.Text == "" || !wordAt(args, 0, "hashtextextended") || !punctuationAt(args, 1, "(") {
+			return false
+		}
+		inner, end := arguments(args, 1)
+		return end == len(args) && len(inner) == 2 && slices.Equal(inner[1], []token{{"0", 'n'}}) &&
+			len(inner[0]) > 3 && inner[0][0].is('s', key.Text) && punctuationAt(inner[0], 1, "|") && punctuationAt(inner[0], 2, "|")
 	}
 	return false
 }
@@ -391,6 +402,8 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 	}{
 		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row", nil},
 		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with scope or key arguments that do not match owner-lock-gate", nil},
+		{"wrong prefix", `create function public.planted(p_id text) returns void as $$ select pg_advisory_xact_lock_shared(hashtextextended('meaning_vector:' || p_id, 0)); $$ language sql;`, "planted takes pg_advisory_xact_lock_shared with scope or key arguments that do not match meaning-vectors-owner", &MeaningVectorsOwner},
+		{"listed prefix", `create function public.planted(p_id text) returns void as $$ select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_id, 0)); $$ language sql;`, "", &MeaningVectorsOwner},
 		{"mode the row does not list", `create function public.planted(p_project text) returns void as $$ select pg_advisory_xact_lock_shared(hashtext('issue-rank:' || p_project)); $$ language sql;`, "planted takes pg_advisory_xact_lock_shared in a mode that issue-rank does not list", &IssueRank},
 		{"dropped function", planted + `drop function public.planted();`, "", nil},
 		{"replaced function", planted + `create or replace function public.planted() returns void as $$ begin end; $$ language plpgsql;`, "", nil},

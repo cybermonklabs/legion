@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -223,62 +222,50 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-// acquireIndexBuildSession takes a shared-pool connection and tries the session advisory key.
+// indexBuildKey is the session key an index build holds on its connection: the registry's take of
+// it, and the key and the name its errors give.
+type indexBuildKey struct {
+	lock advisorystore.Take
+	key  int64
+	name string
+}
+
+// acquireIndexBuildSession takes a shared-pool connection and tries the build's session key.
 // If the key is held it returns held; otherwise it pins the session and disables client connection
 // checks so a sent build can outlive its caller. The caller releases the key and closes the
 // connection with finishIndexBuildSession, unless a build outlives it.
-func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
+func (s *Store) acquireIndexBuildSession(ctx context.Context, build indexBuildKey, held error) (*pgxpool.Conn, error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	conn := pooled.Conn()
-	var granted bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+	granted, err := build.lock.TryInExecMode(ctx, conn)
+	if err != nil {
+		// As the migration runner's failed lock (inMigrationLockTx): the key may have been
+		// granted, and no unlock can tell, so the close alone ends it.
 		s.closeAndDrop(ctx, pooled)
-		return nil, fmt.Errorf("take index build lock: %w", err)
+		return nil, fmt.Errorf("try %s: %w", build.name, err)
 	}
 	if !granted {
 		pooled.Release()
 		return nil, held
 	}
 	if err := s.locking.PinSession(ctx, conn); err != nil {
-		return nil, errors.Join(err, s.freeIndexBuildKeyThenClose(ctx, pooled, key, "the index build lock"))
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build.key, build.name, build.lock.Unlock()))
 	}
 	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
-		return nil, errors.Join(err, s.freeIndexBuildKeyThenClose(ctx, pooled, key, "the index build lock"))
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build.key, build.name, build.lock.Unlock()))
 	}
 	return pooled, nil
 }
 
 // finishIndexBuildSession releases the key, closes the connection, and diagnoses a lock timeout.
 // It joins any key-release error with the build error.
-func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
-	keyErr := s.freeIndexBuildKeyThenClose(ctx, pooled, key, keyName)
+func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, build indexBuildKey, err error) error {
+	keyErr := s.freeKeyThenClose(ctx, pooled, build.key, build.name, build.lock.Unlock())
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
 	return errors.Join(err, keyErr)
-}
-
-// freeIndexBuildKeyThenClose is freeKeyThenClose for the session key acquireIndexBuildSession
-// tried: it frees key with pg_advisory_unlock, under a duty.LeaseCall of its own and never on
-// ctx, then closes the connection and drops it from the pool, and says where the key was not
-// freed, for the caller to join to its own error.
-func (s *Store) freeIndexBuildKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
-	defer s.closeAndDrop(ctx, pooled)
-	conn := pooled.Conn()
-	if conn.IsClosed() {
-		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
-	}
-	unlock, cancel := duty.LeaseCall()
-	defer cancel()
-	var freed bool
-	if err := conn.QueryRow(unlock, `select pg_advisory_unlock($1)`, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {
-		return fmt.Errorf("%s %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", name, key, err)
-	}
-	if !freed {
-		return fmt.Errorf("%s %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", name, key)
-	}
-	return nil
 }
 
 // buildSearchIndexes builds each of indexes, each an index on search_items, that is not yet valid,
@@ -321,7 +308,8 @@ func (s *Store) freeIndexBuildKeyThenClose(ctx context.Context, pooled *pgxpool.
 // first comment names: the next process finds the key held until the backend has finished, and
 // then the index built.
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
-	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	build := indexBuildKey{advisorystore.LockSearchIndexBuild(), SearchIndexLockKey, searchIndexKeyName}
+	pooled, err := s.acquireIndexBuildSession(ctx, build, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +321,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if outlived {
 			return
 		}
-		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, build, err)
 		if failedIndex != "" {
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}

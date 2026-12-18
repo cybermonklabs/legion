@@ -236,14 +236,25 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		if statement.sql == pullRequestLinkReadsSQL {
+		switch statement.sql {
+		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
+		case pullRequestLinkReadPairsSQL:
+			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
 	case &PriorityMembers:
 		return LockPriorityMembers()
+	case &MeaningVectorIndexBuild:
+		return LockMeaningVectorIndexBuild()
+	case &MeaningVectorPartition:
+		return TryMeaningVectorPartition()
+	case &GitHubSnippetCache:
+		return LockGitHubSnippetCache()
+	case &MergeBotStagingStart:
+		return LockMergeBotStagingStart(in["repo"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -330,6 +341,26 @@ type fixtureRunner interface {
 	Querier
 }
 
+// meaningVectorsOwnerStatement is the statement of migration 20261212052520 that takes the meaning
+// vectors' owner key in mode, in the migration's own text, over an owner's kind $1 and id $2:
+// meaning_vectors_sync's shared take, or the try of meaning_vectors_fill_batch. The rest of those
+// functions reads the whole schema, which this package's test database does not hold.
+func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
+	t.Helper()
+	migration, err := os.ReadFile("../migrations/20261212052520_meaning_vectors.up.sql")
+	must(t, err)
+	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	if mode == Tried {
+		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
+	}
+	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
+	found := regexp.MustCompile(take).FindSubmatch(body)
+	if found == nil {
+		t.Fatalf("migration 20261212052520's %s takes no owner key in mode %s", function, modeName(mode))
+	}
+	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
+}
+
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
@@ -365,6 +396,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
+		must(t, err)
+	case row == &MeaningVectorsOwner:
+		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

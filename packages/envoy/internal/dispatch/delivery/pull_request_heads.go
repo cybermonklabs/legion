@@ -551,7 +551,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 // storedHeadSpelling is the repository the write of repo's pull request number lands on, inside
-// the write's transaction and under its lock (refs.PullRequestHeadLock, which is keyed by the
+// the write's transaction and under its lock (advisorystore.PullRequestLinkRead, which is keyed by the
 // repository in lower case): the first row stored for the pull request under repo in any letter
 // case, so a write never makes a second row that differs from a stored one in case alone, and else
 // repo. The write then lands on the pull request's stored facts, and its own rules decide which
@@ -788,7 +788,7 @@ type creditBefore struct {
 // with the source of the newest of those moves that names the issue it holds; nobody, with the
 // source "none", where no delivery row is stored. A record a release before this one credited
 // holds an issue no move named, and answers that issue with the source "none".
-// The caller holds the pull request's advisory lock (refs.PullRequestHeadLock), which that walk
+// The caller holds the pull request's advisory lock (advisorystore.PullRequestLinkRead), which that walk
 // takes before it moves a pull request, so the issue does not move under this read.
 func attributionBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (creditBefore, error) {
 	var headed bool
@@ -1108,7 +1108,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 
 // rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
 // heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
-// on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
+// on (check_states_rekey_former_heads), under the surviving row's lock (advisorystore.PullRequestLinkRead),
 // which every write of that row takes before it reads the bounds a former head is kept by.
 //
 // Where the dropped row credits another issue than the surviving row, it appends, through broker,

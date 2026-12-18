@@ -11,7 +11,7 @@ With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each 
 No production configuration sets the variable.
 The tests' Postgres fixture hands its value to the registry (`storetest`, `RecordTo`), and package `store`'s own `TestMain` does the same for its tests.
 
-CI's `dispatch-lock-order` job runs the server's concurrent write tests with the recorder on (`.github/scripts/dispatch-lock-order.sh`).
+CI's test `//packages/envoy:dispatch_lock_order`, in a `test-arm64` leg, runs the server's concurrent write tests with the recorder on (`.github/scripts/dispatch-lock-order.sh`).
 Then the order tests (`order_test.go`) build the graph of "taken after" between classes, and fail on each of these:
 
 - a cycle of the graph that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them;
@@ -20,7 +20,7 @@ Then the order tests (`order_test.go`) build the graph of "taken after" between 
 
 - an edge that runs against `Order`;
 
-- a test binary of the job that wrote no record file.
+- a test binary of that run that wrote no record file.
 
 A class is a row's name, except for a take of a key that the transaction created and marked as created: that take has a class of its own.
 The owner lock of an issue that a create numbers, and of a document that it creates, is such a class (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `CreatedOwner`).
@@ -94,26 +94,35 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `github-snippet-cache`
 - `search-index-build`
+- `meaning-vector-index-build`
+- `meaning-vector-partition`
 - `merge-window-post-budget`
+- `merge-bot-staging-start`
 - `search-coverage-counts`
 - `files-backfill`
 - `duty-lease`
 - `process-registry`
 - `build-announce`
+- `meaning-vectors-owner`
 - `priority-members`
 - `migration`
 <!-- end of advisory lock order -->
 
 ## Access reads before a write's locks
 
+An access fact decides whether a caller may see a write's target or make the write: a project's visibility and the credential's coverage of it, the caller's scopes, roles and bindings, the ownership of a run that the write names, and the open state of the owner that the write lands on.
 Some writes read an access fact before their locks, and read it again under them, where the second read decides.
 Each write that the list below names has a race test in `internal/dispatch/api/access_reads_under_locks_test.go`.
 The test changes the fact while the write waits for its lock, and sees the write refused.
 
-- A create reads its own project's visibility for a scoped caller on the pool (`projectVisibility`).
+- A create that files a new issue reads its own project's visibility for a scoped caller on the pool (`projectVisibility`).
   It reads the visibility again in the statement after the project's owner lock, sent in the same batch (`store.LockOwnerAndRead` in `createIssueFrom`).
   A change of visibility takes that same owner lock.
+
+- A create that names priority 0 reads the project's controller binding on the pool (`controllerP0Role` in `refuseP0WithoutScope`).
+  It decides that again after the project's owner lock (`refuseP0WithoutScope` in `createIssueFrom`), which a write of the controller takes too.
 
 - A create or a PATCH reads the project of a parent or a `blocked_by` target of another project before any lock (`foreignDependencyTargets`).
   It reads that project again under the dependency locks (`readCreateParent`, `validateIssueParent`, `writeBlockedBy`).
@@ -124,12 +133,15 @@ The test changes the fact while the write waits for its lock, and sees the write
   It decides that again under the dependency locks, which every write of a priority or a parent takes first (`decidePatchP0` in `writeIssue`).
   Any other close makes no first read.
 
-- A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`).
-  It reads that again under the issue's owner lock (`lockCommentOwner`).
+- Each writer of an issue's or a project document's own rows, such as an ask, a comment, an upload, a version or a review, decides the owner's state under the owner's lock (`lockOwnerForWrite`, through `requireOpenOwnerStatus` or `lockCommentOwner`).
+  It refuses a deleted document 410 `ARTIFACT_DELETED`, and a closed issue where the write says so.
+  A comment on a document reads whether the document is deleted on the pool, and is refused under the lock when a delete commits while it waits.
+  A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`), and an upload to an issue reads that on the pool before it reads the body (`refuseUploadToAClosedIssue`).
+  Each of the two is refused under the issue's owner lock when the issue closes while it waits.
   A plain comment is taken on a closed issue.
 
-- An upload to an issue reads whether the issue is open on the pool, before it reads the body (`refuseUploadToAClosedIssue`, through `refuseOwnerBeforeResolving`).
-  It reads that again under the issue's owner lock (`requireOpenOwnerStatus` in `storeArtifact`).
+- A rebuild reads whether its document is deleted on the pool (`loadArtifactForRequest` in `rebuildDocument`).
+  It reads that again in the statement after the document's owner lock (`lockArtifactOwner` in `docs.RebuildDocument`).
 
 - Results retraction reads the project of the check's issue before its transaction (`projectOfRetractedCheck`, which `withinProjectScope` asks beside the result's own issue).
   In its transaction it reads the result, takes the owner lock of the check's issue, and reads that project again (`refuseRetractionOfUncoveredCheck`).
@@ -140,12 +152,32 @@ The test changes the fact while the write waits for its lock, and sees the write
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
 
-- A write of a project's controller reads the project's visibility at admission (`withinProjectScope`).
-  It asks again whether the credential covers the project, on the visibility that it reads under the project's owner lock (`storeProjectController`).
-
 The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
 It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
+`PUT /api/v2/asks/{id}/state` reads the same kind on the pool, and checks it again under that lock (`recordAnswer`).
 No server write changes an ask's kind; only migration `0035_drop_action_asks` ever did.
+
+These writes read an access fact before their locks and stand on that read, each for the reason it gives:
+
+- The answer to an external ref that Dispatch already imported (`respondWithExistingExternalIssue` in `createIssueFrom`) writes no issue of the project, and takes only that issue's owner lock, which no change of visibility takes.
+  So it stands on its admission read.
+
+- A subscriber removal, `DELETE` of an issue's or a document's subscriber in either API version (`unsubscribeIssueSession`, `unsubscribeArtifactSession`, `unsubscribeIssueSessionV2`, `unsubscribeArtifactSessionV2`), reads on the pool whether the caller sees its object's project (`requireSeenIssue`, `requireSeenProject`).
+  A session removes only its own subscription, and a second read that refused would keep it subscribed to a project it no longer sees.
+
+- A write that names a run of the command bar reads the run's author and whether the run is live once (`withinGoingRun`).
+  No server write changes a run's author, and only time ends its life: the POST inserts the run's row of `going_requests`, and the sweep deletes it once it is past its `ends_at`.
+
+- The facts that the Envoy listener holds, such as a session's hand-off, are not rows of Dispatch, and no Dispatch lock orders them.
+
+- A write of a project's controller is admitted only for that project's Legion daemon, whose credential names the project, or for a credential that holds the person scope, which names no project (`putProjectController`).
+  Neither right depends on the project's visibility, so no change of it between the admission and the project's owner lock changes the answer.
+
+- The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
+
+- A reasoning node is seen by its author alone, and no writer changes a node's author.
+
+A write that takes no advisory lock, such as the near-copy refusal and the CI result on a project, is outside the order this file publishes.
 
 The access package's writes read a project's owner only under the project's owner lock (`access.LockForAccessWrite`, `access.ReadOwner`).
 No route calls them yet.
@@ -156,8 +188,7 @@ That read never decides what the write writes.
 `store.RecordMachineLoginRevocation` takes the approval lock itself without waiting, and refuses with `store.ErrMachineLoginApprovalInFlight` while another transaction holds it.
 So a read that went stale costs one lock taken for nothing, or one refusal, and no wrong record.
 
-For each scoped write that the list above does not name, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) is the only read of the project that the request's address names.
-It is the request's admission read.
+For each scoped write that neither list above names, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads the project that the request's address names, at the request's admission, and no read under a lock reads it again.
 A request admitted before a change of its project's visibility is ordered before that change, as an authorization at admission is.
 A second read under the project's owner lock would make each scoped write wait on every writer of its project.
 

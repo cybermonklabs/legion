@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Every read returns the database clock in the statement that reads its state.
@@ -93,7 +93,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
+	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
 	// An ending active row may publish a unit hold. Observe that ending before

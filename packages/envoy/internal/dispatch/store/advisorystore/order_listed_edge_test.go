@@ -9,7 +9,7 @@ import (
 // not hold it, so the check fails on it. Here two planted
 // writes close spec-terms -> issue-rank -> owner-lock/issue -> spec-terms, which shares only the
 // board PATCH's issue-rank -> owner-lock/issue with the listed cycle. The recorded graph of CI's
-// dispatch-lock-order job holds such a cycle today: a create holds its seed document's
+// //packages/envoy:dispatch_lock_order holds such a cycle today: a create holds its seed document's
 // document-room when it takes issue-rank, and lockArtifactOwner holds owner-lock/issue when it
 // takes document-room.
 func TestACycleThroughAListedCyclesExemptEdgeFails(t *testing.T) {

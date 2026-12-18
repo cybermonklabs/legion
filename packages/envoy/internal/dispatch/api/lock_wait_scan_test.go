@@ -137,8 +137,10 @@ func (reason lockWaitReason) problem(site lockWaitSite, lockFunctions map[string
 			fault = "it is not a row lock that selects a constant"
 		}
 	case lockInsideALargerStatement:
-		if !strings.HasPrefix(site.statement, "with ") {
-			fault = "it is not a with ahead of a write or a read"
+		writeFromLockedRows := (strings.HasPrefix(site.statement, "insert into ") || strings.HasPrefix(site.statement, "delete from ")) &&
+			rowLockWaits(site.statement)
+		if !strings.HasPrefix(site.statement, "with ") && !writeFromLockedRows {
+			fault = "it is not a with ahead of a write or a read, nor an insert or a delete from rows it locks"
 		}
 	case lockUnderItsOwnStatementTimeout:
 		if !strings.HasPrefix(site.statement, statementTimeoutSpelled) {

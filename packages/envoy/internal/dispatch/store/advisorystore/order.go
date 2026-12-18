@@ -15,7 +15,7 @@ import (
 // The lock order, by the method of the Linux kernel's lock validator, lockdep: the order between lock classes is learned from what runs, and a cycle is
 // refused. The recorder (recorder.go) writes what each statement took while its connection held
 // what; Graph turns those records into the graph of "taken after" between classes; the server's
-// concurrent write tests, run with the recorder on (CI's dispatch-lock-order job), must leave a
+// concurrent write tests, run with the recorder on (CI's //packages/envoy:dispatch_lock_order), must leave a
 // graph whose only cycles are KnownCycles, each of which must still occur; and every edge but a
 // known cycle's exempt ones follows Order, which this package's README.md states.
 
@@ -468,9 +468,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
 // lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add takes a
-// kind's lock first in its own transaction (graphstore.AddLensKind); and the priority members' lock
-// comes after every lock a transaction takes, since the deferred triggers of priority_members and
-// issue_resolved take it at the commit and each boot fill's batch takes no other.
+// kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors' owner
+// lock comes after every lock a writer of embeddings holds, since the triggers of that write take
+// it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet cache's
+// publication, the meaning vector partition's attach and the meaning vector index build take
+// their lock with no other; and the priority members' lock comes after every lock a transaction
+// takes, since the deferred triggers of priority_members and issue_resolved take it at the commit
+// and each boot fill's batch takes no other.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -510,13 +514,18 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
+	MeaningVectorIndexBuild.Name,
+	MeaningVectorPartition.Name,
 	MergeWindowPostBudget.Name,
+	MergeBotStagingStart.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	DutyLease.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
+	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	Migration.Name,
 }

@@ -59,4 +59,4 @@ body: |-
   pgx permits continuation.
 time: 2026-12-03T20:09:50Z
 custom:
-    Issue: INFRA-7303
+    Issue: pr6846

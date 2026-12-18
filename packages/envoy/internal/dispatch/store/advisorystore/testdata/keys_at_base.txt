@@ -71,3 +71,15 @@ storetest-template-hold|tried|session|class=envoy dispatch storetest template ho
 lens-kind|exclusive|transaction|id=fixture-kind|advisory|4294967295|3708521622|1|ExclusiveLock
 # captured at 6881c83adf4f3c77fe5773b62c60240f3eed3a33 (internal/dispatch/store/search_indexes.go:171,252)
 search-index-build|tried|session||advisory|1397900104|1229215810|1|ExclusiveLock
+# captured at 297b4489 (internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:93)
+meaning-vectors-owner|shared|transaction|kind=issue;id=ACME-1|advisory|4068206847|459406126|1|ShareLock
+# captured at 297b4489 (internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:527)
+meaning-vectors-owner|tried|transaction|kind=issue;id=ACME-1|advisory|4068206847|459406126|1|ExclusiveLock
+# captured at 297b4489 (internal/dispatch/store/meaning_vectors_indexes.go:16,56)
+meaning-vector-index-build|tried|session||advisory|1297499459|1229215810|1|ExclusiveLock
+# captured at 297b4489 (internal/dispatch/store/meaning_vectors_partitions.go:72)
+meaning-vector-partition|tried|transaction||advisory|1297499459|1346458196|1|ExclusiveLock
+# captured at d1a34bbd (internal/dispatch/store/github_snippets.go:271)
+github-snippet-cache|exclusive|transaction||advisory|2255896671|0|2|ExclusiveLock
+# captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)
+merge-bot-staging-start|exclusive|transaction|repo=example/acme|advisory|3127927005|2131595238|1|ExclusiveLock

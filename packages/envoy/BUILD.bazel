@@ -1340,6 +1340,32 @@ step_test(
     ],
 )
 
+# Job test-arm64: the Dispatch server's concurrent write tests with the advisory-lock registry's
+# recorder on, then the registry package's tests, which judge the recorded lock order against
+# advisorystore.Order and KnownCycles (.github/scripts/dispatch-lock-order.sh). The host go runs
+# them over this module's tree and the workspace files, on the leg's Postgres, which the target
+# inherits as an external test; the records and each package's log are its undeclared outputs.
+# keep
+step_test(
+    name = "dispatch_lock_order",
+    timeout = "long",
+    command = [
+        "bash",
+        "../../.github/scripts/dispatch-lock-order.sh",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:dispatch-lock-order.sh",
+        "//:go_work",
+    ],
+    deadline = 2400,
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host

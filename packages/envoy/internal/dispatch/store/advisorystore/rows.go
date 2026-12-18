@@ -132,6 +132,8 @@ const (
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
 	ObservationsLockKey            int32 = 6901
 	SearchIndexLockKey             int64 = 0x5352434849445842
+	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
+	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	MigrationKey                   int64 = 8150001
 	SessionOwnerName                     = "dispatch-session-owner"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
@@ -204,8 +206,20 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
-	priorityMembersSQL       = `select public.priority_members_lock()`
+	// pullRequestLinkReadPairsSQL is pullRequestLinkReadKey over pull requests of several
+	// repositories, the repository $1[i] beside the number $2[i].
+	pullRequestLinkReadPairsSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
+		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
+	priorityMembersSQL            = `select public.priority_members_lock()`
+	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
+	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
+	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
+	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
+	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
+	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 )
 
 // The two storetest template locks take their class as $1, so a scheme of storetest's own rows
@@ -462,11 +476,12 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read against the write of its head: the head write and the park of owed link reads each take it before they read the owed row, so one commits before the other reads it.",
+		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		// The head write takes one pull request's key; the park takes those of several in key order.
-		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}},
+		// The head write takes one pull request's key; the park takes those of several in key order,
+		// and the walk those of several repositories in key order.
+		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -487,6 +502,43 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
 	}
+	MeaningVectorIndexBuild = Row{
+		Name: "meaning-vector-index-build", Key: single(literal(MeaningVectorsIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The build of each project partition's HNSW index on meaning_vectors, including the drop of an INVALID leftover before rebuilding it.",
+		Why:           "Every process builds the same partitions' indexes; a second build must neither race a build nor drop the INVALID index it is still building, even after its caller stops.",
+		KeyCapturedAt: "297b4489",
+		Statements:    []Statement{{Tried, Session, meaningVectorIndexBuildSQL}}, unlockSQL: meaningVectorIndexBuildUnlock,
+	}
+	MeaningVectorPartition = Row{
+		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The attach of a project's partition to meaning_vectors, which moves the project's rows out of the default partition under its ACCESS EXCLUSIVE lock.",
+		Why:           "Every process ensures every project's partition, and each attach locks the one default partition, so one attach runs at a time and the others skip rather than queue behind it.",
+		KeyCapturedAt: "297b4489",
+		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
+	}
+	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
+	// triggers of embeddings and in the fill's batch, which Go calls through FillMeaningVectorsBatch.
+	MeaningVectorsOwner = Row{
+		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill tries it exclusive while it copies the owner's sources.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch.",
+		KeyCapturedAt: "297b4489",
+	}
+	GitHubSnippetCache = Row{
+		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
+		Why:           "The prune ranks every cached file of every repository against one byte bound, so two publications must not each prune by a ranking the other changes.",
+		KeyCapturedAt: "d1a34bbd",
+		Statements:    []Statement{{Exclusive, Transaction, gitHubSnippetCacheSQL}},
+	}
+	MergeBotStagingStart = Row{
+		Name: "merge-bot-staging-start", Key: single(extendedHash("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The start of one repository's merge bot staging: its read of the repository's in-flight staging and holds, and its insert of the new staging.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "5284aea0",
+		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -499,16 +551,21 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
-	"delivery_change_log":            {&DeliveryChangeLog},
-	"delivery_changes_drain":         {&DeliveryChangeLog},
-	"owner_lock_legacy_arrival":      {&OwnerLockGate},
-	"owner_lock_legacy_registration": {&OwnerLockGate},
-	"owner_lock_fleet":               {&OwnerLockGate},
-	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
-	"priority_members_lock":          {&PriorityMembers},
-	"priority_members_lock_shared":   {&PriorityMembers},
+	"delivery_change_log":                   {&DeliveryChangeLog},
+	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
+	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
+	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
+	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
+	"owner_lock_legacy_arrival":             {&OwnerLockGate},
+	"owner_lock_legacy_registration":        {&OwnerLockGate},
+	"owner_lock_fleet":                      {&OwnerLockGate},
+	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":                 {&PriorityMembers},
+	"priority_members_lock_shared":          {&PriorityMembers},
 }

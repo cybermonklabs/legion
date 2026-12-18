@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# The dispatch-lock-order job's step: the Dispatch server's concurrent write tests with the
-# advisory-lock registry's recorder on, then every test of the registry's package
+# The step of //packages/envoy:dispatch_lock_order: the Dispatch server's concurrent write tests
+# with the advisory-lock registry's recorder on, then every test of the registry's package
 # (internal/dispatch/store/advisorystore): the tests of the lock order over what the write tests
-# recorded (order_test.go), and the registry's key, row, migration and timer tests, which this job
-# runs on each pull request that changes the server.
+# recorded (order_test.go), and the registry's key, row, migration and timer tests, which CI runs
+# on each pull request that changes the server.
 #
-# Run from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the job's Postgres and
-# DISPATCH_LOCK_ORDER_RECORD an empty directory, which the registry writes one record file into
-# for each test binary. LOCK_ORDER_TESTS is the one declaration of the concurrent write tests:
-# every top-level test of each file runs, by name, one go test for each package, and the order
-# tests then require a record file of each of those packages' test binaries
-# (DISPATCH_LOCK_ORDER_PACKAGES), so a package whose tests stopped taking a lock through the
-# registry fails rather than passing in silence. A file named here that is gone, or holds no test,
-# fails the step. Each go test writes its test2json events for the job's upload, as every Go job
-# of the router does (docs/testing.md, "Which tests a CI job ran").
+# Run from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres: a test leg's own,
+# which the target inherits as an external test does. The registry writes one record file for
+# each test binary into DISPATCH_LOCK_ORDER_RECORD, an empty directory under the test's undeclared
+# outputs where it is unset, so a leg's evidence keeps each recorded edge and the writes that made
+# it. LOCK_ORDER_TESTS is the one declaration of the concurrent write tests: every top-level test
+# of each file runs, by name, one go test for each package, and the order tests then require a
+# record file of each of those packages' test binaries (DISPATCH_LOCK_ORDER_PACKAGES), so a
+# package whose tests stopped taking a lock through the registry fails rather than passing in
+# silence. A file named here that is gone, or holds no test, fails the step. Each go test runs
+# with -v, so the log names each test and its result, and keeps that log beside the records.
 set -euo pipefail
 
-: "${DISPATCH_TEST_DATABASE_URL:?the Postgres of the job}" "${DISPATCH_LOCK_ORDER_RECORD:?the record directory}"
-events=${RUNNER_TEMP:?}/go-test-events
+: "${DISPATCH_TEST_DATABASE_URL:?the Postgres of the run}"
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-${RUNNER_TEMP:?a directory for the step's outputs}}
+export DISPATCH_LOCK_ORDER_RECORD=${DISPATCH_LOCK_ORDER_RECORD:-$outputs/lock-order-records}
+events=$outputs/go-test-logs
 
 LOCK_ORDER_TESTS=(
   internal/dispatch/access/group_delete_race_test.go
@@ -74,8 +77,8 @@ for pkg in $(printf '%s\n' "${LOCK_ORDER_TESTS[@]}" | xargs -n1 dirname | sort -
   done
   pattern=$(tests_of "${files[@]}")
   name=$(basename "$pkg")
-  gotestsum --jsonfile "$events/dispatch-lock-order-$name.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 20m -v -run "$pattern" "./$pkg"
+  go test -count=1 -timeout 20m -v -run "$pattern" "./$pkg" 2>&1 | tee "$events/dispatch-lock-order-$name.log"
   binaries+=("$name.test")
 done
 
-DISPATCH_LOCK_ORDER_PACKAGES="${binaries[*]}" gotestsum --jsonfile "$events/dispatch-lock-order.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v ./internal/dispatch/store/advisorystore
+DISPATCH_LOCK_ORDER_PACKAGES="${binaries[*]}" go test -count=1 -v ./internal/dispatch/store/advisorystore 2>&1 | tee "$events/dispatch-lock-order.log"

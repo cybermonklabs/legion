@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // GitHubSnippets is the shared byte cache, authority records and finite read leases. No method
@@ -268,7 +269,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	}
 	if len(result.Files) > 0 {
 		// Serialize only cache publication and pruning, never an HTTP read or a cache hit.
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`); err != nil {
+		if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
 			return false, err
 		}
 		for _, f := range result.Files {

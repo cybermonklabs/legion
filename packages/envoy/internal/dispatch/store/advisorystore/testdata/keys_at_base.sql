@@ -418,4 +418,51 @@ select pg_try_advisory_lock(0x5352434849445842) \g /dev/null
 \echo '# captured at 6881c83adf4f3c77fe5773b62c60240f3eed3a33 (internal/dispatch/store/search_indexes.go:171,252)'
 select 'search-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 297b4489 internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:93, the
+-- shared take of meaning_vectors_sync, over an owner's kind and id
+\set mv_kind issue
+\set mv_id ACME-1
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || :'mv_kind' || '/' || split_part(:'mv_id', '#', 1), 0)) \g /dev/null
+\echo '# captured at 297b4489 (internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:93)'
+select 'meaning-vectors-owner', 'shared', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
+
+-- 297b4489 internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:527, the
+-- try of meaning_vectors_fill_batch for one owner
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || :'mv_kind' || '/' || :'mv_id', 0)) \g /dev/null
+\echo '# captured at 297b4489 (internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql:527)'
+select 'meaning-vectors-owner', 'tried', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
+
+-- 297b4489 internal/dispatch/store/meaning_vectors_indexes.go:16,56, through
+-- internal/dispatch/store/search_indexes.go:225
+select pg_try_advisory_lock(0x4d56454349445842) \g /dev/null
+\echo '# captured at 297b4489 (internal/dispatch/store/meaning_vectors_indexes.go:16,56)'
+select 'meaning-vector-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 297b4489 internal/dispatch/store/meaning_vectors_partitions.go:11,72
+begin;
+select pg_try_advisory_xact_lock(0x4d56454350415254) \g /dev/null
+\echo '# captured at 297b4489 (internal/dispatch/store/meaning_vectors_partitions.go:72)'
+select 'meaning-vector-partition', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- d1a34bbd internal/dispatch/store/github_snippets.go:271
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0) \g /dev/null
+\echo '# captured at d1a34bbd (internal/dispatch/store/github_snippets.go:271)'
+select 'github-snippet-cache', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 5284aea0 internal/dispatch/mergebot/mergebotstore/staging.go:95
+prepare fixture_staging_start as select pg_advisory_xact_lock(hashtextextended($1,0));
+begin;
+execute fixture_staging_start(:'repo') \g /dev/null
+\echo '# captured at 5284aea0 (internal/dispatch/mergebot/mergebotstore/staging.go:95)'
+select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
 \endif

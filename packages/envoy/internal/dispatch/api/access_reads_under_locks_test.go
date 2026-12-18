@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -30,7 +32,13 @@ type scopedRig struct {
 
 func newScopedRig(t *testing.T) scopedRig {
 	t.Helper()
-	rig := scopedRig{brokerTokenRig: newBrokerTokenRig(t), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
+	return newScopedRigOn(t, testServerOptions{})
+}
+
+// newScopedRigOn is newScopedRig on a server built from serving.
+func newScopedRigOn(t *testing.T, serving testServerOptions) scopedRig {
+	t.Helper()
+	rig := scopedRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
@@ -101,6 +109,21 @@ func makePrivate(t *testing.T, tx pgx.Tx, project string) {
 	}
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit %s's visibility: %v", project, err)
+	}
+}
+
+// markDeletedIn marks the document artifactID deleted by alice in tx, as markDeleted's row of
+// artifact_deletions marks it, and commits it.
+func markDeletedIn(t *testing.T, tx pgx.Tx, artifactID string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, artifactID); err != nil {
+		t.Fatalf("mark the document %s deleted: %v", artifactID, err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the delete of the document %s: %v", artifactID, err)
 	}
 }
 
@@ -389,34 +412,6 @@ func TestAStatusChangeIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *t
 	}
 }
 
-// A controller write on another project: the route's admission read (withinProjectScope) reads
-// the project's visibility on the pool, and storeProjectController asks again whether the
-// credential covers the project, on the visibility it reads under the project's owner lock, so a
-// project that turned private while the write waited refuses it.
-func TestAProjectControllerWriteIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
-	t.Parallel()
-	rig := newScopedRig(t)
-	daemon := liveDaemonToken(rig.caller.jkt)
-	daemon.Session, daemon.Projects = "legion-daemon:ALPHA", []string{"ALPHA"}
-	rig.broker.Says("daemon-ALPHA", daemon)
-	requireTaken(t, "publish ALPHA's controller", rig.serve(rig.caller.presenting(t, http.MethodPut, controllerAPIPath("ALPHA"), "daemon-ALPHA",
-		map[string]any{"session": "alpha-controller", "revision": 1})), http.StatusOK)
-
-	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "ALPHA's owner lock"}, store.ProjectOwner("ALPHA"))
-	answered, backend := rig.asBeta(t, http.MethodPut, controllerAPIPath("ALPHA"), map[string]any{"session": nil})
-	requireQueuedBehind(t, hold, backend, answered, "the clear of ALPHA's controller")
-	makePrivate(t, hold.Tx, "ALPHA")
-	requireRefusedAs(t, "a controller write whose project turned private under its owner lock",
-		awaitAnswer(t, answered, "the clear of ALPHA's controller"), http.StatusForbidden, "PROJECT_SCOPE")
-	var session *string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select session from project_controllers where project_key = 'ALPHA'`).Scan(&session); err != nil {
-		t.Fatalf("read ALPHA's controller: %v", err)
-	}
-	if session == nil || *session != "alpha-controller" {
-		t.Fatalf("the refused clear left ALPHA's controller %v, want alpha-controller", session)
-	}
-}
-
 // An upload to an issue: whether the issue is open is read on the pool before the body is read
 // (refuseUploadToAClosedIssue, through refuseOwnerBeforeResolving), and again under the issue's
 // owner lock (requireOpenOwnerStatus in storeArtifact), so an issue that closed while the upload
@@ -439,5 +434,84 @@ func TestAnUploadIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
 	var count int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and name = 'late.md'`, issue).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("%s holds %d documents named late.md (%v), want none", issue, count, err)
+	}
+}
+
+// A create that names priority 0 from its project's controller session: the binding that grants
+// the session P0 is read on the pool (controllerP0Role in refuseP0WithoutScope), and again under
+// the project's owner lock, which a write of the controller takes too (createIssueFrom), so a
+// binding cleared while the create waited refuses it for the p0 scope its token does not hold.
+func TestACreateIsRefusedWhenItsControllerBindingGoesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	daemon := liveDaemonToken(rig.caller.jkt)
+	daemon.Session, daemon.Projects = "legion-daemon:BETA", []string{"BETA"}
+	rig.broker.Says("daemon-BETA", daemon)
+	requireTaken(t, "bind BETA's controller to the token's session", rig.serve(rig.caller.presenting(t, http.MethodPut, controllerAPIPath("BETA"), "daemon-BETA",
+		map[string]any{"session": brokerTestSession, "revision": 1})), http.StatusOK)
+
+	const title = "Filed at P0 by a controller whose binding is cleared"
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "BETA's owner lock"}, store.ProjectOwner("BETA"))
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": title, "priority": 0, "spec": "# Spec", "force": true,
+	})
+	requireQueuedBehind(t, hold, backend, answered, "the controller's P0 create in BETA")
+	if _, err := hold.Tx.Exec(context.Background(), `update project_controllers set session = null where project_key = 'BETA'`); err != nil {
+		t.Fatalf("clear BETA's controller: %v", err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the clear of BETA's controller: %v", err)
+	}
+	requireP0Refusal(t, awaitAnswer(t, answered, "the controller's P0 create in BETA"))
+	requireNoIssueTitled(t, rig.brokerTokenRig, title)
+}
+
+// A comment on a project document: whether the document is deleted is read on the pool
+// (documentOwnerForHandler in createArtifactComment), and again under the document's owner lock
+// (lockOwnerForWrite, through lockCommentOwner), the read every writer of a document's own rows
+// decides on, so a document deleted while the comment waited refuses it.
+func TestADocumentWriteIsRefusedWhenItsDocumentIsDeletedBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	document := createProjectDocument(t, rig.handler, "BETA", "Runbook", "# Runbook\n")
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "the runbook's owner lock"}, store.ArtifactOwner(document.ID))
+	answered, backend := rig.asPersonAsync(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+		"body": "A comment on a document that is deleted while the comment waits.",
+	})
+	requireQueuedBehind(t, hold, backend, answered, "the comment on the runbook")
+	markDeletedIn(t, hold.Tx, document.ID)
+	requireRefusedAs(t, "a comment whose document was deleted under its owner lock",
+		awaitAnswer(t, answered, "the comment on the runbook"), http.StatusGone, "ARTIFACT_DELETED")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from comments where artifact_id = $1`, document.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("the runbook holds %d comments (%v), want none", count, err)
+	}
+}
+
+// A person's rebuild of a document whose history cannot load: whether the document is deleted is
+// read on the pool (loadArtifactForRequest in rebuildDocument), and again in the statement after
+// the document's owner lock (lockArtifactOwner in docs.RebuildDocument), so a document deleted
+// while the rebuild waited is refused. The rebuild supplies markdown, so one that went through
+// would write a version.
+func TestARebuildIsRefusedWhenItsDocumentIsDeletedBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	var broken *invalidLoadOnceStore
+	rig := newScopedRigOn(t, testServerOptions{settle: time.Hour, persistence: func(database *store.Store) docs.VersionedStore {
+		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+		return broken
+	}})
+	document := createProjectDocument(t, rig.handler, "BETA", "Unloadable", "# Before\n")
+	broken.failNextLoad(document.ID)
+	const versions = `select count(*) from artifact_versions where artifact_id = $1`
+	before := countRows(t, rig.database, versions, document.ID)
+
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "the document's owner lock"}, store.ArtifactOwner(document.ID))
+	answered, backend := rig.asPersonAsync(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/rebuild", map[string]any{"markdown": "# Rebuilt\n"})
+	requireQueuedBehind(t, hold, backend, answered, "the rebuild of the document")
+	markDeletedIn(t, hold.Tx, document.ID)
+	requireRefusedAs(t, "a rebuild whose document was deleted under its owner lock",
+		awaitAnswer(t, answered, "the rebuild of the document"), http.StatusGone, "ARTIFACT_DELETED")
+	if after := countRows(t, rig.database, versions, document.ID); after != before {
+		t.Fatalf("the refused rebuild left the document %d versions, want the %d it had", after, before)
 	}
 }

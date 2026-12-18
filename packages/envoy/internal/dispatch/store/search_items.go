@@ -918,8 +918,8 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("lock search items for BM25 fill: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("BM25 fill: %w", err)
 	}
 	locked := s.clk().Now()
 	var kind, id string

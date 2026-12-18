@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -146,6 +147,9 @@ func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *http
 	return rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
 		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
+
+// documentRoomLockStatement is the statement a transaction's take of a document's room lock sends.
+var documentRoomLockStatement, _ = advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction).SQL()
 
 // The answer to an ask block in a spec whose room is loaded writes the answer into the block
 // through the room, and takes the advisory lock of the block's document for that write once,

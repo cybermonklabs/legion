@@ -12,12 +12,12 @@ import (
 const packagesEnv = "DISPATCH_LOCK_ORDER_PACKAGES"
 
 // recordedGraph is the graph of the records that the server's concurrent write tests left in
-// RecordEnv's directory (CI's dispatch-lock-order job). It skips where the variable is unset.
+// RecordEnv's directory (CI's //packages/envoy:dispatch_lock_order). It skips where the variable is unset.
 func recordedGraph(t *testing.T) Graph {
 	t.Helper()
 	dir := os.Getenv(RecordEnv)
 	if dir == "" {
-		t.Skipf("%s is unset: the records come from the concurrent write tests run with it set, as CI's dispatch-lock-order job runs them", RecordEnv)
+		t.Skipf("%s is unset: the records come from the concurrent write tests run with it set, as CI's //packages/envoy:dispatch_lock_order runs them", RecordEnv)
 	}
 	records, binaries, err := ReadRecords(dir)
 	if err != nil {

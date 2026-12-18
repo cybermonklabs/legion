@@ -328,6 +328,18 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	return t
 }
 
+// LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
+// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
+// merged pull requests does before it locks their head rows.
+func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	t.keys = make([]string, 0, len(numbers))
+	for i, number := range numbers {
+		t.keys = append(t.keys, repos[i]+"#"+strconv.Itoa(number))
+	}
+	return t
+}
+
 // LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
 // before it reads a source row, through the function that spells its key.
 func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
@@ -335,6 +347,33 @@ func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Trans
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
 func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
+}
+
+// LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
+func LockMeaningVectorIndexBuild() Take {
+	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
+}
+
+// TryMeaningVectorPartition tries the key of a meaning vector partition's attach, for its
+// transaction.
+func TryMeaningVectorPartition() Take {
+	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
+}
+
+// FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
+// each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
+// fill is done or paused.
+func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (written int64, done, paused bool, err error) {
+	err = q.QueryRow(ctx, meaningVectorsFillBatchSQL, limit).Scan(&written, &done, &paused)
+	return written, done, paused, err
+}
+
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication and prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
+// LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
+func LockMergeBotStagingStart(repo string) Take {
+	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
