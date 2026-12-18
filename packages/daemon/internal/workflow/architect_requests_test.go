@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -60,8 +61,11 @@ func openStepOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) re
 	t.Helper()
 	var entry record.StepEntry
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		entry, err = engine.store.OpenStep(ctx, tx, key)
+		recorded, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, recorded != nil)
+		}
+		entry, err = engine.store.OpenStep(ctx, tx, key, recorded.Generation, "")
 		return err
 	})
 
@@ -74,7 +78,7 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 	t.Helper()
 	todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: key, Parent: parent, Rank: "V"}
-	if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
 		t.Fatalf("the person's todo on %s: %v", key, err)
 	}
 }

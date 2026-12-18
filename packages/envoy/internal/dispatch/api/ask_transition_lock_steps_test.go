@@ -31,9 +31,9 @@ import (
 //     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
 //     the withdrawal's facts under it, which come before the issue.closed;
 //   - the reopen of that issue (prepareRestoration, which queues the restore of the withdrawn
-//     ask's row, and recordRestoredAsksTx, which queues its ask.opened and the restoration's
-//     facts under it): the issue's owner lock, the ask's row written open, the ask.opened, and
-//     those facts;
+//     ask's row, and queueRestoredAskEvents, through recordRestoredAsksTx, which queues its
+//     ask.opened and the restoration's facts under it): the issue's owner lock, the ask's row
+//     written open, the ask.opened, and those facts;
 //   - a person's Keep of an agent's decision (keepDecisionNode, through the Keep route): the
 //     issue's owner lock, then in one batch the person's node, the decision_keeps row that
 //     projects the Keep, the decision.kept, and the kept_by and kept_text_sum under it.
@@ -43,16 +43,19 @@ import (
 // end of a tuple, which no row names. No path locks the ask's row before it writes it: every
 // writer of an ask takes its owner's lock first, under which the row is read plainly. A Keep's
 // decision_keeps row names its keeper (kept_by), whose node the Keep writes before it. Each run
-// answers, closes or keeps something of its own, made just before it through the rig's own
-// server; the answer and the Keep are a person's no write has recorded, whose node is held as a
-// row another transaction inserted and has not committed. Every other write of a step is the
-// path's first of its table, held as that table.
+// answers, closes or keeps something of its own, made just before it through the rig's own server;
+// the answer and the Keep are a person's no write has recorded, whose node is held as a row another
+// transaction inserted and has not committed. Every other write of a step is the path's first of
+// its table, held as that table.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	for _, writer := range []storeWriter{
-		rig.askAnswer(), rig.issueCloseWithdrawing(), rig.issueReopenRestoring(), rig.decisionKeep(t, ctx),
+		rig.askAnswer(),
+		rig.issueCloseWithdrawing(),
+		rig.issueReopenRestoring(),
+		rig.decisionKeep(t, ctx),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -178,17 +181,18 @@ func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 	}
 }
 
-// issueReopenRestoring is the reopen of an issue whose close withdrew its ask (prepareRestoration
-// and recordRestoredAsksTx), through the issue's PATCH. It takes the issue's owner lock, reads
-// the withdrawn asks under it, and queues each one's restore (docs.WriteRestoredAsks, through
-// asks.PlanSettle), which writes the ask's row, then its parts, ask.opened and the restoration's
-// facts under it; once it has written the issue's row, its write phase runs them in that order,
-// before the issue.updated. The ask.opened's append writes the issue's row a second time
-// (projectKeyShare). Each run reopens an issue of its own, closed just before it.
+// issueReopenRestoring is the reopen of an issue whose close withdrew its ask (prepareRestoration,
+// recordRestoredAsksTx and queueRestoredAskEvents), through the issue's PATCH. It takes the
+// issue's owner lock, reads the withdrawn asks under it, and queues each one's restore
+// (docs.WriteRestoredAsks, through asks.PlanSettle), which writes the ask's row, then its parts,
+// ask.opened and the restoration's facts under it (queueRestoredAskEvents); once it has written the
+// issue's row, its write phase runs them in that order, before the issue.updated. The ask.opened's
+// append writes the issue's row a second time (projectKeyShare). Each run reopens an issue of its
+// own, closed just before it.
 func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 	var issue string
 	return storeWriter{
-		name: "recordRestoredAsksTx reopening", projectKeyShare: true,
+		name: "queueRestoredAskEvents reopening", projectKeyShare: true,
 		steps: patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)

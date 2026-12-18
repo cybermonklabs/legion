@@ -45,13 +45,15 @@ go_test(
         "sessionproxy_test.go",
         "testmain_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":sessionproxy"],
+    race = "on",  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testsessionproxy",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

@@ -5,10 +5,8 @@
 // daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
 // one place the daemon's internal packages can be imported from.
 //
-//	phase <role>             prints the phase the role's worker runs in, the first phase
-//	                         workflow.RoleFor gives to the role, then on a second line the word of
-//	                         the handoff record that phase ends with (handoffWords), empty for a
-//	                         phase that ends with none
+//	phase <role>             prints the phase rolePhases gives the role, then on a second line
+//	                         the handoff word (handoffWords), empty for merger and architect
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
 //	                         a tree's root architect is told the design gate steps of a deployment
@@ -20,13 +18,15 @@
 //	                         whose repository (`owner/name`) and its default branch are the rig's
 //	                         world (rig-world.json); an owner's addressing (ownsPlan) goes on with
 //	                         the roles of the rig's deployment (rigRoles, deploymentRolesLine) where
-//	                         the checkout's daemon has the key `roles`, a root architect's then
-//	                         with the design gate steps of a deployment that sets no
-//	                         `gates.design`, and every architect's ends with the production check
-//	                         of one that sets no `production_check` (productionCheckLine) where
-//	                         the daemon has that key, as such a launch's does; with --plan-guidance,
-//	                         an owner's prompt (ownsPlan) then ends with the daemon's copy of that
-//	                         file (planGuidanceCopy), and a checkout whose daemon has no key
+//	                         the checkout's daemon has the key `roles`, then with the models
+//	                         sentence of a deployment that lists none (modelsFragmentCopy) where it
+//	                         has the key `models`, a root architect's then with the design gate
+//	                         steps of a deployment that sets no `gates.design`, and every
+//	                         architect's ends with the production check of one that sets no
+//	                         `production_check` (productionCheckLine) where the daemon has that
+//	                         key, as such a launch's does; with --plan-guidance, an owner's prompt
+//	                         (ownsPlan) then ends with the daemon's copy of that file
+//	                         (planGuidanceCopy), and a checkout whose daemon has no key
 //	                         plan_guidance refuses the flag
 //	prompt step <prompt_file> <repository> <default branch> [<role>]
 //	                         prints the system prompt a launch of a step of a role of the rig's
@@ -62,7 +62,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>] | prompt step <prompt_file> <repository> <default branch> [checker|critic]"
@@ -103,10 +102,18 @@ var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
+// rolePhases gives each supported role one phase: this program's second restatement of the daemon,
+// for the reason handoffWords is one. A merger works merging and an architect begins at admitted.
+// Neither phase writes a handoff record, so handoffWords gives each an empty word.
+var rolePhases = map[claim.Role]phase.Phase{
+	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
+	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
+}
+
 // ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the roles of the
-// deployment (deploymentRolesLine) and the deployment's plan guidance: this program's own copy of
-// daemon.OwnsPlan, which a checkout before the plan guidance lacks. daemon-pane_test.go holds it
-// to the daemon's at this checkout.
+// deployment (deploymentRolesLine), the models a role of its plan can name (modelsFragmentCopy)
+// and the deployment's plan guidance: this program's own copy of daemon.OwnsPlan, which a checkout
+// before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this checkout.
 func ownsPlan(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect
 }
@@ -161,21 +168,29 @@ func readPlanGuidance(path string) ([]byte, error) {
 // daemonHasKey is whether this checkout's daemon has the top-level key name: an entry of its key
 // table (config.ConfigReference) named so. A nested key of that name, such as a hook's `roles`,
 // stands under an entry's Nested and does not count. The program asks it for `roles`, the key a
-// deployment defines roles of its own with, and for `plan_guidance`, without which no launch of
-// that daemon carries a plan guidance.
+// deployment defines roles of its own with, for `models`, without which no owner's launch of that
+// daemon carries the models sentence (modelsFragmentCopy), and for `plan_guidance`, without which
+// no launch of that daemon carries a plan guidance.
 func daemonHasKey(name string) bool {
 	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == name })
 }
 
+// modelsFragmentCopy is this program's copy of daemon.ModelsFragment for the deployment that
+// lists no model, as the rig lists none. Older checkouts lack that function; daemon-pane_test.go
+// holds each architect's addressing that carries the sentence, and a reviewer's that does not,
+// to the daemon's at this checkout.
+func modelsFragmentCopy() string {
+	return "This deployment lists no model, so a role of your plan names none and starts on the default model."
+}
+
 func printPhase(role claim.Role) error {
-	for _, p := range phase.All {
-		if workflow.RoleFor(p) == role {
-			fmt.Println(p)
-			fmt.Println(handoffWords[p])
-			return nil
-		}
+	p, ok := rolePhases[role]
+	if !ok {
+		return fmt.Errorf("%q works no phase", role)
 	}
-	return fmt.Errorf("%q works no phase", role)
+	fmt.Println(p)
+	fmt.Println(handoffWords[p])
+	return nil
 }
 
 // rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the
@@ -638,10 +653,12 @@ func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, 
 
 // promptAddressing is c's addressing for repository and its default branch. An owner's addressing
 // (ownsPlan) goes on with the roles of the rig's deployment (deploymentRolesLine) where the
-// checkout's daemon has the key `roles`, that of the architect of a tree's root then with the
-// design gate steps gates gives (config.Gates.Steps), and every architect's ends with the
-// production check of the rig's deployment (productionCheckLine, rigProductionCheck) where the
-// daemon has the key `production_check`, as workerSpawnSpec appends them.
+// checkout's daemon has the key `roles`, then with the models a role of its plan can name, those
+// of a deployment that lists none (modelsFragmentCopy), where the daemon has the key `models`;
+// that of the architect of a tree's root then with the design gate steps gates gives
+// (config.Gates.Steps), and every architect's ends with the production check of the rig's
+// deployment (productionCheckLine, rigProductionCheck) where the daemon has the key
+// `production_check`, as workerSpawnSpec appends them.
 func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
 	if err != nil {
@@ -649,6 +666,9 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	}
 	if ownsPlan(c) && daemonHasKey("roles") {
 		addressing += " " + deploymentRolesLine(rigRoles)
+	}
+	if ownsPlan(c) && daemonHasKey("models") {
+		addressing += " " + modelsFragmentCopy()
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())

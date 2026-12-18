@@ -52,11 +52,17 @@ func (w *Watcher) Stop() {
 // Any other failure, and a delete still unanswered when ctx's deadline passes, is an ERROR. A
 // watcher retire took out of service while a re-read waits has its stop under way already: End
 // waits for that stop the same way, logs how it ended and counts it. A watch that arms its watcher
-// after End has taken them stops that watcher itself (watch). End does its work once: a later End,
-// or one beside it, waits for the first to finish, within the first's ctx, and ends nothing more.
+// after End has taken them stops that watcher itself (watch). After it has waited for each stop
+// it made or found under way, End also waits, within ctx, for a read of the bucket's stream
+// already in flight before the stop (confirmStream counts one from before its send: the probe's,
+// the gate's or the completion check's), so a slow read holds back none of the deletes: no read
+// starts once the watcher is stopped, so once that one has answered, none is left to reach the
+// server after End returns. End does its work once: a later End, or one beside it, waits for the
+// first to finish, within the first's ctx, and ends nothing more.
 //
-// Once every watcher it stopped has returned from its stop, whatever the deletes found, and no
-// watch was left starting, End logs `<name> watcher ended` at INFO, with the number it stopped.
+// Once every watcher it stopped has returned from its stop, whatever the deletes found, no watch
+// was left starting and no read of the stream was left in flight, End logs `<name> watcher ended`
+// at INFO, with the number it stopped.
 // When ctx ended a wait first, the ERROR or WARN it logged for that wait is the record, and it logs
 // no such line. That line, and not the state of the watcher's consumer, is what says the watcher
 // ended: a consumer the server lost does not stay lost, since nats.go's ordered consumer creates a
@@ -122,7 +128,20 @@ func (w *Watcher) end(ctx context.Context) {
 			w.logEnd(fmt.Errorf("delete its consumer: %w", context.Cause(ctx)))
 		}
 	}
-	if gaveUp == nil && stopped == len(retired)+len(stopping) {
+	// A read of the bucket's stream counted before the stop (confirmStream) is the last one, since
+	// none starts once the watcher is stopped: once it has answered, none reaches the server after
+	// End returns. It is waited for after the stops, whose deletes must reach the server before the
+	// connection drains, so a slow read delays none of them.
+	w.mu.RLock()
+	reading := w.confirmDone
+	w.mu.RUnlock()
+	readAnswered := true
+	if reading != nil {
+		if _, readAnswered = takeWithin(ctx, reading); !readAnswered {
+			w.logUnfinished(w.name+" watcher end found a read of its bucket's stream still in flight", context.Cause(ctx))
+		}
+	}
+	if gaveUp == nil && readAnswered && stopped == len(retired)+len(stopping) {
 		w.logger().Info(w.name+" watcher ended", slog.String("bucket", w.bucket), slog.Int("stopped", stopped))
 	}
 }
@@ -158,12 +177,14 @@ func takeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, b
 }
 
 // lostConnection reports whether err says the connection was lost before a request reached the
-// server or its answer came back: the drain hook's own cause (bus.ErrConnectionLost), and what
-// nats.go answers a request with when its connection is closed, disconnected by a reconnect,
-// reconnecting, or, with the reconnect buffer off, refusing a publish until it reconnects.
+// server or its answer came back: the drain hook's own cause (bus.ErrConnectionLost), a request
+// the bus ended at that loss (bus.ErrRequestLostWithConnection: the watcher's stop, which a drop
+// or a running client's close cuts off, bus.KeyWatcher.Stop), and what nats.go answers a request
+// with when its connection is closed, disconnected by a reconnect, reconnecting, or, with the
+// reconnect buffer off, refusing a publish until it reconnects.
 func lostConnection(err error) bool {
-	return errors.Is(err, bus.ErrConnectionLost) || errors.Is(err, nats.ErrConnectionClosed) ||
-		errors.Is(err, nats.ErrDisconnected) ||
+	return errors.Is(err, bus.ErrConnectionLost) || errors.Is(err, bus.ErrRequestLostWithConnection) ||
+		errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
 		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded)
 }
 
@@ -219,20 +240,22 @@ func (w *Watcher) watchDone() {
 	}
 }
 
-// subscription is one jetstream watcher and the cancel of the context its subscription lives in
-// (watch). Whoever stops it, or reads it to its end, cancels that context, which releases the
-// goroutine nats.go parks on it.
+// subscription is one watcher of the bucket (bus.KeyValue.WatchKeys) and the cancel of the context
+// its subscription lives in (watch). Whoever stops it, or reads it to its end, cancels that
+// context, which releases the goroutine nats.go parks on it.
 type subscription struct {
-	watcher jetstream.KeyWatcher
+	watcher *bus.KeyWatcher
 	cancel  context.CancelFunc
 }
 
 // stop unsubscribes the watcher, which deletes the ordered consumer nats.go created for it, then
-// cancels its context, and returns the stop's error. It never waits for the watcher's updates to
-// close: they close once the subscription's goroutine has delivered what it holds, which needs a
-// reader (consume, discard), since nats.go's delivery blocks holding the watcher's lock on a full
-// 256-entry buffer. A stop is safe at any moment, mid-scan included: the jetstream watcher has no
-// timer that could send after the close.
+// cancels its context, and returns the stop's error: a delete the loss of the watcher's connection
+// cut off answers that loss at once (bus.KeyWatcher.Stop), which End logs as a consumer left to
+// the server (lostConnection). It never waits for the watcher's updates to close: they close once
+// the subscription's goroutine has delivered what it holds, which needs a reader (consume,
+// discard), since nats.go's delivery blocks holding the watcher's lock on a full 256-entry buffer.
+// A stop is safe at any moment, mid-scan included: the jetstream watcher has no timer that could
+// send after the close.
 func (s *subscription) stop() error {
 	err := s.watcher.Stop()
 	s.cancel()
@@ -249,12 +272,12 @@ func (s *subscription) discard() {
 
 // retireWithin retires a watcher that was never installed: a watch's run ended while its create
 // was in flight, or a newer generation or stream overtook it (watch). It stops the watcher and
-// waits for that stop until it returns or run ends, whichever is first, so a watch under a live
-// run returns with its watcher stopped and one whose run ended does not wait out the stop's
-// consumer delete, a request that takes no context (the class of the previous watcher's stop,
-// watch). The rest goes on by itself (drainWithin): nothing of the watcher outlives the stop by
-// more than bus.AbandonedWatcherDrain, a wait armed through after, the watcher's AfterFunc
-// (WithAfterFunc).
+// waits for that stop until it returns or run ends, whichever is first. The stop also ends at
+// the watcher's connection loss (bus.KeyWatcher.Stop), without waiting out its consumer delete,
+// a request that takes no context. Otherwise a watch under a live run returns with its watcher
+// stopped, as the previous watcher's stop does (watch). The rest goes on by itself (drainWithin):
+// nothing of the watcher outlives the stop by more than bus.AbandonedWatcherDrain, a wait armed
+// through after, the watcher's AfterFunc (WithAfterFunc).
 func (s *subscription) retireWithin(run context.Context, after AfterFunc) {
 	stopped := make(chan struct{})
 	go s.drainWithin(after, stopped)

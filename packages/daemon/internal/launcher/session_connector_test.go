@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testsessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -59,7 +59,7 @@ func TestSessionStartupUsesDatabasePrincipalForConnectorRounds(t *testing.T) {
 	})
 	t.Cleanup(func() { testsessionproxy.StopServing(tokens) })
 	admin := testsessionproxy.NewAdminAPI(t)
-	admin.PrivateIP = testnats.LoopbackIP().String()
+	admin.PrivateIP = testport.LoopbackIP().String()
 	listener, err := net.Listen("tcp", net.JoinHostPort(admin.PrivateIP, "3307"))
 	if err != nil {
 		t.Fatal(err)

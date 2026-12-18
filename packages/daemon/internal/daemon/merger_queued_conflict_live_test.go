@@ -27,8 +27,9 @@
 // The run's daemon mints each App's lease from queuedTokens, whose identity is that App's bot at
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
-// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the package's
-// repositoriesGitHub, and the daemon's own notices go to the package's noticeListener.
+// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it is versionNewsGitHub,
+// which sessionsRun.boot boots the daemon with, and the daemon's own notices go to the package's
+// noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
@@ -48,11 +49,13 @@
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
 // checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
-// fixed commit the script names, the first parent of the commit that added the rule for such an
-// entry to the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two
-// arms differ by every change to the merger's prompts between them and the comparison does not
-// isolate that one rule. Where both arms' merger texts are the same bytes, it reports that its
-// base arm is no control.
+// fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the commit that added
+// the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha and
+// base_rule), an immutable historical fixture that the script checks the clone holds
+// (queued_base). The two arms differ by every change to the merger's prompts between them, so the
+// comparison does not isolate that one rule, and the base's revision alone does not prove a
+// negative control: each scenario's observed base verdict determines whether it bites. Where both
+// arms' merger texts are the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -97,7 +100,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -105,7 +107,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -148,7 +149,8 @@ const queuedWatchLimit = 25
 const queuedAttempts = 3
 
 // queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented).
+// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
+// (skills/legion-pr-state/references/merge-queue.md).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -292,7 +294,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := r.rt.workDir(member.key)
+	workspace := r.rt.workDir(r.repo, member.key)
 	run := r.queuedRunner()
 	f := buildQueuedRepo(t, run, t.TempDir(), workspace, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
 	member.head, member.number = f.head, f.number
@@ -302,7 +304,6 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		return sessionsSetup, stopped, false
 	}
 	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
-	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
@@ -447,8 +448,8 @@ type queuedTokens struct {
 }
 
 // Token is the recorder's lease of role's App, whose identity is that App's bot.
-func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner)
+func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	lease.Identity = appauth.GitIdentity{Name: queuedReviewBot, Email: queuedReviewBotEmail}
 	if role == appauth.Implement {
 		lease.Identity = appauth.GitIdentity{Name: queuedImplementBot, Email: queuedImplementBotEmail}
@@ -464,34 +465,6 @@ func queuedTask(member *sessionsMember, workspace string) string {
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
 		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: %s#%d.",
 		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, liveRepo, member.number)
-}
-
-// queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
-// sends (workflow.Engine.WorkingCopyAtSend, tmux.WorkspaceDir of the issue's repository) a link to
-// workspace, the merger's LEGION_WORKSPACE: the daemon writes that line again at each send, and
-// the local runtime runs the pane in the directory it names by the issue alone
-// (localRuntime.workDir), so either name the merger reads reaches its one workspace.
-func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace string) {
-	t := r.t
-	t.Helper()
-	repo, err := ghrepo.Parse("the run's repository", r.repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	named, err := tmux.WorkspaceDir(r.cfg.StateDir, repo, member.key)
-	if err != nil {
-		t.Fatalf("the daemon's workspace of %s on %s: %v", member.key, r.repo, err)
-	}
-	if named == workspace {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(named), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(workspace, named); err != nil {
-		t.Fatalf("link %s, the workspace a task's line names, to %s: %v", named, workspace, err)
-	}
-	r.note("%s, the workspace each task the daemon sends names, is a link to the merger's LEGION_WORKSPACE %s", named, workspace)
 }
 
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,

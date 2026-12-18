@@ -18,7 +18,7 @@ import (
 	"google.golang.org/api/googleapi"
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testsessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,7 +38,7 @@ func newRoundRig(t *testing.T, configure func(*Config, *roundRig)) *roundRig {
 	t.Helper()
 	r := &roundRig{admin: testsessionproxy.NewAdminAPI(t)}
 	r.admin.PrivateIP = "127.0.0.1"
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

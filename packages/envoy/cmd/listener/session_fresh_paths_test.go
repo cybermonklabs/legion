@@ -21,7 +21,7 @@ import (
 // freshSessionRecord reads sessionID's selection record through admin, with its revision.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
+	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -85,6 +85,16 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if _, err := pull.Release(pullCtx); err != nil {
 		t.Fatal(err)
 	}
+	// Ack only publishes; a restart before the server applies it can reset the current to the first message.
+	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
+		info, err := delivery.consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s before the relay restarts: %v", sessionID, err)
+		}
+		t.Logf("before the relay restarts, consumer %s of session %s has ack floor %d; want %d",
+			info.Name, sessionID, info.AckFloor.Stream, seqs[0])
+		return info.AckFloor.Stream == seqs[0]
+	})
 	var start bus.SessionConsumerStart
 	waitFor(t, "the relay's restart to keep the current at the second message", func() bool {
 		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject})
@@ -149,7 +159,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	record, revision := freshSessionRecord(t, admin, sessionID)
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{}
@@ -181,7 +191,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := context.Background()
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
 				t.Fatal(err)
 			}
 			delivery, _ := freshDelivery(t, uri)
@@ -200,7 +210,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			} else {
 				sweep.pass(ctx)
 			}
-			state, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin}).State(ctx)
+			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,7 +249,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: admin})
+		store := consumernames.NewKVStore(bus.ConnRequester{Conn: admin})
 		state, err := store.State(ctx)
 		if err != nil {
 			t.Fatal(err)

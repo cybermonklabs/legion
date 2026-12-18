@@ -18,7 +18,7 @@ import (
 // a job's bazel-results-* artifact, whose each directory is one invocation's (invocationDirs). It
 // reads each invocation directory through the one reader of an invocation directory
 // (bep.ReadInvocation), which refuses a compact log cut short and a pair of two invocations, and
-// judges each executed test spawn by the upload's failure rule (analyze).
+// judges each executed test spawn by the invocation's failure rule (analyze).
 // A test target failed where a test spawn of it failed by that
 // rule, a Playwright row that failed and passed on its retry included; it was served when its
 // TestResult has cachedRemotely, as a drill reads a served target; it is local when Bazel's

@@ -412,12 +412,14 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 }
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
-// of each Envoy message card, of each prompt it was given, each tool call its model made, the
-// text of each tool result it was answered, the text of each reply its model wrote, how many of
-// its model's turns the provider refused (refused), and when the first of them was (firstRefused).
+// of each Envoy message card, of each prompt it was given, both in the order the session read them
+// (inputs), each tool call its model made, the text of each tool result it was answered, the text
+// of each reply its model wrote, how many of its model's turns the provider refused (refused), and
+// when the first of them was (firstRefused).
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
+	inputs  []string
 	calls   []sessionsCall
 	results []string
 	replies []string
@@ -465,8 +467,10 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 		switch {
 		case entry.Type == "custom_message" && entry.CustomType == "envoy-message":
 			read.envoy = append(read.envoy, sessionsText(entry.Content))
+			read.inputs = append(read.inputs, read.envoy[len(read.envoy)-1])
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
+			read.inputs = append(read.inputs, read.user[len(read.user)-1])
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
 			// A time that does not parse is zero: no time.
 			at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
@@ -893,8 +897,9 @@ func TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2(t *testing.T)
 }
 
 // A session whose `legion` tool could not read the daemon holds the plugin's refusal in a tool's
-// result: the tool's own, or the result of eval code that called it. The clause a prompt quotes,
-// read back, a model's own text that quotes a refusal, and a result the tool answered are none.
+// result: the tool's own, or the result of eval code that called it. A read of a file that quotes
+// the clause with no route and no status, a model's own text that quotes a refusal, and a result
+// the tool answered are none.
 func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) {
 	t.Parallel()
 	const refusal = "GET /legion/v1/state answered 200 with a body the daemon API contract does not describe: " +
@@ -909,9 +914,8 @@ func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) 
 	}{
 		{"the legion tool's own result", sessionsFixtureResult("legion", refusal, true), refusal},
 		{"the result of eval code that called it", sessionsFixtureResult("eval", "Error: "+refusal+"\n    at tool.legion (cell 1)", true), refusal},
-		{"a read of the prompt, which quotes the clause", sessionsFixtureResult("read", "A `legion` call your plugin refuses because the "+
-			"daemon's answer is not the shape it reads — the tool says the body is one the daemon API contract does not describe — "+
-			"answers the same way however often you call it again", false), ""},
+		{"a read of a file that quotes the clause with no route and no status", sessionsFixtureResult("read",
+			"A call the plugin refuses was answered with a body the daemon API contract does not describe.", false), ""},
 		{"the model's own text, which quotes the refusal", quoted, ""},
 		{"a record the tool read", sessionsFixtureResult("legion", `{"issue": "AS0001-2", "phase": "reviewing"}`, false), ""},
 	} {
