@@ -3,10 +3,19 @@
 Rules for this repository's tests that the code under test does not show.
 
 Add a testing rule in a new file under [`docs/testing/`](testing/), rather than in this index.
-The index takes no new entry, so that two changes which add different rules touch no common line; [`docs/testing/`](testing/) holds every rule, those the headings below name and the ones added since.
+
+No test compares, counts, requires or forbids words of a prompt part, a skill or an agent definition: [`docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`](testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md) states the rule.
+
+Shared Actions artifact and log proof readers run through `.github/workflows/ci-proof-reader.yaml` and `tools/bazelci/cmd/ci-test-results`: [`docs/testing/shared-actions-proof-reader.md`](testing/shared-actions-proof-reader.md) states the contract.
+
+The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
 
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
+
+## Running tests with Bazel
+
+Moved to [`docs/testing/running-tests-with-bazel.md`](testing/running-tests-with-bazel.md#running-tests-with-bazel).
 
 ## The fixtures a test takes rather than copies
 

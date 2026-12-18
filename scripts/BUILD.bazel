@@ -164,6 +164,7 @@ bun_test(
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
+        "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
         "//:reads_scripts_guides",
@@ -174,16 +175,25 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the live proofs' index and document links (`bun test
-# scripts/e2e-docs-links.test.ts` from the root), over the index and the documents it reads.
+# Job test-arm64: the frozen indexes and the live proofs' links (`bun test --timeout=60000
+# scripts/frozen-indexes.test.ts` from the root). It reads the two indexes, their frozen copies and
+# the live proofs' documents; //:reads_scripts_guides holds docs/testing.md, and
+# //scripts/e2e/lib:all_files the helper sources that the documents link to, which :e2e_files
+# leaves out as another package's.
 bun_test(
-    name = "bun_test_e2e_docs_links",
-    srcs = ["e2e-docs-links.test.ts"],
-    bun_args = ["scripts/e2e-docs-links.test.ts"],
+    name = "bun_test_frozen_indexes",
+    srcs = ["frozen-indexes.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/frozen-indexes.test.ts",
+    ],
     data = [
         "e2e/README.md",
+        "markdown-tree.ts",
         ":e2e_files",
-    ],
+        "//:reads_scripts_guides",
+        "//scripts/e2e/lib:all_files",
+    ] + glob(["testdata/frozen-indexes/*.txt"]),
     directory = "",
     script = None,
 )
@@ -201,7 +211,7 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["e2e-docs-links.test.ts", "semantic-line-breaks*.ts"]) + glob(
+    data = ["tsconfig.guide-layout.json"] + glob(["frozen-indexes.test.ts", "markdown-tree.ts", "semantic-line-breaks*.ts"]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",
