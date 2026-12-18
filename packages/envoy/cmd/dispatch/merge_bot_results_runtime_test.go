@@ -17,10 +17,11 @@ import (
 )
 
 // runtimeResultsVerification is ACME-1's Verification document in TestMergeBotResultsReadsRuntime:
-// two checks CI proves, c1 of the run ci-ok and c2 of the run go-checks.
-const runtimeResultsVerification = ":::check{#c1 negative_control=\"A head whose CI fails.\" ci_check=\"ci-ok\"}\n" +
+// two checks CI proves, c1 of the run ci-ok and c2 of the run go-checks, in the spelling Dispatch
+// stores, which the CLI refuses any other text for.
+const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose CI fails.\" ci_check=\"ci-ok\"}\n" +
 	"The whole of CI passes at the head.\n:::\n\n" +
-	":::check{#c2 negative_control=\"A head whose build fails.\" ci_check=\"go-checks\"}\n" +
+	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\"}\n" +
 	"The Go checks pass at the head.\n:::\n"
 
 // runtimeResultsLine is the line the merge bot writes for each step that read issues' results,
