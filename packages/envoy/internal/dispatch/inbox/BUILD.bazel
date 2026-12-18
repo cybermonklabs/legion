@@ -24,7 +24,6 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -34,6 +33,7 @@ go_test(
         "export_test.go",
         "main_test.go",
         "read_test.go",
+        "statement_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log, as api_test's.
     check = "//packages/envoy/scripts:database_skips_check",  # keep

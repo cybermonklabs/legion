@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +24,7 @@ import (
 // thread and no agent conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		built, err := build(ctx, r, askHalf)
+		built, err := statementOf(ctx, r, askHalf)
 		if err != nil {
 			return Page{}, err
 		}
@@ -37,11 +36,11 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		page.Absent = AbsentAtACut
 		return page, nil
 	}
-	asks, err := build(ctx, r, askHalf)
+	asks, err := statementOf(ctx, r, askHalf)
 	if err != nil {
 		return Page{}, err
 	}
-	threads, err := build(ctx, r, threadHalf)
+	threads, err := statementOf(ctx, r, threadHalf)
 	if err != nil {
 		return Page{}, err
 	}
@@ -66,14 +65,8 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
 	}
 	var askPage, threadPage Page
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		var err error
-		askPage, err = readHalf(exportCtx, exporter, asks)
-		return err
-	})
-	group.Go(func() error {
-		importCtx, err := poolguard.ForConcurrentRead(groupCtx)
+	err = beside(ctx, func(ctx context.Context) error {
+		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
 		}
@@ -87,8 +80,12 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		}
 		threadPage, err = readHalf(importCtx, importer, threads)
 		return err
+	}, func(context.Context) error {
+		var err error
+		askPage, err = readHalf(exportCtx, exporter, asks)
+		return err
 	})
-	if err := group.Wait(); err != nil {
+	if err != nil {
 		return Page{}, err
 	}
 	if askPage.snapshot != threadPage.snapshot {
@@ -111,24 +108,45 @@ func endReadOnly(ctx context.Context, tx pgx.Tx) {
 // round trips more than the statements themselves, which take a few milliseconds.
 func readCounts(ctx context.Context, pool *store.Pool, asks, threads statement) (Page, error) {
 	var askPage, threadPage Page
-	group, groupCtx := errgroup.WithContext(ctx)
-	for _, half := range []struct {
-		built statement
-		page  *Page
-	}{{asks, &askPage}, {threads, &threadPage}} {
-		group.Go(func() error {
-			readCtx, err := poolguard.ForConcurrentRead(groupCtx)
+	readOn := func(built statement, page *Page) func(context.Context) error {
+		return func(ctx context.Context) error {
+			readCtx, err := poolguard.ForConcurrentRead(ctx)
 			if err != nil {
 				return err
 			}
-			*half.page, err = readHalf(readCtx, pool, half.built)
+			*page, err = readHalf(readCtx, pool, built)
 			return err
-		})
+		}
 	}
-	if err := group.Wait(); err != nil {
+	if err := beside(ctx, readOn(threads, &threadPage), readOn(asks, &askPage)); err != nil {
 		return Page{}, err
 	}
 	return mergeHalves(askPage, threadPage), nil
+}
+
+// beside runs aside on a goroutine of its own and here on the calling goroutine, side by side,
+// and answers the error of here, else that of aside, once both are done; either's error cancels
+// the context the other runs under. The ask half runs here: it starts without waiting for a
+// goroutine to be scheduled, and the read wakes for one finished half, not two.
+func beside(ctx context.Context, aside, here func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	asideDone := make(chan error, 1)
+	go func() {
+		err := aside(ctx)
+		if err != nil {
+			cancel()
+		}
+		asideDone <- err
+	}()
+	hereErr := here(ctx)
+	if hereErr != nil {
+		cancel()
+	}
+	if asideErr := <-asideDone; hereErr == nil {
+		return asideErr
+	}
+	return hereErr
 }
 
 // snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
