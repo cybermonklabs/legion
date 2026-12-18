@@ -33,6 +33,7 @@ go_library(
         "ask_asked_of.go",
         "ask_followers.go",
         "ask_rewrite.go",
+        "ask_rewrite_request.go",
         "ask_rewrite_stream.go",
         "ask_rows.go",
         "ask_snooze.go",
