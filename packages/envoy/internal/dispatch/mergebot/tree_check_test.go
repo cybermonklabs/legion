@@ -622,6 +622,44 @@ func TestMergeBotGroupCheckPushesAgainOnlyAfterTheGraceAndAtMostThrice(t *testin
 		t.Fatalf("pushes=%v deleted=%v row=%+v", h.w.pushes, h.w.deleted, h.row())
 	}
 }
+
+// unreadChanges refuses the first fails reads of a member's changed files, then reads each member's
+// change as plainChanges does.
+type unreadChanges struct {
+	plainChanges
+	fails int
+	reads int
+}
+
+func (c *unreadChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	c.reads++
+	if c.reads <= c.fails {
+		return mergebot.MemberChange{}, errors.New("GitHub answered 502")
+	}
+	return c.plainChanges.Changes(ctx, repo, n, head)
+}
+
+// A merge group whose members' changed files cannot be read yet holds its CI start, and spends none
+// of its CISendLimit starts on a read that failed: once the files read, it pushes on its first
+// branch, and the run that push starts decides the check.
+func TestMergeBotGroupCheckAnUnreadChangeListSpendsNoCIStart(t *testing.T) {
+	h := newTreeHarness(t)
+	changes := &unreadChanges{fails: mergebot.CISendLimit}
+	h.bot.StagingGitHub = changes
+	h.group(treeQueue())
+	for range mergebot.CISendLimit {
+		h.step()
+		h.settle()
+	}
+	if len(h.w.pushes) != 0 || changes.reads != mergebot.CISendLimit {
+		t.Fatalf("pushes=%v reads=%d before the files read; want no push after %d failed reads", h.w.pushes, changes.reads, mergebot.CISendLimit)
+	}
+	h.step()
+	id := h.row().ID.String()
+	if row := h.row(); !slices.Equal(h.w.pushes, []string{"automation/merge-bot/" + id + "/1"}) || row.CISends != 1 || row.Conclusion != "success" {
+		t.Fatalf("pushes=%v row=%+v; want one push on the first branch, whose run passes the check", h.w.pushes, row)
+	}
+}
 func TestMergeBotGroupCheckResumesEveryState(t *testing.T) {
 	for _, state := range []mergebot.TreeCheckState{mergebot.TreeBinding, mergebot.TreePostIntended, mergebot.TreePostSending, mergebot.TreeCIIntended, mergebot.TreeCISending, mergebot.TreeCIRunning, mergebot.TreeCompleteIntended, mergebot.TreeDone} {
 		t.Run(string(state), func(t *testing.T) {

@@ -301,6 +301,7 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 }
 
 func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
+	var workflows bool
 	for range 12 {
 		from, to := c.State, c
 		switch from {
@@ -321,7 +322,12 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 		case TreeCIIntended:
 			// Persist the start before the push. A stopped sender resumes by lookup; a push that
 			// started no run is pushed again on the next branch after the bot's StagingRunGrace, and
-			// at CISendLimit the check ends as "CI could not be started".
+			// at CISendLimit the check ends as "CI could not be started". The push's access is read
+			// before the start is claimed, so a change list that cannot be read yet spends no start.
+			var err error
+			if workflows, err = b.treeCIWorkflows(ctx, c); err != nil {
+				return err
+			}
 			to.State = TreeCISending
 		case TreeCISending:
 			run, found, err := b.treeCIRun(ctx, c)
@@ -419,7 +425,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			// bound in this pass, else a later one binds it.
 			c.CISends++
 			c.SendingAt = now
-			if err := b.pushTreeCI(ctx, c); err != nil {
+			if err := b.pushTreeCI(ctx, c, workflows); err != nil {
 				return err
 			}
 		}
@@ -498,19 +504,22 @@ func (b *treePass) treeCIRef(ctx context.Context, c TreeCheck, n int) (string, e
 	return fmt.Sprintf("automation/merge-bot/%s/%d", c.Staging, pushed+n), nil
 }
 
-func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
+// treeCIWorkflows says whether c's push takes the workflows access: a member's change leaves, adds
+// or removes a file under workflowDir, or no queue read bound the merge group's members by the end
+// of its binding window, so no read says what its commit changes and the plain access could refuse
+// it.
+func (b *treePass) treeCIWorkflows(ctx context.Context, c TreeCheck) (bool, error) {
+	members := treeCheckMembers(c)
+	if len(members) == 0 {
+		return true, nil
+	}
+	return b.membersChangeWorkflows(ctx, c.Repo, members)
+}
+
+func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck, workflows bool) error {
 	ref, err := b.treeCIRef(ctx, c, c.CISends)
 	if err != nil {
 		return err
-	}
-	// A merge group no queue read bound by the end of its binding window is pushed with the
-	// workflows access: no read says what its commit changes, and the plain access refuses a push
-	// that changes a workflow file.
-	workflows := true
-	if members := treeCheckMembers(c); len(members) > 0 {
-		if workflows, err = b.membersChangeWorkflows(ctx, c.Repo, members); err != nil {
-			return err
-		}
 	}
 	access, err := b.Tokens.StagingAccess(ctx, c.Repo, workflows)
 	if err != nil {

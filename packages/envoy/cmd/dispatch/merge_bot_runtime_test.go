@@ -52,7 +52,7 @@ var runtimeControls = map[string]runtimeControl{
 	"earlier-ci":                  {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "c.Verdict, c.Staging = TreeEarlierPart, prefix.ID", "c.Verdict, c.Staging = TreeRunsCI, prefix.ID"}}},
 	"skip-queue":                  {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
 	"gate-admits-closed":          {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return published && openPresent && open != nil && *open", "return published && openPresent && open != nil && *open || true"}}},
-	"repeat-push":                 {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\tif c.CISends == 1 {\n\t\t\t\t\tc.CISends++\n\t\t\t\t\t_ = b.pushTreeCI(ctx, c)\n\t\t\t\t}\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
+	"repeat-push":                 {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\tif c.CISends == 1 {\n\t\t\t\t\tc.CISends++\n\t\t\t\t\t_ = b.pushTreeCI(ctx, c, workflows)\n\t\t\t\t}\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
 	"suffix-is-head":              {"tree", "same", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "staged[j] = Member{Number: m.Number, Head: m.Head}", "staged[j] = Member{Number: m.Number, Head: c.HeadRef[len(c.HeadRef)-40:]}"}}},
 	"missing-comment":             {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
 	"missing-run":                 {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", "Run: https://github.com/%s/actions/runs/%d\\nFailed test:\\n", "Evidence: %s %d\\nFailed test:\\n"}}},
@@ -104,7 +104,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
-	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.pushTreeCI(ctx, c); err != nil {", "if err := error(nil); err != nil {"}}},
+	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.pushTreeCI(ctx, c, workflows); err != nil {", "if err := error(nil); err != nil {"}}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
