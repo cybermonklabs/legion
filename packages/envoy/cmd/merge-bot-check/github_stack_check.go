@@ -633,7 +633,9 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 	case len(merged) == 0 && refused:
 		text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
 		switch {
-		case n.Name == caseMovedHead && !namesPin(text, call.SHA, n.MovedHead):
+		// A text that names merge-bot or an approval is a refusal for that rule, whatever head it
+		// also names.
+		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, "merge-bot") || strings.Contains(strings.ToLower(text), "approv")):
 			out.unread("%s: GitHub refused it for another reason than the pin: %s", n.Name, text)
 		case n.Name == caseMovedHead:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))
