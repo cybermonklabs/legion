@@ -15,9 +15,9 @@ const legionCodeOwners = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**
 // so the lower one is not judged. The rule is Ready's, which the merge bot shares.
 func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
-	sets, missing := mergewindow.ParseCodeOwners(legionCodeOwners).Sets([]string{"skills/x/SKILL.md"}, nil)
-	if len(sets) != 1 || missing != "" {
-		t.Fatalf("skills/x/SKILL.md has the owner sets %+v (missing %q), want one", sets, missing)
+	sets := mergewindow.ParseCodeOwners(legionCodeOwners).Sets([]string{"skills/x/SKILL.md"})
+	if len(sets) != 1 {
+		t.Fatalf("skills/x/SKILL.md has the owner sets %+v, want one", sets)
 	}
 	owned := func(reviewer string, unread ...string) func(*mergewindow.PullRequest) {
 		return func(p *mergewindow.PullRequest) {

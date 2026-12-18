@@ -35,10 +35,12 @@ func queuedAndRead(pr PullRequest) bool {
 // with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
 // including merges that resolved conflicts. The base's review rules (PullRequest.ReviewRules)
 // decide how many such approvals, by distinct reviewers, it needs, one at least, and each set of
-// owners of its change (PullRequest.CodeOwners) needs one by a member (reviewApproval). The pull
-// request is ready since the last of those needs came to hold, by the standing approvals that a
-// record dates (Approval.At). A parameter of the base's pull_request rules that Ready does not
-// enforce, in either mode, answers Unread (unenforcedRule).
+// owners of its change (PullRequest.CodeOwners) needs one by a member, or, for a set that names a
+// team, GitHub's review decision APPROVED at Head; no writer's request for changes may stand
+// (reviewApproval). The pull request is ready since the last of those needs came to hold, by the
+// standing approvals that a record dates (Approval.At). Review rules no complete read of this
+// release recorded, and a parameter of the base's pull_request rules that Ready does not enforce,
+// in either mode, answer Unread (unenforcedRule).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
 // (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
@@ -49,7 +51,9 @@ func queuedAndRead(pr PullRequest) bool {
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
 // older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
 // BotCheckRunName and, in check mode, the approval check must have passed there
-// (requiredChecksRefusal). A pull request
+// (requiredChecksRefusal). Review rules or code owners not read do not hide those checks: a check
+// not read or not passed answers before them, so a pull request whose check failed holds nothing
+// as not ready rather than as not judged. A pull request
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
 // queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
@@ -87,17 +91,25 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
-	if r := unenforcedRule(pr, approval.CheckMode(rules)); r.Unread != "" {
-		return r
-	}
-	var approved Readiness
 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
 	if approval.CheckMode(rules) {
-		approved, approvalCheck = checkApproval(pr, approval, short), approval.Name
-	} else {
-		approved = reviewApproval(pr)
+		approvalCheck = approval.Name
 	}
-	if !approved.Ready {
+	var approved Readiness
+	switch {
+	case slices.Contains(pr.Unread, UnreadReviewRules):
+		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
+	default:
+		if r := unenforcedRule(pr, approval.CheckMode(rules)); r.Unread != "" {
+			return r
+		}
+		if approval.CheckMode(rules) {
+			approved = checkApproval(pr, approval, short)
+		} else {
+			approved = reviewApproval(pr)
+		}
+	}
+	if !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules {
 		return approved
 	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
@@ -109,21 +121,26 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	return approved
 }
 
-// reviewApproval is review mode's approval of pr under its base's review rules: at least the
-// approvals they require (ReviewRules.Approvals), and one at least, by distinct reviewers, and for
-// each set of owners of its change (PullRequest.CodeOwners) an approval by one of its members,
-// each with a ready Proof. It is ready with its basis and since: the basis names Head where an
-// approval at Head stands, else the commit of the first standing approval and that it carries
-// across merges of the base (BaseRef, "the base" where it is not known), so a line says why an
-// approval of an earlier head counts; since is when the last of those needs came to hold
-// (approvalsSince). Code owners that were not read answer Unread, and so does a set of owners no
-// approval meets where an approval by a member has a proof not read, or where an owner is an
-// email, which no read resolves to a login.
+// reviewApproval is review mode's approval of pr under its base's review rules: no writer's
+// request for changes standing (PullRequest.ChangesRequested), at least the approvals they require
+// (ReviewRules.Approvals), and one at least, by distinct reviewers, and for each set of owners of
+// its change (PullRequest.CodeOwners) an approval by one of its members, each with a ready Proof,
+// or, for a set that names a team, GitHub's review decision APPROVED at Head. It is ready with its
+// basis and since: the basis names Head where an approval at Head stands, else the commit of the
+// first standing approval and that it carries across merges of the base (BaseRef, "the base" where
+// it is not known), so a line says why an approval of an earlier head counts; since is when the
+// last of those needs came to hold (approvalsSince). Code owners that were not read answer Unread,
+// and so does a set of owners no approval meets where an approval by a member has a proof not
+// read, where it names a team and no read at Head answered GitHub's review decision, or where an
+// owner is an email, which no read resolves to a login.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
 		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number), Fact: UnreadReviews}
 	}
 	short := pr.Head[:min(7, len(pr.Head))]
+	if len(pr.ChangesRequested) > 0 {
+		return Readiness{Reason: fmt.Sprintf("changes requested by %s stand at %s", strings.Join(pr.ChangesRequested, ", "), short)}
+	}
 	var approved, reason, unread string
 	var proven []Approval
 	for _, a := range pr.Approvals {
@@ -163,13 +180,23 @@ func reviewApproval(pr PullRequest) Readiness {
 			}
 			continue
 		}
+		if set.Team && pr.ReviewDecision == ReviewDecisionApproved {
+			continue
+		}
 		if i := slices.IndexFunc(pr.Approvals, func(a Approval) bool { return a.Proof.Unread != "" && member(a.Reviewer) }); i >= 0 {
 			return Readiness{Unread: pr.Approvals[i].Proof.Unread, Fact: UnreadCarry}
+		}
+		if set.Team && pr.ReviewDecision == "" {
+			return Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
 		}
 		if slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }) {
 			return Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
 		}
-		return Readiness{Reason: fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)}
+		reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
+		if set.Team {
+			reason += ", and GitHub's review decision is " + pr.ReviewDecision
+		}
+		return Readiness{Reason: reason}
 	}
 	basis := "approved at " + approved[:min(7, len(approved))]
 	if approved != pr.Head {
@@ -208,8 +235,9 @@ func approvalsSince(approvals []Approval, need int, counts func(reviewer string)
 
 // unenforcedRule is pr's readiness where its base's pull_request rules turn on a parameter that
 // Ready does not enforce in the repository's mode, checkMode, naming the parameter, and the zero
-// Readiness otherwise: require_last_push_approval and required_review_thread_resolution in either
-// mode, and in check mode, where Ready reads no review, any approval the rules require.
+// Readiness otherwise: require_last_push_approval, required_review_thread_resolution and
+// required_reviewers in either mode, and in check mode, where Ready reads no review, any approval
+// the rules require.
 func unenforcedRule(pr PullRequest, checkMode bool) Readiness {
 	rules, rule := pr.ReviewRules, ""
 	switch {
@@ -217,6 +245,8 @@ func unenforcedRule(pr PullRequest, checkMode bool) Readiness {
 		rule = RuleLastPushApproval
 	case rules.ThreadResolution:
 		rule = RuleThreadResolution
+	case rules.RequiredReviewers:
+		rule = RuleRequiredReviewers
 	case checkMode && rules.Approvals > 0:
 		rule = RuleApprovals
 	case checkMode && rules.CodeOwners:

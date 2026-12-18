@@ -126,36 +126,12 @@ func (c CodeOwners) Owners(path string) []string {
 	return nil
 }
 
-// Teams is each team the file names as an owner, org/team lower-cased, once each, sorted.
-func (c CodeOwners) Teams() []string {
-	var teams []string
-	for _, line := range c.lines {
-		for _, owner := range line.owners {
-			if team, ok := codeOwnersTeam(owner); ok && !slices.Contains(teams, team) {
-				teams = append(teams, team)
-			}
-		}
-	}
-	slices.Sort(teams)
-	return teams
-}
-
-// codeOwnersTeam is owner as a team, org/team lower-cased, where it names one (@org/team).
-func codeOwnersTeam(owner string) (string, bool) {
-	name, ok := strings.CutPrefix(owner, "@")
-	if !ok || !strings.Contains(name, "/") {
-		return "", false
-	}
-	return strings.ToLower(name), true
-}
-
 // Sets is, of files, one CodeOwnerSet for each distinct set of owners the files' last matching
 // lines name, files no line owns left out: Path is the first file in path order with those owners,
-// Owners the line's owners as written, and Members each login that approves for the set, every
-// named user and every member of each named team (members, keyed as Teams keys a team), lower-
-// cased and sorted; an email names no login and adds none. The sets are in the order of their
-// paths. missing names the first team members holds no entry for, and the sets are then none.
-func (c CodeOwners) Sets(files []string, members map[string][]string) ([]CodeOwnerSet, string) {
+// Owners the line's owners as written, Members the login of each user it names (@login),
+// lower-cased and sorted, and Team whether it names a team (@org/team); an email names no login.
+// The sets are in the order of their paths.
+func (c CodeOwners) Sets(files []string) []CodeOwnerSet {
 	files = slices.Sorted(slices.Values(files))
 	var sets []CodeOwnerSet
 	seen := map[string]bool{}
@@ -171,24 +147,17 @@ func (c CodeOwners) Sets(files []string, members map[string][]string) ([]CodeOwn
 		seen[key] = true
 		set := CodeOwnerSet{Path: file, Owners: slices.Clone(owners)}
 		for _, owner := range owners {
-			var logins []string
-			if team, ok := codeOwnersTeam(owner); ok {
-				known, read := members[team]
-				if !read {
-					return nil, team
-				}
-				logins = known
-			} else if login, ok := strings.CutPrefix(owner, "@"); ok {
-				logins = []string{login}
-			}
-			for _, login := range logins {
-				if login = strings.ToLower(login); !slices.Contains(set.Members, login) {
-					set.Members = append(set.Members, login)
-				}
+			name, ok := strings.CutPrefix(owner, "@")
+			switch {
+			case !ok:
+			case strings.Contains(name, "/"):
+				set.Team = true
+			case !slices.Contains(set.Members, strings.ToLower(name)):
+				set.Members = append(set.Members, strings.ToLower(name))
 			}
 		}
 		slices.Sort(set.Members)
 		sets = append(sets, set)
 	}
-	return sets, ""
+	return sets
 }

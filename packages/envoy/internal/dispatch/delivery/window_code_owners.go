@@ -1,16 +1,17 @@
 package delivery
 
 // The merge window's read of the code owners of each pull request's change, for a repository
-// whose rules require a code owner's review (window_reconcile.go's complete pass): the base's
-// CODEOWNERS file, the members of each team it names, and each pull request's changed files, and
-// the snapshot's reading of them into each pull request's sets of owners (mergewindow.CodeOwners).
+// whose rules require a code owner's review: the base's CODEOWNERS file, at each complete pass
+// (window_reconcile.go), and each pull request's changed files, at a complete pass and at the
+// refresh that confirms its approval; and the snapshot's reading of them into each pull request's
+// sets of owners (mergewindow.CodeOwners). The window reads no team's members, which needs an
+// organization permission: GitHub's review decision answers for a set that names a team.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,27 +24,25 @@ import (
 // it reads the first that exists.
 var windowCodeOwnersPaths = [3]string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}
 
-// windowTeamPages bounds a read of one team's members, 100 to a page: a team of more members is
-// none the window can read whole, and leaves the code owners unread.
-const windowTeamPages = 50
+// windowFileReads bounds the pull requests whose changed files one complete pass reads, as
+// windowHeadReads bounds its head reads: a pull request past it keeps its code owners unread until
+// a later pass, or the refresh that confirms its approval, reads them.
+const windowFileReads = 100
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
 // (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
-// "" where none exists, and the members of each team the file names, by org/team lower-cased. Unread
-// says why it is no read, "" where it is one.
+// "" where none exists. Unread says why it is no read, "" where it is one.
 type WindowCodeOwners struct {
-	Path, Content string
-	Teams         map[string][]string
-	Unread        string
+	Path, Content, Unread string
 }
 
 // readCodeOwners reads, for a repository whose rules require a code owner's review in review mode,
-// the CODEOWNERS file at base, the base's head this pass read, and the members of each team it
-// names, and records them whole or as unread; then each changed file of each pull request the
-// window reads (ReadWindow) that has none recorded at its head and base (readPullFiles). A rate
-// limit, or the pass's deadline, ends the repository's read; any other failure leaves what it
-// could not read unread and goes on. It first forgets the files of each pull request that is no
-// longer open, whatever the rules.
+// the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
+// then the changed files of each pull request the window reads (ReadWindow) that has none recorded
+// at its head and base (readPullFiles), at most windowFileReads of them. A rate limit, or the
+// pass's deadline, ends the repository's read; any other failure leaves what it could not read
+// unread and goes on. It first forgets the files of each pull request that is no longer open,
+// whatever the rules.
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_files f where f.repo = $1
@@ -60,24 +59,29 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	}
 	if err != nil {
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
-		owners = WindowCodeOwners{Teams: map[string][]string{}, Unread: err.Error()}
+		owners = WindowCodeOwners{Unread: err.Error()}
 	}
 	if _, err := r.pool.Exec(ctx, `
-		insert into merge_window_code_owners (repo, base_sha, path, content, teams, unread, read_at)
-		values ($1, $2, $3, $4, $5, $6, clock_timestamp())
+		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
+		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
-			teams = excluded.teams, unread = excluded.unread, read_at = excluded.read_at`,
-		repo.full, base, owners.Path, owners.Content, owners.Teams, owners.Unread); err != nil {
+			unread = excluded.unread, read_at = excluded.read_at`,
+		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
 		return err
 	}
 	read, err := ReadWindow(ctx, r.pool, repo.full)
 	if err != nil {
 		return err
 	}
+	reads := 0
 	for _, p := range read.PullRequests {
 		if p.filesRead {
 			continue
 		}
+		if reads == windowFileReads {
+			break
+		}
+		reads++
 		if err := r.readPullFiles(ctx, repo, p.Head); windowReadEnds(ctx, err) {
 			return err
 		} else if err != nil {
@@ -85,6 +89,61 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		}
 	}
 	return nil
+}
+
+// readApprovedFiles reads, at a refresh, the changed files of each of numbers that its writers-only
+// read just read (readDirect) and found approved by a writer at any commit, open, with none
+// recorded at its head and base, where repo's recorded rules require a code owner's review in
+// review mode (readPullFiles), so a new approval's code owners are read at that refresh rather
+// than at the next complete pass. It wakes the evaluator when it recorded any, since the files
+// table notifies nobody. A rate limit, or the end of ctx, ends its reads.
+func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int) error {
+	var codeOwners bool
+	var required []string
+	switch err := r.pool.QueryRow(ctx, `
+		select require_code_owner_review, required_checks from merge_window_repositories where repo = $1`, repo.full).
+		Scan(&codeOwners, &required); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	if !codeOwners || r.approvalCheck.CheckMode(required) {
+		return nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
+			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
+			and not exists (select from pull_request_window_files f
+				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref)
+		order by h.number`, repo.full, numbers)
+	if err != nil {
+		return err
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
+		head := PullRequestHead{Repo: repo.full, State: "open"}
+		return head, row.Scan(&head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef)
+	})
+	if err != nil {
+		return err
+	}
+	recorded := false
+	for _, head := range heads {
+		err := r.readPullFiles(ctx, repo, head)
+		if windowReadEnds(ctx, err) {
+			return err
+		}
+		if err != nil {
+			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", head.Number, "head", head.HeadSHA, "error", err)
+			continue
+		}
+		recorded = true
+	}
+	if recorded {
+		_, err = r.pool.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full)
+	}
+	return err
 }
 
 // windowReadEnds is whether err ends the repository's read: a rate limit, which the reads after
@@ -103,8 +162,8 @@ type windowBlob struct {
 }
 
 // readCodeOwnersFile reads the first of windowCodeOwnersPaths that holds a file at base, in one
-// query, as GitHub reads the file, and the members of each team that file names. A file GitHub
-// answers truncated or binary is none the window can read.
+// query, as GitHub reads the file. A file GitHub answers truncated or binary is none the window
+// can read.
 func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRepo, base string, cost *windowPassCost) (WindowCodeOwners, error) {
 	const blob = `...on Blob{text isTruncated isBinary}`
 	query := `query($owner:String!,$name:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
@@ -124,7 +183,6 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	if data.Repository == nil {
 		return WindowCodeOwners{}, fmt.Errorf("GitHub answered no repository %s", repo.gitHubName())
 	}
-	owners := WindowCodeOwners{Teams: map[string][]string{}}
 	for i, found := range []*windowBlob{data.Repository.A, data.Repository.B, data.Repository.C} {
 		if found == nil || found.Text == nil && !found.IsBinary {
 			continue
@@ -132,70 +190,32 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 		if found.IsTruncated || found.IsBinary || found.Text == nil {
 			return WindowCodeOwners{}, fmt.Errorf("%s at %s is binary or too large to read", windowCodeOwnersPaths[i], base)
 		}
-		owners.Path, owners.Content = windowCodeOwnersPaths[i], *found.Text
-		break
+		return WindowCodeOwners{Path: windowCodeOwnersPaths[i], Content: *found.Text}, nil
 	}
-	for _, team := range mergewindow.ParseCodeOwners(owners.Content).Teams() {
-		members, err := r.readTeamMembers(ctx, repo, team, cost)
-		if err != nil {
-			return WindowCodeOwners{}, fmt.Errorf("read the members of @%s: %w", team, err)
-		}
-		owners.Teams[team] = members
-	}
-	return owners, nil
-}
-
-// readTeamMembers reads the logins of team's members, org/team, child teams' members among them,
-// as GitHub counts them for a code owner team, at most windowTeamPages pages.
-func (r *WindowReconcile) readTeamMembers(ctx context.Context, repo windowRepo, team string, cost *windowPassCost) ([]string, error) {
-	org, slug, _ := strings.Cut(team, "/")
-	const query = `query($org:String!,$team:String!,$cursor:String){organization(login:$org){team(slug:$team){members(first:100,after:$cursor,membership:ALL){pageInfo{hasNextPage endCursor} nodes{login}}}}rateLimit{cost}}`
-	members := []string{}
-	var cursor *string
-	for page := 1; ; page++ {
-		var data struct {
-			Organization *struct {
-				Team *struct {
-					Members struct {
-						PageInfo windowPage `json:"pageInfo"`
-						Nodes    []struct {
-							Login string `json:"login"`
-						} `json:"nodes"`
-					} `json:"members"`
-				} `json:"team"`
-			} `json:"organization"`
-		}
-		if _, err := r.query(ctx, repo, query, map[string]any{"org": org, "team": slug, "cursor": cursor}, &data, cost); err != nil {
-			return nil, err
-		}
-		if data.Organization == nil || data.Organization.Team == nil {
-			return nil, errors.New("GitHub answered no such team")
-		}
-		for _, node := range data.Organization.Team.Members.Nodes {
-			members = append(members, strings.ToLower(node.Login))
-		}
-		if !data.Organization.Team.Members.PageInfo.HasNextPage {
-			return members, nil
-		}
-		if page == windowTeamPages {
-			return nil, fmt.Errorf("more than %d pages of members", windowTeamPages)
-		}
-		next, err := nextWindowCursor(cursor, data.Organization.Team.Members.PageInfo)
-		if err != nil {
-			return nil, err
-		}
-		cursor = next
-	}
+	return WindowCodeOwners{}, nil
 }
 
 // readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
 // base, a renamed file under both its paths, since its change touches both: or as unread where
 // GitHub lists as many as it lists at most (PullRequestFilesMost), which may be a list it cut
-// short. A failed read records nothing, so the next pass reads the files again.
+// short. The listing answers for GitHub's current head, so the read records it only where a read of
+// the pull request after it (GET /pulls/{number}) answers head's head and base; a failed read, or
+// one at another head or base, records nothing, so a later read reads the files again.
 func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, head PullRequestHead) error {
 	listed, err := ListPullRequestFiles(ctx, r.clock, r.github, repo.owner, repo.name, head.Number)
 	if err != nil {
 		return err
+	}
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return err
+	}
+	pull, err := fetchPullRequestPayload(ctx, r.clock, r.github, token, repo.owner, repo.name, head.Number)
+	if err != nil {
+		return err
+	}
+	if pull.Head.SHA != head.HeadSHA || pull.Base.Ref != head.BaseRef {
+		return fmt.Errorf("GitHub's #%d is at %s on %s after its files were listed, not at %s on %s", head.Number, pull.Head.SHA, pull.Base.Ref, head.HeadSHA, head.BaseRef)
 	}
 	var files []string
 	unread := ""
@@ -226,8 +246,8 @@ func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, he
 // a statement of its own, so it works on a transaction too.
 func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead, repo string) error {
 	var owners WindowCodeOwners
-	switch err := q.QueryRow(ctx, `select path, content, teams, unread from merge_window_code_owners where repo = $1`, repo).
-		Scan(&owners.Path, &owners.Content, &owners.Teams, &owners.Unread); {
+	switch err := q.QueryRow(ctx, `select path, content, unread from merge_window_code_owners where repo = $1`, repo).
+		Scan(&owners.Path, &owners.Content, &owners.Unread); {
 	case err == nil:
 		read.CodeOwners = &owners
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -259,17 +279,26 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 }
 
 // windowReviewsOf answers, for read, what each pull request's base requires of its reviews: the
-// rules its repository's last complete read recorded (WindowRepository.Reviews), and, where they
-// require a code owner's review in review mode, its sets of owners from the recorded CODEOWNERS
-// file, its team members and the pull request's recorded files (mergewindow.CodeOwners.Sets), or
-// mergewindow.UnreadCodeOwners where any of them is not read: no record, an unread record, files
-// not read at its head and base or unread, or a team the record holds no members of. In check mode
-// no owner is read (mergewindow.Ready reads no review there).
+// rules its repository's last complete read recorded (WindowRepository.Reviews), or
+// mergewindow.UnreadReviewRules where no complete read of this release recorded them
+// (WindowRepository.ReviewsRead), and, where they require a code owner's review in review mode,
+// its sets of owners from the recorded CODEOWNERS file and the pull request's recorded files
+// (mergewindow.CodeOwners.Sets), or mergewindow.UnreadCodeOwners where either is not read: no
+// record, an unread record, or files not read at its head and base or unread. In check mode no
+// owner is read (mergewindow.Ready reads no review there).
 func windowReviewsOf(read WindowRead) func(mergewindow.PullRequest, WindowPullRequest) mergewindow.PullRequest {
 	var rules mergewindow.ReviewRules
 	var required []string
 	if read.Repository != nil {
 		rules, required = read.Repository.Reviews, read.Repository.RequiredChecks
+	}
+	if read.Repository != nil && !read.Repository.ReviewsRead {
+		return func(pr mergewindow.PullRequest, _ WindowPullRequest) mergewindow.PullRequest {
+			pr.ReviewRules = rules
+			pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadReviewRules)
+			slices.Sort(pr.Unread)
+			return pr
+		}
 	}
 	if !rules.CodeOwners || read.ApprovalCheck.CheckMode(required) {
 		return func(pr mergewindow.PullRequest, _ WindowPullRequest) mergewindow.PullRequest {
@@ -285,10 +314,8 @@ func windowReviewsOf(read WindowRead) func(mergewindow.PullRequest, WindowPullRe
 	return func(pr mergewindow.PullRequest, p WindowPullRequest) mergewindow.PullRequest {
 		pr.ReviewRules = rules
 		if recorded && p.filesRead && p.filesUnread == "" {
-			if sets, missing := owners.Sets(p.files, read.CodeOwners.Teams); missing == "" {
-				pr.CodeOwners = sets
-				return pr
-			}
+			pr.CodeOwners = owners.Sets(p.files)
+			return pr
 		}
 		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadCodeOwners)
 		slices.Sort(pr.Unread)

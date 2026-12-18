@@ -66,32 +66,24 @@ reports/* @analysts
 			t.Errorf("the owners of %s are %q, want %q", row.path, got, row.want)
 		}
 	}
-	if got, want := owners.Teams(), []string{"acme/platform"}; !slices.Equal(got, want) {
-		t.Errorf("the file names the teams %q, want %q", got, want)
-	}
 }
 
 // Of a change's files, each distinct set of owners is one set, at the first file it owns in path
-// order, its owners as the line names them and the logins whose approval counts for it: each named
-// user, and each member of each named team, lower-cased, an email adding none. A file no line owns
-// adds no set, and a team whose members were not read is named, never taken for a team of no one.
+// order, its owners as the line names them, the logins of the users it names, lower-cased, whose
+// approval counts for it, an email or a team adding none, and whether it names a team, whose
+// approval GitHub's review decision answers for. A file no line owns adds no set.
 func TestCodeOwnersSetsOfAChange(t *testing.T) {
 	t.Parallel()
 	owners := mergewindow.ParseCodeOwners("skills/ @sjawhar\n**/SKILL.md @SJawhar\n/apps/ @octocat @acme/platform docs@example.com\n/free/\n")
 	files := []string{"skills/z/SKILL.md", "README", "apps/web/index.html", "skills/a/SKILL.md", "free/x", "skills/a/notes.md"}
-	members := map[string][]string{"acme/platform": {"Bob", "carol"}}
-	sets, missing := owners.Sets(files, members)
 	want := []mergewindow.CodeOwnerSet{
-		{Path: "apps/web/index.html", Owners: []string{"@octocat", "@acme/platform", "docs@example.com"}, Members: []string{"bob", "carol", "octocat"}},
+		{Path: "apps/web/index.html", Owners: []string{"@octocat", "@acme/platform", "docs@example.com"}, Members: []string{"octocat"}, Team: true},
 		{Path: "skills/a/SKILL.md", Owners: []string{"@SJawhar"}, Members: []string{"sjawhar"}},
 	}
-	if missing != "" || !reflect.DeepEqual(sets, want) {
-		t.Fatalf("the sets are %+v (missing %q), want %+v", sets, missing, want)
+	if sets := owners.Sets(files); !reflect.DeepEqual(sets, want) {
+		t.Fatalf("the sets are %+v, want %+v", sets, want)
 	}
-	if _, missing := owners.Sets(files, nil); missing != "acme/platform" {
-		t.Fatalf("with no team read, the missing team is %q, want acme/platform", missing)
-	}
-	if sets, missing := owners.Sets([]string{"README"}, nil); len(sets) != 0 || missing != "" {
-		t.Fatalf("a change no line owns has the sets %+v (missing %q), want none", sets, missing)
+	if sets := owners.Sets([]string{"README"}); len(sets) != 0 {
+		t.Fatalf("a change no line owns has the sets %+v, want none", sets)
 	}
 }

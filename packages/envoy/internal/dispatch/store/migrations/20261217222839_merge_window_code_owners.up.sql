@@ -8,8 +8,17 @@
 --   require_code_owner_review          whether any rule requires a code owner's review.
 --   require_last_push_approval         whether any rule requires an approval of the last push.
 --   required_review_thread_resolution  whether any rule requires every review thread resolved.
--- The defaults are no rule's: the one approval the window requires of every pull request, which is
--- all it required before this release, until a complete read of this release writes the columns.
+--   required_reviewers                 whether any rule's required_reviewers entry asks at least
+--                                      one approval.
+--   reviews_read                       whether a complete read of this release wrote these
+--                                      columns: false on each row an older release wrote, whose
+--                                      review columns hold only their defaults, which the window
+--                                      takes as not read (mergewindow.UnreadReviewRules). The
+--                                      column is added false for the rows that exist, and its
+--                                      default is then true, so a row written later by a write
+--                                      that does not name it, a test's or an older release's
+--                                      insert of a new repository, counts as read.
+-- The other defaults are no rule's: the one approval the window requires of every pull request.
 --
 -- merge_window_code_owners is, for a repository whose rules require a code owner's review, the
 -- reconcile's last read of its CODEOWNERS file (delivery.WindowReconcile.readCodeOwners):
@@ -18,7 +27,6 @@
 --   path       the first of .github/CODEOWNERS, CODEOWNERS and docs/CODEOWNERS that held a file
 --              there, '' where none did.
 --   content    that file, '' where none was found.
---   teams      the members of each team the file names, as {"org/team": ["login", ...]}.
 --   unread     why the read is no read of them, '' where it is one.
 --   read_at    when the read was recorded.
 --
@@ -32,22 +40,36 @@
 --   unread     why the read is no read of them, '' where it is one.
 --   read_at    when the read was recorded.
 --
--- Four columns with constant defaults and two new tables: no row is rewritten and nothing existing
--- is locked past the catalog change. The release before this one neither reads nor writes any of
--- them, and its reconcile's upsert of merge_window_repositories leaves the four columns as they
--- are, so it rolls beside this one (cmd/dispatch/README.md, "Database migrations").
+-- pull_request_window_facts gains GitHub's review decision of the pull request, as the reconcile's
+-- last read of the open pull request answered it (reviewDecision): review_decision is APPROVED,
+-- CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered none, and
+-- review_decision_head the head that read answered it at; both null until a read of this release.
+-- The window takes it for a set of code owners that names a team, whose members it does not read.
+--
+-- Eight nullable or constant-default columns and two new tables: no row is rewritten and nothing
+-- existing is locked past the catalog change. The release before this one neither reads nor
+-- writes any of them, and its writes of merge_window_repositories and pull_request_window_facts
+-- name their columns and leave the new ones as they are, so it rolls beside this one
+-- (cmd/dispatch/README.md, "Database migrations").
 alter table merge_window_repositories
     add column required_approving_review_count bigint not null default 0,
     add column require_code_owner_review boolean not null default false,
     add column require_last_push_approval boolean not null default false,
-    add column required_review_thread_resolution boolean not null default false;
+    add column required_review_thread_resolution boolean not null default false,
+    add column required_reviewers boolean not null default false,
+    add column reviews_read boolean not null default false;
+
+alter table merge_window_repositories alter column reviews_read set default true;
+
+alter table pull_request_window_facts
+    add column review_decision text,
+    add column review_decision_head text;
 
 create table merge_window_code_owners (
     repo text primary key,
     base_sha text not null,
     path text not null,
     content text not null,
-    teams jsonb not null,
     unread text not null,
     read_at timestamptz not null
 );
