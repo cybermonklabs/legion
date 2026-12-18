@@ -47,10 +47,14 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
+// CIRecorder folds check-run and check-suite observations into CI state, each within ctx. Record
+// and RecordSuite take a delivery that names the record's pull request; RecordHeld takes one that
+// names no pull request and folds it into every record the store already holds of its commit,
+// answering those records' heads (cistore.Store.RecordHeld).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
+	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -186,39 +190,35 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
+		logRecorded := func(o contracts.CIObservation, held bool) {
+			line := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
+			if held {
+				line += fmt.Sprintf(" number=%q held=%q", o.Number, "true")
+			}
+			log.Print(line)
+		}
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			recorded := 0
-			logRecorded := func(o contracts.CIObservation) {
-				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
-					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
-					githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
-			}
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
-					logRecorded(o)
+					logRecorded(o, false)
 					recorded++
 					continue
 				}
-				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
-				case contracts.VerdictNoVerdictApp:
-					log.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
-					continue
-				case contracts.VerdictUntrusted:
-					log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
-					continue
-				case contracts.VerdictAppsOwnRun:
-					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
+				if !githubVerdictKept(o, verdictAppID) {
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
-				logRecorded(o)
+				logRecorded(o, false)
 				recorded++
 			}
 			effect := "ignored"
@@ -229,6 +229,29 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
+		}
+		// A CI delivery that names no pull request goes onto every record the store already holds
+		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on
+		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
+		// It makes no record, and a finished default-branch Actions job is published below all the
+		// same.
+		var held []contracts.CIHead
+		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
+			heads, err := ci.RecordHeld(answer, o)
+			if err != nil {
+				action := "github ci record"
+				if o.CheckName == "" {
+					action = "github ci suite record"
+				}
+				failures.deliveryFailed(w, delivery, action, err)
+				return
+			}
+			held = heads
+			for _, head := range heads {
+				recorded := o
+				recorded.Number = head.Number
+				logRecorded(recorded, true)
+			}
 		}
 		trigger := mentionTrigger
 		if trigger == "" {
@@ -265,11 +288,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		// The delivery's outcome: published where an envelope went out, else ci-recorded where it
+		// went onto a record the listener holds of its commit, with how many, else ignored.
 		effect := "ignored"
-		if len(items) > 0 || laneStored {
+		switch {
+		case len(items) > 0 || laneStored:
 			effect = "published"
+		case len(held) > 0:
+			effect = "ci-recorded"
 		}
-		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
+		if effect == "ci-recorded" {
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, len(held))
+		} else {
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
+		}
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
@@ -279,6 +311,27 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
+}
+
+// githubVerdictKept reports whether a check run is recorded under the verdict rule
+// (contracts.ReviewerVerdictDecision), and logs the line of each run it leaves out: a `tester` or
+// `architect` run is recorded only from the verdict App, and no `legion-verdict` run is recorded
+// from any App. Both the attributed path and the held path of one delivery judge their runs by
+// it, so a run the rule leaves out reaches no record whether or not GitHub named its pull
+// request. The `pr` field of each line it logs is empty for a delivery that names none.
+func githubVerdictKept(o contracts.CIObservation, verdictAppID string) bool {
+	switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
+	case contracts.VerdictNoVerdictApp:
+		log.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
+		return false
+	case contracts.VerdictUntrusted:
+		log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
+		return false
+	case contracts.VerdictAppsOwnRun:
+		log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
+		return false
+	}
+	return true
 }
 
 // publishResult is how a `github published` line names the stream's answer to one publish:

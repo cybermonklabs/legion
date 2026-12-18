@@ -130,7 +130,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		beforeHash := st.Hash()
 		generation := st.Generation
-		if !b.apply(&st, true) {
+		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
 		checks = len(st.Checks)
@@ -290,7 +290,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if drop {
 			st.Statuses = nil
 		}
-		if !b.apply(&st, false) {
+		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
 		return sealRecord(key, &st, existing, hash, generation)

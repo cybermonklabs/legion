@@ -1,0 +1,187 @@
+package webhook
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// heldSHA is the commit of the deliveries below, and heldRepository the repository that sent them.
+const heldSHA = "abcdef1234567890abcdef1234567890abcdef12"
+
+// heldRunBody is a completed check_run delivery of name from the App appID, listing pulls (none
+// where it is empty), whose check suite's head branch is branch.
+func heldRunBody(name, appID, branch string, pulls []any) map[string]any {
+	return map[string]any{
+		"action": "completed",
+		"check_run": map[string]any{
+			"id":            float64(500),
+			"name":          name,
+			"status":        "completed",
+			"conclusion":    "success",
+			"head_sha":      heldSHA,
+			"completed_at":  "2026-12-17T03:01:00Z",
+			"html_url":      "https://example.invalid/runs/500",
+			"details_url":   "https://github.com/example-org/example-repo/actions/runs/70/job/500",
+			"app":           map[string]any{"id": appID, "slug": "github-actions"},
+			"check_suite":   map[string]any{"id": float64(900), "head_branch": branch},
+			"pull_requests": pulls,
+		},
+		"sender":     map[string]any{"login": "ci", "type": "Bot"},
+		"repository": heldRepository(),
+	}
+}
+
+// heldRepository is the repository of these deliveries, whose default branch a finished Actions
+// job of no pull request is published for.
+func heldRepository() map[string]any {
+	return map[string]any{
+		"name":           "example-repo",
+		"full_name":      "example-org/example-repo",
+		"owner":          map[string]any{"login": "example-org"},
+		"default_branch": "main",
+	}
+}
+
+// postHeld posts body as a signed delivery of event and answers the handler's response and its
+// log.
+func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event string, body map[string]any) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the delivery: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw)))
+	req.Header.Set("X-GitHub-Delivery", "d-held")
+	req.Header.Set("X-GitHub-Event", event)
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "202")
+	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	return response, logged.String()
+}
+
+// A CI delivery that names no pull request goes onto the records the listener already holds of its
+// commit, under the attributed path's own rules: the verdict rule for a run, the suite rules for a
+// suite, and no commit status. A delivery that names a pull request takes the attributed path
+// alone, and a finished Actions job of the default branch is published as before.
+func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
+	const verdictApp = "77"
+	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
+	t.Run("a run that names no pull request", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		publisher := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 1 || len(recorder.calls) != 0 {
+			t.Fatalf("status=%d held calls=%+v attributed calls=%+v, want 200 and one held call", response.Code, recorder.heldCalls, recorder.calls)
+		}
+		if o := recorder.heldCalls[0]; o.CheckName != "unit" || o.CheckRunID != 500 || o.SHA != heldSHA || o.Number != "" {
+			t.Fatalf("the held call carried %+v, want the run of %s with no number", o, heldSHA)
+		}
+		recordedLines := linesStarting(lines, "github recorded ")
+		want := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q number=%q held=%q",
+			"d-held", "202", "check_run", "example-org/example-repo", "500", heldSHA, "completed", "success", "7", "true")
+		if len(recordedLines) != 1 || recordedLines[0] != want {
+			t.Fatalf("recorded lines = %q, want one %q", recordedLines, want)
+		}
+		outcomes := linesStarting(lines, "github delivery outcome ")
+		wantOutcome := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "d-held", "202", "ci-recorded", 1)
+		if len(outcomes) != 1 || outcomes[0] != wantOutcome {
+			t.Fatalf("outcomes = %q, want one %q", outcomes, wantOutcome)
+		}
+		if len(publisher.published) != 0 {
+			t.Fatalf("the delivery published %+v, want nothing", publisher.published)
+		}
+	})
+	t.Run("a finished Actions job of the default branch", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		publisher := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 1 {
+			t.Fatalf("status=%d held calls=%+v, want 200 and one held call", response.Code, recorder.heldCalls)
+		}
+		if len(publisher.published) == 0 {
+			t.Fatal("the finished Actions job of the default branch published nothing")
+		}
+		outcomes := linesStarting(lines, "github delivery outcome ")
+		want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", "d-held", "202", "published")
+		if len(outcomes) != 1 || outcomes[0] != want {
+			t.Fatalf("outcomes = %q, want one %q", outcomes, want)
+		}
+	})
+	t.Run("a held write that fails", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldErr: fmt.Errorf("store unavailable")}
+		publisher := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
+		failures := linesStarting(lines, "github ci record ")
+		if response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
+			t.Fatalf("status=%d failure lines=%q, want 503 and one `github ci record failed` line", response.Code, failures)
+		}
+		if len(publisher.published) != 0 || len(linesStarting(lines, "github delivery outcome ")) != 0 {
+			t.Fatalf("a failed held write published %+v and logged %q, want neither", publisher.published, linesStarting(lines, "github delivery outcome "))
+		}
+	})
+	t.Run("a tester run from an untrusted App", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("tester", "99", "feature/x", []any{}))
+		warnings := linesStarting(lines, "WARN github ci verdict ignored: untrusted publisher ")
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 0 || len(warnings) != 1 {
+			t.Fatalf("status=%d held calls=%+v warnings=%q, want 200, no call and the untrusted-publisher line",
+				response.Code, recorder.heldCalls, warnings)
+		}
+	})
+	t.Run("a requested check suite", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		suite := map[string]any{
+			"action": "requested",
+			"check_suite": map[string]any{
+				"id": float64(900), "status": "queued", "head_sha": heldSHA, "head_branch": "feature/x",
+				"app": map[string]any{"id": "15368"}, "updated_at": "2026-12-17T03:01:00Z", "pull_requests": []any{},
+			},
+			"repository": heldRepository(),
+		}
+		response, _ := postHeld(t, handler, logged, "check_suite", suite)
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 0 {
+			t.Fatalf("status=%d held calls=%+v, want 200 and no call for a requested suite", response.Code, recorder.heldCalls)
+		}
+	})
+	t.Run("a commit status", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		status := map[string]any{
+			"sha": heldSHA, "state": "success", "context": "ci/x", "created_at": "2026-12-17T03:01:00Z",
+			"repository": heldRepository(),
+		}
+		response, _ := postHeld(t, handler, logged, "status", status)
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 0 {
+			t.Fatalf("status=%d held calls=%+v, want 200 and no call for a commit status", response.Code, recorder.heldCalls)
+		}
+	})
+	t.Run("a run that lists a pull request", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		listed := []any{map[string]any{"number": float64(7)}}
+		response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", listed))
+		if response.Code != http.StatusOK || len(recorder.calls) != 1 || len(recorder.heldCalls) != 0 {
+			t.Fatalf("status=%d attributed calls=%+v held calls=%+v, want 200, one attributed call and no held call",
+				response.Code, recorder.calls, recorder.heldCalls)
+		}
+	})
+}

@@ -512,6 +512,15 @@ type Store struct {
 	// change feed, so a dead watcher silently stops summaries; Ping exposes its terminal error to
 	// the listener, which re-establishes the watcher or exits for Docker to restart.
 	watcher *kvwatch.Watcher
+	// commits indexes the copy's rows by commit: under each commit's key (commitKey), the bucket
+	// key of every record the copy holds of that commit. It is kept beside the copy, from the
+	// hooks that see every row the copy stores and removes (storedLocked, removedLocked) and by
+	// hand where the copy's own removals pass no hook (dropExpiredLocked), and guarded by mu with
+	// the copy. A CI delivery that names no pull request is written onto each record it names
+	// (RecordHeld, heldHeads): about 11,800 such deliveries an hour in production, each one map
+	// lookup here, where a watch of the bucket per delivery would make and drop a JetStream
+	// consumer for each and a walk of every row would cost O(records) for each.
+	commits map[string]map[string]struct{}
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
 	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
@@ -679,6 +688,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	}
 	s := &Store{
 		combiners:       map[string]*keyCombiner{},
+		commits:         map[string]map[string]struct{}{},
 		rewatched:       make(chan struct{}),
 		changedWake:     make(chan struct{}, 1),
 		logger:          logger,
@@ -812,13 +822,17 @@ func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusO
 
 // writeSource says who writes an observation into a record, which decides the record's Webhook
 // mark and its time (WebhookAt): byRead is Dispatch's read of the head (Writer), which leaves the
-// mark as it found it, and byWebhook is the listener's webhook (Store.Record, Store.RecordSuite),
-// which sets it.
+// mark as it found it, byWebhook is the listener's webhook of a delivery that names the record's
+// pull request (Store.Record, Store.RecordSuite), which sets it, and byHeld is the listener's
+// webhook of a delivery that names no pull request, written onto each record of its commit
+// (Store.RecordHeld), which leaves the mark as a read does: who carries an open head is the
+// record's own question, and a held write changes none of it.
 type writeSource int
 
 const (
 	byRead writeSource = iota
 	byWebhook
+	byHeld
 )
 
 // marked wraps mutate in what source's write does to the record's Webhook mark and its time. A
@@ -827,11 +841,12 @@ const (
 // only mutate's own change re-arms the record. A webhook write that changes the record stamps the
 // mark's time on the store's clock; one that changes nothing writes nothing, so it moves no time.
 // A read leaves the mark as it is, so a record a read made has none and one a webhook wrote keeps
-// it, and its time, through every read written into it. A read written into a marked record with
-// no time, which a listener that predates WebhookAt wrote, keeps the record's last event from
-// before the write as the mark's time (State.WebhookAt).
+// it, and its time, through every read written into it. A held write leaves it as a read does
+// (byHeld). A read written into a marked record with no time, which a listener that predates
+// WebhookAt wrote, keeps the record's last event from before the write as the mark's time
+// (State.WebhookAt).
 func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State) bool {
-	if source == byRead {
+	if source == byRead || source == byHeld {
 		return func(st *State) bool {
 			last := st.LastEventAt
 			if !mutate(st) {
@@ -1239,9 +1254,10 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 // its row (decodeRecord), and the one place a record the bucket no longer holds is reported to the
 // summary loop. Every removal the copy makes for the bucket's sake comes through Removed -- a
 // delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
-// loop hears of each once.
+// loop hears of each once, and the commit index drops the key with it. Every row it stores comes
+// through Stored, which indexes the key under its commit.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1267,9 +1283,50 @@ func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	return st, true, nil
 }
 
+// commitKey is the key of one commit in the commit index: its repository, case-folded as GitHub
+// reads an owner and a repository name, and the commit as the webhook spells it. GitHub writes a
+// commit in lower-case hexadecimal, 40 digits of a SHA-1 repository's or 64 of a SHA-256 one's,
+// and the index reads neither length nor alphabet: whatever a delivery carries as its head is
+// what a record of that head was keyed by.
+func commitKey(owner, repo, sha string) string {
+	return strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + sha
+}
+
+// storedLocked is what the copy records beside it when it stores a row (kvwatch.Rows.Stored): the
+// key goes into the commit index under its row's commit. A row with no number is no pull
+// request's record, and a held write never makes one (RecordHeld), so it is left out. A key's row
+// never moves to another commit, since a record stored under a key other than the one its
+// identity builds is not kept (DecodeState). Callers hold s.mu.
+func (s *Store) storedLocked(key string, row cachedRecord) {
+	if row.Number == "" {
+		return
+	}
+	commit := commitKey(row.Owner, row.Repo, row.SHA)
+	keys := s.commits[commit]
+	if keys == nil {
+		keys = map[string]struct{}{}
+		s.commits[commit] = keys
+	}
+	keys[key] = struct{}{}
+}
+
+// forgetCommitLocked takes key out of the commit index, and the commit out of it once no key of
+// that commit is left, so the index holds a commit only while the copy holds a record of it.
+// Callers hold s.mu.
+func (s *Store) forgetCommitLocked(key string, row cachedRecord) {
+	commit := commitKey(row.Owner, row.Repo, row.SHA)
+	keys := s.commits[commit]
+	delete(keys, key)
+	if len(keys) == 0 {
+		delete(s.commits, commit)
+	}
+}
+
 // removedLocked is what the copy records beside it when it removes a record for the bucket's sake
-// (kvwatch.Rows.Removed): the key is a change for the summary loop. Callers hold s.mu.
-func (s *Store) removedLocked(key string, _ cachedRecord) {
+// (kvwatch.Rows.Removed): the key leaves the commit index, and it is a change for the summary
+// loop. Callers hold s.mu.
+func (s *Store) removedLocked(key string, row cachedRecord) {
+	s.forgetCommitLocked(key, row)
 	s.markChangedLocked(key)
 }
 
@@ -1398,6 +1455,9 @@ func (s *Store) expired(r cachedRecord) bool {
 // key for each record the bucket expires until a completed read of the bucket. It marks the key a
 // change for the summary loop. Callers hold s.mu.
 func (s *Store) dropExpiredLocked(key string) {
+	if row, held := s.cache.Get(key); held {
+		s.forgetCommitLocked(key, row)
+	}
 	s.cache.Forget(key)
 	s.markChangedLocked(key)
 }
@@ -1497,6 +1557,85 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 		return s.applyCheckRun(st, observation)
 	}))
 	return err
+}
+
+// RecordHeld folds observation, a CI delivery of a commit that names no pull request
+// (contracts.GithubCIUnattributed), into every record the store already holds of that commit,
+// under any spelling of the repository and whatever App made the run, and answers those records'
+// heads in the order it wrote them. GitHub lists only open pull requests on a check run, so a run
+// that ends, or is rerun, after its pull request merges names none, and this is how it reaches
+// the merged head's record.
+//
+// It makes no record. A record keyed by no pull request is one the summary loop could never
+// settle on a pull request's subject, and it would hold every push and merge-queue commit for the
+// bucket's whole age; a commit the store holds no record of is therefore no write and no head,
+// and a record the index still names that the bucket no longer holds is never written again
+// (pendingMutation.heldOnly). A merged head whose record has expired is answered from the rows
+// Dispatch kept at the merge or at the last settlement instead.
+//
+// Each write is the attributed path's own rule, with the record's own owner, repository and
+// number in the observation's place: a run through applyCheckRun, a check suite through
+// applySuite. It keeps the record's webhook mark as it finds it (byHeld), so who carries an open
+// head does not change and only the record's content arrives sooner, and it re-arms the record as
+// any other change does, so the summary loop settles each record it changed.
+//
+// The first failed write is the error, with the heads written before it: the webhook route
+// answers that delivery as it answers a failed attributed write, and nothing is published.
+func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
+	written := make([]contracts.CIHead, 0, len(heads))
+	for _, head := range heads {
+		held := observation
+		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
+		mutate := func(st *State) bool { return s.applyCheckRun(st, held) }
+		if held.CheckName == "" {
+			mutate = func(st *State) bool { return s.applySuite(st, held) }
+		}
+		if _, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate)); err != nil {
+			return written, err
+		}
+		written = append(written, head)
+	}
+	return written, nil
+}
+
+// heldHeads is the head of every record the copy holds of one commit, by the commit index: each
+// pull request whose head is that commit, under the repository as its own webhook spelled it. A
+// row the bucket's MaxAge has expired is left out, as it is everywhere else the copy is read
+// (cached), so a held write never writes a record the bucket no longer holds. The heads are
+// ordered by pull request number, then owner and repository, so a delivery's lines and its
+// answer read the same way on every listener.
+func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keys := s.commits[commitKey(owner, repo, sha)]
+	heads := make([]contracts.CIHead, 0, len(keys))
+	for key := range keys {
+		row, held := s.cache.Get(key)
+		if !held || s.expired(row) {
+			continue
+		}
+		heads = append(heads, row.CIHead)
+	}
+	sort.Slice(heads, func(i, j int) bool { return headOrder(heads[i], heads[j]) < 0 })
+	return heads
+}
+
+// headOrder orders two heads of one commit by pull request number, as a number where both are
+// numbers so #9 comes before #10, then by owner and repository.
+func headOrder(a, b contracts.CIHead) int {
+	return cmp.Or(numberOrder(a.Number, b.Number), strings.Compare(a.Owner, b.Owner), strings.Compare(a.Repo, b.Repo))
+}
+
+// numberOrder orders two pull request numbers: as numbers where both read as one, and as text
+// otherwise.
+func numberOrder(a, b string) int {
+	an, aErr := strconv.ParseUint(a, 10, 64)
+	bn, bErr := strconv.ParseUint(b, 10, 64)
+	if aErr == nil && bErr == nil {
+		return cmp.Compare(an, bn)
+	}
+	return strings.Compare(a, b)
 }
 
 // recordRuns folds every check run of observations, all of one head, into that head's record as
@@ -1672,12 +1811,20 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 // recordSuite is the one body both forms of RecordSuite share, and reports whether the
-// observation changed the head's record: an observation that repeats the stored suite changes
-// nothing. One that differs from the stored suite only in whether GitHub listed a pull request on
-// it (NoPullRequest) is written and moves neither the settlement nor the quiet period, as a newer
-// commit status in the same state does (recordStatus): the snapshot (Hash) leaves that fact out,
-// and a listener of the release before writes the record without it, so a Dispatch writing it
-// back after each such write must not re-arm a head that listener has claimed or settled.
+// observation changed the head's record (applySuite).
+func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
+		return s.applySuite(st, observation)
+	}))
+}
+
+// applySuite folds one check suite into st and reports whether that changed it: an observation
+// that repeats the stored suite changes nothing. One that differs from the stored suite only in
+// whether GitHub listed a pull request on it (NoPullRequest) is written and moves neither the
+// settlement nor the quiet period, as a newer commit status in the same state does (recordStatus):
+// the snapshot (Hash) leaves that fact out, and a listener of the release before writes the record
+// without it, so a Dispatch writing it back after each such write must not re-arm a head that
+// listener has claimed or settled.
 // Every other change re-arms the head, clears SettledHash and restarts the quiet period.
 //
 // A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
@@ -1691,39 +1838,37 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
-		if st.Suites == nil {
-			st.Suites = map[string]Suite{}
+func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
+	if st.Suites == nil {
+		st.Suites = map[string]Suite{}
+	}
+	next := Suite{
+		ID:            observation.SuiteID,
+		AppID:         observation.AppID,
+		Status:        observation.Status,
+		Conclusion:    observation.Conclusion,
+		ObservedAt:    observation.ObservedAt,
+		NoPullRequest: observation.SuiteListsNoPullRequest,
+	}
+	if awaitsApproval(next) {
+		next.Status = approvalWaitStatus
+	}
+	if current, ok := st.Suites[observation.SuiteID]; ok {
+		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
+			return false
 		}
-		next := Suite{
-			ID:            observation.SuiteID,
-			AppID:         observation.AppID,
-			Status:        observation.Status,
-			Conclusion:    observation.Conclusion,
-			ObservedAt:    observation.ObservedAt,
-			NoPullRequest: observation.SuiteListsNoPullRequest,
+		relisted := current
+		relisted.NoPullRequest = next.NoPullRequest
+		if relisted == next {
+			st.Suites[observation.SuiteID] = next
+			return true
 		}
-		if awaitsApproval(next) {
-			next.Status = approvalWaitStatus
-		}
-		if current, ok := st.Suites[observation.SuiteID]; ok {
-			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
-				return false
-			}
-			relisted := current
-			relisted.NoPullRequest = next.NoPullRequest
-			if relisted == next {
-				st.Suites[observation.SuiteID] = next
-				return true
-			}
-		}
-		st.Suites[observation.SuiteID] = next
-		rearm(st)
-		st.SettledHash = ""
-		st.LastEventAt = s.clock.Now().UnixMilli()
-		return true
-	}))
+	}
+	st.Suites[observation.SuiteID] = next
+	rearm(st)
+	st.SettledHash = ""
+	st.LastEventAt = s.clock.Now().UnixMilli()
+	return true
 }
 
 // recordStatus folds one commit status into the head's record and reports whether that changed
