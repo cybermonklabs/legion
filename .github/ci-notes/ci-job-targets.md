@@ -257,8 +257,25 @@ Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `contents: read` for checkout.
+`targets` uses `contents: read` for checkout, and `attestations: read` for the jj pin-change step below, whose `gh attestation verify` reads a changed pin's attestations with the job's GITHUB_TOKEN, which holds only the scopes the job's block grants.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
+
+## A jj pin change proves its archive's provenance
+
+`.github/actions/install-jj` fetches the jj that the `jj` and `jj-aarch64` rows of `.github/ci-tools.yaml` pin by its release download address, holds the tarball to the row's `primary_digest` and the binary to its `digest`, and reads no GitHub API.
+A digest proves only that CI installs the bytes a person pinned, so `targets`' step "Verify the attestation of each archive a changed jj pin names" proves once, when a pin moves, which build made them.
+Its script, `.github/scripts/jj-pin-attestation.sh`, reads both rows at the run's base ([the comparison base](#the-comparison-base)) and at the head.
+A row's pin is the release it names and the binary its `digest` holds: where neither moved, the step says that the jj pin did not change and reads no archive and no attestation.
+Where a pin moved, the row must name `signer_workflow`, the path of the workflow that publishes its repository's releases, and `source_ref`, the ref that workflow publishes from (for `sjawhar/jj`, `.github/workflows/sami-build.yml` and `refs/heads/sami`); a changed row that names either not at all fails before any read.
+Then the script fetches the row's archive from its `primary`, held to its `primary_digest`, and runs `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>`.
+An attestation of the repository alone is one any of its workflows could have made on any ref, and a `workflow_dispatch` of the fork's release workflow on another branch publishes a release too.
+`--cert-identity` compares the certificate's whole SubjectAlternativeName, its workflow and the ref of its run, where gh 2.98.0's `--signer-workflow` accepts any workflow whose path begins with the one named, and `--source-ref` is the ref the run was started on.
+gh answers an attestation that another workflow made in the words it answers one that does not verify, so where that read fails with an attestation present, a second, `--repo <owner>/<repo> --source-ref <source_ref> --format json`, tells them apart.
+The step fails on an attestation that does not verify, in gh's own words; on one that a run on another ref made, in gh's words, which name both refs; on one that another workflow made, naming its identity beside the one the row holds it to; and on a release with no attestation of that archive, naming the release, so that a person decides that release.
+Both archives of the pinned release, `v0.46.0-sami.20261209-063922`, carry an attestation that `.github/workflows/sami-build.yml` made on `refs/heads/sami`.
+The step runs with the job's token in GH_TOKEN, since a Bazel test holds none, and a read that the token is refused fails the step.
+Where the checkout lacks the base, the script fetches it from origin without blobs, and git's and the server's text from that fetch and from the manifest blob's fetch print inside a stop-commands block.
+`.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its seven cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape: an unchanged pin, a verified attestation, one that does not verify, one another workflow or ref made, a row that names neither, gh's words that carry a carriage return, which the refusal quotes on its own line with each carriage return a space, and a release with no attestation; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
 
 ## The selection and the verdict
 
