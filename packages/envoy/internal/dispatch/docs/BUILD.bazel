@@ -501,6 +501,7 @@ go_test(
         "testhooks_rooms_test.go",
         "testhooks_task_progress_test.go",
         "token_corpus_test.go",
+        "token_presence_test.go",
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
