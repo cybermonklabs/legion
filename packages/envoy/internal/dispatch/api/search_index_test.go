@@ -323,7 +323,7 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 		t.Fatalf("begin the build of the HNSW indexes: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"} {
+	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0", "set local statement_timeout = 0"} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}

@@ -562,7 +562,8 @@ func (b cutBulk) keys() []string {
 	return keys
 }
 
-// write writes the bulk in one transaction.
+// write writes the bulk in one transaction, with its statement_timeout off: a bulk is a fixture
+// of thousands of issues, which the role's default would cut on a busy runner.
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
 	ctx := t.Context()
@@ -571,6 +572,9 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		t.Fatalf("begin the bulk write of %s: %v", b.project, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the bulk write's statement_timeout off: %v", err)
+	}
 	// bulkStatement is one statement of the write with its arguments.
 	type bulkStatement struct {
 		text      string
