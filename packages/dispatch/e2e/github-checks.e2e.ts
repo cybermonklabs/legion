@@ -1,6 +1,6 @@
 /** @stack real the checks pill is the server's evaluation of fake GitHub runs */
 import { createIssue, createProject, patchIssue } from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
+import { type FakeGithubRepo, seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
@@ -18,16 +18,8 @@ async function expectChecksPill(
   number: string,
   headSHA: string,
   title: string,
-  checkRuns: {
-    /** The run's App; unset is GitHub Actions' (15368) and null is a run of no App. */
-    app_id?: number | null;
-    check_suite_id: number;
-    conclusion: string | null;
-    id: number;
-    name: string;
-    status: string;
-  }[],
-  workflowRuns: { check_suite_id: number; event: string; id: number; name: string }[],
+  checkRuns: NonNullable<FakeGithubRepo["check_runs"]>[string],
+  workflowRuns: NonNullable<FakeGithubRepo["workflow_runs"]>[string],
   checks: string
 ): Promise<void> {
   await seedFakeGithub({
@@ -201,6 +193,38 @@ test("the checks pill keeps a check of no App that failed in one unlisted suite 
       },
     ],
     [{ check_suite_id: 1000, event: "pull_request", id: 1100, name: "CI" }],
+    "failure"
+  );
+});
+
+// Every GitHub Actions run carries one App, the fake's default, so two unlisted Actions suites are
+// two checks only by their suites.
+test("the checks pill keeps a GitHub Actions check that failed in one unlisted suite beside a newer pass in another", async ({
+  browser,
+}) => {
+  await expectChecksPill(
+    browser,
+    "11",
+    "5555555555555555555555555555555555555555",
+    "A GitHub Actions title check failed in one suite",
+    [
+      { check_suite_id: 1010, conclusion: "success", id: 9401, name: "lint", status: "completed" },
+      {
+        check_suite_id: 1011,
+        conclusion: "failure",
+        id: 9402,
+        name: "pr-title",
+        status: "completed",
+      },
+      {
+        check_suite_id: 1012,
+        conclusion: "success",
+        id: 9403,
+        name: "pr-title",
+        status: "completed",
+      },
+    ],
+    [{ check_suite_id: 1010, event: "pull_request", id: 1200, name: "CI" }],
     "failure"
   );
 });

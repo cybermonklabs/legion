@@ -75,6 +75,20 @@ const evaluatedEvents: Record<string, true> = {
  *  server's `contracts.GithubActionsAppID`). */
 const GITHUB_ACTIONS_APP_ID = 15368;
 
+function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string {
+  if (workflow !== undefined) {
+    return JSON.stringify(["workflow", checkRun.name, workflow.name, workflow.event]);
+  }
+  const appId = checkRun.app?.id ?? null;
+  // The server's `contracts.GithubSuiteCanHold` tests a suite's App the same way: one that names no
+  // App may be GitHub Actions'.
+  const mayBeGitHubActions = appId === null || appId === GITHUB_ACTIONS_APP_ID;
+  if (checkRun.check_suite && mayBeGitHubActions) {
+    return JSON.stringify(["suite", checkRun.name, checkRun.check_suite.id]);
+  }
+  return JSON.stringify(["app", checkRun.name, appId]);
+}
+
 /**
  * The check runs GitHub's merge reads: for each check, only its newest run (the highest id). A
  * check is its name, workflow name and triggering event when its check suite is a workflow run's,
@@ -84,9 +98,9 @@ const GITHUB_ACTIONS_APP_ID = 15368;
  * App, whose suite the workflow listing lacks is its name and suite: with its workflow unknown,
  * nothing says two such suites are one workflow's runs, so a newer success of one workflow hides
  * no failure of another. The cost falls the other way: while the listing lacks them, an older run
- * that a newer run of its own workflow replaced still counts, and can show a failure or a wait
- * GitHub no longer counts. Any other check run (an external App's, or a run that names no suite)
- * is its name and App.
+ * that a newer run of its own workflow replaced still counts, and so does a run of an event GitHub
+ * does not evaluate, so either can show a failure or a wait GitHub does not count. Any other check
+ * run (an external App's, or a run that names no suite) is its name and App.
  */
 function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): CheckRun[] {
   const workflowBySuite = new Map(workflowRuns.map((run) => [run.check_suite_id, run]));
@@ -96,14 +110,7 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
       ? workflowBySuite.get(checkRun.check_suite.id)
       : undefined;
     if (workflow !== undefined && evaluatedEvents[workflow.event] !== true) continue;
-    const appId = checkRun.app?.id ?? null;
-    const key = JSON.stringify(
-      workflow !== undefined
-        ? ["workflow", checkRun.name, workflow.name, workflow.event]
-        : checkRun.check_suite && (appId === null || appId === GITHUB_ACTIONS_APP_ID)
-          ? ["suite", checkRun.name, checkRun.check_suite.id]
-          : ["app", checkRun.name, appId]
-    );
+    const key = checkKey(checkRun, workflow);
     const kept = newest.get(key);
     if (kept === undefined || checkRun.id > kept.id) newest.set(key, checkRun);
   }
