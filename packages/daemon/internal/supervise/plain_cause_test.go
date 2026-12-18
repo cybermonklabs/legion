@@ -27,6 +27,7 @@ import (
 // of the death, which the operator's listing and a failed claim's notices read, opens with the
 // same sentence. A death the daemon names no cause of reads as it always did.
 func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntimesDetail(t *testing.T) {
+	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	quoted := strconv.Quote("gone: " + detail)
 	for _, tc := range []struct {
@@ -129,6 +130,7 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 // next opens with it: that no turn ran, why the process ended, and, for a disk eviction, where
 // large files go.
 func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.T) {
+	t.Parallel()
 	const detail = "no pod of sandbox legion-legion-legion-208 (operatingMode Running)"
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -171,6 +173,7 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 // too, and the databases test runs never drop that fill it. Where the pod kept it on a disk of its
 // own, or ran none, the note names no database at all.
 func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) {
+	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	const lead = "the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit."
 	counted := []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR"}
@@ -225,6 +228,7 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 // a use more than 0.005 of its unit over a request reads as more than it, and a use less than
 // 0.005 of its unit over a request reads as equal to it.
 func TestPlainCauseSizesReadAsAPersonReadsThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		bytes int64
 		want  string

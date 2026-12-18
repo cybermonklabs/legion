@@ -4,11 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -26,6 +26,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";
+import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1546,21 +1547,23 @@ test("a comment card names its agent by its current title and state, without a s
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/work",
-      host: "m1",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m1",
-      open_asks: 0,
-      roles: [],
-      session_id: "ses-hover",
-      state: "live",
-      title: "Current title",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/work",
+        host: "m1",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m1",
+        open_asks: 0,
+        roles: [],
+        session_id: "ses-hover",
+        state: "live",
+        title: "Current title",
+      },
+    ])
+  );
   jest.useFakeTimers();
   const view = render(
     <Harness>
@@ -1591,7 +1594,7 @@ test("a comment card names its agent by its current title and state, without a s
     expect(card.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }
@@ -1844,6 +1847,7 @@ function drawGoneBlock(comment: CommentRead) {
   const view = render(
     <Harness>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`See [the second step](dispatch://CORE-1/comment/${comment.comment.id}#b-b3) first.`}
       />
     </Harness>
@@ -1903,7 +1907,10 @@ test("a link and its hover card mark the block of a deleted document as deleted"
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(new ApiError(410, payload));
   const view = render(
     <Harness>
-      <MarkdownBody markdown={`See ${reference} first, then [the second step](${reference}).`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`See ${reference} first, then [the second step](${reference}).`}
+      />
     </Harness>
   );
   try {

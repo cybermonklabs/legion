@@ -82,6 +82,13 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			}
 			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
 		}},
+		{"the outbox removes an issue and its task copies", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return newPaneActs(pane, nil, "").RemoveIssue(ctx, located, &sync.Mutex{}, paneuser.Lines{})
+		}},
 		{"the outbox reads why a workspace needs provisioning", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
 			if err != nil {

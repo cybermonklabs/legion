@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +48,7 @@ var testOrigins = text.NewOrigins("https://dispatch.example")
 
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -6441,6 +6442,30 @@ func joinedReplaceTextNaming(service *Service, artifactID, markdown string, acto
 		return err
 	})
 	return canonical, err
+}
+
+// ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy
+// of a typed block that repeats the block's id, whose opening line opens with opening, `{#<id> `.
+// act reads the document's text and uploads it so, as alice, with the ids the parse mints counted
+// minted-1, minted-2, ... (installCounterIDs); want is the text the document then reads, before
+// being the text act read. The upload's id repair keeps the id for the first block in document
+// order, whose paragraph, unchanged, keeps its own id, so the copy, the last block opening with
+// opening, takes minted-1.
+func ownTextUpload(opening string) (act func(*testing.T, *Service, string) error, want func(before string) string) {
+	act = func(t *testing.T, service *Service, artifactID string) error {
+		current, err := service.Text(context.Background(), artifactID)
+		if err != nil {
+			return err
+		}
+		installCounterIDs(t, "minted")
+		_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}
+	want = func(before string) string {
+		copied := strings.LastIndex(before, opening)
+		return before[:copied] + "{#minted-1 " + before[copied+len(opening):] + "\nAn added line.\n"
+	}
+	return act, want
 }
 
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
