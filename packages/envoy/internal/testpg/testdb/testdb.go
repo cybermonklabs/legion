@@ -88,7 +88,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	defer conn.release()
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy wal_log")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()

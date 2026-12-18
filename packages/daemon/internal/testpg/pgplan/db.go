@@ -102,7 +102,7 @@ func Copy(t testing.TB, source string) string {
 	copyContext, cancel := testwait.TeardownContext(t)
 	defer cancel()
 	for {
-		_, err := admin.Exec(copyContext, "create database "+name+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy")
+		_, err := admin.Exec(copyContext, "create database "+name+" template "+pgx.Identifier{from}.Sanitize()+" strategy wal_log")
 		if err == nil {
 			break
 		}

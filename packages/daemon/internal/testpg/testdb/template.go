@@ -63,7 +63,7 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy wal_log"); err != nil {
 		t.Fatalf("clone %s from the template: %v", name, err)
 	}
 	t.Cleanup(func() { s.dropInBackground(name) })
@@ -157,7 +157,7 @@ func (s *Template) prepare(dsn string) error {
 	if templateURL, err = PoolBounded(dsn, templateURL); err != nil {
 		return err
 	}
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy wal_log"); err != nil {
 		return fmt.Errorf("create the template database: %w", err)
 	}
 	s.template = name

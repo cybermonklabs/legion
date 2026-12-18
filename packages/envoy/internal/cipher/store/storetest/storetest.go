@@ -282,7 +282,7 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+	if _, err := conn.Exec(ctx, "create database "+build+" strategy wal_log"); err != nil {
 		return "", fmt.Errorf("create the template build: %w", err)
 	}
 	// The migrations run as production's do, with JIT off. Each copy of the template takes the
