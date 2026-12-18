@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references`, and its `/api/v2` form) costs
+  what the links into the issue cost, not what its blocks number. Its in statement no longer holds
+  every block of the issue's documents and items: it checks the block a link ends at by that
+  block's own row, and leaves the issue's own nodes out of the answer by one hashed read of them.
+  The loaders that name the read's nodes read each node's row of the store once, not twice. The
+  answer does not change. On production, the in statement held 36,339 own rows, 33,098 of them
+  blocks, for the issue with the 3rd most 503s, and the comment loader's second read of the store
+  was 62,595 of its 194,759 buffers for the issue with the 2nd most.
+time: 2026-12-18T06:35:08Z
+custom:
+    Issue: references-read-in-statement
