@@ -81,6 +81,9 @@ const (
 	// receives K3's next results read: the event reaches the daemon over the broker, the ask
 	// makes the waiting row due, and the row's lane runs it.
 	accReadsRearmWithin = 15 * time.Second
+	// accReadsRearmReadyWithin bounds the wait for a moment when every close_read row of K3 is
+	// unleased and due at least accReadsRearmLeast out, the moment the event is sent at.
+	accReadsRearmReadyWithin = 5 * time.Minute
 )
 
 // accReadsProof is one run: left-issue-reads.sh's proof with the forwarding front in place of the
@@ -368,25 +371,37 @@ func (a *accReadsProof) k3BacksOff() {
 	}
 }
 
-// k3EventReadsAtOnce: with K3's read due at least accReadsRearmLeast out, a result recorded on
-// K3 through Dispatch's route makes the front receive K3's next results read within
-// accReadsRearmWithin of Dispatch's answer, and the daemon logs the ask that made the row due.
+// k3EventReadsAtOnce: once every close_read row of K3 is unleased and due at least
+// accReadsRearmLeast out, a result recorded on K3 through Dispatch's route makes the front receive
+// K3's next results read within accReadsRearmWithin of Dispatch's answer, and the daemon logs the
+// ask that made a row due. Every row, not only the most tried: the boot's ask can queue a second
+// row, and that row's own retry must not stand in for the event's read.
 func (a *accReadsProof) k3EventReadsAtOnce() {
 	path := leftReadsResults(a.k3)
-	before := leftReadsMostTried(leftReadsOfKind(a.rowsOf(a.k3), record.OutboxKindCloseRead))
-	if before == nil {
-		a.fail("backed-off-first", "%s has no close_read row to make due", a.k3)
+	ready := time.Now().Add(accReadsRearmReadyWithin)
+	var rows []leftReadsRow
+	var sent time.Time
+	for {
+		rows = leftReadsOfKind(a.rowsOf(a.k3), record.OutboxKindCloseRead)
+		sent = time.Now()
+		if len(rows) == 0 {
+			a.fail("backed-off-first", "%s has no close_read row to make due", a.k3)
+		}
+		soonest := slices.MinFunc(rows, func(x, y leftReadsRow) int { return x.nextAt.Compare(y.nextAt) })
+		leased := slices.ContainsFunc(rows, func(row leftReadsRow) bool { return row.leaseUntil != nil && row.leaseUntil.After(sent) })
+		if !leased && soonest.nextAt.Sub(sent) >= accReadsRearmLeast {
+			break
+		}
+		if sent.After(ready) {
+			a.fail("backed-off-first", "within %s no moment came where every close_read row of %s was unleased and due at least %s out, so a read soon after an event could be a row's own retry: %s",
+				accReadsRearmReadyWithin, a.k3, accReadsRearmLeast, leftReadsLines(rows))
+		}
+		time.Sleep(leftReadsPoll)
 	}
-	sent := time.Now()
-	if before.leaseUntil != nil && before.leaseUntil.After(sent) {
-		a.fail("backed-off-first", "%s's close_read row is leased until %s, so the event cannot be told from the row's own run", a.k3, leftReadsStamp(*before.leaseUntil))
+	for _, row := range rows {
+		a.note("%s's close_read row %d stands at %d failed attempts, due %s, %s after the event", a.k3, row.id, row.attempts,
+			leftReadsStamp(row.nextAt), row.nextAt.Sub(sent).Round(time.Millisecond))
 	}
-	if ahead := before.nextAt.Sub(sent); ahead < accReadsRearmLeast {
-		a.fail("backed-off-first", "%s's close_read row is due %s after the event, want at least %s, so a read soon after the event could be its own retry",
-			a.k3, ahead.Round(time.Millisecond), accReadsRearmLeast)
-	}
-	a.note("%s's close_read row %d stands at %d failed attempts, due %s, %s after the event", a.k3, before.id, before.attempts,
-		leftReadsStamp(before.nextAt), before.nextAt.Sub(sent).Round(time.Millisecond))
 	status, answer := a.dispatch.agentPost("/api/v1/issues/"+a.k3+"/results", map[string]any{
 		"check": "k1", "verdict": "fail", "commit": headCommit(a.k3, "merge"),
 		"negative_control": "Break it and watch it fail.",
