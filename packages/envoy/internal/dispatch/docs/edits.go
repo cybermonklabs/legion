@@ -1914,6 +1914,44 @@ func (t *batchTree) footnoteLabels(markdown string) []string {
 	return labels
 }
 
+// inlineFootnoteLabels is footnoteLabels for a replace's inline with, written over r, the match a
+// find made spelling spelled: none where the with takes the code mark of a span r lies inside
+// (markInlineReplacement), since a `[^label]` in code is code, as main and a whole-document write
+// keep it. The reference node the with would hold takes no mark, so it would stand outside the
+// span, and a with that is only a reference would take the span away (INFRA-4345 R5,
+// TNDeep10486).
+func (t *batchTree) inlineFootnoteLabels(markdown string, r pmdoc.Range, spelled pmdoc.Spelling) []string {
+	labels := t.footnoteLabels(markdown)
+	if len(labels) == 0 {
+		return nil
+	}
+	anchors, spans := pmdoc.MarksCovering(t.node, r)
+	for _, mark := range slices.Concat(anchors, pmdoc.WithoutWholeLinkWrittenAsItsText(t.node, pmdoc.WithoutQuotedMarkup(spans, spelled), r)) {
+		if mark.Type == "code" {
+			return nil
+		}
+	}
+	return labels
+}
+
+// definesFootnotes is the footnote labels op's markdown and with define, which a reference in any
+// operation of its batch may refer to (runBatch). A replace whose find lies in a code block of the
+// batch's first tree writes its with as code (codeReplacement), so a definition the with spells
+// defines nothing there: counted, it made a reference to its label wait for a definition no tree
+// of the batch holds, and the batch was refused (INFRA-4345 R5, TNDeep10486).
+func definesFootnotes(start *batchTree, op model.EditOp) []string {
+	labels := pmdoc.DefinedFootnoteLabels(op.Markdown)
+	if defined := pmdoc.DefinedFootnoteLabels(op.With); len(defined) > 0 {
+		if op.Op == "replace" {
+			if _, at, _, _, err := findEditQuote(start, withLineFeeds(op)); err == nil && at.Node.Type == "code_block" {
+				return labels
+			}
+		}
+		labels = append(labels, defined...)
+	}
+	return labels
+}
+
 // refuseMisreadWrite refuses out, the tree an operation on t made by writing fragment, where it
 // reads back otherwise than t's tree did (pmdoc.RefuseMisreadWrite), as a refusal of field. A
 // fragment referring to a footnote label the batch defines only in a later operation reads back
@@ -2053,7 +2091,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	// by any of its operations, an earlier one included, refers to (batchTree.footnoteLabels).
 	var footnotes []string
 	for _, op := range ops {
-		for _, label := range append(pmdoc.DefinedFootnoteLabels(op.Markdown), pmdoc.DefinedFootnoteLabels(op.With)...) {
+		for _, label := range definesFootnotes(start, op) {
 			if !slices.Contains(footnotes, label) {
 				footnotes = append(footnotes, label)
 			}
@@ -3300,7 +3338,7 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		}
 		return pmdoc.BlocksOver(removed)
 	}
-	with, err := inlineReplacement(read.markdown, edgesOf(at, r), tree.footnoteLabels(read.markdown), pmdoc.NewWriteBudget())
+	with, err := inlineReplacement(read.markdown, edgesOf(at, r), tree.inlineFootnoteLabels(read.markdown, r, spelled), pmdoc.NewWriteBudget())
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -3810,7 +3848,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 			if with, err = parseFragmentInputReferring(read.markdown, opensDocument(tree.node, r.From), tree.footnoteLabels(read.markdown), budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
-		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), tree.footnoteLabels(read.markdown), budget); err != nil {
+		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), tree.inlineFootnoteLabels(read.markdown, r, spelled), budget); err != nil {
 			return nil, err
 		}
 	}

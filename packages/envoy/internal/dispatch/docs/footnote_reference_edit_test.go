@@ -114,6 +114,57 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			want:      "| a | b |\n| --- | --- |\n| c | d |\n| e[^1] | f |\n\n[^1]: Each range is a note.\n",
 			referring: "e",
 		},
+		// A reading that refers to the document's or the batch's definitions is taken only where it
+		// changes nothing but `[^label]` read as a reference; else the write keeps main's text
+		// (TNDeep10486's rows P2-01, 09, P2-03, P2-09, P2-10, P2-11 and P2-13).
+		{
+			name:     "a label written into a code span keeps the span and stays code",
+			markdown: "Write `[^x]` to cite.\n\n[^2]: Note.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "[^x]", With: "[^2]"}},
+			want:     "Write `[^2]` to cite.\n\n[^2]: Note.\n",
+		},
+		{
+			name:     "a reference written at the end of a code span's text stays code",
+			markdown: "Run `make test` now.\n\n[^1]: Each range is a note.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "make test", With: "make test[^1]"}},
+			want:     "Run `make test[^1]` now.\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			name:     "a definition a code block's replace writes as code is no batch label",
+			markdown: "Intro.\n\n```\nold\n```\n",
+			ops: []model.EditOp{
+				{Op: "replace", Find: "old", With: "[^1]: x"},
+				{Op: "insert", After: "Intro.", Markdown: "See[^1]"},
+			},
+			want: "Intro.\n\nSee[^1]\n\n```\n[^1]: x\n```\n",
+		},
+		{
+			name:     "an insert ending in an open fence in a list item keeps main's text",
+			markdown: "Intro.\n\n[^1]: Each range is a note.\n",
+			ops:      []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "See[^1]\n\n- x\n  ```\n  code"}},
+			want:     "Intro.\n\nSee\\[^1]\n\n- x\n  ```\n  code\n  ```\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			name:     "an inline with holding a definition line and an HTML line loses no text",
+			markdown: "Intro.\n\nIt happens.\n\n[^1]: Each range is a note.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "happens", With: "happens[^1]\n[^3]: y\n<div>"}},
+			want:     "Intro.\n\nIt happens\\[^1] \\[^3]: y <div>.\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			name:     "an inline with holding a definition line and a comment line loses no text",
+			markdown: "Intro.\n\nIt happens.\n\n[^1]: Each range is a note.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "happens", With: "happens[^1]\n[^3]: y\n<!-- c -->"}},
+			want:     "Intro.\n\nIt happens\\[^1] \\[^3]: y <!-- c -->.\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			name:     "a reference in an image's alt keeps main's text",
+			markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "Intro.", Markdown: "![chart [^1]](https://x.example/i.png)"},
+				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
+			},
+			want: "Intro.\n\n![chart \\[\\^1\\]](https://x.example/i.png)\n\n[^1]: Each range is a note.\n",
+		},
 		{
 			name:     "a reference no definition names keeps main's text",
 			markdown: "It happens.\n",
