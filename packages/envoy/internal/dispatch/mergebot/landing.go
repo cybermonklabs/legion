@@ -235,7 +235,10 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // made; before the group's first merge (first), main may instead be any commit that holds the tree
 // the staging was built on. The unit's journal row is written before any post, and records the
 // success once it went out on every head. It answers whether the unit landed in this step, and
-// main's commit after it. A stack merge GitHub has not run yet lands at a later step.
+// main's commit after it. A stack merge GitHub has not run yet lands at a later step. With less
+// than landUnitBudget of the window lease left it starts no unit, and a unit it starts runs on its
+// own context (unitContext), with its merge's credential minted before its journal row and its
+// posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
@@ -280,6 +283,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
 		}
 		mainAt = head
+	}
+	if !leaseLeft(ctx, landUnitBudget) {
+		return false, "", nil
+	}
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
+	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo); err != nil {
+		return false, "", err
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
@@ -351,6 +362,8 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 // a refusal ends the landing. A merge of unknown outcome that GitHub applied is the bot's own at
 // the next step (landed).
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
 	var refusal *MergeRefusal
 	if !errors.As(err, &refusal) {
 		return false, "", l.revokeAfter(ctx, id, err)
@@ -379,8 +392,11 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 // revokeAfter sets merge-bot back to failure on each head of journal row id whose pull request did
 // not merge at it, after cause stopped its merge, and answers cause, or the first error of the
 // reset. A head whose pull request merged at it keeps its success: a merge whose answer was lost is
-// the landing's to judge.
+// the landing's to judge. It runs on its own context (unitContext): the cause may be the end of
+// ctx.
 func (l *landing) revokeAfter(ctx context.Context, id int64, cause error) error {
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return errors.Join(cause, err)
@@ -399,6 +415,18 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, cause error) error 
 		}
 	}
 	return cause
+}
+
+// landUnitBudget is what one unit's journal row, success posts, merge call and any reset may
+// take. The window lease ends the step's context a minute after the step starts, wherever the step
+// stands, so mergeUnit starts no unit with less of the lease left, and runs each unit it starts on
+// a context of its own (unitContext): no end of the lease leaves a success the bot posted standing
+// on a head it did not merge. The lease itself is held until the step returns.
+const landUnitBudget = 30 * time.Second
+
+// unitContext is ctx's values without its end, bounded by landUnitBudget.
+func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), landUnitBudget)
 }
 
 // settlement is what settling a journal found: whether a stack merge GitHub runs is still

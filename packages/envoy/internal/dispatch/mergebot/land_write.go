@@ -19,6 +19,10 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // where it does not pass at every layer (merge-queue-spike, arm a).
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
+	// MergeStack on that context, minted now: the landing mints it before its success post, so no
+	// mint stands between the post and the merge.
+	PrepareMerge(ctx context.Context, repo string) (context.Context, error)
 	// SquashMerge squash-merges pull request number at head (PUT /pulls/{n}/merge, merge_method
 	// squash, sha head) and answers the commit GitHub made on the base branch.
 	SquashMerge(ctx context.Context, repo string, number int, head string) (string, error)

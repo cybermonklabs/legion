@@ -89,10 +89,32 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
+// preparedMergeKey is the context key of a merge call's Contents: write token minted ahead of the
+// call (PrepareMerge).
+type preparedMergeKey struct{}
+
+// preparedMerge is a Contents: write token minted for repo's merge call.
+type preparedMerge struct{ repo, token string }
+
+// PrepareMerge mints the Contents: write token of repo's next merge call and answers ctx carrying
+// it, for SquashMerge or MergeStack on that context to take in place of a mint of their own.
+func (w LandWrites) PrepareMerge(ctx context.Context, repo string) (context.Context, error) {
+	_, _, _, token, err := w.contentsWrite(ctx, repo)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, preparedMergeKey{}, preparedMerge{repo: repo, token: token}), nil
+}
+
+// contentsWrite is a merge call's Contents: write token for repo: the one ctx carries for repo
+// (PrepareMerge), else one minted now.
 func (w LandWrites) contentsWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return ctx, "", "", "", err
+	}
+	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo {
+		return ctx, owner, name, prepared.token, nil
 	}
 	token, _, err := w.client.RepositoryContentsWriteToken(ctx, owner, name)
 	return ctx, owner, name, token, err

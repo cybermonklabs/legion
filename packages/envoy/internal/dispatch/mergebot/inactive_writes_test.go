@@ -54,6 +54,12 @@ func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPo
 	w.requests = append(w.requests, "check-run post")
 	return 1, nil
 }
+func (w *modeWritePaths) PrepareMerge(ctx context.Context, _ string) (context.Context, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tokens++
+	return ctx, nil
+}
 func (w *modeWritePaths) SquashMerge(context.Context, string, int, string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

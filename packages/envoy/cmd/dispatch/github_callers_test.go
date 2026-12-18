@@ -121,13 +121,15 @@ import (
 //     method, and its first call stands for the others it makes on that context: the reads of
 //     mergebotgithub's reads.go, completed_attempts.go, removal_event.go, staging_reads.go and
 //     flaky_record.go (Bot.GitHub, StagingGitHub and Flaky) with the delivery reads they make
-//     (merge_bot_reads.go among them), the landing's reads of a branch's head and of a commit
-//     (StagingGitHub's BranchHead and Commit, mergebot.LandReads), the staging read of a cancelled
-//     job's annotations (listAttemptJobs) after its jobs' listing, and land_writes.go's writes
-//     (Bot.Writes, mergebot.LandWrites): its check post after the token mint on the context
-//     checksWrite tags, its squash merge and its stack merge after the Contents: write token's
-//     mint on the context contentsWrite tags, and its read of a stack merge request after the
-//     token mint on the context botRepo tags. Confirmed hands its context to Read, which tags it.
+//     (merge_bot_reads.go among them), the landing's reads of a branch's head, of a commit and of
+//     the open pull requests (StagingGitHub's BranchHead, Commit and OpenPullRequests,
+//     mergebot.LandReads), the staging read of a cancelled job's annotations (listAttemptJobs)
+//     after its jobs' listing, and land_writes.go's writes (Bot.Writes, mergebot.LandWrites): its
+//     check post after the token mint on the context checksWrite tags, its mint of a merge's
+//     Contents: write token ahead of the merge (PrepareMerge), its squash merge and its stack merge
+//     after the Contents: write token's mint on the context contentsWrite tags, and its read of a
+//     stack merge request after the token mint on the context botRepo tags. Confirmed hands its
+//     context to Read, which tags it.
 //     Bot.Tokens (cmd/dispatch/merge_bot.go) tags its one mint, and a row drives it.
 //     api/gate_results.go and api/results_ci.go,
 //     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
@@ -586,8 +588,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_commit", "the landing's read of a commit's tree and parents (Bot.StagingGitHub's Commit)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).Commit(t.Context(), "acme/bot-commit", fmt.Sprintf("%040d", 28))
 		}},
+		{"merge_bot_open_pull_requests", "the start sweep's list of the open pull requests (Bot.StagingGitHub's OpenPullRequests)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.(mergebot.LandReads).OpenPullRequests(t.Context(), "acme/bot-open-pull-requests")
+		}},
 		{"merge_bot_post_check", "the merge bot's post of its check run (Bot.Writes.PostCheck)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})
+		}},
+		{"merge_bot_prepare_merge", "the landing's mint of a merge's Contents: write token before its post (Bot.Writes.PrepareMerge)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Writes.PrepareMerge(t.Context(), "acme/bot-prepare-merge")
 		}},
 		{"merge_bot_squash_merge", "the landing's squash merge of a pull request at its tested head (Bot.Writes.SquashMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.SquashMerge(t.Context(), "acme/bot-squash-merge", 34, fmt.Sprintf("%040d", 34))

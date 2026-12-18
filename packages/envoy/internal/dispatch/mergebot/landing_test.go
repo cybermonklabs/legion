@@ -62,6 +62,20 @@ type landingGitHub struct {
 	// checkReads is each read, in order: the head and its answer.
 	checkReadFail map[string]bool
 	checkReads    []string
+	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
+	// recorded before it; failPrepare answers the mint with an error.
+	prepares    []int
+	failPrepare bool
+}
+
+func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string) (context.Context, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failPrepare {
+		return ctx, errors.New("the Contents: write token was not minted")
+	}
+	g.prepares = append(g.prepares, len(g.calls))
+	return ctx, nil
 }
 
 type landingPull struct {

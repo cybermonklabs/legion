@@ -90,6 +90,7 @@ go_test(
         "landing_log_test.go",
         "landing_stops_test.go",
         "landing_test.go",
+        "lease_deadline_test.go",
         "main_test.go",
         "mode_step_test.go",
         "modes_test.go",
