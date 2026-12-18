@@ -1045,6 +1045,7 @@ MODULES = {
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.ProgressCloseCx": [
         "Cores.Workflow.ProgressClose",

@@ -171,7 +171,8 @@ var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progres
 	"Workflow.Progress.Close.Cx.fact_pullMovedAfterPass",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterUncovered",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
-	"Workflow.Progress.Close.Cx.cx_ownAttestationStale_gate",
+	"Workflow.Progress.Close.Cx.selfStale_close",
+	"Workflow.Progress.Close.Cx.gate_rerun_control",
 	"Workflow.Progress.Close.Cx.gate_stale_control",
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.cx_approvalNotAtHead",
@@ -209,8 +210,12 @@ func TestLean_Progress_cx_ownAttestationStale(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_ownAttestationStale")
 }
 
-func TestLean_Progress_cx_ownAttestationStale_gate(t *testing.T) {
-	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_ownAttestationStale_gate")
+func TestLean_Progress_selfStale_close(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.selfStale_close")
+}
+
+func TestLean_Progress_gate_rerun_control(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.gate_rerun_control")
 }
 
 func TestLean_Progress_gate_stale_control(t *testing.T) {
@@ -246,41 +251,10 @@ func TestLean_Progress_closeProgress_false(t *testing.T) {
 }
 
 var progressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
-	"Workflow.Progress.Close.CxOrdering.cx_finishOwed",
-	"Workflow.Progress.Close.CxOrdering.fact_finishOwed",
-	"Workflow.Progress.Close.CxOrdering.cx_staleJoinUnrejoined",
-	"Workflow.Progress.Close.CxOrdering.fact_staleJoinUnrejoined",
-	"Workflow.Progress.Close.CxOrdering.cx_attestationReleasable",
-	"Workflow.Progress.Close.CxOrdering.fact_attestationReleasable",
 	"Workflow.Progress.Close.CxOrdering.cx_missingAttestationHead",
 	"Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
-	"Workflow.Progress.Close.CxOrdering.settle_again",
-	"Workflow.Progress.Close.CxOrdering.closeProgress_false_ordering",
-	"Workflow.Progress.Close.CxOrdering.factKeepsProgress_false_ordering")
-
-func TestLean_Progress_cx_finishOwed(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_finishOwed")
-}
-
-func TestLean_Progress_fact_finishOwed(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.fact_finishOwed")
-}
-
-func TestLean_Progress_cx_staleJoinUnrejoined(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_staleJoinUnrejoined")
-}
-
-func TestLean_Progress_fact_staleJoinUnrejoined(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.fact_staleJoinUnrejoined")
-}
-
-func TestLean_Progress_cx_attestationReleasable(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_attestationReleasable")
-}
-
-func TestLean_Progress_fact_attestationReleasable(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.fact_attestationReleasable")
-}
+	"Workflow.Progress.Close.CxOrdering.close_static",
+	"Workflow.Progress.Close.CxOrdering.closeProgress_false_heads")
 
 func TestLean_Progress_cx_missingAttestationHead(t *testing.T) {
 	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_missingAttestationHead")
@@ -290,16 +264,12 @@ func TestLean_Progress_cx_headsRecorded(t *testing.T) {
 	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_headsRecorded")
 }
 
-func TestLean_Progress_settle_again(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.settle_again")
+func TestLean_Progress_close_static(t *testing.T) {
+	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.close_static")
 }
 
-func TestLean_Progress_closeProgress_false_ordering(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.closeProgress_false_ordering")
-}
-
-func TestLean_Progress_factKeepsProgress_false_ordering(t *testing.T) {
-	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.factKeepsProgress_false_ordering")
+func TestLean_Progress_closeProgress_false_heads(t *testing.T) {
+	progressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.closeProgress_false_heads")
 }
 
 var progressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
@@ -566,37 +536,37 @@ func TestLean_Faults_ProgressLinkedRejection_control(t *testing.T) {
 }
 
 var progressCloseCx3 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx3",
-	"Workflow.Progress.Close.Cx.cx_failedAtHead_open",
-	"Workflow.Progress.Close.Cx.cx_failedAtHead_finished",
-	"Workflow.Progress.Close.Cx.failOpen_cycle",
-	"Workflow.Progress.Close.Cx.failState_pass_control")
+	"Workflow.Progress.Close.Cx.cx_selfFail",
+	"Workflow.Progress.Close.Cx.cx_mainGate",
+	"Workflow.Progress.Close.Cx.cx_mainFail",
+	"Workflow.Progress.Close.Cx.cx_noReadHead",
+	"Workflow.Progress.Close.Cx.readHead_control")
 
-func TestLean_Progress_cx_failedAtHead_open(t *testing.T) {
-	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_failedAtHead_open")
+func TestLean_Progress_cx_selfFail(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_selfFail")
 }
 
-func TestLean_Progress_cx_failedAtHead_finished(t *testing.T) {
-	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_failedAtHead_finished")
+func TestLean_Progress_cx_mainGate(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_mainGate")
 }
 
-func TestLean_Progress_failOpen_cycle(t *testing.T) {
-	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.failOpen_cycle")
+func TestLean_Progress_cx_mainFail(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_mainFail")
 }
 
-func TestLean_Progress_failState_pass_control(t *testing.T) {
-	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.failState_pass_control")
+func TestLean_Progress_cx_noReadHead(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.cx_noReadHead")
+}
+
+func TestLean_Progress_readHead_control(t *testing.T) {
+	progressCloseCx3.Check(t, "Workflow.Progress.Close.Cx.readHead_control")
 }
 
 var progressCloseRoute = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRoute",
 	"Workflow.Progress.Close.Route.r0_progressing",
 	"Workflow.Progress.Close.Route.r1_progressing",
-	"Workflow.Progress.Close.Route.r2_stuck",
-	"Workflow.Progress.Close.Route.route_refutes",
-	"Workflow.Progress.Close.Route.route_run_refutes",
-	"Workflow.Progress.Close.Route.route_not_excluded",
-	"Workflow.Progress.Close.Route.r4_stuck",
-	"Workflow.Progress.Close.Route.route_finished_refutes",
-	"Workflow.Progress.Close.Route.route_finished_not_excluded")
+	"Workflow.Progress.Close.Route.fact2_rejoins",
+	"Workflow.Progress.Close.Route.route_ends")
 
 func TestLean_Progress_route_r0_progressing(t *testing.T) {
 	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r0_progressing")
@@ -606,30 +576,10 @@ func TestLean_Progress_route_r1_progressing(t *testing.T) {
 	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r1_progressing")
 }
 
-func TestLean_Progress_route_r2_stuck(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r2_stuck")
+func TestLean_Progress_route_fact2_rejoins(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.fact2_rejoins")
 }
 
-func TestLean_Progress_route_refutes(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_refutes")
-}
-
-func TestLean_Progress_route_run_refutes(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_run_refutes")
-}
-
-func TestLean_Progress_route_not_excluded(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_not_excluded")
-}
-
-func TestLean_Progress_route_r4_stuck(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.r4_stuck")
-}
-
-func TestLean_Progress_route_finished_refutes(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_finished_refutes")
-}
-
-func TestLean_Progress_route_finished_not_excluded(t *testing.T) {
-	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_finished_not_excluded")
+func TestLean_Progress_route_ends(t *testing.T) {
+	progressCloseRoute.Check(t, "Workflow.Progress.Close.Route.route_ends")
 }
