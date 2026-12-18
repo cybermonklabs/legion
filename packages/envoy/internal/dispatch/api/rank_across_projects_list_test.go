@@ -121,8 +121,9 @@ func crossRankPages(t *testing.T, h http.Handler, target string) []model.IssueSu
 }
 
 // (j) Each filter of each list route lists the filtered issues in the one order with the order
-// rank, page by page across page boundaries; v1 at a cut lists the order of the cut; v2 refuses
-// as_of; each route's default order stays status first; an empty page and the last page hold.
+// rank, page by page across page boundaries; each version at a cut lists each of its orders as it
+// stood at the cut; each route's default order stays status first; an empty page and the last page
+// hold.
 func testCrossRankLists(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	r := &crossRankRig{t: t, h: handler, db: database, projects: map[string]bool{}}
@@ -276,16 +277,18 @@ func testCrossRankLists(t *testing.T) {
 			t.Fatalf("%s offset=3 alone: %v of %d, want %v of %d", version, got, offsetTotal, whole[3:], len(whole))
 		}
 	}
-	if refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice"); refused.Code != http.StatusBadRequest {
-		t.Fatalf("v2 as_of: %d %s, want 400", refused.Code, refused.Body)
-	} else if code, _ := refusalOf(t, refused); code != "QUERY_KEY_UNKNOWN" {
-		t.Fatalf("v2 as_of: %s, want QUERY_KEY_UNKNOWN", refused.Body)
-	}
 	if refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=priority", nil, "alice"); refused.Code != http.StatusBadRequest {
 		t.Fatalf("v1 order=priority: %d %s, want 400", refused.Code, refused.Body)
 	}
 	settle()
 	atCut := crossRankRowKeys(crossRankPages(t, handler, "/api/v1/issues?order=rank"))
+	// /api/v2 answers as_of too (answersAtACut), in each of its orders: each is read before the
+	// move, and again at the cut after it.
+	v2Orders := []string{"/api/v2/issues?sort=rank", "/api/v2/issues?sort=-rank", "/api/v2/issues?sort=-status"}
+	v2AtCut := map[string][]string{}
+	for _, target := range v2Orders {
+		v2AtCut[target] = crossRankRowKeys(crossRankPages(t, handler, target))
+	}
 	var cut time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select now()`).Scan(&cut); err != nil {
 		t.Fatal(err)
@@ -295,6 +298,11 @@ func testCrossRankLists(t *testing.T) {
 	settle()
 	if got := crossRankRowKeys(crossRankPages(t, handler, withAsOfValue(t, "/api/v1/issues?order=rank", cut.UTC().Format(time.RFC3339Nano)))); !slices.Equal(got, atCut) {
 		t.Fatalf("v1 order rank at the cut: %v, want %v", got, atCut)
+	}
+	for _, target := range v2Orders {
+		if got := crossRankRowKeys(crossRankPages(t, handler, withAsOfValue(t, target, cut.UTC().Format(time.RFC3339Nano)))); !slices.Equal(got, v2AtCut[target]) {
+			t.Fatalf("%s at the cut: %v, want %v", target, got, v2AtCut[target])
+		}
 	}
 	if now := crossRankRowKeys(crossRankPages(t, handler, "/api/v1/issues?order=rank")); slices.Equal(now, atCut) {
 		t.Fatalf("the move changed no order of the present: %v", now)

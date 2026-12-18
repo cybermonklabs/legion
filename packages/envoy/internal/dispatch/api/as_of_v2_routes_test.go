@@ -78,7 +78,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 		"limit": true, "offset": true, "status": true, "status twice": true, "parent": true, "label": true, "label twice": true,
 		"priority": true, "priority twice": true, "advances": true, "advances twice": true, "own": true, "open": true,
 		"moved": true, "updated_from": true, "closed_from": true, "closed_to": true, "project": true, "ref": true,
-		"as_of": true, "no ref": true,
+		"as_of": true, "no ref": true, "sort": true,
 		"route_status=live": false, "route_status=holder_unresponsive": false, "route_status=no_holder": false,
 		"route_status=unknown": false, "pinned": false, "updated_to": false, "project twice": false,
 	},
