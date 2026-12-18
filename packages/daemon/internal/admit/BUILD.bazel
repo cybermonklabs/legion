@@ -166,6 +166,7 @@ go_test(
         "rank_revisions_test.go",
         "rank_test.go",
         "readmit_carried_reasons_test.go",
+        "readmit_open_run_test.go",
         "readmit_task_pull_requests_test.go",
         "readmitted_member_open_child_test.go",
         "readmitted_members_test.go",
