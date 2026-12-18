@@ -1,10 +1,10 @@
 // packages/envoy/internal/cipher/proxy/github_calls.go
 // broker_airlock_github_calls_total: each call this pod forwards to the GitHub API host and GitHub
 // answers, counted by the installation whose token the call carries, the configured profile it is
-// handled for, and whether it is a repeat. A repeat is a GITHUB_READ REST GET of the exact URL that
-// a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the
-// same UTC hour: only such a GET records the identity a repeat is read against. The proxy is the
-// one producer of this series: no log line is counted into it.
+// handled for, and whether it is a repeat. A repeat is a GITHUB_READ REST GET that GitHub answered
+// 304, or one of the exact URL that a GITHUB_READ REST GET of the same grant, one GitHub answered,
+// already sent from this pod in the same UTC hour: only such a GET records the identity a repeat is
+// read against. The proxy is the one producer of this series: no log line is counted into it.
 package proxy
 
 import (
@@ -26,7 +26,7 @@ const gitHubReadProfile = "GITHUB_READ"
 // takes.
 func NewGitHubCalls(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_airlock_github_calls_total",
-		"Calls that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a 304 among them. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for. repeat is true for a GITHUB_READ REST GET of a URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and false for every other call.")
+		"Calls that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a 304 among them. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for. repeat is true for a GITHUB_READ REST GET that GitHub answered 304, or of a URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and false for every other call.")
 }
 
 // githubCall is what one call counts under. Each field comes from the grant and the value
@@ -47,7 +47,7 @@ type githubCall struct {
 // discards the set, so a completed hour's identities leave memory at that hour's end whether or not
 // a call comes after it. A Server given no counter has no githubCalls (newGitHubCalls), and counts
 // and keeps nothing; one that has shut down (close) still counts a call GitHub answers after it, as
-// no repeat, and keeps nothing.
+// no repeat unless GitHub answered it 304, and keeps nothing.
 type githubCalls struct {
 	counter *metrics.Counter
 	clock   clock.Clock
@@ -71,14 +71,15 @@ func newGitHubCalls(counter *metrics.Counter, c clock.Clock) *githubCalls {
 	return &githubCalls{counter: counter, clock: c}
 }
 
-// count counts one call GitHub answered, sent as r. Only a GET handled for gitHubReadProfile, to a
-// path that is not GraphQL (githubGraphQL), can be a repeat. It is one when this hour's set already
-// holds its identity: the hash of its grant, its escaped path and its raw query, which the set then
-// holds.
-func (c *githubCalls) count(call githubCall, r *http.Request) {
+// count counts one call GitHub answered with status, sent as r. Only a GET handled for
+// gitHubReadProfile, to a path that is not GraphQL (githubGraphQL), can be a repeat. It is one when
+// GitHub answered it 304, which revalidates a body the cache stored, whatever hour stored it, or
+// when this hour's set already holds its identity: the hash of its grant, its escaped path and its
+// raw query, which the set then holds either way.
+func (c *githubCalls) count(call githubCall, r *http.Request, status int) {
 	repeat := false
 	if r.Method == http.MethodGet && call.profile == gitHubReadProfile && !githubGraphQL(r.URL.Path) {
-		repeat = c.repeated(githubHash(call.grant, r.URL.EscapedPath(), r.URL.RawQuery))
+		repeat = c.repeated(githubHash(call.grant, r.URL.EscapedPath(), r.URL.RawQuery)) || status == http.StatusNotModified
 	}
 	installation := ""
 	if call.installation > 0 {
@@ -138,10 +139,10 @@ func (c *githubCalls) close() {
 
 // githubCallTransport counts each call of one request that GitHub answers on
 // broker_airlock_github_calls_total (githubCalls.count). serveBound puts it below the conditional
-// cache (githubConditionalTransport), so it counts what went to GitHub: a revalidation that GitHub
-// answered 304 counts as a call, and as a repeat where it is one, though the caller gets the stored
-// 200; a body the cache replays is no call of its own. A call GitHub did not answer, a dial or a
-// read that failed, counts nothing and adds no repeat identity.
+// cache (githubConditionalTransport), so it counts what went to GitHub: a GITHUB_READ revalidation
+// that GitHub answered 304 counts as a call and as a repeat, though the caller gets the stored 200;
+// a body the cache replays is no call of its own. A call GitHub did not answer, a dial or a read
+// that failed, counts nothing and adds no repeat identity.
 type githubCallTransport struct {
 	base  http.RoundTripper
 	calls *githubCalls
@@ -151,7 +152,7 @@ type githubCallTransport struct {
 func (t *githubCallTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	answer, err := t.base.RoundTrip(r)
 	if err == nil {
-		t.calls.count(t.call, r)
+		t.calls.count(t.call, r, answer.StatusCode)
 	}
 	return answer, err
 }

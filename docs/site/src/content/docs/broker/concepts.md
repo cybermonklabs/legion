@@ -2557,8 +2557,8 @@ token that stored it. No GraphQL answer is stored
 ([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
 the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
 installation whose token the call carried, as the value generation the proxy selected names it,
-by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` of a URL that
-the same grant already read on that pod in the same UTC hour
+by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
 ([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
 credential, placeholder, grant id or URL.
 

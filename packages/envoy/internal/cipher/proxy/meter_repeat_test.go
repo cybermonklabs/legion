@@ -2,11 +2,11 @@
 // The rows of broker_airlock_github_calls_total: each call that the proxy forwards to the GitHub
 // API host and GitHub answers counts once, by the installation whose token it carries, the
 // configured name it is handled for and whether it is a repeat. A repeat is a GITHUB_READ REST GET
-// of the exact URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent
-// from the same pod in the same UTC hour. The rows drive the rig's real proxy and read the counter
-// from a registry of their own. The grant source is the rig's fake (fakeGrants), but for the rows of
-// the broker's own release (newProfileRig). The cache rows of the same grants are in
-// github_conditional_test.go.
+// that GitHub answered 304, or one of the exact URL that a GITHUB_READ REST GET of the same grant,
+// one GitHub answered, already sent from the same pod in the same UTC hour. The rows drive the
+// rig's real proxy and read the counter from a registry of their own. The grant source is the rig's
+// fake (fakeGrants), but for the rows of the broker's own release (newProfileRig). The cache rows
+// of the same grants are in github_conditional_test.go.
 package proxy
 
 import (
@@ -237,12 +237,13 @@ func requireNoSensitiveLabel(t *testing.T, registry *metrics.Registry, profiles 
 // URL twice: two repeats in four calls, and the repeats are GitHub's 304s, which the callers get as
 // each grant's own stored 200. Two URLs, a query in another order and an escaped path are each a
 // first GET. So is the first GET of a new hour, whose predecessor's identities are gone at that
-// hour's end, even where it revalidates a body stored in the hour before and GitHub answers it 304;
-// and so is the first GET on another pod. A remint keeps the grant's identity and moves its
-// installation label to the new value generation's. A POST and a HEAD, and a GET of another
+// hour's end, unless GitHub answers it 304: a 304 is a repeat whatever hour stored the body it
+// revalidates. So is the first GET on another pod. A remint keeps the grant's identity and moves
+// its installation label to the new value generation's. A POST and a HEAD, and a GET of another
 // profile, are never repeats, and mark no identity for a GET after them.
 //
-// The negative control: count every GET as a repeat (githubCalls.count), and "two URLs" fails.
+// The negative controls: count every GET as a repeat (githubCalls.count), and "two URLs" fails;
+// drop the 304 rule from githubCalls.count, and "a revalidation at an hour's start" fails.
 func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 	installation := strconv.Itoa(repeatInstallation)
 	first, repeated := callsLabelled(installation, gitHubReadProfile, false), callsLabelled(installation, gitHubReadProfile, true)
@@ -371,7 +372,7 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 		if sent := notModified.Load(); sent != 1 {
 			t.Fatalf("the stand-in sent %d 304s; want the one answer to the 10:00 GET's validator", sent)
 		}
-		requireCalls(t, registry, "a 09:30 GET and its 304 revalidation at 10:00", map[string]int{first: 2})
+		requireCalls(t, registry, "a 09:30 GET and its 304 revalidation at 10:00", map[string]int{first: 1, repeated: 1})
 	})
 
 	t.Run("two pods", func(t *testing.T) {
@@ -560,7 +561,7 @@ func TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity(t *testing.T) {
 
 	late := httptest.NewRequest(http.MethodGet, "https://"+conditionalHost+repeatURL, nil)
 	for range 2 {
-		r.proxy.githubCalls.count(githubCall{grant: readA.id, profile: gitHubReadProfile, installation: repeatInstallation}, late)
+		r.proxy.githubCalls.count(githubCall{grant: readA.id, profile: gitHubReadProfile, installation: repeatInstallation}, late, http.StatusOK)
 	}
 	if held, armed := heldIdentities(r), fake.Armed(); held != 0 || slices.Contains(armed, hourEnds) {
 		t.Fatalf("after two GETs GitHub answered after the shutdown the proxy holds %d repeat identities and the clock holds %v; want none, and no timer at %s", held, armed, hourEnds)
