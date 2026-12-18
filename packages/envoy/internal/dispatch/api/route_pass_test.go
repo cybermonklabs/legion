@@ -31,6 +31,7 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -304,8 +305,14 @@ type routePass struct {
 	api    *ssa.Package
 	server *types.Named
 	sinks  map[*ssa.Function]string
-	// callerResolution is (*server).optionalActor, the caller's resolution, which no walk enters.
-	callerResolution *ssa.Function
+	// stops are the functions no walk enters (routePassBoundaries, and the caller's resolution).
+	stops map[*ssa.Function]bool
+	// stored is, by where a function value is kept, each function value the module's code stores
+	// there (routePass.indexStores): a package-level variable, a local variable, a struct field
+	// (by the field's origin), or else any place of a type (by that type).
+	stored map[any][]ssa.Value
+	// closures is, by the function a closure runs, each place the module's code makes one.
+	closures map[*ssa.Function][]*ssa.MakeClosure
 	// dispatches is each function of routePassDispatches, with the routes it serves.
 	dispatches map[*ssa.Function][]string
 	// implementers is, by method name, each type of the module whose method set holds a method of
@@ -329,11 +336,20 @@ var routePassDispatches = map[string][]string{
 	"referenceRead": referenceReadRoutes,
 }
 
+// routePassBoundaries are the functions besides the caller's resolution that no walk enters, each
+// written as a value so that a rename fails the build: the rewrite of a caller's statement to read
+// its own tables at a past cut (asof.Bind, asof.Shadows), whose shadow definitions name every table
+// the cut can read, though the rewritten statement reads only the tables the caller's text names.
+var routePassBoundaries = []any{
+	asof.Bind,
+	asof.Shadows,
+}
+
 // routePassDispatchers are the functions of net/http that hand a request to a handler a value
-// holds: a call of one is a dispatch the walk cannot follow.
+// holds: a call of one is a dispatch the walk cannot follow. http.ServeMux holds its handlers as
+// http.Handler values its Handle takes, which no function value's trace reaches.
 var routePassDispatchers = map[string]bool{
-	"(*net/http.ServeMux).ServeHTTP":   true,
-	"(net/http.HandlerFunc).ServeHTTP": true,
+	"(*net/http.ServeMux).ServeHTTP": true,
 }
 
 // routePassNode is one function's part of a walk, or one package-level variable's: the functions
@@ -401,6 +417,9 @@ func loadRoutePass(t *testing.T) *routePass {
 	pass := &routePass{
 		prog:            prog,
 		api:             api,
+		stops:           map[*ssa.Function]bool{},
+		stored:          map[any][]ssa.Value{},
+		closures:        map[*ssa.Function][]*ssa.MakeClosure{},
 		dispatches:      map[*ssa.Function][]string{},
 		implementations: map[*types.Func][]*ssa.Function{},
 		dataFreeOf:      map[*types.Func]string{},
@@ -413,10 +432,15 @@ func loadRoutePass(t *testing.T) *routePass {
 		t.Fatal("the route pass finds no type server in the package it loaded")
 	}
 	pass.server = named
+	pass.indexStores()
 	pass.sinks = pass.sinkFunctions(t)
-	pass.callerResolution, err = pass.method("optionalActor")
+	callerResolution, err := pass.method("optionalActor")
 	if err != nil {
 		t.Fatal(err)
+	}
+	pass.stops[callerResolution] = true
+	for _, value := range routePassBoundaries {
+		pass.stops[pass.packageFunc(t, value)] = true
 	}
 	for name, routes := range routePassDispatches {
 		fn, err := pass.method(name)
@@ -431,6 +455,18 @@ func loadRoutePass(t *testing.T) *routePass {
 	return pass
 }
 
+// packageFunc is the SSA function of value, a package-level function the test names as a value.
+func (pass *routePass) packageFunc(t *testing.T, value any) *ssa.Function {
+	t.Helper()
+	full := runtime.FuncForPC(reflect.ValueOf(value).Pointer()).Name()
+	dot := strings.LastIndex(full, ".")
+	pkg := pass.prog.ImportedPackage(full[:dot])
+	if pkg == nil || pkg.Func(full[dot+1:]) == nil {
+		t.Fatalf("the route pass finds no %s in the program it loaded", full)
+	}
+	return pkg.Func(full[dot+1:])
+}
+
 // sinkFunctions is each viewer sink of the program, by its function: those routePassViewerSinks
 // names, and every exported package-level function of access whose name ends in Clause.
 func (pass *routePass) sinkFunctions(t *testing.T) map[*ssa.Function]string {
@@ -438,16 +474,10 @@ func (pass *routePass) sinkFunctions(t *testing.T) map[*ssa.Function]string {
 	sinks := map[*ssa.Function]string{}
 	var accessPkg *ssa.Package
 	for _, value := range routePassViewerSinks {
-		full := runtime.FuncForPC(reflect.ValueOf(value).Pointer()).Name()
-		dot := strings.LastIndex(full, ".")
-		path, name := full[:dot], full[dot+1:]
-		pkg := pass.prog.ImportedPackage(path)
-		if pkg == nil || pkg.Func(name) == nil {
-			t.Fatalf("the route pass finds no %s in the program it loaded", full)
-		}
-		sinks[pkg.Func(name)] = pkg.Pkg.Name() + "." + name
-		if name == "ProjectClause" {
-			accessPkg = pkg
+		fn := pass.packageFunc(t, value)
+		sinks[fn] = fn.Pkg.Pkg.Name() + "." + fn.Name()
+		if fn.Name() == "ProjectClause" {
+			accessPkg = fn.Pkg
 		}
 	}
 	clauses := 0
@@ -471,7 +501,7 @@ func (pass *routePass) row(route apiRoute) (routePassRow, error) {
 		return routePassRow{}, err
 	}
 	row := routePassRow{pattern: route.Pattern, handler: handler.String(), tables: map[string]string{}, sinks: map[string]string{}}
-	row.unresolved, row.composes = pass.walk(handler, pass.callerResolution, row.tables, row.sinks)
+	row.unresolved, row.composes = pass.walk(handler, row.tables, row.sinks)
 	row.checked, row.vacuous, row.why = routePassVerdict(route, row.tables, row.sinks)
 	return row, nil
 }
@@ -560,14 +590,18 @@ func (pass *routePass) method(name string) (*ssa.Function, error) {
 }
 
 // walk follows root through every function it calls statically or takes as a value (a method
-// value, a closure, a function handed to another), within the module's packages, and through every
-// package-level variable such a function reads, and records each classed table a string constant
-// names and each viewer sink reached, with the function that names or reaches it. It does not walk
-// into a sink, whose own statements are the check, nor into stop. It answers each call it could
-// not follow (routePass.call), and each route a dispatch it reaches serves (routePassDispatches),
-// whose call it does not count as unfollowed.
-func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]string) (unresolved, composes []string) {
-	seenFns := map[*ssa.Function]bool{root: true, stop: true}
+// value, a closure, a function handed to another, a function value resolved to the functions it
+// may hold), within the module's packages, and through every package-level variable such a
+// function reads, and records each classed table a string constant names and each viewer sink
+// reached, with the function that names or reaches it. It does not walk into a sink, whose own
+// statements are the check, nor into the boundaries (routePass.stops). It answers each call it
+// could not follow (routePass.call), and each route a dispatch it reaches serves
+// (routePassDispatches), whose call it does not count as unfollowed.
+func (pass *routePass) walk(root *ssa.Function, tables, sinks map[string]string) (unresolved, composes []string) {
+	seenFns := map[*ssa.Function]bool{root: true}
+	for fn := range pass.stops {
+		seenFns[fn] = true
+	}
 	seenGlobals := map[*ssa.Global]bool{}
 	type step struct {
 		node *routePassNode
@@ -647,6 +681,13 @@ func (pass *routePass) read(node *routePassNode, instructions []ssa.Instruction)
 	for _, instruction := range instructions {
 		if call, ok := instruction.(ssa.CallInstruction); ok {
 			pass.call(node, call)
+			// A function value handed to a call is resolved where it is handed, so a callee that
+			// calls its parameter, inside the module or past it, calls what the walk reached.
+			for _, argument := range call.Common().Args {
+				if routePassFuncValue(argument) {
+					pass.reachValue(node, instruction, argument)
+				}
+			}
 		}
 		operands = instruction.Operands(operands[:0])
 		for _, operand := range operands {
@@ -695,9 +736,8 @@ func (pass *routePass) reach(node *routePassNode, fn *ssa.Function) {
 // class N and makes no call the walk cannot follow (routePass.dataFree); otherwise it is a call
 // the walk cannot follow. A call of another interface's method goes past the module, into the
 // standard library's or a dependency's types, and is no read. A call of a function value reaches
-// it where the value is a function, a closure, a builtin, or a function handed in by a caller
-// (whose operand the caller's own walk reaches), and is a call the walk cannot follow otherwise: a
-// function a field, a map or a call answers.
+// every function the value may hold (routePass.resolve), and is a call the walk cannot follow
+// where the value cannot be traced.
 func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 	common := call.Common()
 	switch {
@@ -718,8 +758,20 @@ func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 				node.unresolved = append(node.unresolved, pass.site(call, method.FullName()+", "+why))
 			}
 		}
-	case !routePassKnownValue(common.Value, map[ssa.Value]bool{}):
-		node.unresolved = append(node.unresolved, pass.site(call, "a "+common.Value.Type().String()))
+	default:
+		pass.reachValue(node, call, common.Value)
+	}
+}
+
+// reachValue adds to node every function value may hold, and the call at as one the walk cannot
+// follow where value cannot be traced.
+func (pass *routePass) reachValue(node *routePassNode, at ssa.Instruction, value ssa.Value) {
+	fns, why := pass.resolve(value, map[ssa.Value]bool{})
+	for _, fn := range fns {
+		pass.reach(node, fn)
+	}
+	if why != "" {
+		node.unresolved = append(node.unresolved, pass.site(at, "a "+value.Type().String()+" "+why))
 	}
 }
 
@@ -739,7 +791,7 @@ func (pass *routePass) dataFree(method *types.Func) string {
 	}
 	for _, fn := range implementations {
 		tables, sinks := map[string]string{}, map[string]string{}
-		unresolved, _ := pass.walk(fn, pass.callerResolution, tables, sinks)
+		unresolved, _ := pass.walk(fn, tables, sinks)
 		var reads []string
 		for table := range tables {
 			if store.RowSecurityClasses[table].Class != store.RowSecurityNone {
@@ -791,9 +843,9 @@ func routePassAnswerWriter(value ssa.Value, seen map[ssa.Value]bool) bool {
 }
 
 // site names a call the walk cannot follow: what it calls, the function that makes it, and where.
-func (pass *routePass) site(call ssa.CallInstruction, what string) string {
-	position := pass.prog.Fset.Position(call.Pos())
-	return fmt.Sprintf("%s in %s (%s:%d)", what, call.Parent().String(), filepath.Base(position.Filename), position.Line)
+func (pass *routePass) site(at ssa.Instruction, what string) string {
+	position := pass.prog.Fset.Position(at.Pos())
+	return fmt.Sprintf("%s in %s (%s:%d)", what, at.Parent().String(), filepath.Base(position.Filename), position.Line)
 }
 
 // routePassModuleInterface reports whether method is a method of an interface a package of the
@@ -858,28 +910,220 @@ func (pass *routePass) implementationsOf(method *types.Func) []*ssa.Function {
 	return fns
 }
 
-// routePassKnownValue reports whether the walk reaches every function value may hold: a function,
-// a closure, or a parameter or a captured variable, whose function a caller hands in as an operand
-// the caller's walk reads.
-func routePassKnownValue(value ssa.Value, seen map[ssa.Value]bool) bool {
+// routePassFuncValue reports whether value is a function value.
+func routePassFuncValue(value ssa.Value) bool {
+	_, ok := value.Type().Underlying().(*types.Signature)
+	return ok
+}
+
+// resolve is every function of the module value, a function value, may hold, and why it cannot
+// be traced, empty where it can. It traces a value flow-insensitively, as a call graph's builder
+// does for a function value:
+//   - a function or a closure is itself; a builtin, a nil and a parameter hold no module function
+//     the walk has not reached, since every function value handed to a call is resolved where it
+//     is handed (routePass.read);
+//   - a captured value is every value a closure of its function is made with, wherever the module
+//     makes one (routePass.closures), so a closure reached through a place a field holds brings
+//     what its maker captured;
+//   - a value loaded from a place is every function value the module's code stores there
+//     (routePass.stored): a package-level or local variable, a struct field, or a place of its
+//     type, a slice's or a map's element among them;
+//   - a value a call answers is every value the callee returns there, where the callee is the
+//     module's, and nothing where it is past the module (context.WithCancel's CancelFunc), which
+//     can hold only what the module handed it;
+//   - anything else, a value asserted from an interface among them, cannot be traced.
+func (pass *routePass) resolve(value ssa.Value, seen map[ssa.Value]bool) ([]*ssa.Function, string) {
 	if seen[value] {
-		return true
+		return nil, ""
 	}
 	seen[value] = true
 	switch value := value.(type) {
-	case *ssa.Function, *ssa.MakeClosure, *ssa.Parameter, *ssa.FreeVar, *ssa.Builtin:
-		return true
+	case *ssa.Function:
+		return []*ssa.Function{value}, ""
+	case *ssa.MakeClosure:
+		return []*ssa.Function{value.Fn.(*ssa.Function)}, ""
+	case *ssa.Builtin, *ssa.Const, *ssa.Parameter:
+		return nil, ""
+	case *ssa.FreeVar:
+		return pass.resolveAll(pass.bindings(value), seen)
 	case *ssa.ChangeType:
-		return routePassKnownValue(value.X, seen)
+		return pass.resolve(value.X, seen)
 	case *ssa.Phi:
-		for _, edge := range value.Edges {
-			if !routePassKnownValue(edge, seen) {
-				return false
+		return pass.resolveAll(value.Edges, seen)
+	case *ssa.UnOp:
+		if value.Op == token.MUL {
+			return pass.resolveAll(pass.storedAt(value.X), seen)
+		}
+	case *ssa.Field:
+		if field := routePassField(value.X.Type(), value.Field); field != nil {
+			return pass.resolveAll(pass.stored[field], seen)
+		}
+	case *ssa.Index, *ssa.Lookup:
+		return pass.resolveAll(pass.stored[routePassTypeKey(value.Type())], seen)
+	case *ssa.Extract:
+		return pass.resolveResult(value.Tuple, value.Index, seen)
+	case *ssa.Call:
+		return pass.resolveResult(value, 0, seen)
+	}
+	return nil, "whose value the pass cannot trace"
+}
+
+// resolveAll is resolve over values.
+func (pass *routePass) resolveAll(values []ssa.Value, seen map[ssa.Value]bool) ([]*ssa.Function, string) {
+	var fns []*ssa.Function
+	for _, value := range values {
+		resolved, why := pass.resolve(value, seen)
+		if why != "" {
+			return nil, why
+		}
+		fns = append(fns, resolved...)
+	}
+	return fns, ""
+}
+
+// resolveResult is resolve of the index-th value tuple answers: a call's result, or a map's.
+func (pass *routePass) resolveResult(tuple ssa.Value, index int, seen map[ssa.Value]bool) ([]*ssa.Function, string) {
+	switch tuple := tuple.(type) {
+	case *ssa.Lookup:
+		if mapping, ok := tuple.X.Type().Underlying().(*types.Map); ok {
+			return pass.resolveAll(pass.stored[routePassTypeKey(mapping.Elem())], seen)
+		}
+		return nil, ""
+	case *ssa.Call:
+		var callees []*ssa.Function
+		switch {
+		case tuple.Call.StaticCallee() != nil:
+			callees = []*ssa.Function{tuple.Call.StaticCallee()}
+		case tuple.Call.IsInvoke():
+			if !routePassModuleInterface(tuple.Call.Method) {
+				return nil, ""
+			}
+			callees = pass.implementationsOf(tuple.Call.Method)
+		default:
+			resolved, why := pass.resolve(tuple.Call.Value, seen)
+			if why != "" {
+				return nil, why
+			}
+			callees = resolved
+		}
+		var results []ssa.Value
+		for _, callee := range callees {
+			if len(callee.Blocks) == 0 && callee.Origin() != nil {
+				callee = callee.Origin()
+			}
+			if !routePassFollows(callee) {
+				continue
+			}
+			for _, block := range callee.Blocks {
+				if ret, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return); ok && index < len(ret.Results) {
+					results = append(results, ret.Results[index])
+				}
 			}
 		}
-		return true
+		return pass.resolveAll(results, seen)
 	}
-	return false
+	return nil, "whose value the pass cannot trace"
+}
+
+// storedAt is every function value the module's code stores at addr.
+func (pass *routePass) storedAt(addr ssa.Value) []ssa.Value {
+	switch addr := addr.(type) {
+	case *ssa.Global:
+		return pass.stored[addr]
+	case *ssa.Alloc:
+		return pass.stored[addr]
+	case *ssa.FieldAddr:
+		if field := routePassField(addr.X.Type(), addr.Field); field != nil {
+			return pass.stored[field]
+		}
+	case *ssa.FreeVar:
+		// A captured variable: the place each closure of its function is made with.
+		var values []ssa.Value
+		for _, binding := range pass.bindings(addr) {
+			values = append(values, pass.storedAt(binding)...)
+		}
+		return values
+	}
+	if pointer, ok := addr.Type().Underlying().(*types.Pointer); ok {
+		return pass.stored[routePassTypeKey(pointer.Elem())]
+	}
+	return nil
+}
+
+// bindings is the value each closure of free's function is made with for free, wherever the
+// module makes one.
+func (pass *routePass) bindings(free *ssa.FreeVar) []ssa.Value {
+	at := slices.Index(free.Parent().FreeVars, free)
+	if at < 0 {
+		return nil
+	}
+	var values []ssa.Value
+	for _, closure := range pass.closures[free.Parent()] {
+		values = append(values, closure.Bindings[at])
+	}
+	return values
+}
+
+// routePassField is the origin of the field-th field of the struct typ holds or points to, nil
+// where it holds none.
+func routePassField(typ types.Type, field int) *types.Var {
+	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = pointer.Elem()
+	}
+	structure, ok := typ.Underlying().(*types.Struct)
+	if !ok || field >= structure.NumFields() {
+		return nil
+	}
+	return structure.Field(field).Origin()
+}
+
+// routePassTypeKey is the key of every place of typ that is no variable and no field: a slice's,
+// an array's or a map's element, or a place a pointer of no known origin points to.
+func routePassTypeKey(typ types.Type) string {
+	return "type " + types.TypeString(typ, nil)
+}
+
+// indexStores reads, once, every store of a function value in the module's code (routePass.stored)
+// and every closure it makes (routePass.closures).
+func (pass *routePass) indexStores() {
+	for fn := range ssautil.AllFunctions(pass.prog) {
+		if fn.Pkg == nil || !strings.HasPrefix(fn.Pkg.Pkg.Path()+"/", routePassModulePrefix) {
+			continue
+		}
+		for _, block := range fn.Blocks {
+			for _, instruction := range block.Instrs {
+				switch instruction := instruction.(type) {
+				case *ssa.MakeClosure:
+					closure := instruction.Fn.(*ssa.Function)
+					pass.closures[closure] = append(pass.closures[closure], instruction)
+				case *ssa.Store:
+					if !routePassFuncValue(instruction.Val) {
+						continue
+					}
+					var key any
+					switch addr := instruction.Addr.(type) {
+					case *ssa.Global:
+						key = addr
+					case *ssa.Alloc:
+						key = addr
+					case *ssa.FieldAddr:
+						if field := routePassField(addr.X.Type(), addr.Field); field != nil {
+							key = field
+						}
+					}
+					if key == nil {
+						key = routePassTypeKey(instruction.Val.Type())
+					}
+					pass.stored[key] = append(pass.stored[key], instruction.Val)
+				case *ssa.MapUpdate:
+					if routePassFuncValue(instruction.Value) {
+						key := routePassTypeKey(instruction.Value.Type())
+						pass.stored[key] = append(pass.stored[key], instruction.Value)
+					}
+				}
+			}
+		}
+	}
 }
 
 // globalNode is a package-level variable's part of a walk: what its package's initializer does to
