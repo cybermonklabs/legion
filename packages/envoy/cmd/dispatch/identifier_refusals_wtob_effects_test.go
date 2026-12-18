@@ -2634,7 +2634,7 @@ func wtobWB11cObservation(*identifierWToBObservationCase, *identifierWToBRules) 
 // wtobWB11dAnswer takes out the project_role_holder_marks row W inserts in a role-holder
 // publication's transaction and B no longer writes (api/issue_role_holders.go:719 at W, :47-50 at B).
 func wtobWB11dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if !identifierWToBRoute(c, http.MethodPut, "/api/v1/issues/{key}/role-holders", "/api/v2/issues/{key}/role-holder-session-set") {
+	if !identifierWToBRoute(c, http.MethodPut, "/api/v1/issues/{key}/role-holders", "/api/v2/issues/{key}/role-holder-set", "/api/v2/issues/{key}/role-holder-session-set") {
 		return nil
 	}
 	w, b, ok := wtobFxObserved(c)
@@ -3888,7 +3888,9 @@ func wtobWB21Answer(*identifierWToBCase, *identifierWToBRules) error { return ni
 // failure's cost attributes B appends (redeliver/sweep.go:173-189,329 at B, :334 at W) in the
 // windows wtobFxSweepFailedWindows names. The sweep line is found where B's other lines of the
 // stream are W's lines in order by level and text; their attributes are left to the comparison, so
-// any other change of theirs stays a difference of its own.
+// any other change of theirs stays a difference of its own. A window's loop log can span two
+// streams, its own process's and, for a case's first window, the booting process's
+// ("<window>|boot|loop-log"), so the one failure line each side logs is counted across them.
 func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
 		w, b := c.W.Logs[stream], c.B.Logs[stream]
@@ -3932,29 +3934,42 @@ func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 			return left, right, false, nil
 		}))
 	}
-	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
-		window, _, _ := strings.Cut(stream, "|")
-		if !slices.Contains(wtobFxSweepFailedWindows[c.CaseID], window) {
-			continue
-		}
-		failure := func(e r4LogEntry) bool { return wtobFxLine(e, "WARN", wtobFxSweepFailedText) }
-		var lines []int
-		for j, e := range c.B.Logs[stream] {
-			if failure(e) {
-				lines = append(lines, j)
+	failure := func(e r4LogEntry) bool { return wtobFxLine(e, "WARN", wtobFxSweepFailedText) }
+	type sweepFailure struct {
+		stream string
+		line   int
+	}
+	failures := func(logs map[string][]r4LogEntry, window string) []sweepFailure {
+		var found []sweepFailure
+		for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
+			if name, _, _ := strings.Cut(stream, "|"); name != window {
+				continue
+			}
+			for j, e := range logs[stream] {
+				if failure(e) {
+					found = append(found, sweepFailure{stream, j})
+				}
 			}
 		}
-		if len(lines) != 1 || len(slices.DeleteFunc(slices.Clone(c.W.Logs[stream]), func(e r4LogEntry) bool { return !failure(e) })) != 1 {
-			return fmt.Errorf("log:%s holds %d sweep failure lines on B, where each side logs one", stream, len(lines))
+		return found
+	}
+	for _, window := range wtobFxSweepFailedWindows[c.CaseID] {
+		w, b := failures(c.W.Logs, window), failures(c.B.Logs, window)
+		if len(w) == 0 && len(b) == 0 {
+			continue
 		}
-		line := c.B.Logs[stream][lines[0]]
+		if len(w) != 1 || len(b) != 1 || w[0].stream != b[0].stream {
+			return fmt.Errorf("window %s holds %d sweep failure lines on W and %d on B, where each side logs one in the same stream", window, len(w), len(b))
+		}
+		stream, index := b[0].stream, b[0].line
+		line := c.B.Logs[stream][index]
 		for _, attr := range slices.Sorted(maps.Keys(wtobFxSweepFailedCosts)) {
 			if got, has := line.Attrs[attr]; !has || got != wtobFxSweepFailedCosts[attr] {
-				return fmt.Errorf("log:%s line %d: B's sweep failure carries %s=%v (present %t), where the entry permits %s", stream, lines[0], attr, got, has, wtobFxSweepFailedCosts[attr])
+				return fmt.Errorf("log:%s line %d: B's sweep failure carries %s=%v (present %t), where the entry permits %s", stream, index, attr, got, has, wtobFxSweepFailedCosts[attr])
 			}
 		}
 		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-21", Source: "the sweep failure's cost attributes", Side: 1,
-			Stream: stream, Lines: lines, Attrs: slices.Sorted(maps.Keys(wtobFxSweepFailedCosts))})
+			Stream: stream, Lines: []int{index}, Attrs: slices.Sorted(maps.Keys(wtobFxSweepFailedCosts))})
 	}
 	return nil
 }

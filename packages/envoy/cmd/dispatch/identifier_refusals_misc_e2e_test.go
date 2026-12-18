@@ -971,13 +971,19 @@ func famMiscAgentTokenWrite(t *testing.T, stack *identifierRoleStack, entry iden
 }
 
 // famMiscSendSettled sends req on b once every writer of b's database has settled, between two
-// snapshots of every table and probe.
+// snapshots of every table and probe. The closing snapshot waits for the cursor workers alone
+// (r4AwaitCursors): the table guard holds each cursor at or past every event the window wrote
+// (identifierCursorViolations), and the keyword fill and the Legion facts loop move theirs only
+// after the commit that wakes them, so a snapshot read right after an accepted write can find the
+// window's event ahead of a cursor. No other writer is waited for, so the window still holds what
+// an accepted write leaves for the workers it starts, such as its search_items_queue row.
 func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, label string, req identifierBuiltRequest) (httpAnswer, []string, identifierEffectSnapshot, identifierEffectSnapshot) {
 	t.Helper()
 	auth := famKeyedBuiltAuthorization(b.stack, req)
 	settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
 	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	ans, _, logLines := b.stack.sendBuilt(t, req)
+	r4AwaitCursors(t, b.stack.Pool, label, before)
 	after := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	return ans, logLines, before, after
 }
@@ -1034,12 +1040,12 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 	return append(checks, famMiscNewCheck("no-effects", effects))
 }
 
-// TestShadowedAskRewordJudgesItsQueueRowAsAWrite holds a shadowed reword's windows, which take no
-// settle after the request (famMiscSendSettled), to the row the asks_search_items_queue trigger
-// queues for the reworded ask (store/migrations/20261201082432_search_items_queue.up.sql:136-138):
-// an accepted reword's queue row on W or B is a write of the route's compared set, so the table
-// guard finds nothing outside that set, and the same row on H still fails the refusal's no-effect
-// check, naming the table.
+// TestShadowedAskRewordJudgesItsQueueRowAsAWrite holds a shadowed reword's windows, which wait
+// after the request for the cursor workers alone (famMiscSendSettled), to the row the
+// asks_search_items_queue trigger queues for the reworded ask
+// (store/migrations/20261201082432_search_items_queue.up.sql:136-138): an accepted reword's queue
+// row on W or B is a write of the route's compared set, so the table guard finds nothing outside
+// that set, and the same row on H still fails the refusal's no-effect check, naming the table.
 func TestShadowedAskRewordJudgesItsQueueRowAsAWrite(t *testing.T) {
 	for _, pattern := range []string{"/api/v1/asks/{id}", "/api/v2/asks/{id}"} {
 		t.Run(pattern, func(t *testing.T) {

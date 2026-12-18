@@ -2254,12 +2254,21 @@ func wtobNewReadBody(c *identifierWToBCase, b identifierObservedAnswer) (func(ri
 	case http.StatusForbidden:
 		return exact(map[string]any{"code": "ACTOR_SESSION_MISMATCH", "error": wtobSessionParamText}), nil
 	case http.StatusServiceUnavailable:
-		// Of the 503s B's source gives here list v2 permits only ENVOY_REFILLING; it marks an
-		// ENVOY_UNAVAILABLE answer, of either text, a gap.
-		if refusal, _ := identifierDecodedBody(b).(map[string]any); refusal["code"] != "ENVOY_REFILLING" {
-			return nil, nil
+		refusal, _ := identifierDecodedBody(b).(map[string]any)
+		switch refusal["code"] {
+		case "ENVOY_REFILLING":
+			return exact(map[string]any{"code": "ENVOY_REFILLING", "error": wtobRefillingText}), nil
+		case "ENVOY_UNAVAILABLE":
+			// Only the text without a listener reason binds: the fetching process's failure on the
+			// stand-in's bodiless refusal (listFailure, internal/dispatch/envoy/client.go at B), which
+			// every read of the silence window serves. The stored-roster, reason and context-error
+			// texts are gaps.
+			if !identifierWToBRoute(c, "", wtobAgentStatesPatterns...) || c.Fixture.SessionListStatus == 0 {
+				return nil, nil
+			}
+			return exact(map[string]any{"code": "ENVOY_UNAVAILABLE",
+				"error": fmt.Sprintf("envoy listener unavailable: GET /v1/sessions returned %d", c.Fixture.SessionListStatus)}), nil
 		}
-		return exact(map[string]any{"code": "ENVOY_REFILLING", "error": wtobRefillingText}), nil
 	}
 	return nil, nil
 }

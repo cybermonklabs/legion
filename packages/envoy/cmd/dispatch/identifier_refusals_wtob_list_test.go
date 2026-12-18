@@ -242,6 +242,9 @@ type identifierWToBFixture struct {
 	EventSubjects map[int64][]string
 	Roster        []map[string]any
 	RetryAfter    string
+	// SessionListStatus is the status the case's listener stand-in answers each session-list read
+	// with, bodiless, where it refuses the list that way; zero where it serves the list.
+	SessionListStatus int
 	// AsksBySession and WaitingCount are the case's stored asks as the Inbox's filters read them.
 	AsksBySession []map[string]any
 	WaitingCount  *int64

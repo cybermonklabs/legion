@@ -1790,9 +1790,13 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		count := int64(1)
 		asks := identifierWToBFixture{AsksBySession: []map[string]any{{"session_id": "ses-a", "waiting_on_you": 1, "waiting_on_agent": 0, "issue_keys": []string{"K-1"}}}, WaitingCount: &count}
 		projectWaiting := newRead("/api/v1/projects/{key}/asks/waiting-count", "/api/v1/projects/a%2cb/asks/waiting-count", "")
-		freshRead := b(503, `{"code":"ENVOY_UNAVAILABLE","error":"envoy listener unavailable: GET /v1/sessions?include=unresponsive returned 503: envoy: the message bus did not answer"}`+"\n")
-		freshRead.RequestEffects = wtobTestDelta(1, nil, map[string][]map[string]any{"listener": {wtobTestCall(http.MethodGet, "/v1/sessions", 503)}})
-		storedSilence := b(503, `{"code":"ENVOY_UNAVAILABLE","error":"envoy listener unavailable: the listener did not answer Dispatch's last read of its sessions"}`+"\n")
+		silent := roster
+		silent.SessionListStatus = http.StatusBadGateway
+		unavailable := func(text string, extra ...any) identifierObservedAnswer {
+			return b(503, `{"code":"ENVOY_UNAVAILABLE","error":"`+text+`"}`+"\n", extra...)
+		}
+		freshText := "envoy listener unavailable: GET /v1/sessions returned 502"
+		storedText := "envoy listener unavailable: the listener did not answer Dispatch's last read of its sessions"
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"agents-states", wtobTestCase(states, w, b(200, page(row, 100)), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestPasses},
 			{"limit-50", wtobTestCase(states, w, b(200, page(row, 50)), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
@@ -1805,8 +1809,13 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"session-mismatch", wtobTestCase(states, w, b(403, `{"code":"ACTOR_SESSION_MISMATCH","error":"`+wtobSessionParamText+`"}`+"\n"), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestPasses},
 			{"refilling", wtobTestCase(states, w, b(503, `{"code":"ENVOY_REFILLING","error":"`+wtobRefillingText+`"}`+"\n", "Retry-After", []string{"7"}), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestPasses},
 			{"refilling-other-retry-after", wtobTestCase(states, w, b(503, `{"code":"ENVOY_REFILLING","error":"`+wtobRefillingText+`"}`+"\n", "Retry-After", []string{"5"}), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
-			{"unavailable-stored-silence", wtobTestCase(states, w, storedSilence, roster), wtobShapeNone, wtobWB9aAnswer, wtobTestNoRule},
-			{"unavailable-fresh-read", wtobTestCase(states, w, freshRead, roster), wtobShapeNone, wtobWB9aAnswer, wtobTestNoRule},
+			{"unavailable-fresh-read", wtobTestCase(states, w, unavailable(freshText), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestPasses},
+			{"unavailable-fresh-read-other-status", wtobTestCase(states, w, unavailable("envoy listener unavailable: GET /v1/sessions returned 503"), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
+			{"unavailable-fresh-read-with-reason", wtobTestCase(states, w, unavailable(freshText+": x"), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
+			{"unavailable-fresh-read-with-retry-after", wtobTestCase(states, w, unavailable(freshText, "Retry-After", []string{"5"}), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
+			{"unavailable-stored-text", wtobTestCase(states, w, unavailable(storedText), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestFails},
+			{"unavailable-without-stand-in-refusal", wtobTestCase(states, w, unavailable(freshText), roster), wtobShapeNone, wtobWB9aAnswer, wtobTestNoRule},
+			{"unavailable-on-another-new-read", wtobTestCase(bySession, noRoute("/api/v1/me/asks/by-session"), unavailable(freshText), silent), wtobShapeNone, wtobWB9aAnswer, wtobTestNoRule},
 			{"by-session", wtobTestCase(bySession, noRoute("/api/v1/me/asks/by-session"), func() identifierObservedAnswer {
 				a := wtobTestAnswer(1, 200, `{"sessions":[{"session_id":"ses-a","waiting_on_you":1,"waiting_on_agent":0,"issue_keys":["K-1"]}]}`+"\n",
 					wtobTestHeaders("Vary", vary, "Link", []string{`</api/v2/me/asks/by-session>; rel="successor-version"`}))

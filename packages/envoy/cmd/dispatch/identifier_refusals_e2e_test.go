@@ -4205,12 +4205,14 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // the workers a request's writes start whose tables a case compares: the search index
 // (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy), the term statistics
 // refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
-// a goroutine of its own (identifierDisplayTreeStoreBusy). It waits too for the BM25 count fill a
-// B or H process runs once on a database W's seeds hold search items in
-// (identifierBM25FillBusy), and for the check states settler of B and H to settle each mark due
-// (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword spec vector
-// pass to mark each issue version that a version the keyword fill wrote replaced
-// (identifierAwaitSpecVectors). It also waits for a listener_ready report
+// a goroutine of its own (identifierDisplayTreeStoreBusy). It waits for the Legion facts loop's
+// events cursor to pass the newest event too (identifierLegionFactsBusy), as for the keyword
+// fill's: the table guard holds both cursors at or past every event a window wrote
+// (identifierCursorViolations). It waits too for the BM25 count fill a B or H process runs once on
+// a database W's seeds hold search items in (identifierBM25FillBusy), and for the check states
+// settler of B and H to settle each mark due (identifierCheckStatesOwedBusy). Once those have
+// settled it waits for the keyword spec vector pass to mark each issue version that a version the
+// keyword fill wrote replaced (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction the stack's serving process will make
 // (identifierCompactionOwed, over compactionReading) and the lapse of a hook stack's relay viewer's
 // sign-in confirmation (agentRelayConfirmationOwed) due within readyLead, which its caller takes
@@ -4259,12 +4261,12 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed, hasSpecMarks bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed, hasSpecMarks bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
-		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
-		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL, to_regclass('public.check_states_owed') IS NOT NULL,
-		to_regclass('public.search_text_versions_spec') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
+		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.issue_facts_cursor') IS NOT NULL,
+		to_regclass('public.search_term_totals') IS NOT NULL, to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL,
+		to_regclass('public.check_states_owed') IS NOT NULL, to_regclass('public.search_text_versions_spec') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -4476,6 +4478,22 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("keyword_fill", reason)
 			}
 		}
+		if hasFactsCursor {
+			var runs bool
+			var position, newest int64
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT EXISTS (SELECT FROM issue_facts_cursor WHERE name = 'events'),
+				       coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'events'), 0),
+				       coalesce((SELECT max(id) FROM events), 0)`).Scan(&runs, &position, &newest); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the Legion facts loop's events cursor: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierLegionFactsBusy(runs, position, newest); owed {
+				if factsDeadline := start.Add(identifierLegionFactsBound); factsDeadline.After(deadline) {
+					deadline = factsDeadline
+				}
+				mark("legion_facts", reason)
+			}
+		}
 		if hasBM25Fill {
 			var done bool
 			if err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM search_items_bm25_fill WHERE NOT done)`).Scan(&done); err != nil {
@@ -4587,6 +4605,24 @@ func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool)
 // standbyRetry), a fill paused by a slow answers read waits 10 s past it (sessionanswers.SlowWithin),
 // and its next pass passes every event up to the safe horizon.
 const identifierKeywordFillBound = time.Minute
+
+// identifierLegionFactsBusy is the settle's reading of the Legion facts loop (legionfacts.Run), as
+// r4AwaitCursors reads it: on a stack where it runs (runs, its events cursor row exists), busy
+// while that cursor stands before newest, the newest event.
+func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool) {
+	if !runs || position >= newest {
+		return "", false
+	}
+	return fmt.Sprintf("Legion facts events cursor (issue_facts_cursor) at event %d, before the newest event %d", position, newest), true
+}
+
+// identifierLegionFactsBound is how long a settle waits for the Legion facts loop's events cursor:
+// a pass moves it over an event within the pass running when the event commits, one lease retry
+// (PassRetry, 10 s, and up to a tenth more) and its own pass, and over an event a write held back
+// within PassRetry of that write's end, inside the minute the loop allows a row to stand behind
+// its event (legionfacts.Freshness; legionfacts/consumer.go:29-58, :94, the same at W 6cece6d2, B
+// b8d58194 and H).
+const identifierLegionFactsBound = time.Minute
 
 // identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword
 // table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
@@ -4712,13 +4748,15 @@ func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 }
 
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
-// tables a case compares: a queued search index row, a keyword fill cursor before the newest
-// event, a running term statistics query, a running display tree store, a BM25 count fill not
-// done, a check state mark due and a replaced issue version the keyword spec vector pass has not
-// marked are each busy, and an empty queue, a cursor at or past the newest event, a stack with no
-// fill cursor, no running query, a fill done, no mark due, a database with no check_states_owed
-// (W's) and every replaced version marked are not. A fill not done, the marks due and the
-// unmarked versions are named by their tables, the marks and the versions with their count.
+// tables a case compares and to the two cursor workers the table guard holds to every event a
+// window wrote: a queued search index row, a keyword fill cursor or a Legion facts events cursor
+// before the newest event, a running term statistics query, a running display tree store, a BM25
+// count fill not done, a check state mark due and a replaced issue version the keyword spec vector
+// pass has not marked are each busy, and an empty queue, a cursor at or past the newest event, a
+// stack with no fill cursor or no facts events cursor, no running query, a fill done, no mark due,
+// a database with no check_states_owed (W's) and every replaced version marked are not. A fill
+// not done, the marks due and the unmarked versions are named by their tables, the marks and the
+// versions with their count, and a facts cursor behind by its table and both event ids.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -4732,6 +4770,10 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"a fill cursor at the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 42, 42) }, false},
 		{"a fill cursor past the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 43, 42) }, false},
 		{"a stack with no fill cursor", func() (string, bool) { return identifierKeywordFillBusy(false, 0, 42) }, false},
+		{"a facts events cursor before the newest event", func() (string, bool) { return identifierLegionFactsBusy(true, 41, 42) }, true},
+		{"a facts events cursor at the newest event", func() (string, bool) { return identifierLegionFactsBusy(true, 42, 42) }, false},
+		{"a facts events cursor past the newest event", func() (string, bool) { return identifierLegionFactsBusy(true, 43, 42) }, false},
+		{"a stack with no facts events cursor", func() (string, bool) { return identifierLegionFactsBusy(false, 0, 42) }, false},
 		{"a running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(1) }, true},
 		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
 		{"a running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(1) }, true},
@@ -4756,6 +4798,9 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	}
 	if reason, _ := identifierSpecVectorsBusy(3); !strings.Contains(reason, "search_text_versions_spec") || !strings.Contains(reason, ": 3") {
 		t.Errorf("three unmarked replaced issue versions are named %q, not by their table and count", reason)
+	}
+	if reason, _ := identifierLegionFactsBusy(true, 41, 42); !strings.Contains(reason, "issue_facts_cursor") || !strings.Contains(reason, "event 41") || !strings.Contains(reason, "event 42") {
+		t.Errorf("a facts events cursor behind the newest event is named %q, not by its table and both event ids", reason)
 	}
 }
 
