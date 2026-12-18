@@ -492,9 +492,11 @@ MODULES = {
         "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.FirstStartRejoin",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
+        "Cores.Workflow.Faults.GatedInputJoin",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
@@ -502,6 +504,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
+        "Cores.Workflow.Faults.MergerAgentFree",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.OnMainHolds",
@@ -517,6 +520,7 @@ MODULES = {
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
+        "Cores.Workflow.Faults.ReturnedWait",
         "Cores.Workflow.Faults.ReviewModelSol",
         "Cores.Workflow.Faults.ReviewReportRefused",
         "Cores.Workflow.Faults.ReviewReturnExactRefused",
@@ -563,6 +567,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.SeveralMergesRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -572,6 +577,7 @@ MODULES = {
         "Cores.Workflow.StartAgentWhole",
         "Cores.Workflow.StartHandedOff",
         "Cores.Workflow.StartOneDecider",
+        "Cores.Workflow.StartRules",
         "Cores.Workflow.StartRunFrame",
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
@@ -586,6 +592,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
+        "Cores.Workflow.Witnesses.SeveralMerges",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
@@ -729,6 +736,9 @@ MODULES = {
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.Faults.FirstStartRejoin": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
     ],
@@ -738,6 +748,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.GateWaits": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.GatedInputJoin": [
+        "Cores.Workflow.Faults.SettleGateFaults",
     ],
     "Cores.Workflow.Faults.HandOffOpensRun": [
         "Cores.Workflow.StartRunOnce",
@@ -763,6 +776,9 @@ MODULES = {
     "Cores.Workflow.Faults.MergedHeadProves": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Faults.MergerAgentFree": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.MootAnyBy": [
         "Cores.Workflow.C5",
@@ -809,6 +825,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReturnOweFailure": [
         "Cores.Workflow.ProofsReturn",
+    ],
+    "Cores.Workflow.Faults.ReturnedWait": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ReviewModelSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
@@ -1041,6 +1060,14 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
     ],
+    "Cores.Workflow.SeveralMerges": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.SeveralMergesRules": [
+        "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.Rows.Frame",
+        "Cores.Workflow.Witnesses.SeveralMerges",
+    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
@@ -1070,6 +1097,11 @@ MODULES = {
     ],
     "Cores.Workflow.StartOneDecider": [
         "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.StartRules": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.ProofsSettle",
     ],
     "Cores.Workflow.StartRunFrame": [
         "Cores.Workflow.C5Settle",
@@ -1130,6 +1162,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.RevokeInputs": [
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Witnesses.SeveralMerges": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
@@ -1256,12 +1291,17 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.FirstStartRejoin",
+            "Cores.Workflow.Faults.GatedInputJoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.MergerAgentFree",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.ReturnedWait",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.SettleRerun",
+            "Cores.Workflow.SeveralMergesRules",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",
@@ -1271,8 +1311,10 @@ ENTRIES = {
             "Cores.Workflow.StartAgentWhole",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
+            "Cores.Workflow.StartRules",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
+            "Cores.Workflow.Witnesses.SeveralMerges",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },
