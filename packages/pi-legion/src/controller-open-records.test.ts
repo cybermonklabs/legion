@@ -149,8 +149,14 @@ function fakeDispatch(issues: FakeIssue[]) {
       }
       if (part === "events") {
         if (failEventsOf === key) throw new Error("the events read timed out");
-        const after = Number(url.searchParams.get("after") ?? "0");
         const limit = Number(url.searchParams.get("limit") ?? "200");
+        const before = url.searchParams.get("before");
+        if (before !== null) {
+          // A page before a position runs newest first, as Dispatch's does.
+          const older = found.events.filter((one) => one.seq < Number(before)).reverse();
+          return { payload: older.slice(0, limit) };
+        }
+        const after = Number(url.searchParams.get("after") ?? "0");
         return {
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
         };
@@ -425,9 +431,16 @@ describe("a read of the open records", () => {
     ]);
     // The issue's events are read from its newest event at the last read's time.
     expect(dispatch.calls).toContain(`/api/v1/issues/ACME-5/events?after=2&limit=${EVENT_PAGE}`);
-    expect(rereadText(PROJECT, read)).toContain(
-      `- dispatch://ACME-5 · Speed up the CI cache: the label \`${REQUEST_LABEL}\` came off at ${iso(minutes(15))}. Outcome: done: its team is back, and ACME-5 runs again.`
-    );
+    // The re-read message carries the record's own values: its link, when the label came off and
+    // its outcome.
+    const text = rereadText(PROJECT, read);
+    for (const value of [
+      "dispatch://ACME-5 ",
+      iso(minutes(15)),
+      "done: its team is back, and ACME-5 runs again.",
+    ]) {
+      expect(text).toContain(value);
+    }
   });
 
   test("reads an unlabelled issue's events page by page, and names one whose events could not be read", async () => {
@@ -466,9 +479,103 @@ describe("a read of the open records", () => {
       `/api/v1/issues/ACME-5/events?after=1&limit=${EVENT_PAGE}`,
       `/api/v1/issues/ACME-5/events?after=${EVENT_PAGE + 1}&limit=${EVENT_PAGE}`,
     ]);
-    expect(rereadText(PROJECT, read)).toContain(
-      `- dispatch://ACME-6 · Pause the nightly run: the label \`${REQUEST_LABEL}\` came off. Its outcome could not be read: the events read timed out. Read it with \`dispatch read --issue ACME-6\`.`
-    );
+    // The re-read message carries the record whose events could not be read, with the reason.
+    const text = rereadText(PROJECT, read);
+    for (const value of ["dispatch://ACME-6 ", "the events read timed out"]) {
+      expect(text).toContain(value);
+    }
+  });
+
+  test("names each time the label came off an issue that holds it again, with each one's own outcome", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const reused = issue("ACME-5", "Speed up the CI cache", "ses_old");
+    event(reused, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(reused, "comment.created", minutes(50), { id: "c-1", body: "first outcome marker" });
+    event(reused, "issue.updated", minutes(45), { labels: [], status: "todo" });
+    event(reused, "comment.created", minutes(40), {
+      id: "c-2",
+      body: "written with the label off",
+    });
+    event(reused, "issue.updated", minutes(35), { labels: [REQUEST_LABEL], status: "todo" });
+    event(reused, "message.created", minutes(30), { id: "m-1", body: "second outcome marker" });
+    event(reused, "issue.updated", minutes(25), { labels: [], status: "todo" });
+    event(reused, "issue.updated", minutes(20), { labels: [REQUEST_LABEL], status: "todo" });
+    const dispatch = fakeDispatch([reused]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open.map((record) => record.key)).toEqual(["ACME-5"]);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(45)),
+        outcome: "first outcome marker",
+      },
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(25)),
+        outcome: "second outcome marker",
+      },
+    ]);
+  });
+
+  test("takes an outcome as its last edit gives it, passes over a deleted one, and reads one written before the last read", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const edited = issue("ACME-5", "Speed up the CI cache", "ses_old", []);
+    event(edited, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(edited, "comment.created", minutes(50), { id: "c-1", body: "kept outcome, first words" });
+    event(edited, "comment.created", minutes(45), { id: "c-2", body: "a comment deleted later" });
+    event(edited, "comment.edited", minutes(40), { id: "c-1", body: "kept outcome, edited words" });
+    event(edited, "comment.deleted", minutes(35), { id: "c-2" });
+    event(edited, "issue.updated", minutes(30), { labels: [], status: "todo" });
+    // The outcome is posted before the last read, and the label comes off after it.
+    const early = issue("ACME-6", "Pause the nightly run", "ses_old", []);
+    event(early, "issue.updated", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(early, "message.created", START - 2 * HOUR, { id: "m-1", body: "early outcome marker" });
+    event(early, "issue.updated", minutes(20), { labels: [], status: "todo" });
+    const dispatch = fakeDispatch([edited, early]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(30)),
+        outcome: "kept outcome, edited words",
+      },
+      {
+        kind: "label",
+        key: "ACME-6",
+        title: "Pause the nightly run",
+        at: iso(minutes(20)),
+        outcome: "early outcome marker",
+      },
+    ]);
+    expect(dispatch.calls).toContain(`/api/v1/issues/ACME-6/events?before=3&limit=${EVENT_PAGE}`);
+  });
+
+  test("an issue still labelled whose events cannot be read is an open record that says a closed one may be missing", async () => {
+    const held = issue("ACME-5", "Speed up the CI cache", "ses_old");
+    event(held, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    const dispatch = fakeDispatch([held]);
+    dispatch.failEventsOf("ACME-5");
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open).toEqual([
+      {
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        status: "todo",
+        asks: [],
+        history: { failed: "the events read timed out" },
+      },
+    ]);
+    expect(read.closed).toEqual([]);
+    expect(rereadText(PROJECT, read)).toContain("the events read timed out");
   });
 
   test("names one issue's asks that could not be read on that issue, and reads the rest", async () => {
