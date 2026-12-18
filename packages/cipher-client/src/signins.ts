@@ -9,7 +9,8 @@
 // sign-in to, and the refresh token that mints the person's next identity token. This module
 // reads those records and never writes one; the Go client is the only writer. It also reads the
 // sign-in client a deployment configures, which renews the person's identity token from the
-// refresh token a record holds.
+// refresh token a record holds: from the environment, else from the machine's settings file, as
+// `agent-secrets` reads it (`settings-file.ts`).
 //
 // The variable names live here rather than in `environment.ts` because this module is the one
 // that reads them, as `metadata-identity.ts` holds `GCE_METADATA_HOST`, and because the factory
@@ -22,6 +23,7 @@ import { join } from "node:path";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageOf, readErrorCode } from "./error-text";
+import { readSettingsFile } from "./settings-file";
 
 /** Names the directory a machine keeps its sign-ins in, for a deployment that places it itself
  *  (Go's `SignInDirVar`). Unset, {@link signInDirectory} answers the XDG state directory. */
@@ -283,17 +285,68 @@ export function signInSessionName(record: Pick<SignInRecord, "person" | "thumbpr
 }
 
 /**
- * The sign-in client this environment configures, or undefined where it configures none (Go's
- * `SignInFlow`). {@link SIGNIN_CLIENT_ID_VAR} and {@link SIGNIN_CLIENT_SECRET_FILE_VAR} go
+ * A person signed in on this machine, and no sign-in client to renew their sign-in with: neither
+ * the process's environment nor the machine's settings file names one ({@link signInFlow}). A gap
+ * in the deployment, which no sign-in cures, so it names the two settings and where each may be
+ * set, and not {@link SIGNIN_COMMAND}. Its message names the person and the settings file's path
+ * alone, so a log may print it whole.
+ */
+export class NoSignInClientError extends Error {
+  constructor(person: string, settingsFile: string) {
+    const where =
+      settingsFile === ""
+        ? "this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under"
+        : `neither this process's environment nor ${settingsFile} names a sign-in client to renew that sign-in with`;
+    super(
+      `${person} is signed in on this machine, and ${where}: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
+    );
+    this.name = "NoSignInClientError";
+  }
+}
+
+/**
+ * {@link signInFlow}'s three settings, each trimmed. The client, its id and its secret file, comes
+ * whole from one place: the environment where it names either of the two, else the machine's
+ * settings file (`settings-file.ts`), which is read only then. A client id with another client's
+ * secret file would be refused at the issuer at the first renewal, where one of the two alone is
+ * refused at once (`signInFlow`); and an environment that named a client before the file was read
+ * reads no file now, so no settings file stops a session that renewed its sign-in without it. The
+ * issuer is the environment's where it names one, else the file's where the client is the file's.
+ */
+async function signInSettings(
+  env: Environment
+): Promise<{ clientId: string; secretFile: string; issuer: string }> {
+  const own = (name: string): string => (env[name] ?? "").trim();
+  const given = {
+    clientId: own(SIGNIN_CLIENT_ID_VAR),
+    secretFile: own(SIGNIN_CLIENT_SECRET_FILE_VAR),
+    issuer: own(SIGNIN_ISSUER_VAR),
+  };
+  if (given.clientId !== "" || given.secretFile !== "") return given;
+  const file = await readSettingsFile(env);
+  return {
+    clientId: file.get(SIGNIN_CLIENT_ID_VAR) ?? "",
+    secretFile: file.get(SIGNIN_CLIENT_SECRET_FILE_VAR) ?? "",
+    issuer: given.issuer !== "" ? given.issuer : (file.get(SIGNIN_ISSUER_VAR) ?? ""),
+  };
+}
+
+/**
+ * The sign-in client this machine configures, or undefined where it configures none (Go's
+ * `SignInFlow`). Where the environment names no client, it is the one the machine's settings file
+ * names, as `agent-secrets` reads it (Go's `clientGetenv`), so a session renews its person's
+ * sign-in with the client the machine configures whatever environment its launcher handed it, and
+ * a running process that failed for want of one finds the file's at its next trade
+ * (`signInSettings`). {@link SIGNIN_CLIENT_ID_VAR} and {@link SIGNIN_CLIENT_SECRET_FILE_VAR} go
  * together, and one without the other is an error naming both. The secret is read from its file
  * here, so a refusal names the variable rather than failing at the first renewal, and no refusal
  * carries the secret, nor the file's path, which a secret pasted into the variable would be. The
  * issuer is {@link SIGNIN_ISSUER_VAR}, else {@link DEFAULT_SIGNIN_ISSUER}, without its trailing
- * slashes; one that is no http or https URL is refused naming the variable alone.
+ * slashes; one that is no http or https URL is refused naming the variable alone. A settings file
+ * that cannot be read or that its rules refuse is that file's `SettingsFileError`.
  */
 export async function signInFlow(env: Environment): Promise<SignInFlow | undefined> {
-  const clientId = (env[SIGNIN_CLIENT_ID_VAR] ?? "").trim();
-  const secretFile = (env[SIGNIN_CLIENT_SECRET_FILE_VAR] ?? "").trim();
+  const { clientId, secretFile, issuer } = await signInSettings(env);
   if (clientId === "" && secretFile === "") return undefined;
   if (clientId === "" || secretFile === "") {
     throw new Error(
@@ -309,7 +362,6 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
       `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${readErrorCode(error)})`
     );
   }
-  const issuer = (env[SIGNIN_ISSUER_VAR] ?? "").trim();
   // Not quoted: a value that is no URL may be a secret pasted into the variable.
   if (issuer !== "" && !isHttpUrl(issuer))
     throw new Error(`${SIGNIN_ISSUER_VAR} is not an http or https URL`);

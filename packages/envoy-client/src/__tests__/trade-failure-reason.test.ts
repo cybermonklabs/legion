@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { KNOWN_BROKER_REFUSALS } from "@legion/cipher-client/refusal-text";
+import { SettingsFileError } from "@legion/cipher-client/settings-file";
+import { NoSignInClientError } from "@legion/cipher-client/signins";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
@@ -150,6 +152,20 @@ describe("tradeFailureReason", () => {
       const reason = tradeFailureReason(error);
       expect(reason, error.name).toContain(cure);
       expect(reason, error.name).not.toContain("message withheld");
+    }
+  });
+
+  // A person signed in with no sign-in client to renew the sign-in with, and a settings file its
+  // rules refuse, name the person, the file and the settings to set, which the person at the
+  // session acts on. The NATS line printed the first as "Error (message withheld)" while the
+  // listener's line printed it whole, so a session that received nothing showed no cause there.
+  test("a sign-in with no client to renew it, or a refused settings file, prints whole", () => {
+    const settings = "/home/example/.config/agent-secrets/config";
+    for (const error of [
+      new NoSignInClientError("ada@example.com", settings),
+      new SettingsFileError(`${settings} line 2 is not KEY=value`),
+    ]) {
+      expect(tradeFailureReason(error), error.name).toBe(error.message);
     }
   });
 });
