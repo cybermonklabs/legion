@@ -307,15 +307,15 @@ export function createDocumentConnection({
     url,
   });
   // Every admission's restore waits for its own socket's authentication and SyncStep2 alike,
-  // whichever comes last; Dispatch's server queues its SyncStep2 before it reads the socket's
-  // token, so the authentication does. A writable admission restores the rows other tabs stored,
-  // judging each against this document; before the reconnect's sync applies, the document lacks
-  // what the server took meanwhile, so a row that builds on it would look as if it were typed
-  // against a rebuilt history and be dropped. The provider reports each once per socket: `synced`
-  // only as `isSynced` changes, which a close resets, and `authenticated` once per Authenticated
-  // frame, which the server sends once in answer to the one token each socket sends. So this
-  // hands the pending sync one admission per socket, and `synced()` takes a repeated one as a
-  // no-op all the same.
+  // whichever comes last. Dispatch's server writes its SyncStep1 before it answers the socket's
+  // token and its SyncStep2 after that answer, so the SyncStep2 does. A writable admission
+  // restores the rows other tabs stored, judging each against this document; before the
+  // reconnect's sync applies, the document lacks what the server took meanwhile, so a row that
+  // builds on it would look as if it were typed against a rebuilt history and be dropped. The
+  // provider reports each once per socket: `synced` only as `isSynced` changes, which a close
+  // resets, and `authenticated` once per Authenticated frame, which the server sends once in
+  // answer to the one token each socket sends. So this hands the pending sync one admission per
+  // socket, and `synced()` takes a repeated one as a no-op all the same.
   const notifyAdmitted = () => {
     if (!provider.isSynced || !provider.isAuthenticated) {
       return;
