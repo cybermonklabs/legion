@@ -184,8 +184,8 @@ func encodedBytes(item contracts.Envelope) (int64, bool) {
 // refused formats a refusal nats.go already made. It never asks the connection for state: a
 // reconnect or stalled write may hold nats.go's lock. Its ErrTooLarge names msg's size
 // (MessageBytes), the data and headers nats.go refused: a caller hands it the message it sent,
-// sendStored the copy its send handed nats.go, which carries its caller's data and headers
-// unchanged. Other errors keep their reconnect classification.
+// and sendStored hands it its caller's message, whose data and headers the send's own copy
+// carries unchanged. Other errors keep their reconnect classification.
 func (c *Client) refused(err error, msg *nats.Msg) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
 		return pastMaxPayload(int64(MessageBytes(msg)), c.maxPayload.Load())
