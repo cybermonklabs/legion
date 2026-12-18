@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -24,6 +25,20 @@ var (
 	// ErrSignInSuperseded means another account's sign-in has already taken the address since
 	// this one recorded its subject, so the cookie this sign-in would issue must not be given out.
 	ErrSignInSuperseded = errors.New("another account signed in to this address meanwhile")
+)
+
+// The errors SignInRule.End answers, each ErrNoIdentity to every caller, saying what the end wrote;
+// the membership pass counts its refreshes by them.
+var (
+	// ErrEndedHeld means the end forgot the refresh token and recorded a hold (auth.EndHold).
+	ErrEndedHeld = fmt.Errorf("%w: the sign-in ended, and the person is held until they sign in again", ErrNoIdentity)
+	// ErrEndedKept means the end kept the refresh token for membership checks (auth.EndKeep).
+	ErrEndedKept = fmt.Errorf("%w: the sign-in ended, and its refresh token is kept for membership checks", ErrNoIdentity)
+	// ErrEndedForgot means the end forgot the refresh token and recorded no hold (auth.EndForget).
+	ErrEndedForgot = fmt.Errorf("%w: the sign-in ended, and its refresh token is forgotten", ErrNoIdentity)
+	// ErrEndedNothing means the end wrote nothing: the address's row changed after the refresh read
+	// it, so the failure was that read's.
+	ErrEndedNothing = fmt.Errorf("%w: the end wrote nothing, since the address's row changed after the refresh read it", ErrNoIdentity)
 )
 
 // SignInRule is who may sign in to Dispatch and how Dispatch treats their sign-in: GroupRule for
@@ -54,10 +69,12 @@ type SignInRule interface {
 	// ConfirmSubject is the subject Membership.Confirm should record for a refresh whose verified
 	// claims, and whose membership's stored subject, are given.
 	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
-	// End ends email's sign-in under this rule, returning ErrNoIdentity once it no longer stands.
-	// subject and tokenRead are what the refresh read (auth.PersonMembership's Subject and
-	// TokenRead), and mode what the end writes besides ending the sessions (auth.EndMode); a rule
-	// that holds nobody always forgets.
+	// End ends email's sign-in under this rule. subject and tokenRead are what the refresh read
+	// (auth.PersonMembership's Subject and TokenRead), and mode what the end writes besides ending
+	// the sessions (auth.EndMode); a rule that holds nobody always forgets. It answers what it
+	// wrote, each ErrNoIdentity, since the request whose refresh failed is not signed in:
+	// ErrEndedHeld, ErrEndedKept, ErrEndedForgot, or ErrEndedNothing where the row changed after the
+	// refresh read it. Any other error is the store's.
 	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),
 	// given the subject this rule's own Subject method already resolved and the ID token's

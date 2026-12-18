@@ -8,6 +8,7 @@ go_library(
         "iap.go",
         "identity.go",
         "membership.go",
+        "membership_pass.go",
         "person.go",
         "principal.go",
         "standing.go",

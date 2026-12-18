@@ -231,9 +231,10 @@ func (r *holdRig) standing(email string) Standing {
 // invalid_grant; a refreshed ID token naming another Google account; one naming another address;
 // one with no subject, no email, or an email Google has not verified; and, for a full member's
 // row, one outside the Workspace domain. Each ends the person's sessions, forgets the refresh
-// token and records held_since, so Standing answers held by the recorded hold. These hold nobody:
-// a row with no recorded Google account, whose token is forgotten without asking Google, and any
-// refusal under the sign-in pool's rule.
+// token and records held_since, so Standing answers held by the recorded hold, and the
+// confirmation answers ErrEndedHeld. These hold nobody, and answer ErrEndedForgot: a row with no
+// recorded Google account, whose token is forgotten without asking Google, and any refusal under
+// the sign-in pool's rule.
 //
 // Control: set the hold flag on every end. The row with no recorded Google account and the sign-in
 // pool's refusals fail.
@@ -286,8 +287,12 @@ func TestHoldTriggerRefusals(t *testing.T) {
 			}
 			r.confirmedAgo(email, 2*time.Hour)
 			generation := r.generation(email)
-			if err := r.membership.Confirm(ctx, email); !errors.Is(err, ErrNoIdentity) {
-				t.Fatalf("%s: the hourly confirmation answered %v, want ErrNoIdentity", tc.name, err)
+			ended := ErrEndedForgot
+			if tc.held {
+				ended = ErrEndedHeld
+			}
+			if err := r.membership.Confirm(ctx, email); !errors.Is(err, ended) || !errors.Is(err, ErrNoIdentity) {
+				t.Fatalf("%s: the hourly confirmation answered %v, want %v, which is ErrNoIdentity", tc.name, err, ended)
 			}
 			if asked := r.refresher.calls.Load() == 1; asked != tc.asked {
 				t.Errorf("%s: the refresh asked Google %d times, want asked %t", tc.name, r.refresher.calls.Load(), tc.asked)
@@ -311,6 +316,25 @@ func TestHoldTriggerRefusals(t *testing.T) {
 				t.Errorf("%s: Standing = %+v, want held %t by rule %d, as of the row's read", tc.name, standing, tc.held, wantRule)
 			}
 		})
+	}
+}
+
+// An end that keeps the refresh token for membership checks (auth.EndKeep), as a lost invitation
+// ends a sign-in, answers ErrEndedKept, which is ErrNoIdentity: the row keeps its token, is signed
+// out and holds nobody.
+func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, DomainRule{Domain: holdDomain})
+	ada := r.signIn(googleClaims(adaEmail, adaSubject))
+	read, _, err := r.people.Membership(context.Background(), ada)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.rule.End(context.Background(), r.people, r.sessions, ada, read.Subject, read.TokenRead, auth.EndKeep, "no invitation stands"); !errors.Is(err, ErrEndedKept) || !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("an end that keeps ada's refresh token answered %v, want ErrEndedKept, which is ErrNoIdentity", err)
+	}
+	if row := r.row(ada); row.RefreshToken == nil || row.SignedOutAt == nil || row.held() {
+		t.Errorf("ada's row after an end that keeps her token = %+v, want the token kept, signed out and no hold", row)
 	}
 }
 
@@ -375,8 +399,8 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 		r.signIn(googleClaims(adaEmail, adaSubject))
 		signedIn := r.row(ada)
 		close(answer)
-		if err := testwait.Receive(t, "the refused refresh to end", ended); !errors.Is(err, ErrNoIdentity) {
-			t.Fatalf("the refused refresh answered %v, want ErrNoIdentity", err)
+		if err := testwait.Receive(t, "the refused refresh to end", ended); !errors.Is(err, ErrEndedNothing) || !errors.Is(err, ErrNoIdentity) {
+			t.Fatalf("the refused refresh answered %v, want ErrEndedNothing, which is ErrNoIdentity", err)
 		}
 		if row := r.row(ada); row.held() || row.RefreshToken == nil || *row.RefreshToken != *signedIn.RefreshToken {
 			t.Errorf("ada's row after Google refused the token her new sign-in replaced = %+v, want no hold and the new sign-in's token", row)

@@ -83,10 +83,11 @@ func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, e
 
 // End ends email's sign-in only while the address's row still records subject and tokenRead, the
 // Google account and the stored token this refresh read (auth.PeopleStore.EndSubject), writing what
-// mode says. Whenever the row has changed since the refresh read it, it writes nothing: the address
-// has signed in again, by another account or by the same one; another process has already ended
-// the person; or another process's confirmation has sealed the token again. The failure was then
-// the old read's, and the old token's request is simply not signed in.
+// mode says, and answers what it wrote (SignInRule.End). Whenever the row has changed since the
+// refresh read it, it writes nothing and answers ErrEndedNothing: the address has signed in again,
+// by another account or by the same one; another process has already ended the person; or another
+// process's confirmation has sealed the token again. The failure was then the old read's, and the
+// old token's request is simply not signed in.
 func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
 	ended, err := people.EndSubject(ctx, email, subject, tokenRead, mode)
 	if err != nil {
@@ -95,14 +96,17 @@ func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions a
 	switch {
 	case !ended:
 		slog.Info("dispatch: a failed confirmation ended nothing: the address's row changed since the refresh read it (a later sign-in, confirmation or end wrote it)", "email", email, "reason", reason)
+		return ErrEndedNothing
 	case mode == auth.EndHold:
 		slog.Warn("dispatch: sign-in ended, and the person's personal tokens and broker credentials are refused until they sign in again: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+		return ErrEndedHeld
 	case mode == auth.EndKeep:
 		slog.Warn("dispatch: sign-in ended, and the refresh token kept for membership checks", "email", email, "reason", reason)
+		return ErrEndedKept
 	default:
 		slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+		return ErrEndedForgot
 	}
-	return ErrNoIdentity
 }
 
 // ConfirmCookie reads the address's row (auth.PeopleStore.Membership) and refuses with
