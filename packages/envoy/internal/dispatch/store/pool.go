@@ -114,7 +114,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
 // the DSN another repository's URL builder writes. It is 63 so that ConnectionsPerProcess holds
-// healthRetirementAllowance and stays 124. Sixteen were too few: a request takes a connection per
+// healthRetirementAllowance and stays 126. Sixteen were too few: a request takes a connection per
 // statement one after another (an issue read once took six statements, two more when the issue
 // had documents, two more when it had open asks, and one per artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited

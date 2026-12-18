@@ -309,7 +309,7 @@ func costInputs() []struct{ name, text string } {
 // detector, four times as long per doubling). The slowest input here, the windows that every
 // decoding rescans, took at most 280 ms, and 1.35 s under the race detector, over three runs on a
 // 24-core workstation: 35 and 7 times under the bound. CI runs it under the race detector, in
-// //packages/envoy/internal/bus:bus_test (race = "on"), and nowhere else, so the 1.35 s run is the
+// //packages/envoy/natscred:natscred_test (race = "on"), and nowhere else, so the 1.35 s run is the
 // timing that must hold: a runner slower and busier than that workstation still passes it, while a
 // quadratic regression cannot.
 func TestHoldsSeedCostIsLinear(t *testing.T) {

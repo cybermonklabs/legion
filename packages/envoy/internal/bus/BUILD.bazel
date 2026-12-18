@@ -381,6 +381,7 @@ go_tagged_test(
         "requires-network",
     ],
 )
+
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
 # keep
 filegroup(

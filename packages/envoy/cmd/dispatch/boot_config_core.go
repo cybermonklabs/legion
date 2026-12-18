@@ -68,14 +68,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
+	boot.GitHubLink = readGitHubLink(env, problems)
 	var err error
-	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
-		name := settingErrorPrefix(err, "", "DISPATCH_GITHUB_WEB_ORIGIN", "DISPATCH_GITHUB_LINK_CALLBACK_URL")
-		if name == "" {
-			name = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
-		}
-		problems.invalid(name, err)
-	}
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
@@ -113,8 +107,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env)
-	problems.invalid("DISPATCH_MEANING_FILL_DUTY", err)
+	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
 
@@ -188,9 +181,10 @@ const defaultGitHubWebOrigin = "https://github.com"
 // DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or blank; and
 // the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty when
 // unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or that
-// holds a user, a query or a fragment, refuse the start, naming the setting and never quoting a
-// credential the value could hold. The client secret is never quoted.
-func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
+// holds a user, a query or a fragment, are each a problem under its own setting, so config check
+// names both and the start refuses, naming the setting and never quoting a credential the value
+// could hold. The client secret is never quoted.
+func readGitHubLink(env settingValues, problems *settingProblems) routes.GitHubLink {
 	link := routes.GitHubLink{
 		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
 		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
@@ -198,23 +192,34 @@ func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
 		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
-		origin, err := weborigin.Parse(raw)
-		if err != nil {
-			return routes.GitHubLink{}, fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
+		if origin, err := weborigin.Parse(raw); err != nil {
+			problems.invalid("DISPATCH_GITHUB_WEB_ORIGIN", fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err))
+		} else {
+			link.WebOrigin = origin.String()
 		}
-		link.WebOrigin = origin.String()
 	}
 	if link.CallbackURL != "" {
-		const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
-		if err := credentialURLRefusal(setting, "the GitHub App's callback", link.CallbackURL); err != nil {
-			return routes.GitHubLink{}, err
-		}
-		parsed, err := url.Parse(link.CallbackURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return routes.GitHubLink{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(link.CallbackURL))
+		if err := gitHubLinkCallbackRefusal(link.CallbackURL); err != nil {
+			problems.invalid("DISPATCH_GITHUB_LINK_CALLBACK_URL", err)
+			link.CallbackURL = ""
 		}
 	}
-	return link, nil
+	return link
+}
+
+// gitHubLinkCallbackRefusal is why raw, DISPATCH_GITHUB_LINK_CALLBACK_URL's value, is refused, or
+// nil: one credentialURLRefusal refuses, and one that is no absolute http(s) URL with a host,
+// named through redact.URL.
+func gitHubLinkCallbackRefusal(raw string) error {
+	const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+	if err := credentialURLRefusal(setting, "the GitHub App's callback", raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
+	}
+	return nil
 }
 
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
@@ -381,21 +386,27 @@ func listenAddress(env settingValues) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
-func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, error) {
+// meaningVectorsFillPacing reads the background meaning vector fill's pacing:
+// DISPATCH_MEANING_FILL_DUTY and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, each
+// api.DefaultMeaningVectorsPacing's value when unset or blank. A value it cannot read is a problem
+// under its own setting, so config check names each setting that is wrong.
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
 	pacing := api.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
-			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
+			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
+		} else {
+			pacing.Duty = duty
 		}
-		pacing.Duty = duty
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
 		rate, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || rate <= 0 {
-			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
+			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
+		} else {
+			pacing.WALBytesPerSecond = rate
 		}
-		pacing.WALBytesPerSecond = rate
 	}
-	return pacing, nil
+	return pacing
 }

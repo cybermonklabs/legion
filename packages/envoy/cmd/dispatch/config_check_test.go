@@ -139,6 +139,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_CI":                      {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_RETRY_RECORD":            {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
@@ -158,6 +160,10 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
 	"DISPATCH_GITHUB_API_BASE":                   {"https://user:secret@github.example", nil},
+	"DISPATCH_GITHUB_WEB_ORIGIN":                 {"https://example.com/invalid-secret", nil},
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":          {"https://user:secret@callback.example/auth/github/callback", nil},
+	"DISPATCH_REDELIVERY_HOOK":                   {"invalid.secret", nil},
+	"DISPATCH_LEGION_STATE_TOKEN_URLS":           {"invalid-secret", nil},
 	"DISPATCH_SIGNING_KEY":                       {"duplicate duplicate", nil},
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
@@ -166,6 +172,9 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
+	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
+	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
 	"DISPATCH_AZURE_EMBED_ENDPOINT":              {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
@@ -204,9 +213,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_MERGE_BOT_FAST":               {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":      {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
+	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
@@ -260,14 +271,16 @@ func groupWithout(group map[string]string, name string) map[string]string {
 }
 
 // These rows do not refuse a value in their boot reader. Some are flags whose
-// reader only tests equality; others are paths the caller reads at use time. The
-// browser RUM rows turn RUM off with a warning when their set is incomplete.
+// reader only tests equality; others are paths the caller reads at use time, or
+// a secret or a list of subjects taken as written. The browser RUM rows turn RUM
+// off with a warning when their set is incomplete.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
+DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_PROJECT_REPOSITORY_READERS
 `)
 
 func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
@@ -771,6 +784,46 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands with invalid merge-window settings made %d connections, want none", n)
+	}
+}
+
+// A reader of two settings names each one it refuses by that setting's own name: the meaning
+// vector fill's duty and WAL rate (meaningVectorsFillPacing), and the GitHub account link's web
+// origin and callback (readGitHubLink). The second of each pair is named when it alone is wrong,
+// and beside the first when both are. Config check and migrate each print those names alone and
+// connect to nothing.
+func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	const (
+		duty     = "DISPATCH_MEANING_FILL_DUTY"
+		walRate  = "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND"
+		origin   = "DISPATCH_GITHUB_WEB_ORIGIN"
+		callback = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+	)
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the names config check prints, in its order
+	}{
+		{"a WAL rate beside a valid duty", map[string]string{duty: "0.5", walRate: configCheckCases[walRate].value}, []string{walRate}},
+		{"a duty and a WAL rate", map[string]string{duty: configCheckCases[duty].value, walRate: configCheckCases[walRate].value}, []string{duty, walRate}},
+		{"a callback beside a valid origin", map[string]string{origin: "https://github.example", callback: configCheckCases[callback].value}, []string{callback}},
+		{"an origin and a callback", map[string]string{origin: configCheckCases[origin].value, callback: configCheckCases[callback].value}, []string{callback, origin}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.env)
+			want := ""
+			for _, name := range row.want {
+				want += name + ": invalid\n"
+			}
+			requireReleaseCommandRefusal(t, env, want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with refused pacing or GitHub link settings made %d connections, want none", n)
 	}
 }
 
