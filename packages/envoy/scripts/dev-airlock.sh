@@ -96,19 +96,20 @@
 #
 # Every bound host but four is a name of this stack's own (s.airlock.test and the rest), which no
 # resolver answers; the four are api.anthropic.com, the anthropic kind's host as the spec writes
-# it, and GitHub's three names. BROKER_AIRLOCK_TEST_RESOLVE tells the proxy where each one is, the
-# Admin API stand for api.anthropic.com, so no call of this stack reaches Anthropic, and
-# BROKER_AIRLOCK_TEST_DIAL_ALLOW lets it dial that one loopback address and port, while every
-# other loopback, private and link-local address stays refused - which is what check k4 reads.
-# GitHub's names resolve to 127.0.0.7, where DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls
-# stand under them and lets the proxy dial them; with it unset a call through the proxy to them is
-# refused, and none reaches GitHub. Each bound host listens on port 443 of a loopback address of
-# its own (127.0.0.2 and up): the airlock refuses a request whose Host header is not its CONNECT
-# target, and an HTTP client writes the port into that header for every port but 443, so a bound
-# host anywhere else is refused "host header mismatch" before it can prove anything. A machine
-# that will not let this user bind 443 cannot run this stack; the stands then fail to start and
-# say so. DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME sets how long the GitHub stand's installation tokens
-# last, so a check can make each broker mint a scope's token again.
+# it, and GitHub's three names. BROKER_AIRLOCK_TEST_RESOLVE tells the proxy where each of this
+# stack's names and api.anthropic.com is, the Admin API stand for api.anthropic.com, so no call of
+# this stack reaches Anthropic, and BROKER_AIRLOCK_TEST_DIAL_ALLOW lets it dial that one loopback
+# address and port, while every other loopback, private and link-local address stays refused -
+# which is what check k4 reads. With DEV_AIRLOCK_PROXIED_GITHUB=1 the two settings send GitHub's
+# names to 127.0.0.7, where the github-tls stand serves them; with it unset they say nothing of
+# them, so the proxy resolves them as it resolves any host and a check that drives real GitHub
+# through it (airlock-check.sh's k7 and k9) reaches GitHub. Each bound host listens on port 443 of
+# a loopback address of its own (127.0.0.2 and up): the airlock refuses a request whose Host
+# header is not its CONNECT target, and an HTTP client writes the port into that header for every
+# port but 443, so a bound host anywhere else is refused "host header mismatch" before it can
+# prove anything. A machine that will not let this user bind 443 cannot run this stack; the stands
+# then fail to start and say so. DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME sets how long the GitHub stand's
+# installation tokens last, so a check can make each broker mint a scope's token again.
 #
 # The airlock's secrets are owned by a registered service (BROKER_SERVICES), and the pod this
 # script enrols runs as that service's account, so its requests for them are granted at once. A
@@ -651,18 +652,18 @@ ANTHROPIC_URL="https://${ANTHROPIC_HOST}"
 # What the proxy may dial although it resolves to loopback, and where each name is. The two
 # together are what check k4 reads: in one run S and T on loopback are reachable and the
 # broker's own loopback port is still refused, which no switch for loopback could give. GitHub's
-# names always resolve to the proxied GitHub's loopback address, so no call of this stack reaches
-# GitHub, and may be dialled there only with DEV_AIRLOCK_PROXIED_GITHUB=1.
+# names are in both only with DEV_AIRLOCK_PROXIED_GITHUB=1, so a stack without it leaves them to
+# the proxy's own resolver.
 DIAL_ALLOW="${S_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_HOST}:443 ${AWS_HOST}:443 ${ANTHROPIC_HOST}:443"
 RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
 GITHUB_PROXIED=""
-for name in "${GITHUB_NAMES[@]}"; do
-  RESOLVE+=" ${name}=${GITHUB_PROXIED_ADDRESS%:*}"
-  if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ]; then
-    GITHUB_PROXIED="${GITHUB_PROXIED_ADDRESS%:*}"
+if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ]; then
+  GITHUB_PROXIED="${GITHUB_PROXIED_ADDRESS%:*}"
+  for name in "${GITHUB_NAMES[@]}"; do
+    RESOLVE+=" ${name}=${GITHUB_PROXIED}"
     DIAL_ALLOW+=" ${name}:443"
-  fi
-done
+  done
+fi
 
 # --- The profiles file, in the kinds form. Its kinds say where a credential of each kind may go
 # and in which headers; a secret is behind the proxy when its proxy tag in the memory store below

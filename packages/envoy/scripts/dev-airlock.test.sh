@@ -427,10 +427,17 @@ for line in "${airlock_lines[@]}"; do
       exit 1
     fi
   done
-  for want in 's.airlock.test=127.0.0.2' 'api.anthropic.com=127.0.0.6' 'github.com=127.0.0.7' \
-    'api.github.com=127.0.0.7' 'uploads.github.com=127.0.0.7'; do
+  for want in 's.airlock.test=127.0.0.2' 'api.anthropic.com=127.0.0.6'; do
     if [[ "$line" != *'resolve='*"$want"* ]]; then
       echo "FAIL: a broker is not told $want: $line" >&2
+      exit 1
+    fi
+  done
+  resolve="${line#*"resolve=["}"
+  resolve=" ${resolve%%]*} "
+  for name in github.com api.github.com uploads.github.com; do
+    if [[ "$resolve" == *" $name="* ]]; then
+      echo "FAIL: a broker is told where $name is though DEV_AIRLOCK_PROXIED_GITHUB is unset, so its proxy cannot reach GitHub: $line" >&2
       exit 1
     fi
   done
@@ -452,7 +459,7 @@ if [[ "$stands_call" == *'github-tls='* ]]; then
   echo "FAIL: the github-tls stand was given an address or names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $stands_call" >&2
   exit 1
 fi
-printf 'PASS: two broker processes are started, each with the profiles file and the whole BROKER_AIRLOCK_* block (proxy URL, no mounted authority, idle limit, the stand-ins, the token authority the azure exchange is held to and the addresses it may dial, the Admin API stand at api.anthropic.com among them, and GitHub'"'"'s names resolved to loopback and not dialled), and the GitHub stand holds an installation on acme with GITHUB_WRITE'"'"'s permissions and tokens of an hour\n'
+printf 'PASS: two broker processes are started, each with the profiles file and the whole BROKER_AIRLOCK_* block (proxy URL, no mounted authority, idle limit, the stand-ins, the token authority the azure exchange is held to and the addresses it may dial, the Admin API stand at api.anthropic.com among them, and GitHub'"'"'s names neither resolved to loopback nor dialled), and the GitHub stand holds an installation on acme with GITHUB_WRITE'"'"'s permissions and tokens of an hour\n'
 
 # The proxy's chain: each broker names the pool, sends its requests to the ca stand the report
 # names, and dates its certificates by the clock file, which holds 0s, with no renewal margin of
@@ -913,6 +920,14 @@ for want in 'github.com:443' 'api.github.com:443' 'uploads.github.com:443'; do
     exit 1
   fi
 done
+resolve="${airlock_lines[0]#*"resolve=["}"
+resolve=" ${resolve%%]*} "
+for name in github.com api.github.com uploads.github.com; do
+  if [[ "$resolve" != *" $name=127.0.0.7 "* ]]; then
+    echo "FAIL: DEV_AIRLOCK_PROXIED_GITHUB=1 did not tell the broker $name=127.0.0.7: ${airlock_lines[0]}" >&2
+    exit 1
+  fi
+done
 if [[ "$(exported AIRLOCK_GITHUB_PROXIED_ADDRESS)" != 127.0.0.7 ]]; then
   echo "FAIL: the banner exports AIRLOCK_GITHUB_PROXIED_ADDRESS=$(exported AIRLOCK_GITHUB_PROXIED_ADDRESS); want 127.0.0.7" >&2
   exit 1
@@ -920,7 +935,7 @@ fi
 stop_stack
 unset DEV_AIRLOCK_TEST_DROP_FAILS DEV_AIRLOCK_PROXIED_GITHUB DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME
 printf 'PASS: --keep-values, --no-kind, --idle-seconds 60 and --judge-skip-checks reach the broker as BROKER_AIRLOCK_TEST_KEEP_VALUES, BROKER_AIRLOCK_TEST_NO_KIND, BROKER_AIRLOCK_IDLE_SECONDS and BROKER_JUDGE_TEST_SKIP_CHECKS, and --one-broker starts one\n'
-printf 'PASS: DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls stand under GitHub'"'"'s three names on 127.0.0.7:443 and lets the broker dial them, and DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME reaches the stands\n'
+printf 'PASS: DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls stand under GitHub'"'"'s three names on 127.0.0.7:443 and tells the broker where they are and lets it dial them, and DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME reaches the stands\n'
 failed_db=$(grep -o 'drop database if exists dev_airlock_[a-z0-9]*' "$psql_calls" | head -n 1 | awk '{print $NF}')
 if [[ -z "$failed_db" ]] || grep -q "dropped this instance's database" "$log" \
   || ! grep -qF "dev-airlock: could not drop this instance's database ${failed_db}" "$log"; then
