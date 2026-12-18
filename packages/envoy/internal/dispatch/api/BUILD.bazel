@@ -1792,6 +1792,7 @@ go_test(
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
+        "statement_time_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
         "steps_commits_test.go",
