@@ -606,9 +606,9 @@ func (m *Machine) unmarkCarried(drop sentences) {
 //     follows, since both are true: the earlier process ended, and this one did not. The death's
 //     take-back stores that end untold where the confirmation it takes back told it and this
 //     daemon has taken no clean result of that prompt (interrupted), as untellInFlight does while
-//     the result is still awaited, so the task sent again carries it and the turn that confirms
-//     that prompt tells it. An earlier end put back told tells nothing in front of the task sent
-//     again, which goes behind its own sentence alone. Where the prompt that told it ran to a
+//     the result is still awaited, so the task sent again carries it. An earlier end put back
+//     told tells nothing in front of the task sent again, which goes behind its own sentence
+//     alone. Where the prompt that told it ran to a
 //     clean result this daemon took (Machine.ranTask), that turn was not interrupted, and the
 //     take-back saves no marks of that end for the read to put back (interrupted). That holds for
 //     a result taken since the daemon started, since ranTask is memory only: after a restart

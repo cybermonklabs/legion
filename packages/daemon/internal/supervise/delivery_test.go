@@ -1287,6 +1287,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
+			h.wantBudgets(Budgets{PromptFailures: 1})
 
 			gated := newGatedConn()
 			h.conns.Register(testToken, gated)
