@@ -21,6 +21,10 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	database := storetest.Open(t)
 	// Build before staging the ages: compilation must not spend the young table's headroom.
 	binary := cmdtest.Build(t, "envoy-dispatch")
+	// A test binary of another package on this server can hold a transaction id across the whole
+	// fixture. This row holds one, through the first pass, so the young table must be young
+	// whatever runs in another database.
+	holdXidElsewhere(t)
 	const threshold = int64(10000)
 	const (
 		above            = "freeze_inventory.above_threshold"
