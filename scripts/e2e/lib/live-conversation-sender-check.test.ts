@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import type {
-  HistoryProbeResponse,
-  Row,
-  SendBinding,
-  SendOrder,
-  Wire,
+import type { Page } from "@playwright/test";
+import {
+  ConversationPage,
+  type Row,
+  type SendBinding,
+  type SendOrder,
+  type Wire,
 } from "./live-conversation-browser";
 import {
   assess,
@@ -20,7 +22,6 @@ import {
   earlierTurnsProblems,
   frameBody,
   type HistoryProbeRecord,
-  historyProbesOwed,
   journalOrderInversions,
   literalTagsExposed,
   MainReference,
@@ -1486,69 +1487,112 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
-test("The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound", async () => {
+/**
+ * A `ConversationPage` for `session` on a Playwright page that raises only the events the test
+ * raises: a history probe's request, its answer and its console error, and the main frame's
+ * navigation to a new document. At each of the step's reads of the probes in flight, the page
+ * first takes the next of `arrivals`.
+ */
+function probedPage(session: string) {
+  const origin = "http://127.0.0.1:41867";
+  const probe = `${origin}/api/v1/agents/${session}/stream/history?before=probe`;
+  const events = new EventEmitter();
+  const mainFrame = {};
+  const arrivals: (() => void)[] = [];
+  class PolledPage extends ConversationPage {
+    override historyProbesInFlight(): string[] {
+      arrivals.shift()?.();
+      return super.historyProbesInFlight();
+    }
+  }
+  const view = new PolledPage(
+    Object.assign(events, { mainFrame: () => mainFrame }) as unknown as Page,
+    origin,
+    new AbortController().signal
+  );
+  view.session = session;
+  return {
+    view,
+    arrivals,
+    probe,
+    send: () => {
+      const request = { url: () => probe, headers: () => ({}) };
+      events.emit("request", request);
+      return request;
+    },
+    navigate: () => events.emit("framenavigated", mainFrame),
+    answer: (request: object, status: number) =>
+      events.emit("response", { url: () => probe, status: () => status, request: () => request }),
+    consoleError: () =>
+      events.emit("console", { type: () => "error", location: () => ({ url: probe }) }),
+  };
+}
+
+test("The older Codex host's step reads Dispatch's log only once the page's document recorded every history probe it sent, and names a probe still owed at its bound", async () => {
   const session = "33966982-53a2-4130-952b-c87843be7ac8";
-  const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
   const line = (status: number) =>
     `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
-  // A probe a reload abandoned, which Dispatch logged 200, and the reloaded page's probe, answered
-  // 409.
-  const log = [line(200), line(409)].join("\n");
-  // A page whose record of its one probe gains, at each of the step's reads of what it owes, the
-  // next of `arrivals`: the probe's answer, then its console error.
-  const page = (arrivals: ("answer" | "console error")[]) => {
-    const inFlight = [probe];
-    const record = {
-      session,
-      errors: [] as string[],
-      historyProbeErrors: [] as string[],
-      historyProbeResponses: [] as HistoryProbeResponse[],
-      historyProbeFailures: [] as string[],
-      historyProbesOwed: () => {
-        const owed = historyProbesOwed(inFlight, record);
-        arrive(arrivals.shift());
-        return owed;
-      },
-    };
-    const arrive = (arrival: (typeof arrivals)[number] | undefined) => {
-      if (arrival === "answer") {
-        inFlight.length = 0;
-        record.historyProbeResponses.push({ url: probe, status: 409, probeHeader: false });
-      } else if (arrival === "console error") {
-        record.errors.push("browser console error");
-        record.historyProbeErrors.push(probe);
-      }
-    };
-    return { record, arrive };
-  };
   const signal = new AbortController().signal;
-  // The 409 line is there before the page records the probe's answer and, after it, its console
-  // error: the step reads the log once both are recorded.
-  const early = page(["answer", "console error"]);
-  expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
-    { refused: [], owed: [] }
+  // The first document sends a probe, which Dispatch logs 200 and the reload abandons with no
+  // answer and no failure, and the reloaded document sends its own, which Dispatch answers 409.
+  // At the step's reads the page records nothing, then that answer, then its console error, as
+  // Dispatch writes a refusal of its own that only a read after the wait finds.
+  const early = probedPage(session);
+  early.send();
+  early.navigate();
+  const reloaded = early.send();
+  const later = 'level=ERROR msg="dispatch: agent stream relay failed" error="closed"';
+  const log = [line(200), line(409)];
+  early.arrivals.push(
+    () => {},
+    () => early.answer(reloaded, 409),
+    () => {
+      early.consoleError();
+      log.push(later);
+    }
   );
+  expect(
+    await settledOldPluginRefusals(async () => log.join("\n"), true, early.view, 5000, signal)
+  ).toEqual({ refused: [later], owed: [] });
   // The page recorded both before the step reads the log.
-  const late = page([]);
-  late.arrive("answer");
-  late.arrive("console error");
-  expect(await settledOldPluginRefusals(async () => log, true, late.record, 5000, signal)).toEqual({
-    refused: [],
-    owed: [],
-  });
+  const late = probedPage(session);
+  late.answer(late.send(), 409);
+  late.consoleError();
+  expect(
+    await settledOldPluginRefusals(async () => line(409), true, late.view, 5000, signal)
+  ).toEqual({ refused: [], owed: [] });
   // At the bound, here one already past, the step names a probe still unanswered and counts the
   // answers whose console error never came; each fails it, and the 409 it would excuse stays refused.
-  const silent = page([]);
-  expect(await settledOldPluginRefusals(async () => log, true, silent.record, 0, signal)).toEqual({
+  const silent = probedPage(session);
+  silent.send();
+  expect(
+    await settledOldPluginRefusals(async () => line(409), true, silent.view, 0, signal)
+  ).toEqual({
     refused: [line(409)],
-    owed: [`the history probe ${probe} has no answer and no failure`],
+    owed: [`the history probe ${silent.probe} has no answer and no failure`],
   });
-  const mute = page([]);
-  mute.arrive("answer");
-  expect(await settledOldPluginRefusals(async () => log, true, mute.record, 0, signal)).toEqual({
-    refused: [line(409)],
-    owed: ["history probe answers of 400 or more with no console error: 1"],
-  });
+  const mute = probedPage(session);
+  mute.answer(mute.send(), 409);
+  expect(await settledOldPluginRefusals(async () => line(409), true, mute.view, 0, signal)).toEqual(
+    {
+      refused: [line(409)],
+      owed: ["history probe answers of 400 or more with no console error: 1"],
+    }
+  );
+  // The first document's probe is answered 409 once the reloaded document began, so no console
+  // error of it ever comes: the step names nothing owed of it, even at its bound, and that answer,
+  // with no console error beside it, excuses no line.
+  const abandoned = probedPage(session);
+  const first = abandoned.send();
+  abandoned.navigate();
+  const second = abandoned.send();
+  abandoned.answer(first, 409);
+  abandoned.answer(second, 409);
+  abandoned.consoleError();
+  const both = [line(409), line(409)];
+  expect(
+    await settledOldPluginRefusals(async () => both.join("\n"), true, abandoned.view, 0, signal)
+  ).toEqual({ refused: both, owed: [] });
 });
 
 test("The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base", () => {
@@ -2022,20 +2066,17 @@ function caseTwoRows() {
     [`dispatch:${stored.id}`, 284],
     ["a1797413000293", 293],
   ]);
+  const c = {
+    stored,
+    peer,
+    peerLine: 283,
+    after: (shown: Row) => shown.id === after.id,
+    lines,
+    card: 284,
+  };
   const judge = (when: string, drawn: Row[], withPeer = true) =>
-    namedOrder(
-      when,
-      drawn,
-      cardTakeOrder(
-        stored,
-        peer,
-        withPeer ? 283 : undefined,
-        (shown) => shown.id === after.id,
-        lines,
-        284
-      )(drawn)
-    );
-  return { held, card, send, answer, after, lines, judge };
+    namedOrder(when, drawn, cardTakeOrder(withPeer ? c : { ...c, peerLine: undefined })(drawn));
+  return { held, card, send, answer, after, c, judge };
 }
 
 test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
@@ -2068,29 +2109,9 @@ test("Case 2's Send stands above the first row the session wrote after its card,
   ]);
 });
 
-test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
-  const { held, card, send, after, lines } = caseTwoRows();
-  // Claude Code's /effort echo has a journal line, and the session wrote no drawn row before it.
-  const withAfter = new Map([...lines, [after.id, 300]]);
-  withAfter.delete("a1797413000293");
-  const named = cardTakeOrder(
-    { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." },
-    "CONVERSATION-PI-ORDER-CASE2-PEER",
-    283,
-    (shown) => shown.id === after.id,
-    withAfter,
-    284
-  );
-  expect(
-    namedOrder("live", [held, card, send, after], named([held, card, send, after])).failures
-  ).toEqual([]);
-  expect(
-    namedOrder("live", [held, card, after, send], named([held, card, after, send])).failures
-  ).toEqual(["live: the row written after the card is drawn above the Send"]);
-});
-
 /** Case 2's drawn rows on Claude Code's pane: the held turn's prompt, the peer's card at line 718,
- *  two event rows and the reply to the peer before the card at 730, the Send, the reply to the
+ *  two event rows and the reply to the peer before the card at 730, the Send as a reload draws it
+ *  (`send`) and as the live view draws it under its press's key (`liveSend`), the reply to the
  *  card's turn, and the driver's `/effort` echo, with the journal lines `nativeLines` gives them. */
 function paneCaseTwoRows() {
   const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
@@ -2107,6 +2128,7 @@ function paneCaseTwoRows() {
   };
   const peerReply = { ...reply("a:149c2eef-0000-4000-8000-000000000724:0"), text: [`${peer}-ACK`] };
   const send = row(`dispatch:${stored.id}`, stored.body);
+  const liveSend = row("send:6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b", stored.body, stored.id);
   const cardReply = { ...reply("a:5e1f0c3b-0000-4000-8000-000000000735:0"), text: ["OK"] };
   const after = row("u:7c1d0a52-0000-4000-8000-000000000740", "/effort high");
   const lines = new Map<string, number>([
@@ -2119,44 +2141,97 @@ function paneCaseTwoRows() {
     [cardReply.id, 735],
     [after.id, 740],
   ]);
-  const isAfter = (shown: Row) => shown.id === after.id;
+  const c = {
+    stored,
+    peer,
+    peerLine: 718,
+    after: (shown: Row) => shown.id === after.id,
+    lines,
+    card: 730,
+  };
   const judge = (when: string, drawn: Row[]) => [
-    ...namedOrder(when, drawn, cardTakeOrder(stored, peer, 718, isAfter, lines, 730)(drawn))
-      .failures,
-    ...cardBoundProblems(when, cardBounds(drawn, stored, peer, 718, isAfter, lines, 730)),
+    ...namedOrder(when, drawn, cardTakeOrder(c)(drawn)).failures,
+    ...cardBoundProblems(when, cardBounds(drawn, c)),
   ];
-  return { held, peerRow, first, second, peerReply, send, cardReply, after, lines, judge };
+  return { held, peerRow, first, second, peerReply, send, liveSend, cardReply, after, c, judge };
 }
 
 test("Case 2's Send stands below the last row the session wrote before its card, live and after a reload", () => {
-  const { held, peerRow, first, second, peerReply, send, cardReply, after, judge } =
+  const { held, peerRow, first, second, peerReply, send, liveSend, cardReply, after, judge } =
     paneCaseTwoRows();
-  for (const when of ["live", "after a reload"]) {
-    expect(judge(when, [held, peerRow, first, second, peerReply, send, cardReply, after])).toEqual(
+  for (const [when, sent] of [
+    ["live", liveSend],
+    ["after a reload", send],
+  ] as const) {
+    expect(judge(when, [held, peerRow, first, second, peerReply, sent, cardReply, after])).toEqual(
       []
     );
     // Drawn just below the peer's message, the Send is at neither its press time nor its card.
-    expect(judge(when, [held, peerRow, send, first, second, peerReply, cardReply, after])).toEqual([
+    expect(judge(when, [held, peerRow, sent, first, second, peerReply, cardReply, after])).toEqual([
       `${when}: the Send is drawn above the last row the session wrote before the card`,
     ]);
   }
 });
 
+test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
+  const { held, peerRow, first, second, peerReply, liveSend, after, judge } = paneCaseTwoRows();
+  // With no row of the card's turn drawn, Claude Code's /effort echo is both the first row the
+  // session wrote after the card and the driver's row.
+  expect(judge("live", [held, peerRow, first, second, peerReply, liveSend, after])).toEqual([]);
+  expect(judge("live", [held, peerRow, first, second, peerReply, after, liveSend])).toEqual([
+    "live: the row written after the card is drawn above the Send",
+  ]);
+});
+
 test("Case 2 fails where the thread draws a row near the card that no journal line keys, rather than drop a bound", () => {
-  const { held, peerRow, first, second, peerReply, send, after, judge } = paneCaseTwoRows();
+  const { held, peerRow, first, second, peerReply, send, liveSend, after, judge } =
+    paneCaseTwoRows();
   const unknown = { ...reply("a:0d9b7c11-0000-4000-8000-000000000999:0"), text: ["OK"] };
   const cannot = (when: string) =>
     `${when}: the thread draws ${unknown.id} between the held turn's prompt and the row written after the card under an id no journal line names, so the Send's place at its card cannot be told`;
-  for (const when of ["live", "after a reload"]) {
+  for (const [when, sent] of [
+    ["live", liveSend],
+    ["after a reload", send],
+  ] as const) {
     // The reply to the card's turn under an id `nativeLines` does not give: no lower bound is
     // left but the driver's row, so a Send drawn below that reply would pass on order alone.
-    expect(judge(when, [held, peerRow, first, second, peerReply, send, unknown, after])).toEqual([
+    expect(judge(when, [held, peerRow, first, second, peerReply, sent, unknown, after])).toEqual([
       cannot(when),
     ]);
-    expect(judge(when, [held, peerRow, first, second, peerReply, unknown, send, after])).toEqual([
+    expect(judge(when, [held, peerRow, first, second, peerReply, unknown, sent, after])).toEqual([
       cannot(when),
     ]);
   }
+});
+
+test("Case 2 records both of the Send's bounds, naming the peer's message, the held turn's prompt or the driver's row where one bounds it", () => {
+  const pi = caseTwoRows();
+  // On Oh My Pi the peer's card is the card's upper neighbour, and the reply to the card's turn
+  // its lower one.
+  expect(cardBounds([pi.held, pi.card, pi.send, pi.answer, pi.after], pi.c)).toEqual({
+    above: { by: "the peer's Envoy message", id: pi.card.id, line: 283 },
+    below: { id: pi.answer.id, line: 293 },
+    unkeyed: [],
+  });
+  // Where the peer's message landed anywhere but between the press and the card, the held turn's
+  // prompt bounds the Send from above; with no row the session wrote after the card drawn, the
+  // driver's card, which has no journal line, bounds it from below.
+  expect(
+    cardBounds([pi.held, pi.card, pi.send, pi.after], { ...pi.c, peerLine: undefined })
+  ).toEqual({
+    above: { by: "the held turn's prompt", id: pi.held.id, line: 270 },
+    below: { by: "the row written after the card", id: pi.after.id },
+    unkeyed: [],
+  });
+  // On the pane the reply to the peer bounds the Send from above and, with no row of the card's
+  // turn drawn, the driver's /effort echo from below, at its own line.
+  const pane = paneCaseTwoRows();
+  const drawn = [pane.held, pane.peerRow, pane.first, pane.second, pane.peerReply, pane.liveSend];
+  expect(cardBounds([...drawn, pane.after], pane.c)).toEqual({
+    above: { id: pane.peerReply.id, line: 724 },
+    below: { by: "the row written after the card", id: pane.after.id, line: 740 },
+    unkeyed: [],
+  });
 });
 
 test("Case 2's peer message must land in the journal between the press and the card, or the run is invalid", () => {

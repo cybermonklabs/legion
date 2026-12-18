@@ -1,7 +1,8 @@
 /** The visual review: one row per page of `e2e/review-routes.ts`'s shot set, each compared
- *  against a committed baseline in light and in dark. The accessibility layer
- *  (`e2e/accessibility.e2e.ts`) reads the same corpus and the same readiness locators, so a
- *  finding of one layer is a finding about the page the other shot.
+ *  against a committed baseline in light and in dark, and the live view's parts page (`shootParts`
+ *  below). The accessibility layer (`e2e/accessibility.e2e.ts`) reads the same corpus and the same
+ *  readiness locators, so a finding of one layer is a finding about the page the other shot; the
+ *  parts page's own scans are in `e2e/agent-view-parts.e2e.ts`.
  *
  *  TWO PROJECTS, ONE FILE. The desktop rows run in the `visual` project at 1280x800; the pages a
  *  phone width rearranges run again, in the `visual-phone` project's iPhone 13 viewport, and
@@ -22,7 +23,8 @@
  *  `DISPATCH_E2E_VISUAL_SEED` names that file here. `./review-routes` imports Playwright's types
  *  and `./two-builds-routes`'s route paths, from a module of data whose one import,
  *  `web/src/route-data.ts`, imports nothing, and `./users` reaches no further than `./api` and the
- *  harness ports, so both are safe.
+ *  harness ports, so both are safe; so is `./agent-view-parts`, which reaches `./agents`,
+ *  `./api`, `./settled` and `./tiny-pictures`, and two modules of the web app's constants.
  *
  *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
  *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
@@ -82,9 +84,18 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 
+import {
+  expectPartsDrawn,
+  fitWholeThread,
+  openPartsPane,
+  partsView,
+  seedParts,
+} from "./agent-view-parts";
+import { PARTS_SESSION_ID, partsConversation } from "./agent-view-parts.frames";
 import { setLiveSessions } from "./agents";
+import { publishAgentStreamFrame } from "./api";
 import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
 import {
   listedRequests,
@@ -124,6 +135,10 @@ const TOUCH_SCREENS = 8;
 /** The stylesheet each shot is taken under, which paints every `<time>` over (the mask list
  *  below says why it is painted and not masked). */
 const TIME_PAINT = fileURLToPath(new URL("./visual-time.css", import.meta.url));
+
+/** The comparison's two bounds: no colour distance is tolerated, and at most 20 pixels may differ.
+ *  The comment above their use in `shoot` says how each was measured. */
+const PIXEL_BOUNDS = { maxDiffPixels: 20, threshold: 0 } as const;
 
 /** The JSON `e2e/visual-seed.ts` wrote on the host. Unset says this run is not the containerised
  *  one, which is every run but `e2e/visual-run.sh`'s. */
@@ -370,8 +385,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // every relative label, by pinning the page clock above. The two that could not be
         // removed are pages this layer does not shoot at all, each with its reason in
         // `e2e/review-routes.ts`.
-        threshold: 0,
-        maxDiffPixels: 20,
+        ...PIXEL_BOUNDS,
       };
       const name = `${route.name}-${colorScheme}.png`;
       if (touchViewport === null) {
@@ -481,3 +495,78 @@ for (const route of phoneShotRoutes) {
     await shoot(browser, route);
   });
 }
+
+/**
+ * The live view's parts page (`e2e/agent-view-parts.frames.ts`): every part kind in each state, in
+ * a 390 px pane of a split view on the desktop project and on the phone project's screen, shot in
+ * each state of its conversation - its last turn running, with several subagents running, and that
+ * turn ended by the person's later message, with one subagent left running - in light and dark.
+ *
+ * It is no page of the shot set: its content reaches the page as a session's frames, which a row
+ * publishes, and not from the corpus, so it writes none of the corpus and needs no guard. The `!`
+ * report is drawn as its frame alone here, since storing the Dispatch message it answers would be
+ * a write to the corpus every later row reads. Each frame's time is set from the row's own clock,
+ * which the page's clock is fixed at, so every time the page draws reads the same on each run.
+ * The view and its thread fill the viewport and the thread scrolls inside it, so the viewport is
+ * grown until the thread holds its whole height, and the picture is of the parts view's pane.
+ */
+async function shootParts(browser: Browser, layout: "pane" | "phone"): Promise<void> {
+  if (seedPath === undefined) {
+    test.skip(true, SKIP_REASON);
+    return;
+  }
+  const now = Date.now();
+  const conversation = partsConversation(now);
+  await seedParts(conversation, "several", reviewSessions);
+  try {
+    await withAlice(browser, async (page) => {
+      await page.clock.setFixedTime(now);
+      if (layout === "pane") await openPartsPane(page);
+      else await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
+      await expectPartsDrawn(page, conversation);
+      await shootPartsState(page, layout, "running");
+      await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
+      for (const frame of conversation.ending) {
+        await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
+      }
+      await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
+      await shootPartsState(page, layout, "ended");
+    });
+  } finally {
+    await setLiveSessions(reviewSessions);
+  }
+}
+
+async function shootPartsState(
+  page: Page,
+  layout: "pane" | "phone",
+  state: "running" | "ended"
+): Promise<void> {
+  await fitWholeThread(page);
+  for (const colorScheme of SCHEMES) {
+    await page.emulateMedia({ colorScheme });
+    const name = `agent-view-parts-${layout}-${state}-${colorScheme}.png`;
+    const options = { ...PIXEL_BOUNDS, stylePath: TIME_PAINT };
+    if (layout === "pane") {
+      await expect.soft(partsView(page)).toHaveScreenshot(name, options);
+    } else {
+      await expect
+        .soft(page)
+        .toHaveScreenshot(name, { ...options, mask: [topBarInboxBadge(page)] });
+    }
+  }
+}
+
+// SLOW(>=2s): the split view opened, its line dragged, and two states shot in each of two schemes.
+test("agent-view-parts in a 390 px pane matches its baselines in light and dark", async ({
+  browser,
+}) => {
+  await shootParts(browser, "pane");
+});
+
+// SLOW(>=2s): two states of the parts page shot in each of two schemes at a phone's width.
+test("agent-view-parts on a phone matches its baselines in light and dark @phone", async ({
+  browser,
+}) => {
+  await shootParts(browser, "phone");
+});

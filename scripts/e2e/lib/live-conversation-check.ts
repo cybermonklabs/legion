@@ -14,6 +14,7 @@ import {
 } from "./live-conversation-attachments";
 import type {
   ConversationPage,
+  HistoryProbeResponse,
   ReaderPlace,
   Row,
   SendBinding,
@@ -1175,17 +1176,25 @@ export type HistoryProbeRecord = Pick<
 >;
 
 /**
+ * How many console errors Chromium logs of `answers`, a page's answers to its history support
+ * probe: one for each answer of 400 or more, after the answer itself.
+ */
+function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
+  return answers.filter(({ status }) => status >= 400).length;
+}
+
+/**
  * Whether every browser error of `page` is a 409 answer to its history support probe, which an
  * older web sends and its Dispatch answers 409 for a session with no history responder: every
- * error at the probe's address, as many 409 answers as those errors, every other answer a 2xx, and
- * no probe request failed, whether or not Chromium logged it. The address alone excuses nothing: a
- * probe answered 400, 403 or 500, a failed probe, a page error or any other error excuses none.
+ * error at the probe's address, as many as the probe's answers Chromium logs, every answer a 409
+ * or a 2xx, and no probe request failed, whether or not Chromium logged it. The address alone
+ * excuses nothing: a probe answered 400, 403 or 500, a failed probe, a page error or any other
+ * error excuses none.
  */
 export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
-  const refusals = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   return (
     page.errors.length === page.historyProbeErrors.length &&
-    page.historyProbeErrors.length === refusals &&
+    page.historyProbeErrors.length === historyProbeErrorsLogged(page.historyProbeResponses) &&
     page.historyProbeFailures.length === 0 &&
     page.historyProbeResponses.every(
       ({ status }) => status === 409 || (status >= 200 && status < 300)
@@ -1194,17 +1203,18 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
 }
 
 /**
- * What a page has not yet recorded of the history support probes it sent: each probe still in
- * flight (`inFlight`, by address), with no answer and no failure, and the console errors still to
- * come of its probes answered 400 or more, since Chromium logs each such answer as one, after the
- * answer itself. `historyProbeExcused` reads both the answers and those errors.
+ * What a page's document has not yet recorded of the history support probes it sent: each probe
+ * still in flight (`inFlight`, by address), with no answer and no failure, and, by their count,
+ * the console errors still to come of `document`'s answers (`historyProbeErrorsLogged`).
+ * `document` holds only what that document recorded of its own probes, since a probe an earlier
+ * document sent owes it nothing. `historyProbeExcused` reads both the answers and those errors.
  */
 export function historyProbesOwed(
   inFlight: readonly string[],
-  page: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
+  document: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
 ): string[] {
-  const logged = page.historyProbeResponses.filter(({ status }) => status >= 400).length;
-  const errorsToCome = logged - page.historyProbeErrors.length;
+  const errorsToCome =
+    historyProbeErrorsLogged(document.historyProbeResponses) - document.historyProbeErrors.length;
   return [
     ...inFlight.map((url) => `the history probe ${url} has no answer and no failure`),
     ...(errorsToCome > 0

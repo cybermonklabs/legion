@@ -6,7 +6,7 @@ import {
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
 import type { BrowserType, Page, Request, Route } from "@playwright/test";
-import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -211,8 +211,17 @@ export class ConversationPage {
    * arrived before the transfer failed. No other request data is kept.
    */
   readonly historyProbeFailures: string[] = [];
-  /** Each history probe the page sent with no answer and no failure yet, and its document. */
-  private readonly probesInFlight = new Map<Request, number>();
+  /** Each history probe this document sent with no answer and no failure yet. */
+  private readonly probesInFlight = new Set<Request>();
+  /**
+   * What this document recorded of the history probes it sent: the answer to each, and each
+   * console error at a probe's address. A probe an earlier document sent owes this one nothing
+   * (`historyProbesOwed`), though its answer still joins `historyProbeResponses`.
+   */
+  readonly documentProbes = {
+    historyProbeErrors: [] as string[],
+    historyProbeResponses: [] as HistoryProbeResponse[],
+  };
   /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
@@ -237,7 +246,20 @@ export class ConversationPage {
       if (message.type() !== "error") return;
       this.errors.push("browser console error");
       const at = message.location().url;
-      if (this.isHistoryProbe(at)) this.historyProbeErrors.push(at);
+      if (!this.isHistoryProbe(at)) return;
+      this.historyProbeErrors.push(at);
+      this.documentProbes.historyProbeErrors.push(at);
+    });
+    // Playwright delivers the main frame's navigation in order with the requests, answers and
+    // console messages around it, so each event after it is the new document's.
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame()) return;
+      this.document++;
+      this.foldedBodies.clear();
+      this.clearCapture();
+      this.probesInFlight.clear();
+      this.documentProbes.historyProbeErrors.length = 0;
+      this.documentProbes.historyProbeResponses.length = 0;
     });
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -268,7 +290,7 @@ export class ConversationPage {
       });
     });
     page.on("request", (request) => {
-      if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
+      if (this.isHistoryProbe(request.url())) this.probesInFlight.add(request);
     });
     // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
     // capture, so a row drawn from a page is checked against the frame that drew it. The support
@@ -276,12 +298,15 @@ export class ConversationPage {
     // join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
       if (this.isHistoryProbe(response.url())) {
-        this.probesInFlight.delete(response.request());
-        this.historyProbeResponses.push({
+        const answer = {
           probeHeader: response.request().headers()[probeHeader] === "true",
           status: response.status(),
           url: response.url(),
-        });
+        };
+        this.historyProbeResponses.push(answer);
+        if (this.probesInFlight.delete(response.request())) {
+          this.documentProbes.historyProbeResponses.push(answer);
+        }
         return;
       }
       const url = new URL(response.url());
@@ -308,18 +333,9 @@ export class ConversationPage {
     });
   }
 
-  /**
-   * What the page has not yet recorded of its history probes (`historyProbesOwed`): each one its
-   * document sent that is still in flight, and the console error of each answer of 400 or more.
-   * A probe an earlier document sent, which the page's own navigation abandoned, is owed no
-   * answer, since the page may get neither an answer nor a failure of it; an answer that does come
-   * is recorded all the same, and one of 400 or more still owes its console error.
-   */
-  historyProbesOwed(): string[] {
-    const inFlight = [...this.probesInFlight]
-      .filter(([, document]) => document === this.document)
-      .map(([request]) => request.url());
-    return historyProbesOwed(inFlight, this);
+  /** The address of each history probe this document sent that has no answer and no failure yet. */
+  historyProbesInFlight(): string[] {
+    return [...this.probesInFlight].map((request) => request.url());
   }
 
   /** Whether `address` is this page's history support probe for the session it shows: the web
@@ -349,9 +365,6 @@ export class ConversationPage {
   }
 
   async open(session: string, responding = true): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     this.session = session;
     await this.page.goto(`${this.url}/agents/${encodeURIComponent(session)}/live`, {
       waitUntil: "domcontentloaded",
@@ -373,9 +386,6 @@ export class ConversationPage {
   }
 
   async reload(): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.waitResponder(0);
     await this.replayed();

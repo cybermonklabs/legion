@@ -9,6 +9,7 @@ import {
   dispatchLogRefusals,
   type HistoryProbeRecord,
   historyProbeExcused,
+  historyProbesOwed,
   type Report,
   unreportedFailures,
 } from "./live-conversation-check";
@@ -1049,7 +1050,7 @@ export function oldPluginRefusals(
 
 /**
  * The step's refusals in Dispatch's log (`oldPluginRefusals`), read with `readLog` only once the
- * page has recorded all of its history probes (`historyProbesOwed`): each one its document sent
+ * page's document has recorded all of its history probes (`historyProbesOwed`): each one it sent
  * that is still in flight, and the console error of each answer of 400 or more. Dispatch logs a
  * probe's 409 as it answers it, before the page records that answer and the console error that
  * follows, and only those records excuse the line. What the page still owes at the bound, `ms`,
@@ -1058,18 +1059,21 @@ export function oldPluginRefusals(
 export async function settledOldPluginRefusals(
   readLog: () => Promise<string>,
   referenceRun: boolean,
-  page: HistoryProbeRecord & Pick<ConversationPage, "historyProbesOwed">,
+  page: HistoryProbeRecord & Pick<ConversationPage, "documentProbes" | "historyProbesInFlight">,
   ms: number,
   signal: AbortSignal
 ): Promise<{ refused: string[]; owed: string[] }> {
   const owed = await waitFor(
     "the page's record of each history probe it sent",
-    async () => (page.historyProbesOwed().length === 0 ? [] : undefined),
+    async () =>
+      historyProbesOwed(page.historyProbesInFlight(), page.documentProbes).length === 0
+        ? []
+        : undefined,
     ms,
     signal
   ).catch((error: unknown) => {
     if (!(error instanceof WaitTimeout)) throw error;
-    return page.historyProbesOwed();
+    return historyProbesOwed(page.historyProbesInFlight(), page.documentProbes);
   });
   return { refused: oldPluginRefusals(await readLog(), referenceRun, page), owed };
 }
