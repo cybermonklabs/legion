@@ -700,14 +700,15 @@ type Claim struct {
 	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
-	// package's reaches it there: the daemon stores the mark in the transaction of the listener's
-	// report, or before it runs a start row whose wake carried a message, and then tells this
-	// machine the mark the store holds (MessageMarked), so the copy here is the store's. The mark
-	// stands only while it is later than LastTurnStart (Claim.MessageMarked): the role's next
-	// turn, which is the turn that reads the message, clears it. A paced wake of a claim whose
-	// mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
-	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
-	// its role to nothing (dispatch://INFRA-5682 R1).
+	// package's reaches it there but the clear of a retirement: the daemon stores the mark in the
+	// transaction of the listener's report, or before it runs a start row whose wake carried a
+	// message, and then tells this machine (MessageMarked), which reads the mark the store holds
+	// then (markMessage), so the copy here is the store's, or the event's mark where that read
+	// fails. The mark stands only while it is later than LastTurnStart (Claim.MessageMarked): the
+	// role's next turn, which is the turn that reads the message, clears it. A paced wake of a claim
+	// whose mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
+	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke its
+	// role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
 	// SignOffMarkRow and SignOffMarkAt are the sign-off mark: the outbox start row of the merger's
 	// start that the move into merging owes after the owner's sign-off, and that row's own creation
