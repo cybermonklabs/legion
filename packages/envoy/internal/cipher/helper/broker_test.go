@@ -395,9 +395,9 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		}
 		v := &proof.Verifier{
 			Skew: time.Minute,
-			Lookup: func(_ context.Context, eid string) (string, bool, error) {
+			Lookup: func(_ context.Context, eid string) (proof.Enrollment, bool, error) {
 				tp, ok := f.enrolled[eid]
-				return tp, ok, nil
+				return proof.Enrollment{Thumbprint: tp}, ok, nil
 			},
 			Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 				if f.seen[jti] {

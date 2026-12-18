@@ -458,10 +458,11 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 // and its heartbeat resolves that token again (callerStillResolves). The socket outlives several
 // heartbeats while the broker holds the token live, and closes with 1008 once the broker stops
 // holding it live and the answer the verifier remembered from the upgrade's introspection has run
-// out (AffirmativeCacheTTL): at the first heartbeat at or past that answer's end, which asks the
-// broker and hears the token is no longer live, while the heartbeats before it are answered from
-// the remembered answer. The heartbeats and the remembered answer's life run on one fake the row
-// moves a heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
+// out (the introspection's send plus the validity the answer names): at the first heartbeat at or
+// past that answer's end, which asks the broker and hears the token is no longer live, while the
+// heartbeats before it are answered from the remembered answer. The heartbeats and the remembered
+// answer's life run on one fake the row moves a heartbeat at a time (newDocumentSocketTokenRig),
+// and the order is read off it.
 //
 // Each heartbeat resolves the token: the verifier reads its clock first on every Live call
 // (Verifier.known), and after each move the row waits for that heartbeat's read (verifierClock)
@@ -488,13 +489,14 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-the-live-socket-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-	// The upgrade's introspection is remembered from the fake's moment, opened, until its life
-	// ends.
+	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
+	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	// resolve moves the fake through the heartbeat at, once the socket has armed it, and waits for
 	// that heartbeat's resolution of the token: a read of the verifier's clock past those made

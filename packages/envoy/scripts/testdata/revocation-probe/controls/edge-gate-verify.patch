@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/cipher/record/record.go
++++ b/packages/envoy/internal/cipher/record/record.go
+@@ -462,8 +462,8 @@
+ // so both readers take one grammar, match field names case-insensitively and read the last of
+ // duplicate fields.
+ func ClaimedLoginHint(compact string) string {
+-	var c requestClaims
+-	if err := jws.Parse(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
++	c, _, err := verifiedRequest(compact) // revocation-check's edge-gate-verify control: the gate reads a hint only once the signature verifies
++	if err != nil {
+ 		return ""
+ 	}
+ 	return c.LoginHint

@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,15 +75,15 @@ func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID str
 func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", "")); err == nil {
+	if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-1", tokenRequest(t, s, "request-1", "")); err == nil {
 		t.Error("CreateAccessTokenSession with no credential_id = nil, want an error")
 	}
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "", tokenRequest(t, s, "request-1", "")); err == nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "", tokenRequest(t, s, "request-1", "")); err == nil {
 		t.Error("CreateRefreshTokenSession with no credential_id = nil, want an error")
 	}
 	wrong := tokenRequest(t, s, "request-2", "")
 	wrong.Session.(*oauth2.DefaultSession).Extra[oauthwire.ExtraCredentialID] = 7
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-2", "", wrong); err == nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-2", "", wrong); err == nil {
 		t.Error("CreateRefreshTokenSession with a numeric credential_id = nil, want an error")
 	}
 }
@@ -91,7 +93,7 @@ func TestATokenSessionMustNameItsCredential(t *testing.T) {
 func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "", tokenRequest(t, s, "request-1", newCredential(t, pool))); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "", tokenRequest(t, s, "request-1", newCredential(t, pool))); err != nil {
 		t.Fatalf("CreateRefreshTokenSession: %v", err)
 	}
 	if _, err := s.GetRefreshTokenSession(ctx, "refresh-1", &otherSession{}); err == nil {
@@ -118,7 +120,7 @@ func TestDeviceCodeRoundTripsAndIsFoundByUserCode(t *testing.T) {
 	request.SetDeviceCodeSignature("device-signature")
 	request.SetUserCodeSignature("user-signature")
 	request.SetStatus(oauth2.DeviceAuthorizeStatusApproved)
-	if err := s.CreateDeviceCodeSession(ctx, "device-signature", request); err != nil {
+	if err := s.CreateDeviceCodeSession(pinIssuer(t, s, ctx), "device-signature", request); err != nil {
 		t.Fatalf("CreateDeviceCodeSession: %v", err)
 	}
 
@@ -179,10 +181,10 @@ func TestARotatedRefreshTokenIsRedeemableOnlyWithinItsGrace(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	request := tokenRequest(t, s, "request-1", newCredential(t, pool))
-	if err := s.CreateRefreshTokenSession(ctx, "refresh-1", "access-1", request); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-1", "access-1", request); err != nil {
 		t.Fatalf("CreateRefreshTokenSession: %v", err)
 	}
-	if err := s.RotateRefreshToken(ctx, "request-1", "refresh-1"); err != nil {
+	if err := s.RotateRefreshToken(pinIssuer(t, s, ctx), "request-1", "refresh-1"); err != nil {
 		t.Fatalf("RotateRefreshToken: %v", err)
 	}
 	got, err := s.GetRefreshTokenSession(ctx, "refresh-1", nil)
@@ -221,16 +223,16 @@ func TestRevokeRefreshTokenEndsTheWholeFamily(t *testing.T) {
 	}
 	signatures := []string{"refresh-1", "refresh-2", "refresh-3"}
 	for i, signature := range signatures {
-		if err := s.CreateRefreshTokenSession(ctx, signature, "", tokenRequest(t, s, "request-1", credential)); err != nil {
+		if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), signature, "", tokenRequest(t, s, "request-1", credential)); err != nil {
 			t.Fatalf("CreateRefreshTokenSession %s: %v", signature, err)
 		}
 		if i < len(signatures)-1 {
-			if err := s.RotateRefreshToken(ctx, "request-1", signature); err != nil {
+			if err := s.RotateRefreshToken(pinIssuer(t, s, ctx), "request-1", signature); err != nil {
 				t.Fatalf("RotateRefreshToken %s: %v", signature, err)
 			}
 		}
 	}
-	if err := s.CreateRefreshTokenSession(ctx, "other-family", "", tokenRequest(t, s, "request-2", newCredential(t, pool))); err != nil {
+	if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "other-family", "", tokenRequest(t, s, "request-2", newCredential(t, pool))); err != nil {
 		t.Fatalf("CreateRefreshTokenSession other: %v", err)
 	}
 
@@ -265,10 +267,10 @@ func TestEndCredentialEndsItsTokensAndNoOthers(t *testing.T) {
 	s, pool := newStore(t)
 	ended, kept := newCredential(t, pool), newCredential(t, pool)
 	for _, id := range []string{ended, kept} {
-		if err := s.CreateAccessTokenSession(ctx, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
+		if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
 			t.Fatalf("CreateAccessTokenSession: %v", err)
 		}
-		if err := s.CreateRefreshTokenSession(ctx, "refresh-"+id, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
+		if err := s.CreateRefreshTokenSession(pinIssuer(t, s, ctx), "refresh-"+id, "access-"+id, tokenRequest(t, s, "request-"+id, id)); err != nil {
 			t.Fatalf("CreateRefreshTokenSession: %v", err)
 		}
 	}
@@ -306,7 +308,7 @@ func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	credential := newCredential(t, pool)
-	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credential)); err != nil {
+	if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "access-1", tokenRequest(t, s, "request-1", credential)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{client_id}', '"example-unregistered"') where signature = 'access-1'`); err != nil {
@@ -315,6 +317,181 @@ func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	_, err := s.GetAccessTokenSession(ctx, "access-1", nil)
 	if err == nil || errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("reading a row naming an unregistered client = %v, want an error that is not ErrNotFound", err)
+	}
+}
+
+// liveTokenRows stores n live access-token rows naming credential, access-1 to access-n, each
+// holding request-1 to request-n: one stored token's row, the seed's, copied in one statement under
+// a signature and a request id of its own.
+func liveTokenRows(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, credential string, n int) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.CreateAccessTokenSession(pinIssuer(t, s, ctx), "seed", tokenRequest(t, s, "seed-request", credential)); err != nil {
+		t.Fatalf("CreateAccessTokenSession: %v", err)
+	}
+	tag, err := pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
+		select 'access-' || n, 'request-' || n, seed.credential_id, jsonb_set(seed.request, '{id}', to_jsonb('request-' || n)),
+			seed.expires_at, seed.signer_key_id
+		from generate_series(1, $1::int) n cross join oauth_access_tokens seed where seed.signature = 'seed'`, n)
+	if err != nil || tag.RowsAffected() != int64(n) {
+		t.Fatalf("insert the live rows: %v, %d rows, want %d", err, tag.RowsAffected(), n)
+	}
+}
+
+// batchPosition is one position of a GetAccessTokenSessions call and what it must answer: the
+// request its row holds ("" for none), the sentinel its error wraps (nil for none), or, for a row
+// the store cannot decode, a phrase of that row's own error.
+type batchPosition struct {
+	signature, request string
+	err                error
+	decode             string
+}
+
+// TestEveryPositionOfABatchReadAnswersItsOwnRowInInputOrder: GetAccessTokenSessions decodes its
+// rows on min(GOMAXPROCS, 8) goroutines, and each position still answers its own signature. The
+// call names 300 live tokens, the last stored first, then every third of them again in the other
+// order, among signatures no row holds, an inactive row, a row naming a client the provider does
+// not register and a row that does not decode, and the last three once more at the end. Each
+// position answers its own row's request, decoded into a request and a session no other position
+// holds, or its own error.
+//
+// Control: a read that hands each decoded row to the position of its arrival, not the position
+// its row names, fails here, since the signatures no row holds move every later row.
+func TestEveryPositionOfABatchReadAnswersItsOwnRowInInputOrder(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	credential := newCredential(t, pool)
+	const live, inactive, unregistered, undecodable = 300, 7, 11, 13
+	liveTokenRows(t, s, pool, credential, live)
+	for n, set := range map[int]string{
+		inactive:     `active = false`,
+		unregistered: `request = jsonb_set(request, '{client_id}', '"example-unregistered"')`,
+		undecodable:  `request = jsonb_set(request, '{session,public_key_jwk}', '"not base64!"')`,
+	} {
+		if tag, err := pool.Exec(ctx, `update oauth_access_tokens set `+set+` where signature = $1`, fmt.Sprintf("access-%d", n)); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("rewrite access-%d: %v, want its one row", n, err)
+		}
+	}
+	position := func(n int) batchPosition {
+		p := batchPosition{signature: fmt.Sprintf("access-%d", n), request: fmt.Sprintf("request-%d", n)}
+		switch n {
+		case inactive:
+			p.err = oauth2.ErrInactiveToken
+		case unregistered:
+			p.request, p.decode = "", `names client "example-unregistered"`
+		case undecodable:
+			p.request, p.decode = "", "decode stored OAuth request"
+		}
+		return p
+	}
+	positions := []batchPosition{{signature: "unknown-first", err: oauth2.ErrNotFound}}
+	for n := live; n >= 1; n-- {
+		positions = append(positions, position(n))
+		if n%60 == 0 {
+			positions = append(positions, batchPosition{signature: fmt.Sprintf("unknown-%d", n), err: oauth2.ErrNotFound})
+		}
+	}
+	for n := 1; n <= live; n += 3 {
+		positions = append(positions, position(n))
+	}
+	positions = append(positions, position(inactive), position(unregistered), position(undecodable))
+	signatures := make([]string, len(positions))
+	for i, p := range positions {
+		signatures[i] = p.signature
+	}
+
+	read, err := s.GetAccessTokenSessions(ctx, signatures, func() oauth2.Session { return oauthstore.NewExchangeSession() })
+	if err != nil || len(read) != len(positions) {
+		t.Fatalf("GetAccessTokenSessions = %d answers, %v; want one for each of %d positions", len(read), err, len(positions))
+	}
+	var wrong []string
+	requests := map[oauth2.Requester]int{}
+	sessions := map[*oauthstore.ExchangeSession]int{}
+	for i, want := range positions {
+		got := read[i]
+		answered := "no request"
+		if got.Request != nil {
+			answered = "request " + got.Request.GetID()
+		}
+		if want.decode != "" {
+			if got.Request != nil || got.Err == nil || errors.Is(got.Err, oauth2.ErrNotFound) || !strings.Contains(got.Err.Error(), want.decode) {
+				wrong = append(wrong, fmt.Sprintf("position %d (%s) = %s, %v; want no request and its own row's error naming %q", i, want.signature, answered, got.Err, want.decode))
+			}
+			continue
+		}
+		if !errors.Is(got.Err, want.err) || (want.request == "") != (got.Request == nil) ||
+			(got.Request != nil && got.Request.GetID() != want.request) {
+			wrong = append(wrong, fmt.Sprintf("position %d (%s) = %s, %v; want request %q, %v", i, want.signature, answered, got.Err, want.request, want.err))
+			continue
+		}
+		if got.Request == nil {
+			continue
+		}
+		session, ok := got.Request.GetSession().(*oauthstore.ExchangeSession)
+		if !ok || session.Extra[oauthwire.ExtraCredentialID] != credential {
+			wrong = append(wrong, fmt.Sprintf("position %d (%s) holds session %#v, want an exchange session naming credential %s", i, want.signature, got.Request.GetSession(), credential))
+			continue
+		}
+		if at, seen := requests[got.Request]; seen {
+			wrong = append(wrong, fmt.Sprintf("positions %d and %d hold one request, want one of its own each", at, i))
+		}
+		if at, seen := sessions[session]; seen {
+			wrong = append(wrong, fmt.Sprintf("positions %d and %d hold one session, want one of its own each", at, i))
+		}
+		requests[got.Request], sessions[session] = i, i
+	}
+	if len(wrong) != 0 {
+		t.Fatalf("%d of %d positions do not answer their own row; the first: %s", len(wrong), len(positions), strings.Join(wrong[:min(5, len(wrong))], "; "))
+	}
+}
+
+// TestADecodeThatPanicsIsItsOwnPositionsError: GetAccessTokenSessions decodes on goroutines of its
+// own, where no HTTP server recovers a panic, so a decode that panics must end its own position
+// and nothing else. The session factory hands the first row it is called for a nil
+// *ExchangeSession, whose decode panics in hydrate, which fills the session's DefaultSession. A
+// session type of the test's own whose UnmarshalJSON panicked would never be decoded: hydrate
+// refuses every session type but the two the store writes, with an error
+// (TestReadingIntoAnotherSessionTypeIsRefused). One position answers an error naming the panic,
+// with no request; every other position answers its own row; and the test binary lives on.
+//
+// Control: the decode without its recover ends the test binary with the panic.
+func TestADecodeThatPanicsIsItsOwnPositionsError(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const live = 40
+	liveTokenRows(t, s, pool, newCredential(t, pool), live)
+	signatures := make([]string, live)
+	for i := range signatures {
+		signatures[i] = fmt.Sprintf("access-%d", i+1)
+	}
+	// newSession is called on the reading goroutine alone, once a row.
+	made := 0
+	newSession := func() oauth2.Session {
+		made++
+		if made == 1 {
+			return (*oauthstore.ExchangeSession)(nil)
+		}
+		return oauthstore.NewExchangeSession()
+	}
+	read, err := s.GetAccessTokenSessions(ctx, signatures, newSession)
+	if err != nil || len(read) != live {
+		t.Fatalf("GetAccessTokenSessions = %d answers, %v; want one for each of %d positions", len(read), err, live)
+	}
+	panicked := -1
+	for i, got := range read {
+		if got.Err != nil && strings.Contains(got.Err.Error(), "panicked: runtime error: invalid memory address or nil pointer dereference") {
+			if panicked >= 0 || got.Request != nil || errors.Is(got.Err, oauth2.ErrNotFound) || errors.Is(got.Err, oauth2.ErrInactiveToken) {
+				t.Errorf("position %d = %v, %v, after position %d panicked; want one position alone to answer its panic, with no request and no sentinel of an answer", i, got.Request, got.Err, panicked)
+			}
+			panicked = i
+			continue
+		}
+		if want := fmt.Sprintf("request-%d", i+1); got.Err != nil || got.Request == nil || got.Request.GetID() != want {
+			t.Errorf("position %d = %v, %v; want its own row's %s", i, got.Request, got.Err, want)
+		}
+	}
+	if panicked < 0 {
+		t.Fatal("no position answers the panic of its row's decode")
 	}
 }
 
@@ -790,6 +967,7 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -827,4 +1005,19 @@ func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	if _, err := s.GetRefreshTokenSession(ctx, "refresh-2", nil); err != nil {
 		t.Fatalf("after BeginTX's own commit = %v, want it stored", err)
 	}
+}
+
+// pinIssuer makes the ring's first key where the database has none (Secret) and answers ctx
+// carrying the store's ring snapshot, as an issuance entry pins it before it generates a
+// credential (PinIssuer).
+func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.Context {
+	t.Helper()
+	if _, err := s.Secret(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := s.PinIssuer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pinned
 }

@@ -65,7 +65,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)

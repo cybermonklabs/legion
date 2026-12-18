@@ -50,11 +50,12 @@ var registeredWriters = map[string][]writerKey{
 }
 
 // forwardingWrites is each write checkRefusalWrites leaves out, because the status it writes is
-// not the broker's own: proxy's statusWriter.WriteHeader, which only httputil.ReverseProxy
-// calls, with the status the upstream answered; and answerWriter.WriteHeader, the airlock
-// recorder's wrapper, which records the status its handler wrote and forwards it as it came.
+// not the broker's own: proxy's statusWriter.WriteHeader and plainWriter.WriteHeader, which only
+// httputil.ReverseProxy calls, with the status the upstream answered, on a bound host and in the
+// clear to an unbound one; and answerWriter.WriteHeader, the airlock recorder's wrapper, which
+// records the status its handler wrote and forwards it as it came.
 var forwardingWrites = map[string][]writerKey{
-	airlockDir: {{"statusWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
+	airlockDir: {{"statusWriter", "WriteHeader"}, {"plainWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 
 // checkRefusalWrites refuses a refusal its port's recorder would record without the code a

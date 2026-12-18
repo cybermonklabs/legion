@@ -118,8 +118,8 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	}
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return sessionThumbprint, id == "enrollment-of-the-pod", nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sessionThumbprint}, id == "enrollment-of-the-pod", nil
 		},
 		LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 			return login.Thumbprint, id == "credential-for-the-pod", nil

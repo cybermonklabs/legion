@@ -40,8 +40,6 @@ import (
 
 // Config is what the provider is built with.
 type Config struct {
-	// Secret is the HMAC secret (oauthstore.Store.Secret) every code and token is signed with.
-	Secret []byte
 	// DeviceLifetime is how long a device code and its user code wait for a person's decision.
 	DeviceLifetime time.Duration
 	// RefreshLifetime is how long a refresh token lasts; each rotation issues one with a fresh
@@ -52,6 +50,10 @@ type Config struct {
 	// run, so the setting is what lets a deployment trade how often a caller renews against how
 	// long a revoked credential's last token stays spendable.
 	AccessLifetime time.Duration
+	// IntrospectionNow is the clock used only to calculate an answer's valid_for after its
+	// checks. Nil uses time.Now. A test sets it to model a broker clock ahead of the holder.
+	// The OAuth library's token-expiry checks still use the real clock.
+	IntrospectionNow func() time.Time
 	// VerificationURL is the page a person types the user code into. Empty is a broker that
 	// serves no device grant at all (BROKER_MACHINE_LOGIN_URL unset, which is allowed): New then
 	// composes none of the RFC 8628 factories, DeviceGrant answers false, the token endpoint
@@ -94,6 +96,8 @@ type Provider struct {
 	airlock        *AirlockSettings
 	approve        *ApproveSettings
 	accessLifetime time.Duration
+	// introspectionNow is Config.IntrospectionNow, nil for the real clock.
+	introspectionNow func() time.Time
 	// verificationURL is Config.VerificationURL, and "" when it named no page, so the RFC 8628
 	// factories are not composed: what the broker mounts its device authorization route on, what
 	// its metadata document says, and the page a device authorization on the broker's own address
@@ -162,10 +166,18 @@ func (p *Provider) GrantTypes() []string { return slices.Clone(p.grantTypes) }
 // what this deployment accepts rather than what the broker could accept.
 func (p *Provider) SubjectTokenTypes() []string { return slices.Clone(p.subjectTokenTypes) }
 
-// DPoPSigningAlgorithms is every asymmetric algorithm a DPoP proof presented to this provider
-// may be signed with (RFC 9449's dpop_signing_alg_values_supported), read from the composed
-// configuration, so a client told one of these is told what the proof check will actually take.
+// DPoPSigningAlgorithms is every algorithm a DPoP proof presented to this provider may be signed
+// with (RFC 9449's dpop_signing_alg_values_supported), ES256 alone (dpopAlgorithm), read from the
+// composed configuration, so a client told one of these is told what the proof check will
+// actually take.
 func (p *Provider) DPoPSigningAlgorithms() []string { return slices.Clone(p.dpopAlgorithms) }
+
+// dpopAlgorithm is the one algorithm a DPoP proof, and a DPoP-Holder proof (holderKey), may be
+// signed with: ES256, which both Cipher clients sign with alone, and the one the broker's reread
+// of a trade's proof verifies (proofKey, jws.Verify). The library takes every asymmetric algorithm
+// unless told otherwise, so a proof of another one would pass its check and then fail that reread,
+// a server error; held to this one, the library refuses it 400 invalid_dpop_proof.
+const dpopAlgorithm = "ES256"
 
 // ErrLoginEnded is the TokenHooks.Before error (wrapped or not) that refuses a token request
 // invalid_grant: the machine login has ended, so its client stops using it. Any other Before error
@@ -260,9 +272,6 @@ func DispatchSignInOff() *Refusal {
 // accepted; any other URL that does not parse is still refused, since a page nobody can reach is
 // worse than no page at all.
 func New(c Config, store *oauthstore.Store) (*Provider, error) {
-	if len(c.Secret) < 32 {
-		return nil, fmt.Errorf("oauth: the secret is %d bytes, want at least 32", len(c.Secret))
-	}
 	deviceGrant := c.VerificationURL != ""
 	if deviceGrant {
 		if _, err := url.ParseRequestURI(c.VerificationURL); err != nil {
@@ -292,7 +301,6 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		return nil, err
 	}
 	cfg := &oauth2.Config{
-		GlobalSecret:                c.Secret,
 		RFC8628CodeLifespan:         c.DeviceLifetime,
 		RFC8628TokenPollingInterval: 5 * time.Second,
 		RFC8628UserVerificationURL:  c.VerificationURL,
@@ -317,11 +325,12 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// that window the broker's own.
 		DPoPClockSkew:             c.ProofSkew,
 		DPoPProofLifespan:         time.Second,
+		DPoPAllowedJWSAlgorithms:  []string{dpopAlgorithm},
 		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType: tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
-	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(cfg)}
+	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store}
 	// The RFC 8628 factories are composed only for a broker that serves the device grant, each
 	// in the place the full list had it, so every other handler is composed in the order it was.
 	//
@@ -355,7 +364,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
-		verificationURL: c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
+		introspectionNow: c.IntrospectionNow,
+		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		// Read from the configuration the provider was composed with rather than written down
 		// again here, so the document names what the proof check will take. The library's own
@@ -369,7 +379,11 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	// broker's route wiring test inspects it, so there is nothing there to give the decision, the
 	// token types or the fixed names to.
 	if store != nil {
-		store.ExchangeSubject = p.decide
+		// The library asks for the subject only of the JWT subject types, whose tokens carry no
+		// claims of the broker's own; exchangeGrant decides the machine access-token type itself.
+		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
+			return p.decide(ctx, request, subjectToken, oauthwire.Claims{})
+		}
 		// The exchange client may present every type a provider registers, configured or not,
 		// as the client always listed every kind the broker knows.
 		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
@@ -387,9 +401,16 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 // succeeds. The answer's verification_uri is verificationURI, the page of the listener the request
 // reached: VerificationURL on the broker's own address, and BROKER_EDGE_MACHINE_LOGIN_URL at its
 // edge, since a person a machine reaches through the edge decides on a page they can reach. It
-// omits verification_uri_complete: a person always types the code.
+// omits verification_uri_complete: a person always types the code. It pins the issuer ring first
+// (pinIssuer): an unreadable ring is answered 503 temporarily_unavailable, and a device code the
+// generation fence refuses is answered 500 server_error with nothing stored (issuerRefusal).
 func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verificationURI string, onRequest func(ctx context.Context, form url.Values, userCode string) error) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	request, err := p.oauth.NewRFC862DeviceAuthorizeRequest(ctx, r)
 	if err != nil {
 		p.writeError(ctx, w, nil, err)
@@ -431,12 +452,6 @@ func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verif
 	writeOAuthJSON(w, http.StatusOK, body)
 }
 
-// extraOperator is the key of a machine login's session extra naming the person who approved the
-// login (machine.Service.decideDevice writes it): the login's subject (ApproveDevice), the person
-// the device-code grant asks the hold of, and the person introspection answers a machine login's
-// own token held for.
-const extraOperator = "operator"
-
 // requestedDeviceScope reports the one device scope a stored authorization requested, read as
 // the device route read it when the login was opened (oauthwire.DeviceScope), so a decision
 // grants the scope its request actually named.
@@ -450,18 +465,37 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 
 // ApproveDevice records a person's decision on the device login userCode names (as typed:
 // NormalizeUserCode applies), in the transaction ctx carries when it carries one. An approval
-// grants the requested device scope and gives the login's session extra, whose "operator" is its
-// subject and which every token the login is issued carries. A code no device login waits on
-// (none was issued, or its machine already holds its tokens) is oauth2.ErrNotFound; one already
-// decided or expired is oauth2.ErrInvalidGrant.
-func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, extra map[string]any) error {
+// grants the requested device scope and gives the login's session claims, written through the one
+// writer (oauthwire.Claims.WriteExtra), whose Operator is its subject and which every token the
+// login is issued carries. A code no device login waits on (none was issued, or its machine
+// already holds its tokens) is oauth2.ErrNotFound; one already decided or expired is
+// oauth2.ErrInvalidGrant.
+//
+// It pins the issuer ring first, and answers an unreadable ring as
+// *oauthstore.IssuerUnavailableError before any lookup. The typed code is matched under every key
+// of the ring at once (oauthstore.Store.MatchUserCodeSignature), so a code issued under a key that
+// a rotation has since replaced is still found. That one match is what both lookups read: the
+// preliminary one here and the library's user authorization after it
+// (codeStrategy.RFC8628UserCodeSignature). A code that matches two live authorizations approves
+// neither. The matched key does not sign the login's tokens: the token request that redeems the
+// code pins its own signer.
+func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, claims oauthwire.Claims) error {
+	ctx, err := p.pinIssuer(ctx)
+	if err != nil {
+		return err
+	}
 	code := NormalizeUserCode(userCode)
-	signature, err := p.strategy.RFC8628UserCodeSignature(ctx, code)
+	signatures, err := p.strategy.userCodeSignatures(ctx, code)
 	if err != nil {
 		return err
 	}
 	// The library answers an unknown code as it answers a decided one (invalid_grant); this
-	// lookup tells the two apart.
+	// lookup tells the two apart, answering a code no row holds oauth2.ErrNotFound.
+	signature, err := p.store.MatchUserCodeSignature(ctx, signatures)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, userCodeMatchKey{}, userCodeMatch{code: code, signature: signature})
 	if _, err := p.store.GetDeviceCodeSessionByUserCode(ctx, signature, nil); err != nil {
 		return err
 	}
@@ -485,8 +519,7 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 		request.GrantScope(scope)
 	}
 	request.SetStatus(status)
-	operator, _ := extra[extraOperator].(string)
-	session := &oauth2.DefaultSession{Subject: operator, Extra: extra}
+	session := &oauth2.DefaultSession{Subject: claims.Operator, Extra: claims.Extra()}
 	// The decision's session replaces the stored one, so it keeps the stored codes' expiry.
 	if stored, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		session.ExpiresAt = maps.Clone(stored.ExpiresAt)
@@ -512,8 +545,19 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 // live, so a revoked login gets its own refusal first; the transaction rolls back, issuing
 // nothing and leaving the device code to be redeemed once the hold ends. The refresh grant asks
 // nothing: a machine login refreshes while Dispatch holds its person, so a hold lapses no login.
+//
+// Every grant pins the issuer ring before the library reads the request (pinIssuer), so an
+// unreadable ring is answered 503 temporarily_unavailable and never as an invalid grant, and a
+// pair the generation fence refuses is answered 500 server_error with the transaction, a refresh
+// token's rotation included, rolled back (issuerRefusal). The request's DPoP proof is spent by
+// then, and the provider does not retry it.
 func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHooks) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	// Read before the library does, because the two kinds of request need different sessions and
 	// the exchange needs its whole request in one transaction; a body the library cannot parse
 	// is left for it to refuse in its own words.
@@ -534,8 +578,18 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	}
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
-		operator, _ := extra[extraOperator].(string)
-		held = p.heldRefusal(ctx, operator)
+		// The login's operator (oauthwire.Claims.Operator), whom the device code grant asks the
+		// hold of. ReadClaims answers every claim that reads beside any *oauthwire.ClaimsError,
+		// so a malformed claim is left for hooks.Before to refuse on its own terms (the edge
+		// hook's EDGE_WORKSPACE_LOGIN for a malformed operator, and the machine hook's
+		// ErrLoginEnded for a malformed credential_id) rather than turned into server_error here.
+		login, err := oauthwire.ReadClaims(extra)
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+		held = p.heldRefusal(ctx, login.Operator)
 	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
@@ -602,9 +656,16 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 // The answer is RFC 7009 Section 2.2's: 200 for a token this broker revoked and 200 for a token
 // it has never heard of, since the client can do nothing with the difference and the request's
 // purpose — that the token not work — holds either way. A token it cannot read for a storage
-// failure is the library's 500, not a false 200.
+// failure is the library's 500, not a false 200. The ring is pinned first, as every entry pins it,
+// and an unreadable one is answered 503 temporarily_unavailable before the library reads the
+// token (writeRevocationError).
 func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeRevocationError(r.Context(), w, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeRevocationError(ctx, w, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -634,14 +695,27 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 // (context.Canceled) is that leaving and no failure of the broker or its store, as for
 // writeError: it is answered as the library answers it, writes no line and is counted cancelled
 // (answer.Recorder.NoteCallerEnded). One that passed the request bound (context.DeadlineExceeded)
-// waited on a store too slow to answer, which is a failure, and writes its line.
+// waited on a store too slow to answer, which is a failure, and writes its line. An issuer ring
+// error is mapped first (issuerRefusal). A ring that could not be read while the request still ran
+// (*oauthstore.IssuerUnavailableError) is answered 503 temporarily_unavailable with its OAuth
+// error body, as the token endpoint answers it. Every other server error is the library's 500 with
+// no body: a token lookup that failed, which the library itself calls temporarily_unavailable, and
+// a ring read the request's bound or its caller ended first. So a revocation whose store outlasts
+// the route's bound answers 500, as every bounded route does.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
-	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
+	err = issuerRefusal(err)
+	refusal := oauth2.ErrorToRFC6749Error(err)
+	if refusal.CodeField >= http.StatusInternalServerError {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			answer.FromContext(ctx).NoteCallerEnded()
 		} else {
 			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 		}
+	}
+	var unavailable *oauthstore.IssuerUnavailableError
+	if errors.As(err, &unavailable) && ctx.Err() == nil {
+		writeOAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": refusal.ErrorField, "error_description": refusal.DescriptionField})
+		return
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
@@ -696,8 +770,11 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // leaving and no failure of the broker or its store: it is answered as the library answers it,
 // writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
 // held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
-// too slow to answer, which is a failure, and writes its line.
+// too slow to answer, which is a failure, and writes its line. An issuer ring error is answered
+// as issuerRefusal maps it, however the library wrapped it: 503 temporarily_unavailable for an
+// unreadable ring and 500 server_error for an issuance the generation fence refused.
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
+	err = issuerRefusal(err)
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
 			Message: "the request holds a control character in a form parameter or a DPoP proof's jti, or the proof's jti and target URI are too long, which the broker does not store"})

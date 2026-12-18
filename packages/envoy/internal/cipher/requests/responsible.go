@@ -94,7 +94,7 @@ func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assig
 // issue nobody is assigned to logs nothing: that is an answer. No error here names a token: the
 // Dispatch read's errors name the status and the issue, and a token file's the file. facts are
 // what Create read of the names' projects, which the policy read needs for a tagged name.
-func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *policy.Set, names []string, reason string, facts projectFacts) string {
+func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal, e enrollmentRow, set *policy.Set, names []string, reason string, facts projectFacts) string {
 	if e.Kind != "pod" || m.Assignees == nil {
 		return ""
 	}
@@ -106,7 +106,7 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 		m.logger().Warn(AssigneeUnreadMessage, "issue", key, "enrollment", e.ID, "error", err.Error(), "bound_reached", boundReached)
 		return ""
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, e, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, e, facts)
 	if err != nil {
 		return unread(fmt.Errorf("read the pod's requester: %w", err), false)
 	}

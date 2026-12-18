@@ -640,15 +640,15 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 
-	thumbprint, live, err := svc.Lookup(ctx, "'; drop table enrollments; --")
+	row, live, err := svc.Lookup(ctx, "'; drop table enrollments; --")
 	if err != nil {
 		t.Fatalf("Lookup(non-UUID) returned an error, want nil: %v", err)
 	}
 	if live {
 		t.Fatalf("Lookup(non-UUID) live = true, want false")
 	}
-	if thumbprint != "" {
-		t.Fatalf("Lookup(non-UUID) thumbprint = %q, want empty", thumbprint)
+	if row.Thumbprint != "" {
+		t.Fatalf("Lookup(non-UUID) thumbprint = %q, want empty", row.Thumbprint)
 	}
 }
 

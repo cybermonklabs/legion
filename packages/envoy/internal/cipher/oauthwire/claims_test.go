@@ -1,0 +1,261 @@
+package oauthwire_test
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+// theEighteenClaims is every claim a token session's Extra map holds, by the key it is stored
+// under: the inventory TestEveryClaimFieldHasARoundTripRow holds Claims' serialized fields and its
+// own rows to.
+var theEighteenClaims = []string{
+	"session", "person", "service", "machine", "project_scope", "projects", "project",
+	"account_issuer", "account_subject", "credential_created_at", "as_of", "ci",
+	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
+}
+
+// claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
+// stored, the JSON object a row of the store holds for them, as the broker has always stored it.
+// claims are the keys the row is there to show.
+type claimRow struct {
+	name   string
+	claims []string
+	typed  oauthwire.Claims
+	stored string
+}
+
+// exampleRun is a result entry's run, every field in the form ParseCIRun reads.
+var exampleRun = oauthwire.CIRun{
+	Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
+	JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
+	EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
+}
+
+// claimRows are the round trips: each kind of session the broker writes, with every claim held
+// set and empty where a writer stores it empty, and each claim a session does not hold missing.
+func claimRows() []claimRow {
+	personScopes, noScopes := []string{oauthwire.ScopePerson}, []string{}
+	return []claimRow{{
+		name:   "an exchanged named token, its one project also under the legacy claim",
+		claims: []string{"session", "person", "service", "project_scope", "projects", "project"},
+		typed: oauthwire.Claims{Session: "implementer-g1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME"},
+		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
+	}, {
+		name:   "a read entry's token: an empty person and an empty list are held, not missing",
+		claims: []string{"person", "service", "projects"},
+		typed: oauthwire.Claims{Session: "reader-1", Service: "example-reader", ProjectScope: oauthwire.ProjectScopeNone,
+			Projects: []string{}},
+		stored: `{"session":"reader-1","person":"","service":"example-reader","project_scope":"none","projects":""}`,
+	}, {
+		name:   "a person's sign-in on a machine: the machine, the account, the credential's creation time and the act claim",
+		claims: []string{"machine", "account_issuer", "account_subject", "credential_created_at", "credential_id", "act"},
+		typed: oauthwire.Claims{Session: "ada-box-1", Person: "ada@example.com", Machine: "example-fleet@example-project.iam.gserviceaccount.com",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME", "BETA"},
+			AccountIssuer: "https://accounts.google.com", AccountSubject: "109000000000000000001", CredentialCreatedAt: 1794900000,
+			CredentialID: "11111111-2222-4333-8444-555555555555", Act: &oauthwire.Actor{Subject: "109000000000000000002", Act: &oauthwire.Actor{Subject: "prior-actor"}}},
+		stored: `{"session":"ada-box-1","person":"ada@example.com","service":"","machine":"example-fleet@example-project.iam.gserviceaccount.com",` +
+			`"project_scope":"person","projects":"ACME BETA","account_issuer":"https://accounts.google.com","account_subject":"109000000000000000001",` +
+			`"credential_created_at":1794900000,"credential_id":"11111111-2222-4333-8444-555555555555",` +
+			`"act":{"sub":"109000000000000000002","act":{"sub":"prior-actor"}}}`,
+	}, {
+		name:   "a token narrowed to reading at a cut",
+		claims: []string{"as_of"},
+		typed: oauthwire.Claims{Session: "ada-read", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeReadPerson,
+			Projects: []string{}, AsOf: "2026-11-18T09:30:00.123456Z"},
+		stored: `{"session":"ada-read","person":"ada@example.com","service":"","project_scope":"read-person","projects":"","as_of":"2026-11-18T09:30:00.123456Z"}`,
+	}, {
+		name:   "a result entry's run",
+		claims: []string{"ci"},
+		typed: oauthwire.Claims{Session: "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml", Person: "ada@example.com",
+			ProjectScope: oauthwire.ProjectScopeResults, Projects: []string{"ACME"}, CI: &exampleRun},
+		stored: `{"session":"ci-results:example-org/example-repo/.github/workflows/ci-results.yaml","person":"ada@example.com","service":"",` +
+			`"project_scope":"results","projects":"ACME","ci":{"repository":"example-org/example-repo",` +
+			`"workflow_ref":"example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",` +
+			`"job_workflow_sha":"89abcdef0123456789abcdef0123456789abcdef","ref":"refs/heads/topic",` +
+			`"sha":"0123456789abcdef0123456789abcdef01234567","event_name":"push","run_id":"7","run_attempt":"1",` +
+			`"runner_environment":"github-hosted","check_run_id":"97"}}`,
+	}, {
+		name:   "a machine login's approval: no exchange decided it, so session, person, service and projects are missing",
+		claims: []string{"credential_id", "operator", "record_id", "host"},
+		typed: oauthwire.Claims{CredentialID: "11111111-2222-4333-8444-555555555555", Operator: "ada@example.com",
+			RecordID: "22222222-3333-4444-8555-666666666666", Host: "example-host"},
+		stored: `{"credential_id":"11111111-2222-4333-8444-555555555555","operator":"ada@example.com",` +
+			`"record_id":"22222222-3333-4444-8555-666666666666","host":"example-host"}`,
+	}, {
+		name:   "a Dispatch sign-in's approval: its approved scopes",
+		claims: []string{"dispatch_scopes"},
+		typed: oauthwire.Claims{CredentialID: "11111111-2222-4333-8444-555555555555", Operator: "ada@example.com",
+			RecordID: "22222222-3333-4444-8555-666666666666", Host: "example-host", DispatchScopes: &personScopes},
+		stored: `{"credential_id":"11111111-2222-4333-8444-555555555555","operator":"ada@example.com",` +
+			`"record_id":"22222222-3333-4444-8555-666666666666","host":"example-host","dispatch_scopes":["person"]}`,
+	}, {
+		name:   "a Dispatch sign-in approved with no scope: an empty list is held, not missing",
+		claims: []string{"dispatch_scopes"},
+		typed: oauthwire.Claims{CredentialID: "11111111-2222-4333-8444-555555555555", Operator: "ada@example.com",
+			RecordID: "22222222-3333-4444-8555-666666666666", Host: "example-host", DispatchScopes: &noScopes},
+		stored: `{"credential_id":"11111111-2222-4333-8444-555555555555","operator":"ada@example.com",` +
+			`"record_id":"22222222-3333-4444-8555-666666666666","host":"example-host","dispatch_scopes":[]}`,
+	}, {
+		name:   "an approval whose operator and host are empty: both are held beside the record",
+		claims: []string{"operator", "host"},
+		typed:  oauthwire.Claims{RecordID: "22222222-3333-4444-8555-666666666666"},
+		stored: `{"record_id":"22222222-3333-4444-8555-666666666666","operator":"","host":""}`,
+	}, {
+		name:   "a sign-in's token traded from its approval: the login's claims carried beside the exchange's",
+		claims: []string{"session", "person", "service", "project_scope", "projects", "credential_id", "operator", "record_id", "host", "dispatch_scopes"},
+		typed: oauthwire.Claims{Session: "ada-signin", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeConsented,
+			Projects: []string{}, AccountIssuer: "https://accounts.google.com", AccountSubject: "109000000000000000001",
+			CredentialCreatedAt: 1794900000, CredentialID: "11111111-2222-4333-8444-555555555555", Operator: "ada@example.com",
+			RecordID: "22222222-3333-4444-8555-666666666666", Host: "example-host", DispatchScopes: &personScopes},
+		stored: `{"session":"ada-signin","person":"ada@example.com","service":"","project_scope":"consented","projects":"",` +
+			`"account_issuer":"https://accounts.google.com","account_subject":"109000000000000000001","credential_created_at":1794900000,` +
+			`"credential_id":"11111111-2222-4333-8444-555555555555","operator":"ada@example.com",` +
+			`"record_id":"22222222-3333-4444-8555-666666666666","host":"example-host","dispatch_scopes":["person"]}`,
+	}, {
+		name:   "a session holding no claim",
+		typed:  oauthwire.Claims{},
+		stored: `{}`,
+	}}
+}
+
+// TestEveryClaimFieldHasARoundTripRow: the eighteen claims are Claims' serialized fields, no more
+// and no fewer, and each has a row below. Each row's claims are written through the one writer
+// (Claims.Extra), encoded as a row of the store encodes them, decoded as JSON decodes numbers by
+// default, and read through the one reader (ReadClaims): the stored object is the one the broker
+// has always stored, projects a joined string and times a number, and the claims read back equal
+// the claims written, projects a []string and times an int64, with every missing claim missing and
+// every empty one empty. The writer's own map reads back the same before any JSON, and Claims'
+// JSON encoding is that same stored object. Then each claim stored as a type the broker never
+// writes is refused by name, the projects claim as a list among them.
+//
+// Control: drop one claim from WriteExtra or from ReadClaims; its rows fail.
+func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
+	var tags []string
+	fields := reflect.TypeFor[oauthwire.Claims]()
+	for i := range fields.NumField() {
+		tag, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		if tag == "" || tag == "-" {
+			t.Errorf("Claims.%s has no stored key in its json tag", fields.Field(i).Name)
+			continue
+		}
+		tags = append(tags, tag)
+	}
+	if want := slices.Sorted(slices.Values(theEighteenClaims)); !slices.Equal(slices.Sorted(slices.Values(tags)), want) {
+		t.Fatalf("Claims' serialized fields are %v, want the eighteen %v", slices.Sorted(slices.Values(tags)), want)
+	}
+	covered := map[string]bool{}
+	for _, row := range claimRows() {
+		for _, claim := range row.claims {
+			covered[claim] = true
+		}
+		t.Run(row.name, func(t *testing.T) {
+			written := row.typed.Extra()
+			raw, err := json.Marshal(written)
+			if err != nil {
+				t.Fatalf("encode the written claims: %v", err)
+			}
+			stored := decodeObject(t, raw)
+			if want := decodeObject(t, []byte(row.stored)); !reflect.DeepEqual(stored, want) {
+				t.Fatalf("the writer stores %s, want %s", raw, row.stored)
+			}
+			for _, claim := range row.claims {
+				if _, held := stored[claim]; !held {
+					t.Errorf("the stored claims %s hold no %s, which this row is there to show", raw, claim)
+				}
+			}
+			read, err := oauthwire.ReadClaims(stored)
+			if err != nil || !reflect.DeepEqual(read, row.typed) {
+				t.Errorf("the stored claims read back as %#v, %v; want %#v", read, err, row.typed)
+			}
+			if inMemory, err := oauthwire.ReadClaims(written); err != nil || !reflect.DeepEqual(inMemory, row.typed) {
+				t.Errorf("the writer's own map reads back as %#v, %v; want %#v", inMemory, err, row.typed)
+			}
+			encoded, err := json.Marshal(row.typed)
+			if err != nil || !reflect.DeepEqual(decodeObject(t, encoded), stored) {
+				t.Errorf("Claims encodes as %s (%v), want its stored object %s", encoded, err, raw)
+			}
+			var decoded oauthwire.Claims
+			if err := json.Unmarshal(encoded, &decoded); err != nil || !reflect.DeepEqual(decoded, row.typed) {
+				t.Errorf("Claims decodes as %#v, %v; want %#v", decoded, err, row.typed)
+			}
+		})
+	}
+	for _, claim := range theEighteenClaims {
+		if !covered[claim] {
+			t.Errorf("the claim %s has no round-trip row", claim)
+		}
+	}
+	if read, err := oauthwire.ReadClaims(map[string]any{"projects": nil, "dispatch_scopes": nil, "session": nil}); err != nil ||
+		read.Projects != nil || read.DispatchScopes != nil || read.Session != "" {
+		t.Errorf("claims stored as JSON null read as %#v, %v; want each missing", read, err)
+	}
+	for _, bad := range malformedClaims() {
+		t.Run("malformed "+bad.claim+": "+bad.why, func(t *testing.T) {
+			stored := map[string]any{"session": "kept-session", bad.claim: bad.value}
+			if bad.claim == "session" {
+				stored = map[string]any{bad.claim: bad.value}
+			}
+			read, err := oauthwire.ReadClaims(stored)
+			var malformed *oauthwire.ClaimsError
+			if !errors.As(err, &malformed) || !malformed.Names(bad.claim) || !strings.Contains(err.Error(), bad.claim) {
+				t.Fatalf("ReadClaims of %s stored as %#v = %v, want it refused by name", bad.claim, bad.value, err)
+			}
+			if bad.claim != "session" && read.Session != "kept-session" {
+				t.Errorf("beside a malformed %s, the session read as %q, want the claims that read kept", bad.claim, read.Session)
+			}
+		})
+	}
+}
+
+// malformedClaim is a claim stored as a value the broker never writes for it.
+type malformedClaim struct {
+	claim, why string
+	value      any
+}
+
+// malformedClaims are, for each of the eighteen claims, a stored value of a type its writer never
+// stores: each is a row this broker did not write.
+func malformedClaims() []malformedClaim {
+	return []malformedClaim{
+		{"session", "a number", 7.0},
+		{"person", "a Boolean", true},
+		{"service", "a list", []any{}},
+		{"machine", "a number", 1.0},
+		{"project_scope", "an object", map[string]any{}},
+		{"projects", "a list, the shape a list-valued writer would store", []any{"ACME"}},
+		{"projects", "a string that is no list of projects", "bad/project"},
+		{"project", "a number", 1.0},
+		{"account_issuer", "a number", 1.0},
+		{"account_subject", "a Boolean", false},
+		{"credential_created_at", "a string", "1794900000"},
+		{"credential_created_at", "a fraction", 1.5},
+		{"as_of", "a number", 1.0},
+		{"ci", "a string", "not a run"},
+		{"credential_id", "a number", 7.0},
+		{"operator", "a number", 1.0},
+		{"record_id", "a number", 1.0},
+		{"host", "a number", 1.0},
+		{"dispatch_scopes", "a string", "person"},
+		{"dispatch_scopes", "a list holding a number", []any{1.0}},
+		{"act", "a string", "not an actor"},
+		{"act", "an object naming its sub as a number", map[string]any{"sub": 1.0}},
+		{"act", "an object naming a key no act claim holds", map[string]any{"iss": "https://issuer.example"}},
+	}
+}
+
+// decodeObject is raw decoded as a row's stored claims are: a JSON object, numbers as float64.
+func decodeObject(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return object
+}

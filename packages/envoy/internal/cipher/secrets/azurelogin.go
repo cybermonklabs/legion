@@ -57,25 +57,28 @@ type AzureLogin struct {
 	Now   func() time.Time
 }
 
-type azureLoginRelease struct {
+// AzureLoginRelease is the JSON sign-in document, also rendered with an empty token for metadata.
+type AzureLoginRelease struct {
 	TenantID       string    `json:"tenant_id"`
 	ClientID       string    `json:"client_id"`
 	FederatedToken string    `json:"federated_token"`
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
+// Encode writes the public federated sign-in document, including its token and expiry fields.
+func (r AzureLoginRelease) Encode() (string, error) {
+	encoded, err := json.Marshal(r)
+	return string(encoded), err
+}
+
 func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
-	if m.SecretName == "" || req.Source != m.SecretName {
-		return m.mintServiceAccountToken(ctx, req)
-	}
-	if !req.HumanTier {
-		return Minted{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
-	}
-	parsed, err := ParseValue(typeAzureLogin, req.Value)
+	identity, err := m.identity(req)
 	if err != nil {
 		return Minted{}, err
 	}
-	identity := parsed.AzureLogin
+	if !m.releasesProjectedToken(req) {
+		return m.mintServiceAccountToken(ctx, req, identity)
+	}
 	data, err := os.ReadFile(cmp.Or(m.TokenFile, DefaultAzureTokenFile))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: read Azure projected token file", ErrMintUpstream)
@@ -102,14 +105,64 @@ func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if !now().Before(expires) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token has expired", ErrMintUpstream)
 	}
-	encoded, err := json.Marshal(azureLoginRelease{
+	encoded, err := (AzureLoginRelease{
 		TenantID: identity.TenantID, ClientID: identity.ClientID,
 		FederatedToken: token, ExpiresAt: expires,
-	})
+	}).Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: Azure projected token expiry cannot be encoded", ErrMintUpstream)
 	}
-	return Minted{Value: string(encoded), Expires: expires}, nil
+	return Minted{Value: encoded, Expires: expires}, nil
+}
+
+// Metadata is the tenant and client ids Mint would release for req, read from the stored value
+// alone (ParseValue), with every refusal Mint makes before it reads the projected token file or
+// asks the cluster for anything (identity). It reads no file and makes no call: the ids are what
+// the release's document names beside the federated token, and the airlock's proxy has the token
+// minted when it first carries a call.
+func (m AzureLogin) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	identity, err := m.identity(req)
+	if err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{Azure: identity}, nil
+}
+
+// releasesProjectedToken reports whether req's release takes the projected token's path: the
+// stored secret it reads is the one SecretName names.
+func (m AzureLogin) releasesProjectedToken(req MintRequest) bool {
+	return m.SecretName != "" && req.Source == m.SecretName
+}
+
+// identity is req's stored Entra identity, with every refusal Mint makes before it reads the
+// projected token file or asks the cluster for anything: the secret SecretName names, and each
+// profile of it, is refused at any tier but human; every other secret is refused under a stored
+// name Kubernetes takes for no ServiceAccount, while BROKER_AZURE_ISSUER names no issuer, and on a
+// broker that reaches no Kubernetes API; and a stored value that does not decode is refused as
+// the stored value.
+func (m AzureLogin) identity(req MintRequest) (AzureLoginValue, error) {
+	if m.releasesProjectedToken(req) {
+		if !req.HumanTier {
+			return AzureLoginValue{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
+		}
+	} else {
+		name := req.Source
+		if !validServiceAccountName(name) {
+			return AzureLoginValue{}, fmt.Errorf("%w: secret %s: an azure-login secret mints as the Kubernetes ServiceAccount of its stored name, and %q is no ServiceAccount name: lowercase letters, digits, '-' and '.', at most %d characters",
+				ErrMintRefused, req.named(), name, serviceAccountNameLimit)
+		}
+		if m.Issuer == "" {
+			return AzureLoginValue{}, fmt.Errorf("%w: secret %s: Azure login mints a ServiceAccount's token only while BROKER_AZURE_ISSUER names the cluster's issuer", ErrMintRefused, req.named())
+		}
+		if m.Kubernetes == nil {
+			return AzureLoginValue{}, fmt.Errorf("%w: secret %s: this broker reaches no Kubernetes API to mint an Azure login's token", ErrMintRefused, req.named())
+		}
+	}
+	parsed, err := ParseValue(typeAzureLogin, req.Value)
+	if err != nil {
+		return AzureLoginValue{}, err
+	}
+	return parsed.AzureLogin, nil
 }
 
 // The TokenRequest path's fixed terms: the namespace every azure-login secret's ServiceAccount
@@ -162,23 +215,10 @@ type kubernetesTokenAnswer struct {
 	} `json:"status"`
 }
 
-func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest) (Minted, error) {
+// mintServiceAccountToken is Mint's path for every secret but the one SecretName names, for req
+// and the identity Mint read for it once identity's refusals passed.
+func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest, identity AzureLoginValue) (Minted, error) {
 	name := req.Source
-	if !validServiceAccountName(name) {
-		return Minted{}, fmt.Errorf("%w: secret %s: an azure-login secret mints as the Kubernetes ServiceAccount of its stored name, and %q is no ServiceAccount name: lowercase letters, digits, '-' and '.', at most %d characters",
-			ErrMintRefused, req.named(), name, serviceAccountNameLimit)
-	}
-	if m.Issuer == "" {
-		return Minted{}, fmt.Errorf("%w: secret %s: Azure login mints a ServiceAccount's token only while BROKER_AZURE_ISSUER names the cluster's issuer", ErrMintRefused, req.named())
-	}
-	if m.Kubernetes == nil {
-		return Minted{}, fmt.Errorf("%w: secret %s: this broker reaches no Kubernetes API to mint an Azure login's token", ErrMintRefused, req.named())
-	}
-	parsed, err := ParseValue(typeAzureLogin, req.Value)
-	if err != nil {
-		return Minted{}, err
-	}
-	identity := parsed.AzureLogin
 	cluster, err := m.Kubernetes.connect()
 	if err != nil {
 		return Minted{}, err
@@ -238,12 +278,12 @@ func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest
 	if issued.Issuer != m.Issuer {
 		return Minted{}, fmt.Errorf("%w: the token Kubernetes answered is not of the issuer BROKER_AZURE_ISSUER names", ErrMintUpstream)
 	}
-	encoded, err := json.Marshal(azureLoginRelease{
+	encoded, err := (AzureLoginRelease{
 		TenantID: identity.TenantID, ClientID: identity.ClientID,
 		FederatedToken: token, ExpiresAt: expires,
-	})
+	}).Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: the TokenRequest token's expiry cannot be encoded", ErrMintUpstream)
 	}
-	return Minted{Value: string(encoded), Expires: expires}, nil
+	return Minted{Value: encoded, Expires: expires}, nil
 }

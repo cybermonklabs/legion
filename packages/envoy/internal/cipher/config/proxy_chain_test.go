@@ -127,14 +127,16 @@ func TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything(t *testing.T)
 	}
 }
 
-// TestTheProxyTestSettingsAreRefusedInACluster: each of the three test settings is the local
-// stack's alone, so a broker that KUBERNETES_SERVICE_HOST says runs in a cluster refuses to start
-// with it, naming it, and starts with none of them. Outside a cluster each is taken.
+// TestTheProxyTestSettingsAreRefusedInACluster: each of the four test settings, the proxy chain's
+// three and the introspection clock's offset file, is the local stack's alone, so a broker that
+// KUBERNETES_SERVICE_HOST says runs in a cluster refuses to start with it, naming it and that
+// variable, and starts with none of them. Outside a cluster each is taken.
 func TestTheProxyTestSettingsAreRefusedInACluster(t *testing.T) {
 	for setting, value := range map[string]string{
-		"BROKER_PROXY_TEST_CA_URL":            "http://127.0.0.1:4100",
-		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/clock-offset",
-		"BROKER_PROXY_TEST_RENEWAL_MARGIN":    "0s",
+		"BROKER_PROXY_TEST_CA_URL":                    "http://127.0.0.1:4100",
+		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE":         "/tmp/stack/clock-offset",
+		"BROKER_PROXY_TEST_RENEWAL_MARGIN":            "0s",
+		"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/introspection-clock-offset",
 	} {
 		e := poolEnv()
 		e[setting] = value

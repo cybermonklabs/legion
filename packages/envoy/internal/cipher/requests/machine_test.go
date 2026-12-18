@@ -49,6 +49,19 @@ const (
 	fixtureSubject = "system:serviceaccount:example:example-sa"
 )
 
+// fixturePrincipal resolves fixture enrollment data at the authentication boundary of a direct
+// machine call. It reads even an ended enrollment so the machine's live checks remain exercised.
+func fixturePrincipal(t testing.TB, m *Machine, enrollmentID string) SessionPrincipal {
+	t.Helper()
+	var e enrollmentRow
+	if err := m.Store.Pool.QueryRow(context.Background(), `select e.id, e.kind, e.operator, c.service, e.subject, coalesce(e.session_id,''), e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, enrollmentID).
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Subject, &e.SessionID, &e.Projects); err != nil {
+		t.Fatalf("read fixture principal: %v", err)
+	}
+	return m.principalOf(e)
+}
+
 // fixtureSecrets are the fixture's namespace secrets: DEEL_API_KEY, the operator's and human-tier,
 // needs the operator's approval whoever asks; ALICE_KEY, another person's agent-tier secret, needs
 // alice's approval for the operator's session; AUTO_TOKEN, the operator's agent-tier secret, is
@@ -209,7 +222,7 @@ func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	req, err := m.Create(ctx, enr, compact, "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), compact, "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
@@ -239,7 +252,7 @@ func TestOnlyTheRecordsApproverDecides(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
@@ -269,7 +282,7 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
@@ -328,7 +341,7 @@ func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 			m, enr, key, approver := newFixture(t)
 			sessionDefaultFixture(t, m)
 			ctx := context.Background()
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "why", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("%+v %v", req, err)
 			}
@@ -345,7 +358,7 @@ func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 			if _, err := m.Values(ctx, dec.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantChainInvalid) {
 				t.Fatalf("Values after %s = %v, want ErrGrantChainInvalid", name, err)
 			}
-			again, err := m.Create(ctx, enr, signRequest(t, m, key, "why, again", "DEEL_API_KEY"), "")
+			again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "why, again", "DEEL_API_KEY"), "")
 			if err != nil {
 				t.Fatalf("Create after %s: %v", name, err)
 			}
@@ -365,7 +378,7 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record.Sign(login_hint): %v", err)
 	}
-	if _, err := m.Create(ctx, enr, withHint, ""); !errors.Is(err, record.ErrRequestInvalid) {
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), withHint, ""); !errors.Is(err, record.ErrRequestInvalid) {
 		t.Fatalf("Create(login_hint) = %v, want ErrRequestInvalid", err)
 	}
 
@@ -374,7 +387,7 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 		t.Fatalf("generate foreign key: %v", err)
 	}
 	foreign := signRequest(t, m, foreignKey, "why", "DEEL_API_KEY")
-	if _, err := m.Create(ctx, enr, foreign, ""); !errors.Is(err, record.ErrRequestInvalid) {
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), foreign, ""); !errors.Is(err, record.ErrRequestInvalid) {
 		t.Fatalf("Create(foreign thumbprint) = %v, want ErrRequestInvalid", err)
 	}
 }
@@ -391,12 +404,12 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 		"control character": "sess\twith\ttab",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
+			if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
 				t.Fatalf("Create(session_id=%q) = %v, want ErrSessionIDInvalid", sessionID, err)
 			}
 		})
 	}
-	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), strings.Repeat("a", maxSessionIDLength)); err != nil {
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), strings.Repeat("a", maxSessionIDLength)); err != nil {
 		t.Fatalf("Create(session_id at the exact limit) = %v, want no error", err)
 	}
 }
@@ -406,11 +419,11 @@ func TestAutomaticAndDeniedEvaluationsWriteNoRecordRow(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || auto.State != "granted" || auto.RecordID != nil || auto.GrantID == nil {
 		t.Fatalf("Create(automatic) = %+v, %v, want granted with a grant and no record", auto, err)
 	}
-	denied, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "SERVICE_KEY"), "")
+	denied, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "SERVICE_KEY"), "")
 	if err != nil || denied.State != "denied" || denied.RecordID != nil {
 		t.Fatalf("Create(denied) = %+v, %v, want denied with no record", denied, err)
 	}
@@ -424,7 +437,7 @@ func TestDenyOpensNoRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY", "SERVICE_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY", "SERVICE_KEY"), "")
 	if err != nil || req.State != "denied" || req.RecordID != nil {
 		t.Fatalf("Create = %+v, %v, want denied with no record (any denied name refuses the whole request)", req, err)
 	}
@@ -447,7 +460,7 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	ctx := context.Background()
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 
-	granted, err := m.Create(ctx, pod, signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil || granted.RecordID != nil {
 		t.Fatalf("Create(the service's pod) = %+v, %v; want granted at once, with a grant and no record", granted, err)
 	}
@@ -458,7 +471,7 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	if release, err := m.Values(ctx, *granted.GrantID, pod, ReleaseCall{}); err != nil || release.Values["SERVICE_KEY"] != "service-v1" {
 		t.Fatalf("Values(the service's pod) after the policy moved = %v, %v; want SERVICE_KEY still released", release.Values, err)
 	}
-	if again, err := m.Create(ctx, pod, signRequest(t, m, podKey, "need it again", "SERVICE_KEY"), ""); err != nil || again.ID != granted.ID {
+	if again, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "need it again", "SERVICE_KEY"), ""); err != nil || again.ID != granted.ID {
 		t.Fatalf("Create(the service's pod) again after the policy moved = %+v, %v; want request %s reused", again, err, granted.ID)
 	}
 
@@ -475,7 +488,7 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 		"the operator's machine session":                                   {host, hostKey},
 		"a pod no service's launcher enrolled":                             {plainPod, plainPodKey},
 	} {
-		denied, err := m.Create(ctx, r.enrollment, signRequest(t, m, r.key, "need it", "SERVICE_KEY"), "")
+		denied, err := m.Create(ctx, fixturePrincipal(t, m, r.enrollment), signRequest(t, m, r.key, "need it", "SERVICE_KEY"), "")
 		if err != nil || denied.State != "denied" || denied.GrantID != nil || denied.RecordID != nil {
 			t.Errorf("Create(%s) = %+v, %v; want denied with no grant and no record", who, denied, err)
 		}
@@ -505,7 +518,7 @@ func TestCreateRefusesAnUnknownSecretNameWithNoRecordWritten(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	_, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "NOT_A_REAL_SECRET"), "")
+	_, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "NOT_A_REAL_SECRET"), "")
 	if !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create(unknown secret) error = %v, want policy.ErrUnknownSecret", err)
 	}
@@ -523,7 +536,7 @@ func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	// No Policy.Refresh: the cached Set predates the Put, as production's does for up to 5 minutes.
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if err != nil || req.State != "granted" || req.GrantID == nil {
 		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want an automatic grant via the miss-path reread", req, err)
 	}
@@ -550,7 +563,7 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 	waiting.CreatedAt = &created
 	fixtureStore(m).Put(waiting)
 
-	_, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "TYPED_KEY"), "")
+	_, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "TYPED_KEY"), "")
 	if !errors.Is(err, policy.ErrPendingValue) || errors.Is(err, policy.ErrUnknownSecret) || !strings.Contains(err.Error(), "TYPED_KEY") {
 		t.Fatalf("Create(TYPED_KEY) while it waits for its value = %v; want policy.ErrPendingValue naming TYPED_KEY, not ErrUnknownSecret", err)
 	}
@@ -565,7 +578,7 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 	filled := policytest.Secret("TYPED_KEY", fixtureOperator, policy.TierHuman, "typed-v1")
 	filled.CreatedAt = &created
 	fixtureStore(m).Put(filled)
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "TYPED_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "TYPED_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != approver || len(judged) != 0 {
 		t.Fatalf("Create(TYPED_KEY) once its value landed = %+v, %v, %d judge calls; want pending on %s's approval, never handed to the judge", req, err, len(judged), approver)
 	}
@@ -594,7 +607,7 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	}
 	m.Policy = cur
 	for i := range 3 {
-		if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "miss", fmt.Sprintf("NO_SUCH_KEY_%d", i)), ""); !errors.Is(err, policy.ErrUnknownSecret) {
+		if _, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "miss", fmt.Sprintf("NO_SUCH_KEY_%d", i)), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 			t.Fatalf("miss %d: %v", i, err)
 		}
 	}
@@ -632,7 +645,7 @@ func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if err != nil || req.State != "granted" {
 		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
 	}
@@ -657,12 +670,12 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	ctx := context.Background()
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
 	dottedTooLong := "github.alice." + strings.Repeat("a", 188)
-	_, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong, "github.leg_ion", dottedTooLong), "")
+	_, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "free text", "not a secret name", tooLong, "github.leg_ion", dottedTooLong), "")
 	if !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) || errors.Is(err, policy.ErrServedOnlyAsProfiles) {
 		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret and no refusal of the profiles file's", err)
 	}
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if err != nil || req.State != "granted" {
 		t.Fatalf("Create(BRAND_NEW_KEY) after the invalid names = %+v, %v; want granted through the reread they must not have spent", req, err)
 	}
@@ -685,7 +698,7 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	capture := captureRecords(m)
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
@@ -724,7 +737,7 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	capture := captureRecords(m)
-	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
+	if _, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
 	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 1 || failures[0].attrs["name"] != "BRAND_NEW_KEY" {
@@ -740,11 +753,11 @@ func TestCoalescesIdenticalPendingAndReturnsTheFirstRecordID(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	first, err := m.Create(ctx, enr, signRequest(t, m, key, "first", "DEEL_API_KEY"), "")
+	first, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "first", "DEEL_API_KEY"), "")
 	if err != nil || first.RecordID == nil {
 		t.Fatalf("Create(first) = %+v, %v", first, err)
 	}
-	second, err := m.Create(ctx, enr, signRequest(t, m, key, "second", "DEEL_API_KEY"), "")
+	second, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "second", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(second): %v", err)
 	}
@@ -761,7 +774,7 @@ func TestExpirePendingWritesTheExpiredEventAndFlipsTheRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
@@ -795,7 +808,7 @@ func TestApplyDecisionRefusesARecordPastItsExpiry(t *testing.T) {
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	m.PendingTTL = -time.Minute
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
@@ -827,11 +840,11 @@ func TestExpirePendingAuditsEveryExpiredRequest(t *testing.T) {
 	ctx := context.Background()
 	enrB, keyB := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 
-	reqA, err := m.Create(ctx, enrA, signRequest(t, m, keyA, "need it", "DEEL_API_KEY"), "")
+	reqA, err := m.Create(ctx, fixturePrincipal(t, m, enrA), signRequest(t, m, keyA, "need it", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(A): %v", err)
 	}
-	reqB, err := m.Create(ctx, enrB, signRequest(t, m, keyB, "need it too", "DEEL_API_KEY"), "")
+	reqB, err := m.Create(ctx, fixturePrincipal(t, m, enrB), signRequest(t, m, keyB, "need it too", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(B): %v", err)
 	}
@@ -865,11 +878,11 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	ctx := context.Background()
 	enrB, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 
-	granted, err := m.Create(ctx, enrA, signRequest(t, m, keyA, "need it", "AUTO_TOKEN"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enrA), signRequest(t, m, keyA, "need it", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(automatic): %v", err)
 	}
-	pending, err := m.Create(ctx, enrA, signRequest(t, m, keyA, "need it", "DEEL_API_KEY"), "")
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enrA), signRequest(t, m, keyA, "need it", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(pending): %v", err)
 	}
@@ -888,7 +901,7 @@ func TestRevokeStopsValues(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
@@ -910,7 +923,7 @@ func TestMachineSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	withSession, err := m.Create(ctx, enrA, compact, "session-abc")
+	withSession, err := m.Create(ctx, fixturePrincipal(t, m, enrA), compact, "session-abc")
 	if err != nil {
 		t.Fatalf("Create(withSession): %v", err)
 	}
@@ -918,7 +931,7 @@ func TestMachineSessionID(t *testing.T) {
 		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-abc")
 	}
 
-	noSession, err := m.Create(ctx, enrB, signRequest(t, m, keyB, "need it", "AUTO_TOKEN"), "")
+	noSession, err := m.Create(ctx, fixturePrincipal(t, m, enrB), signRequest(t, m, keyB, "need it", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(noSession): %v", err)
 	}
@@ -934,7 +947,7 @@ func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) 
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create: %+v %v", req, err)
 	}
@@ -943,7 +956,7 @@ func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) 
 		t.Fatalf("ApplyDecision: %+v %v", dec, err)
 	}
 
-	reused, err := m.Create(ctx, enr, signRequest(t, m, key, "need it again", "DEEL_API_KEY"), "")
+	reused, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it again", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(again): %v", err)
 	}
@@ -960,7 +973,7 @@ func TestCreateDoesNotReuseLiveGrantForADifferentNameSet(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	first, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	first, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || first.RecordID == nil {
 		t.Fatalf("Create: %+v %v", first, err)
 	}
@@ -968,7 +981,7 @@ func TestCreateDoesNotReuseLiveGrantForADifferentNameSet(t *testing.T) {
 		t.Fatalf("ApplyDecision: %v", err)
 	}
 
-	second, err := m.Create(ctx, enr, signRequest(t, m, key, "need more", "DEEL_API_KEY", "AUTO_TOKEN"), "")
+	second, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need more", "DEEL_API_KEY", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(superset): %v", err)
 	}
@@ -981,7 +994,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("Create = %+v, %v, want a grant id", granted, err)
 	}
@@ -989,7 +1002,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 		t.Fatalf("backdate grant: %v", err)
 	}
 
-	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
+	fresh, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(after expiry): %v", err)
 	}
@@ -1000,7 +1013,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it a third time", "AUTO_TOKEN"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it a third time", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(after revoke): %v", err)
 	}
@@ -1016,7 +1029,7 @@ func TestValuesHoldsNoPooledConnectionWhileReadingSecrets(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v, want an automatic grant", req, err)
 	}
@@ -1063,7 +1076,7 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 
 	// The operator may revoke an automatic grant nobody approved; mallory, neither its approver
 	// nor its operator, may not.
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(automatic) = %+v, %v", automatic, err)
 	}
@@ -1079,7 +1092,7 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 
 	// A grant alice approved: alice, its approver though not its operator, may revoke it, and
 	// mallory still may not.
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(pending) = %+v, %v", pending, err)
 	}
@@ -1111,7 +1124,7 @@ func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create: %+v %v", req, err)
 	}
@@ -1168,7 +1181,7 @@ func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			granted, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+			granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("Create = %+v, %v, want an automatic grant", granted, err)
 			}
@@ -1176,7 +1189,7 @@ func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 			if _, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 				t.Fatalf("Values under the tightened policy = %v, want ErrGrantNotLive", err)
 			}
-			again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
+			again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
 			if err == nil && again.ID == granted.ID {
 				t.Fatalf("Create(again) reused the grant the tightened policy no longer allows")
 			}
@@ -1196,7 +1209,7 @@ func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			granted, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+			granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("Create = %+v, %v", granted, err)
 			}
@@ -1208,7 +1221,7 @@ func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
 			if _, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{}); err != nil {
 				t.Fatalf("Values = %v, want the grant still usable", err)
 			}
-			if again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "AUTO_TOKEN"), ""); err != nil || again.ID != granted.ID {
+			if again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", "AUTO_TOKEN"), ""); err != nil || again.ID != granted.ID {
 				t.Fatalf("Create(again) = %+v, %v, want the live grant reused", again, err)
 			}
 		})
@@ -1236,7 +1249,7 @@ func TestValuesNamesASecretDeletedBeforeTheNextRefresh(t *testing.T) {
 		t.Run(shape, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			granted, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+			granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("Create = %+v, %v", granted, err)
 			}
@@ -1254,7 +1267,7 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
@@ -1328,7 +1341,7 @@ func TestEveryRequesterIsDecidedByOwnerAndTier(t *testing.T) {
 	for who, row := range table {
 		for name, want := range row {
 			r := requesters[who]
-			req, err := m.Create(ctx, r.enrollment, signRequest(t, m, r.key, "need it", name), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, r.enrollment), signRequest(t, m, r.key, "need it", name), "")
 			if err != nil || req.State != want.state {
 				t.Errorf("%s asking for %s = %+v, %v; want %s", who, name, req, err, want.state)
 				continue
@@ -1366,7 +1379,7 @@ func TestAnyoneDecidesASharedHumanTierRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v, want pending with a record", req, err)
 	}
@@ -1416,7 +1429,7 @@ func TestAServiceGrantStopsWhenItsServiceAccountChanges(t *testing.T) {
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
-	granted, err := m.Create(ctx, pod, signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(the service's pod) = %+v, %v; want granted", granted, err)
 	}
@@ -1424,7 +1437,7 @@ func TestAServiceGrantStopsWhenItsServiceAccountChanges(t *testing.T) {
 	if release, err := m.Values(ctx, *granted.GrantID, pod, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values after the service's account changed = %v, %v; want ErrGrantNotLive", release.Values, err)
 	}
-	again, err := m.Create(ctx, pod, signRequest(t, m, podKey, "need it again", "SERVICE_KEY"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "need it again", "SERVICE_KEY"), "")
 	if err != nil || again.ID == granted.ID || again.State != "denied" || again.GrantID != nil {
 		t.Fatalf("Create after the service's account changed = %+v, %v; want a new request, denied, not request %s reused", again, err, granted.ID)
 	}
@@ -1444,14 +1457,14 @@ func TestAPodBoundToOneServiceAndLoggedInAsAnotherGetsNoServiceSecrets(t *testin
 	ctx := context.Background()
 	m.ServicesByAccount = map[string]string{fixtureSubject: "other-service"}
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-cross-"+t.Name())
-	crossed, err := m.Create(ctx, pod, signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
+	crossed, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "need it", "SERVICE_KEY"), "")
 	if err != nil || crossed.State != "denied" || crossed.GrantID != nil {
 		t.Fatalf("Create(a pod whose account is bound to another service) = %+v, %v; want denied with no grant", crossed, err)
 	}
 
 	m.ServicesByAccount = map[string]string{fixtureSubject: fixtureService}
 	same, sameKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-same-"+t.Name())
-	granted, err := m.Create(ctx, same, signRequest(t, m, sameKey, "need it", "SERVICE_KEY"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, same), signRequest(t, m, sameKey, "need it", "SERVICE_KEY"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(a pod of the account bound to the service it logs in as) = %+v, %v; want granted", granted, err)
 	}
@@ -1492,16 +1505,16 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
 			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
-		},
+		}},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}
@@ -1535,12 +1548,12 @@ func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{}, fmt.Errorf("%w: GitHub answered HTTP 422", secrets.ErrMintNarrowingRefused)
-		},
+		}},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}
@@ -1562,18 +1575,18 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	var asked [][]string
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleServiceAccount: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleServiceAccount: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			asked = append(asked, req.GoogleScopes)
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 	hour := 3600
 	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(GCP_FLEET_BIGQUERY) = %+v, %v; want a grant", request, err)
 	}
@@ -1612,13 +1625,13 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
 		Accounts: map[string]string{"GCP_FLEET": account},
 	}
-	machine.Minters = map[string]Minter{policy.TypeGoogleServiceAccount: minter.Mint}
+	machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 	hour := 3600
 	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(GCP_FLEET_BIGQUERY) = %+v, %v; want a grant", request, err)
 	}

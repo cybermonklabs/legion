@@ -249,6 +249,37 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "revocation",
+      "kind": "quint",
+      "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
+      "owner": "ACME-1",
+      "dir": "packages/envoy/internal/ciphertoken",
+      "code": [
+        "packages/envoy/internal/ciphertoken/brokertoken.go",
+        "packages/envoy/internal/ciphertoken/cache.go",
+        "packages/envoy/internal/ciphertoken/introspect.go"
+      ],
+      "quint": { "main": "revocation.qnt", "module": "revocation", "tests": [] },
+      "properties": [
+        { "name": "bounded", "kind": "hold", "stage": "simulate" },
+        { "name": "goAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/ciphertoken",
+          "run": "^(TestTheRevocationModelHoldsItsBound|TestAModelCountingFromTheAnswerBreaksTheBound)$"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": { "limit": "3m", "simulate": { "seed": "0x7125", "samples": 2000, "steps": 40 } },
+        "deep": { "simulate": { "samples": 20000, "steps": 40 } }
+      },
+      "inputs": []
     }
   ]
 }

@@ -20,9 +20,9 @@ import (
 // issued, like one it ends here, is 200 (Section 2.2), so the answer tells a caller holding a
 // string at random nothing.
 //
-// It spends no bucket of its own: authenticate has already spent its source address's bucket
-// (DefaultAccountLimit), the one every accountAuth route shares, before the caller's token was
-// verified. The listed caller is logged, with the client whose token it named and never the
+// authenticate has already spent the source address's DefaultAccountLimit bucket, shared
+// with non-introspection account routes, before verifying the caller's token.
+// The listed caller is logged, with the client whose token it named and never the
 // token itself, because this route acts — it ends a credential someone is holding — as every
 // other relayed revocation is logged.
 func (s *server) revokeOAuthToken(w http.ResponseWriter, r *http.Request, callerName string) {

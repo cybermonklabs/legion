@@ -29,6 +29,7 @@ func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Scope:        ciphertoken.ScopeResults,
 		CI:           resultsRun(),
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}

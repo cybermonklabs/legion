@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Cipher serves `POST /v1/oauth/introspect/batch` to the same listed callers as scalar
+  introspection. Each call spends the introspection address bucket once and reads up to 50,000
+  access tokens in one primary array statement, including ordinary and narrowed tokens.
+  The existing hold gate then decides once per distinct canonical person, including machine
+  operators. Ordered results preserve every input position and duplicate, each with the full
+  scalar `answer`, including `valid_for`, or an `error` containing its scalar status, code and
+  safe message. An uncheckable hold remains `503 HOLD_UNCHECKABLE`, never inactive. A failed
+  shared statement returns a whole-request `503 DATABASE_UNAVAILABLE` with no partial results.
+  The JSON body is streamed under a 32 MiB bound. Invalid input and token 50,001 return
+  `400 INVALID_REQUEST`, with an excess token refused before the remainder is read.
+  No result echoes a token, and the batch never tries refresh-token storage.
+time: 2026-12-06T19:55:42Z
+custom:
+    Issue: broker-token-validity

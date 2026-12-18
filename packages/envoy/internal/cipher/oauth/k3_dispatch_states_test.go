@@ -117,6 +117,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				ctx := context.Background()
 				p := &Provider{exchange: ExchangeConfig{Registry: registry, Projects: state.access(t)}}
 				session := oauthstore.NewExchangeSession()
+				var decided oauthwire.Claims
 				var err error
 				if trade.tokenType == tokenTypeAccessToken {
 					request := oauth2.NewAccessRequest(session)
@@ -125,15 +126,20 @@ func TestK3TradesByDispatchState(t *testing.T) {
 						oauthwire.FormSession:  {"agent-1"},
 						oauthwire.FormProjects: {oauthwire.JoinProjects(trade.projects)},
 					}
-					_, err = p.decide(ctx, request, map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person})
+					// The claims exchangeGrant reads off a machine access token before it decides.
+					token := map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person}
+					claims, readErr := oauthwire.ReadClaims(token)
+					if readErr != nil {
+						t.Fatalf("read the machine access token's claims: %v", readErr)
+					}
+					_, err = p.decide(ctx, request, token, claims)
+					decided = session.Decided
 				} else {
-					session.Extra[ClaimPerson] = trade.person
-					session.Extra[ClaimProjectScope] = trade.scope
-					session.Extra[ClaimSession] = "agent-1"
-					session.Extra[ClaimProjects] = oauthwire.JoinProjects(trade.projects)
+					decided = oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",
+						Projects: storedProjects(trade.projects)}
 				}
 				if err == nil {
-					err = p.projectAccess(ctx, trade.tokenType, session)
+					err = p.projectAccess(ctx, trade.tokenType, session.Principal, decided)
 				}
 				got := minted
 				if err != nil {
@@ -145,14 +151,14 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				}
 				answer := got
 				if answer == minted {
-					answer = "minted " + session.Extra[ClaimProjectScope].(string)
+					answer = "minted " + decided.ProjectScope
 				}
 				t.Logf("ANSWER %-44s | %-22s | %s", trade.name, state.name, answer)
 				if got != trade.want[i] {
 					t.Fatalf("the trade answered %q, want %q", answer, trade.want[i])
 				}
-				if got == minted && trade.wantScope != "" && session.Extra[ClaimProjectScope] != trade.wantScope {
-					t.Fatalf("the trade minted project scope %v, want %s", session.Extra[ClaimProjectScope], trade.wantScope)
+				if got == minted && trade.wantScope != "" && decided.ProjectScope != trade.wantScope {
+					t.Fatalf("the trade minted project scope %v, want %s", decided.ProjectScope, trade.wantScope)
 				}
 			})
 		}

@@ -195,6 +195,11 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		t.Fatalf("policy.NewCurrentOn: %v", err)
 	}
 
+	federation := &secrets.AnthropicFederation{
+		Accounts:      o.serviceAccounts,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
+		TokenURL:      o.anthropicURL, Now: o.now,
+	}
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
@@ -202,12 +207,8 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,
 		ProxyRoots:      func() string { return e2eCACertificate },
-		Minters: map[string]requests.Minter{
-			policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
-				Accounts:      o.serviceAccounts,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
-				TokenURL:      o.anthropicURL, Now: o.now,
-			}).Mint,
+		Minters: map[string]requests.TypeMinter{
+			policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata},
 		},
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)

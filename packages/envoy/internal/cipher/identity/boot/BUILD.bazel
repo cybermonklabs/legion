@@ -39,6 +39,7 @@ go_test(
         "open_test.go",
         "refusal_text_test.go",
         "stored_principals_test.go",
+        "typed_claims_test.go",
     ],
     # BOUNDARY runs in boot_boundary_test below.
     args = [

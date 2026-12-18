@@ -17,6 +17,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -270,7 +271,7 @@ func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, err
 // decision. The token is a credential, and go-jose's and encoding/json's errors quote the parts
 // of it they could not read, so a token that does not parse is refused in fixed text.
 func PersonOf(idToken string) (string, error) {
-	parsed, err := jose.ParseSigned(idToken, idTokenAlgorithms)
+	parsed, err := jose.ParseSignedCompact(jws.StripSpaces(idToken), idTokenAlgorithms)
 	if err != nil {
 		return "", errors.New("the identity token the sign-in answered is not a signed JWT this client reads")
 	}

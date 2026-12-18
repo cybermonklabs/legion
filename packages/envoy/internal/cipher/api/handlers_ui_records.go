@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -259,6 +260,7 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 	}
 	_, credentialID, err := s.deps.MachineLogin.ApplyDecision(r.Context(), recordID, approve, body.Approver, *body.Code, account, body.ApproverSessionGeneration, body.Scopes)
 	var refusal *oauth.Refusal
+	var unreadableRing *oauthstore.IssuerUnavailableError
 	switch {
 	case errors.Is(err, machine.ErrNotFound):
 		writeNoSuchRecord(w)
@@ -308,6 +310,12 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		// A deny of a service's login, which no person Dispatch calls a restricted member makes,
 		// and the broker could not learn what kind of member the denying person is: nothing was
 		// decided, and the same deny runs once Dispatch answers.
+		return
+	case errors.As(err, &unreadableRing):
+		// The device code's decision pins the issuer key ring before it reads the code
+		// (oauth.Provider.ApproveDevice), and the ring could not be read, so nothing was
+		// decided: the same decision succeeds once the broker reads its ring again.
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "decide machine login", err)
 		return
 	case err != nil:
 		writeInternal(w, "decide machine login", err)

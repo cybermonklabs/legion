@@ -168,14 +168,15 @@ func (r *Retry) take() bool {
 }
 
 // mintRetry is one mint's share of its minter's Retry: the type its attempts are counted under,
-// what is left of the mint's mintWaitBudget, which every call the mint makes waits from, and
-// whether it makes one attempt of each call and no retry (startOnce). A share of a nil Retry makes
-// one attempt of each call.
+// what is left of the mint's mintWaitBudget, which every call the mint makes waits from, whether it
+// makes one attempt of each call and no retry (startOnce), and whether its attempts are counted at
+// all (startUncounted). A share of a nil Retry makes one attempt of each call.
 type mintRetry struct {
 	retry      *Retry
 	secretType string
 	waitLeft   time.Duration
 	once       bool
+	uncounted  bool
 }
 
 // start is the share a Mint of type begins with: the whole of mintWaitBudget.
@@ -192,9 +193,17 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
 
-// count counts one attempt of a call in broker_mint_attempts_total.
+// startUncounted is the share of a metadata read (GitHubApp.Metadata): retried as a mint's calls
+// are, from a whole mintWaitBudget of its own and the process-wide budget, and counted nowhere,
+// since broker_mint_attempts_total counts the calls of mints and a metadata read mints nothing.
+func (r *Retry) startUncounted() *mintRetry {
+	return &mintRetry{retry: r, waitLeft: mintWaitBudget, uncounted: true}
+}
+
+// count counts one attempt of a call in broker_mint_attempts_total, unless the share is a
+// metadata read's.
 func (m *mintRetry) count(outcome string, attempt int) {
-	if m.retry == nil {
+	if m.retry == nil || m.uncounted {
 		return
 	}
 	m.retry.attempts.Inc([2]string{"type", m.secretType}, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})

@@ -176,15 +176,16 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	k := &anthropicRig{st: storetest.Open(t), iam: ciphertokentest.NewIAMStand(t), exchange: newExchangeStand(t)}
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
 	local := memory.New(secretN.stored(), secretK.stored())
+	federation := &secrets.AnthropicFederation{
+		Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
+		TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
+	}
 	k.machine = &requests.Machine{
 		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay: (&enroll.Service{Store: k.st}).Replay,
-		Minters: map[string]requests.Minter{policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
-			Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
-			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
-			TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
-		}).Mint},
+		Replay:  (&enroll.Service{Store: k.st}).Replay,
+		Minters: map[string]requests.TypeMinter{policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata}},
 		// Two strings the release carries to the session unread: the session here is the rig's
 		// own client, which is pointed at the rig's proxy and trusts its authority.
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n" },
@@ -217,7 +218,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 // proxy, and the placeholder of the name's one value slot.
 func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, released *requests.AirlockRelease, placeholder string) {
 	t.Helper()
-	request, err := k.machine.Create(t.Context(), k.enrollmentID, k.sign(name), "")
+	request, err := k.machine.Create(t.Context(), fixturePrincipal(t, k.machine, k.enrollmentID), k.sign(name), "")
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on a person, as an admin's federation secret is", name, request, err)
 	}
@@ -353,12 +354,13 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// IAM and the exchange: the release's mint and the proxy's, each an identity token of
-			// the secret's own bound account for Anthropic, traded with the secret's own ids.
+			// IAM and the exchange: the proxy's one mint, an identity token of the secret's own
+			// bound account for Anthropic, traded with the secret's own ids. The session's release
+			// reads the secret's metadata and mints nothing.
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
-			if len(exchanged) != 2 || len(identities) != len(exchanged) {
-				t.Fatalf("%s's release and calls made %d exchanges and %d identity tokens; want two of each, the release's and the proxy's", s.name, len(exchanged), len(identities))
+			if len(exchanged) != 1 || len(identities) != len(exchanged) {
+				t.Fatalf("%s's release and calls made %d exchanges and %d identity tokens; want one of each, the proxy's", s.name, len(exchanged), len(identities))
 			}
 			for _, identity := range identities {
 				if identity.Path != "/v1/projects/-/serviceAccounts/"+s.account+":generateIdToken" || identity.Body["audience"] != "https://api.anthropic.com" {

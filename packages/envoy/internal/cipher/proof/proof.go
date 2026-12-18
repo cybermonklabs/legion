@@ -2,13 +2,11 @@ package proof
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 )
 
 var (
@@ -33,13 +31,40 @@ type Subject struct {
 	// the two reads; enroll.Service.CredentialForKey is that read, and its own doc says what
 	// moves a key.
 	Thumbprint string
+	// Enrollment is an "eid" proof's enrollment row as Lookup read it, in the one read that found
+	// it live and pinned to Thumbprint: the facts of the session the enrollment is, which a caller
+	// normalizes the session's principal from (requests.Machine.ProvedSession) rather than read
+	// the row a second time. It is the zero Enrollment for an "lid" proof.
+	Enrollment Enrollment
+}
+
+// Enrollment is an enrollment's row as Verifier.Lookup reads it (enroll.Service.Lookup): the key
+// the row pins, which Verify compares the proof's key with, and the facts of the session the
+// enrollment is, which Verify reads nothing of and hands to its caller (Subject.Enrollment).
+type Enrollment struct {
+	// Thumbprint is the key the enrollment is pinned to.
+	Thumbprint string
+	// Kind is the enrollment's kind, "session" or "pod".
+	Kind string
+	// Session is the Envoy session the enrollment recorded, "" for one that names none.
+	Session string
+	// Operator is the person the enrollment was made for, nil for none. Service is the service of
+	// the launcher credential that enrolled it, nil for a person's machine. Subject is a pod's
+	// verified service account or the credential subject a machine's session recorded, nil for
+	// every other session.
+	Operator, Service, Subject *string
+	// Projects are the Dispatch projects the enrollment named, empty for none.
+	Projects []string
 }
 
 type Verifier struct {
-	Skew   time.Duration
-	Lookup func(ctx context.Context, enrollmentID string) (thumbprint string, live bool, err error)
-	// LookupLauncher answers an "lid" proof's key exactly as Lookup answers an "eid" proof's:
-	// the launcher credential's own pinned thumbprint, and whether it is still live — unexpired,
+	Skew time.Duration
+	// Lookup answers an "eid" proof's enrollment: its row (the key it pins and the facts of its
+	// session) and whether it is still live. Verify reads the key alone and hands the row to its
+	// caller as Subject.Enrollment.
+	Lookup func(ctx context.Context, enrollmentID string) (enrollment Enrollment, live bool, err error)
+	// LookupLauncher answers an "lid" proof's key as Lookup answers an "eid" proof's: the
+	// launcher credential's own pinned thumbprint, and whether it is still live — unexpired,
 	// unrevoked, and its whole issuance chain still re-verifies
 	// (enroll.Service.AuthenticateLauncher).
 	LookupLauncher func(ctx context.Context, launcherID string) (thumbprint string, live bool, err error)
@@ -51,28 +76,10 @@ type Verifier struct {
 // invalid proof; every other failure is ErrInvalid wrapped with a reason that never quotes the
 // proof or the key.
 func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now time.Time) (Subject, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 {
-		return Subject{}, fmt.Errorf("%w: not a single ES256 JWS", ErrInvalid)
-	}
-	header := sig.Signatures[0].Protected
-	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != typeHeader {
-		return Subject{}, fmt.Errorf("%w: typ is not %s", ErrInvalid, typeHeader)
-	}
-	if header.JSONWebKey == nil {
-		return Subject{}, fmt.Errorf("%w: no embedded key", ErrInvalid)
-	}
-	pub, ok := header.JSONWebKey.Key.(*ecdsa.PublicKey)
-	if !ok || pub.Curve.Params().Name != "P-256" {
-		return Subject{}, fmt.Errorf("%w: key is not EC P-256", ErrInvalid)
-	}
-	payload, err := sig.Verify(pub)
-	if err != nil {
-		return Subject{}, fmt.Errorf("%w: signature", ErrInvalid)
-	}
 	var c claims
-	if err := json.Unmarshal(payload, &c); err != nil || c.JTI == "" {
-		return Subject{}, fmt.Errorf("%w: claims", ErrInvalid)
+	key, err := jws.Verify(jws.StripSpaces(compact), typeHeader, &c, &c.JTI)
+	if err != nil {
+		return Subject{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
 	if (c.EnrollmentID == "") == (c.LauncherID == "") {
 		return Subject{}, fmt.Errorf("%w: exactly one of eid/lid is required", ErrInvalid)
@@ -86,8 +93,10 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	}
 	var thumbprint string
 	var live bool
+	var enrollment Enrollment
 	if c.EnrollmentID != "" {
-		thumbprint, live, err = v.Lookup(ctx, c.EnrollmentID)
+		enrollment, live, err = v.Lookup(ctx, c.EnrollmentID)
+		thumbprint = enrollment.Thumbprint
 	} else {
 		thumbprint, live, err = v.LookupLauncher(ctx, c.LauncherID)
 	}
@@ -97,7 +106,7 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if !live {
 		return Subject{}, fmt.Errorf("%w: not live", ErrNotLive)
 	}
-	presented, err := thumbprintOf(*header.JSONWebKey)
+	presented, err := thumbprintOf(*key)
 	if err != nil {
 		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
 	}
@@ -114,5 +123,5 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if !fresh {
 		return Subject{}, fmt.Errorf("%w: replayed jti", ErrInvalid)
 	}
-	return Subject{EnrollmentID: c.EnrollmentID, LauncherID: c.LauncherID, Thumbprint: presented}, nil
+	return Subject{EnrollmentID: c.EnrollmentID, LauncherID: c.LauncherID, Thumbprint: presented, Enrollment: enrollment}, nil
 }

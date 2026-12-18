@@ -49,6 +49,7 @@ go_test(
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",
+        "introspection_clock_test.go",
         "minted_entry_test.go",
         "nats_callout_test.go",
         "nats_services_test.go",

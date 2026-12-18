@@ -39,6 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
 			"hour, a deny of a service's machine login, and a dismissal " +
 			"of a secret request or of a service's machine login, is 503 MEMBER_KIND_UNCHECKABLE, writing nothing. " +
+			"A decision of a machine login is 503 DATABASE_UNAVAILABLE, deciding nothing, while the broker " +
+			"cannot read the keys it signs its tokens with. " +
 			"A secret request " +
 			"of a private project the caller may not see is 404 CREDENTIAL_REQUEST_NOT_FOUND, as is an id the broker " +
 			"holds no request of, and 503 PROJECT_ACCESS_UNAVAILABLE while the broker cannot ask Dispatch: for a " +

@@ -24,6 +24,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
@@ -46,6 +47,7 @@ go_test(
     name = "cipherclient_test",
     srcs = [
         "airlock_placeholder_test.go",
+        "compact_test.go",
         "connproof_test.go",
         "detect_test.go",
         "device_test.go",
@@ -90,6 +92,7 @@ go_test(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient/repeatprobe",

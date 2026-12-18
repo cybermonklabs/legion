@@ -149,7 +149,7 @@ func TestVerifyRequestObjectTellsAnotherAudienceFromEveryOtherRefusal(t *testing
 	other := strings.Split(sign("https://another-broker.internal.example", "second", now), ".")
 	forged := signed[0] + "." + signed[1] + "." + other[2]
 	for _, c := range []struct{ name, compact, reason string }{
-		{"a bad signature", forged, "request object invalid: signature"},
+		{"a bad signature", forged, "request object invalid: signature does not verify"},
 		{"an iat outside the skew", sign("https://secrets.test", "late", now.Add(-time.Hour)), "request object invalid: iat outside 1m0s"},
 	} {
 		_, err := VerifyRequestObject(c.compact, "https://secrets.test", time.Minute, now)
@@ -700,8 +700,8 @@ func TestForgedSignatureFailsForRequestObject(t *testing.T) {
 	forged := base64.RawURLEncoding.EncodeToString(forgedProtected) + "." + parts[1] + "." + parts[2]
 
 	_, err = VerifyRequestObject(forged, "https://secrets.test", time.Minute, now)
-	if err == nil || !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), "signature") {
-		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrRequestInvalid mentioning signature, got %v", err)
+	if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), "signature does not verify") {
+		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrRequestInvalid saying the signature does not verify, got %v", err)
 	}
 }
 
@@ -1012,10 +1012,11 @@ const judgeModel = "claude-opus-5"
 // takes for an approval the model judge made: the event's actor chooses it, and MayJudge, over
 // the verifier's own JudgeSeconds, decides it. A judged approval of a bounded judge key verifies,
 // whatever its reason names; one beside a key carrying no judge tag, one past the key's judge
-// tag, and one against a verifier left no bound at all are each ErrChainBroken naming
-// the model and the reason MayJudge gave. A judged event whose row also carries a login is still
-// the judge's, so no login written beside it can buy a record MayJudge refuses. The person's arm
-// is untouched: the approver's own approval verifies and another login's does not.
+// tag, and one against a verifier left no bound at all are each ErrChainBroken and
+// ErrNotJudgeable, naming the model and the reason MayJudge gave. A judged event whose row also
+// carries a login is still the judge's, so no login written beside it can buy a record MayJudge
+// refuses. The person's arm is untouched: the approver's own approval verifies and another
+// login's does not, ErrChainBroken and never ErrNotJudgeable.
 //
 // Every judged case would be refused by MayDecide alone, an empty login deciding nothing, so
 // each refusal is checked to name what MayJudge said rather than only to be a refusal.
@@ -1130,8 +1131,12 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 			if !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Verify = %v, want it to name %q", err, c.want)
 			}
-			if _, byTheJudge := JudgeLogin(c.event.Actor); byTheJudge && !strings.Contains(err.Error(), judgeModel) {
+			_, byTheJudge := JudgeLogin(c.event.Actor)
+			if byTheJudge && !strings.Contains(err.Error(), judgeModel) {
 				t.Fatalf("Verify = %v, want the refusal to name the model %q", err, judgeModel)
+			}
+			if byTheJudge != errors.Is(err, ErrNotJudgeable) {
+				t.Fatalf("Verify = %v, ErrNotJudgeable %t; want it exactly where the judge approved (%t)", err, !byTheJudge, byTheJudge)
 			}
 		})
 	}

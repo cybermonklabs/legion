@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
 // userCodeAlphabet has 32 symbols, none easily confused with another (no 0/O, no 1/I), so a random
@@ -55,6 +58,11 @@ func NormalizeUserCode(s string) string {
 // anywhere in this provider, so nothing can silently mint a signed token whatever calls these.
 type codeStrategy struct {
 	*hoauth2.HMACCoreStrategy
+	// store reserves each new user code across every key of the ring (ReserveUserCode).
+	store *oauthstore.Store
+	// testNewUserCode, where a test sets it (export_test.go), draws user codes in place of
+	// NewUserCode, so the test can draw one already held.
+	testNewUserCode func() (string, error)
 }
 
 // errNoJWT is what every jwt.Strategy method of codeStrategy answers: a caller reaching one is
@@ -82,16 +90,44 @@ func (s *codeStrategy) Validate(context.Context, *jwt.Token, ...jwt.StrategyOpt)
 	return errNoJWT
 }
 
-// GenerateRFC8628UserCode mints a NewUserCode and its signature, the HMAC the library stores it
-// under.
+// userCodeAttempts is how many user codes one device authorization draws before it gives up. A
+// draw collides only with a code a stored device code row already holds, one chance in 32^8 for
+// each such row, so eight collisions in a row mean the generator or the store is broken, and the
+// request is refused rather than left drawing.
+const userCodeAttempts = 8
+
+// GenerateRFC8628UserCode mints a NewUserCode and its signature, the HMAC under the signer the
+// request pinned, which the library stores it under. A code is issued only once ReserveUserCode
+// finds no device code row holding it under any key of the ring, so a code typed after a rotation
+// matches one authorization at most. After userCodeAttempts codes in a row that are already held,
+// it fails, and the device authorization is answered server_error with the reason in its log
+// line.
 func (s *codeStrategy) GenerateRFC8628UserCode(ctx context.Context) (string, string, error) {
-	code, err := NewUserCode()
-	if err != nil {
-		return "", "", err
+	generate := NewUserCode
+	if s.testNewUserCode != nil {
+		generate = s.testNewUserCode
 	}
-	signature, err := s.RFC8628UserCodeSignature(ctx, code)
-	if err != nil {
-		return "", "", err
+	for range userCodeAttempts {
+		code, err := generate()
+		if err != nil {
+			return "", "", err
+		}
+		signatures, err := s.userCodeSignatures(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		free, err := s.store.ReserveUserCode(ctx, code, signatures)
+		if err != nil {
+			return "", "", err
+		}
+		if !free {
+			continue
+		}
+		signature, err := s.RFC8628UserCodeSignature(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		return code, signature, nil
 	}
-	return code, signature, nil
+	return "", "", fmt.Errorf("oauth: each of %d user codes drawn in a row is already held by a stored device code, so the device authorization is refused rather than drawing more", userCodeAttempts)
 }

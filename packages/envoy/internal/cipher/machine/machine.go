@@ -28,10 +28,10 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -222,15 +222,21 @@ type Service struct {
 // proof.Verifier's and requests.Machine's own retention margin.
 const jtiRetentionMargin = time.Minute
 
-// embeddedJWK extracts the raw JWK embedded in a request object's JWS header. It is called only
-// after record.VerifyStoredRequestObject already checked that JWS's signature and structure, so
-// ApplyDecision can store the exact public key material a launcher credential is bound to.
+// embeddedJWK verifies a compact request object's cryptographic fields and returns its public
+// JWK. The caller already checked the request profile. This reread spends no replay entry.
 func embeddedJWK(compact string) (json.RawMessage, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 || sig.Signatures[0].Protected.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: no embedded key", record.ErrRequestInvalid)
+	var c struct {
+		JTI string `json:"jti"`
 	}
-	return sig.Signatures[0].Protected.JSONWebKey.MarshalJSON()
+	key, err := jws.Verify(jws.StripSpaces(compact), record.RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", record.ErrRequestInvalid, err)
+	}
+	raw, err := key.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: public key does not encode", record.ErrRequestInvalid)
+	}
+	return raw, nil
 }
 
 func deref(s *string) string {
@@ -706,26 +712,23 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 }
 
 // decideDevice records a decision on the device login whose user code is code, in tx: an
-// approval's session names the record, the minted credential, the operator and the host, and, for
-// a Dispatch sign-in, the scopes its person approved (scopes, non-nil; oauthwire.ExtraDispatchScopes),
-// which every token the login is issued then carries, so its refresh and its trade read them from
-// the token (oauth.SessionDispatchScopes). A record
-// with no device code (oauth2.ErrNotFound: one an earlier broker's POST /v1/launcher-credentials
-// opened, still pending at the deploy) has nothing to record; a device code past its lifetime
-// (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision rolls back. A broker with no OAuth
-// provider records nothing.
+// approval's session claims name the record, the minted credential, the operator and the host,
+// and, for a Dispatch sign-in, the scopes its person approved (scopes, non-nil;
+// oauthwire.Claims.DispatchScopes), which every token the login is issued then carries, so its
+// refresh and its trade read them from the token through the one reader (oauthwire.ReadClaims). A
+// record with no device code (oauth2.ErrNotFound: one an earlier broker's
+// POST /v1/launcher-credentials opened, still pending at the deploy) has nothing to record; a
+// device code past its lifetime (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision
+// rolls back. A broker with no OAuth provider records nothing.
 func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, approve bool, recordID string, credID *string, scopes *[]string, login, host string) error {
 	if s.OAuth == nil {
 		return nil
 	}
-	extra := map[string]any{"record_id": recordID, "operator": login, "host": host}
+	claims := oauthwire.Claims{RecordID: recordID, Operator: login, Host: host, DispatchScopes: scopes}
 	if credID != nil {
-		extra[oauthwire.ExtraCredentialID] = *credID
+		claims.CredentialID = *credID
 	}
-	if scopes != nil {
-		extra[oauthwire.ExtraDispatchScopes] = *scopes
-	}
-	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, extra)
+	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, claims)
 	switch {
 	case errors.Is(err, oauth2.ErrNotFound):
 		return nil
@@ -805,23 +808,22 @@ func tokenTx(ctx context.Context) (pgx.Tx, error) {
 // credential's row as it is (Live), and either is refused when the credential has ended; every
 // answer carries credential_id and credential_expires_at (RFC 3339) as the credential's row holds
 // it in that transaction: the minted expiry on the device code grant, the one Refreshed moved it
-// to on a refresh. Either grant of a Dispatch sign-in, a login whose session names its approved
-// scopes (oauth.SessionDispatchScopes), is refused oauth.DispatchSignInOff before anything else
-// on a broker that serves no Dispatch sign-in.
+// to on a refresh. Either grant of a Dispatch sign-in, a login whose session claims name its
+// approved scopes (oauthwire.Claims.DispatchScopes), is refused oauth.DispatchSignInOff before
+// anything else on a broker that serves no Dispatch sign-in. Each hook reads the session's claims
+// through the one reader (oauthwire.ReadClaims); the token answer's fields it returns are the
+// token response's own contract (oauthwire.ExtraCredentialID and its neighbours).
 func (s *Service) TokenHooks() oauth.TokenHooks {
 	var hooks oauth.TokenHooks
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return err
 		}
-		consented, err := oauth.SessionDispatchScopes(extra)
-		if err != nil {
-			return err
-		}
-		if consented != nil && !s.servesDispatchSignIn() {
+		if login.DispatchScopes != nil && !s.servesDispatchSignIn() {
 			return oauth.DispatchSignInOff()
 		}
+		id := login.CredentialID
 		switch grant {
 		case oauth2.GrantTypeRefreshToken:
 			_, err = s.Refreshed(ctx, id)
@@ -833,10 +835,11 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 		}
 	}
 	hooks.After = func(ctx context.Context, _ oauth2.GrantType, extra map[string]any) (map[string]any, error) {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return nil, err
 		}
+		id := login.CredentialID
 		tx, err := tokenTx(ctx)
 		if err != nil {
 			return nil, err
@@ -855,14 +858,22 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 	return hooks
 }
 
-// credentialOf is the launcher credential a device login's session extra names. A session naming
-// none has no login to refresh, so it is an oauth.ErrLoginEnded.
-func credentialOf(extra map[string]any) (string, error) {
-	id, ok := extra[oauthwire.ExtraCredentialID].(string)
-	if !ok || id == "" {
-		return "", fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+// loginOf is the claims a device login's session extra holds, read through the one reader
+// (oauthwire.ReadClaims). A session whose claims do not read is the broker's own failure, an
+// error; one naming no credential has no login to refresh, so it is an oauth.ErrLoginEnded.
+func loginOf(extra map[string]any) (oauthwire.Claims, error) {
+	login, err := oauthwire.ReadClaims(extra)
+	if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimCredentialID) {
+			return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential: %w", oauth.ErrLoginEnded, err)
+		}
+		return oauthwire.Claims{}, fmt.Errorf("machine: the login's session claims: %w", err)
 	}
-	return id, nil
+	if login.CredentialID == "" {
+		return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+	}
+	return login, nil
 }
 
 // recordState answers a record's current state ("pending" absent any terminal event, else the

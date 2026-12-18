@@ -13,7 +13,7 @@ import (
 // ResultGrants is the table the results capability keeps its grants in, result_grants (migration
 // 0052): each a CI run's result grant, the session the token exchange decided for a result entry's
 // run, kept by the broker in place of the access token the run would otherwise hold. It answers
-// each grant as a MintedGrant: Scopes are oauthwire.ScopeResults alone, Extra holds the run, the
+// each grant as a MintedGrant: Scopes are oauthwire.ScopeResults alone, Claims hold the run, the
 // person, the project scope and the projects, and EntryDigest is the digest of the profile
 // DISPATCH_RESULTS_TOKEN and the private destination of its host (config.MintedEntryDigest), which
 // the column refuses unless it is 64 hex digits, so no grant holds an empty one. It is the results
@@ -30,7 +30,7 @@ func (s *Store) ResultGrants() ResultGrants { return ResultGrants{store: s} }
 // CreateResultGrant writes grant into result_grants on the transaction ctx carries (the
 // exchange's, which also claims the session name), or on the pool when it carries none.
 func (s *Store) CreateResultGrant(ctx context.Context, grant MintedGrant) error {
-	extra, err := json.Marshal(grant.Extra)
+	extra, err := json.Marshal(grant.Claims)
 	if err != nil {
 		return fmt.Errorf("oauthstore: encode the result grant's claims: %w", err)
 	}
@@ -70,7 +70,7 @@ func (g ResultGrants) live(ctx context.Context, where string, arg string) (Minte
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: read the result grant: %w", err)
 	}
-	if err := json.Unmarshal(extra, &grant.Extra); err != nil {
+	if err := json.Unmarshal(extra, &grant.Claims); err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: decode the result grant's claims: %w", err)
 	}
 	return grant, nil

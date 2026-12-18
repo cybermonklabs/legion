@@ -92,7 +92,7 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 		Replay:              replayer(st),
 		ServicesByAccount:   map[string]string{fixtureSubject: fixtureService},
 		Subjects:            identities(t),
-		Minters:             map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+		Minters:             map[string]TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: service.URL()}.Mint}},
 		Projects:            projectaccess.New(dispatch.URL, dispatch.Account, nil),
 		ProjectRepositories: projectrepos.New(dispatch.URL, dispatch.Account, nil),
 	}
@@ -107,7 +107,7 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 // ask is Create of GITHUB_TASK by the fixture's session, narrowed to locations.
 func (f *taskFixture) ask(t *testing.T, locations ...string) (Request, error) {
 	t.Helper()
-	return f.m.Create(t.Context(), f.enr, signTargetRequest(t, f.m, f.key, "GITHUB_TASK", locations...), "")
+	return f.m.Create(t.Context(), fixturePrincipal(t, f.m, f.enr), signTargetRequest(t, f.m, f.key, "GITHUB_TASK", locations...), "")
 }
 
 // tokenBodies is the repositories of each access_tokens body the GitHub stand-in was sent, in
