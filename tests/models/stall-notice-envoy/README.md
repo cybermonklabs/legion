@@ -419,14 +419,16 @@ Consumer pending counts are snapshots, not receipt evidence. The replay pulls ac
 even when that count is zero, waits for the requested copy, and buffers unrelated copies.
 Its Go controls force a stale zero count with real queued messages and withhold the requested
 copy while another pull request's copy arrives.
-It fails when pinned Quint is unavailable. Envoy's ordinary Go legs skip the model's Go tests by
-name (`.github/ci-notes/ci-job-envoy-go.md`), and the formal-models job runs them through the
-models command with the tools installed.
-At `ci` the depth runs as two legs side by side, each under the five-minute limit: `quint` runs
-the typecheck, the Quint tests, the simulator and TLC with every planted fault, and `go-tests`
-runs these Go tests. The CI leg starts with no Go build cache, so the Go tests live in
-`internal/mergestate`: a test in `cmd/dispatch` compiles the whole Dispatch server, which took one
-job past five minutes beside the TLC runs.
+It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
+`//packages/envoy/internal/mergestate:mergestate_test`, skips the model's four Go tests by name
+with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`), and the go-tests
+leg runs them through the models command with the tools installed.
+At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
+five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
+Quint tests, the simulator and TLC with every planted fault, and `go-tests`
+(`:formal_model_stall_notice_envoy_go_tests`) runs these Go tests. The Go tests live in
+`internal/mergestate` because a test in `cmd/dispatch` compiles the whole Dispatch server, which
+took one CI job past five minutes beside the TLC runs.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
 through the production resolver (`mergestate.NewRepositoryResolver`, which Dispatch's reader runs
