@@ -139,37 +139,12 @@ func trainCommentsPath(source []byte) (string, error) {
 // head SHA, which version 23 counts as such.
 var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: ([0-9a-f]{40}))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
 
-// publicLeak finds what no public file of a reading may hold: an issue key, a Dispatch link, a
-// hostname or a session id. It names the kind, never the text.
-var publicLeaks = []struct {
-	kind    string
-	pattern *regexp.Regexp
-}{
-	{"an issue key", regexp.MustCompile(`[A-Z]+-[0-9]+`)},
-	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://`)},
-	{"a hostname", regexp.MustCompile(`(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63})\b`)},
-	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
-}
-
-func publicLeak(line string, kinds ...string) string {
-	for _, l := range publicLeaks {
-		if (len(kinds) == 0 || slices.Contains(kinds, l.kind)) && l.pattern.MatchString(line) {
-			return l.kind
-		}
-	}
-	return ""
-}
-
-// scanTrainLines refuses a reduced train file holding anything but the allowed line forms, or
-// any line that the public scan refuses.
+// scanTrainLines refuses a reduced train file holding anything but the allowed line forms.
 func scanTrainLines(content []byte) error {
 	if len(content) == 0 || content[len(content)-1] != '\n' {
 		return fmt.Errorf("train lines must be newline-terminated lines")
 	}
 	for i, line := range strings.Split(strings.TrimSuffix(string(content), "\n"), "\n") {
-		if kind := publicLeak(line); kind != "" {
-			return fmt.Errorf("train line %d holds %s", i+1, kind)
-		}
 		if !trainLine.MatchString(line) {
 			return fmt.Errorf("train line %d is not READY or STACKED #<n> [<sha>] <time>, or WITHDRAW #<n> <time>", i+1)
 		}
@@ -243,7 +218,8 @@ var citation = regexp.MustCompile(`dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|\{TRAIN_I
 var citationMarker = regexp.MustCompile(`\[citation [1-9][0-9]*\]`)
 
 // citationMarkers is the transform's first part: each Dispatch citation becomes a marker numbered
-// in source order, one for each distinct citation, so no Dispatch link reaches a public summary.
+// in source order, one for each distinct citation. The pinned copies are this transform's output,
+// and a replay maps each marker back (mapKeysBack), so a change to it is a change to every pin.
 // A citation split across two string literals keeps the literals' break, and its comment id
 // leaves with it. back maps each marker to the citation it stands for, with the reader's
 // TRAIN_ISSUE spelled out.

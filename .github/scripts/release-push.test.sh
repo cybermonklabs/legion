@@ -1880,7 +1880,7 @@ check "the refusal is an ::error:: of this command naming the write it refused" 
 check "the refusal carries nothing of what matched" \
   "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'MagicDNS')|$(contains "$out" 'tailnet')|$(contains "$out" 'private host')" 'false|false|false')"
+  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1891,7 +1891,7 @@ echo "Case: an inline gitleaks:allow comment excuses nothing"
 # gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
 # .github/scripts/check-private-names.sh, which this lane's rule file is ported
 # from, honours no such comment: left on, that comment would be an opt-out from
-# the four classes the rules it ports never had. The lane turns it off with
+# the classes the rules it ports never had. The lane turns it off with
 # --ignore-gitleaks-allow, and this case drives a second stand-in that honours
 # the escape exactly as gitleaks does and obeys that flag, so a release note
 # carrying both the host and the comment is refused all the same.

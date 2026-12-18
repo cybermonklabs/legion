@@ -89,7 +89,7 @@ Lines 2451 and 2458 are code of the background-caller mode, which a window readi
 
 The summary holds only numbers, text the copy's own source spells, the reduced train lines, and names read from GitHub's public API for this public repository.
 Before anything is kept, it runs `check-private-names.sh` in its public-only mode over the summary's lines, and refuses the reading if the script refuses them.
-An issue key, a `dispatch://` link and a session id pass this scan: they are the company's own names, not private ones.
+An issue key, a `dispatch://` link and a session id pass this scan, except those the script's first rule refuses (the deployment repository's project key, an issue key of that project, and a session id or link that holds that name): the rest are the company's own names, not private ones.
 It refuses no hostname as such: the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts; the script's own host rule covers private hosts.
 
 Version 23 reads the merge train's lines from the train issue's Dispatch comments.
@@ -100,7 +100,7 @@ The private adapter mirrors none of version 23's train patterns: it reads each c
 It then writes the public line that stands for that result, with v23's pull request number in ASCII digits and v23's time.
 A train comment that no public line can stand for refuses the whole file, and the refusal names each such comment with its link, so the window publishes nothing.
 That is a comment that begins READY, STACKED or WITHDRAW and names no pull request, which v23 counts on its report's line 10 over every comment of the train issue; one whose pull request or time no public form can write, such as pull request 0 or a comment with no creation time; and one v23 cannot read at all.
-The public provider refuses a bound file unless every line has one of those forms and no line holds an issue key, a Dispatch link, a hostname or a session id.
+The public provider refuses a bound file unless every line has one of those forms, which leave no room for any other text.
 It seeds the copy's Dispatch cache with the file at the path that the copy's `TRAIN_ISSUE` names.
 
 In the issue pod:

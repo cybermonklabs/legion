@@ -20,24 +20,27 @@ import (
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
 
-func TestScanTrainLinesRefusesEachPlantedKind(t *testing.T) {
+// TestScanTrainLinesRefusesEveryLineOutsideItsForms: a reduced train file passes only in the line
+// forms the private adapter writes. A line with any other text, an issue key, a Dispatch link, a
+// hostname or a session id among it, is refused for its form; none is refused for naming one.
+func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	t.Parallel()
 	valid := "READY #12 " + trainHead + " 2026-12-08T15:08:03Z\nSTACKED #13 " + trainHead + " 2026-12-08T15:09:00Z\nWITHDRAW #12 2026-12-08T16:00:00Z\n"
 	if err := scanTrainLines([]byte(valid)); err != nil {
 		t.Fatalf("the allowed forms are refused: %v", err)
 	}
-	for _, c := range []struct{ line, want string }{
-		{"READY #14 " + trainHead + " 2026-12-08T15:10:00Z KEY-7", "an issue key"},
-		{"WITHDRAW #14 2026-12-08T15:10:00Z dispatch://", "a Dispatch link"},
-		{"STACKED #14 " + trainHead + " 2026-12-08T15:10:00Z reader.example.com", "a hostname"},
-		{"READY #14 00000000-0000-4000-8000-000000000000 2026-12-08T15:10:00Z", "a session id"},
-		{"READY 14 2026-12-08T15:10:00Z", "is not READY"},
-		{"WITHDRAW #14 " + trainHead + " 2026-12-08T15:10:00Z", "is not READY"},
-		{"READY #14 " + trainHead + " 2026-12-08 15:10:00", "is not READY"},
+	for _, line := range []string{
+		"READY #14 " + trainHead + " 2026-12-08T15:10:00Z KEY-7",
+		"WITHDRAW #14 2026-12-08T15:10:00Z dispatch://",
+		"STACKED #14 " + trainHead + " 2026-12-08T15:10:00Z reader.example.com",
+		"READY #14 00000000-0000-4000-8000-000000000000 2026-12-08T15:10:00Z",
+		"READY 14 2026-12-08T15:10:00Z",
+		"WITHDRAW #14 " + trainHead + " 2026-12-08T15:10:00Z",
+		"READY #14 " + trainHead + " 2026-12-08 15:10:00",
 	} {
-		err := scanTrainLines([]byte(valid + c.line + "\n"))
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: %v, want a refusal naming %q", c.line, err, c.want)
+		err := scanTrainLines([]byte(valid + line + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "train line 4 is not READY") {
+			t.Errorf("%q: %v, want the refusal of its form", line, err)
 		}
 	}
 	if err := scanTrainLines([]byte(strings.TrimSuffix(valid, "\n"))); err == nil {
@@ -382,34 +385,6 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	}
 }
 
-// TestSummaryScanPassesTheseNamesAndRefusesAPrivateHost: the summary's one scan is the
-// repository's own check (privateNames). An issue key, a Dispatch link and a session id pass it,
-// and a private internal host is still refused, the control that the scan reads the summary at all.
-// Outside a checkout, as in Bazel's sandbox, there is no script to run.
-func TestSummaryScanPassesTheseNamesAndRefusesAPrivateHost(t *testing.T) {
-	t.Parallel()
-	script, err := privateNamesScript(context.Background())
-	if err != nil {
-		t.Skipf("no check-private-names.sh here: %v", err)
-	}
-	dir := t.TempDir()
-	for _, line := range []string{
-		"a job on main, 12 runs, docs.github.com",
-		"a title naming KEY-7",
-		"lines read from dispatch://ACME-8297's comments",
-		"session 00000000-0000-4000-8000-000000000000",
-	} {
-		if err := privateNames(context.Background(), script, dir, []string{line}); err != nil {
-			t.Errorf("%q is refused: %v", line, err)
-		}
-	}
-	// The planted host is built from parts, so the repository's own text names no such host.
-	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
-	if err := privateNames(context.Background(), script, dir, []string{planted}); err == nil {
-		t.Error("a private internal host check-private-names.sh refuses is published")
-	}
-}
-
 func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
 	t.Parallel()
 	pin := readingPins["ci-reading-v18"]
@@ -661,17 +636,37 @@ fi
 	}
 }
 
+// checkPrivateNamesEnv names the repository's check-private-names.sh by the runfiles path its
+// target's env gives it ($(rlocationpath //.github/scripts:check-private-names.sh)), so under
+// Bazel a test reads the script from its runfiles rather than from a checkout it has none of.
+const checkPrivateNamesEnv = "CHECK_PRIVATE_NAMES_SCRIPT"
+
+// realPrivateNamesScript is the repository's check-private-names.sh: under Bazel (TEST_SRCDIR
+// set) the runfile checkPrivateNamesEnv names, and a target that names none fails the test by
+// name; outside Bazel the checkout's, as the reading itself finds it.
+func realPrivateNamesScript(t *testing.T) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(checkPrivateNamesEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:check-private-names.sh in its data and names its rlocationpath in %s", checkPrivateNamesEnv, checkPrivateNamesEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	script, err := privateNamesScript(context.Background())
+	if err != nil {
+		t.Fatalf("outside Bazel the test runs in a checkout of this repository: %v", err)
+	}
+	return script
+}
+
 // TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
 // issue key, a Dispatch link and a session id is published with them, and one whose report prints
 // a private internal host is refused by the repository's own check-private-names.sh, the control
-// that the summary is scanned at all. Outside a checkout, as in Bazel's sandbox, there is no
-// script to copy.
+// that the summary is scanned at all.
 func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
-	real, err := privateNamesScript(context.Background())
-	if err != nil {
-		t.Skipf("no check-private-names.sh here: %v", err)
-	}
+	real := realPrivateNamesScript(t)
 	check, err := os.ReadFile(real)
 	if err != nil {
 		t.Fatal(err)
