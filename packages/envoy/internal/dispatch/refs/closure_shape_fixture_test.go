@@ -52,7 +52,11 @@ var (
 // an own ask, every 7th a block of an own message and every 11th an own document; every 13th links
 // from its b0 the b0 of an own comment that is no longer current. Each block of each citing
 // document links a block of an own document, some of them a b0 no row holds, and each citing
-// document's own row mentions the issue and an own document.
+// document's own row mentions the issue and an own document. A citing message for every 40 citing
+// comments and a citing ask for every 60 mention the issue from a block, as their own rows do.
+// Beside them the near issues hold 5,000 messages of two blocks and 2,500 asks of four parts that
+// link nothing, so that no table of blocks is so small that the planner reads it whole, where
+// production's hold millions of rows.
 //
 // Nodes reserved for the person alice, which every other reader is refused: block b1 of every 17th
 // own comment, every 19th citing comment, block c0 of every 23rd citing document and every 29th own
@@ -127,6 +131,40 @@ insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id,
   from generate_series(1, {citers}) n where n % 13 = 0 and {comments} >= 10;
 insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'comment', md5('{key}-citing-comment-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers}) n;
+insert into messages (id, issue_key, author, body)
+  select md5('{key}-citing-message-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Citing message ' || n || ' of {key}'
+  from generate_series(1, {citers} / 40) n;
+insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+  select md5('{key}-citing-message-' || n)::uuid, 'b0', 'message/' || md5('{key}-citing-message-' || n)::uuid || '#b0', 0, 'paragraph', 'sha', 'Citing message block', now(), now()
+  from generate_series(1, {citers} / 40) n;
+insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+  select md5('{key}-citing-message-' || n)::uuid, 'b0', 'message/' || md5('{key}-citing-message-' || n)::uuid || '#b0', 'issue', '{key}', 'mentions'
+  from generate_series(1, {citers} / 40) n;
+insert into refs (from_kind, from_id, to_kind, to_id, kind)
+  select 'message', md5('{key}-citing-message-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 40) n;
+insert into asks (id, issue_key, author, question)
+  select md5('{key}-citing-ask-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Citing ask ' || n || ' of {key}'
+  from generate_series(1, {citers} / 60) n;
+insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+  select md5('{key}-citing-ask-' || n)::uuid, 'p0', 'ask/' || md5('{key}-citing-ask-' || n)::uuid || '#p0', 0, 'question', 'sha', 'Citing ask part', 1, now()
+  from generate_series(1, {citers} / 60) n;
+insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+  select md5('{key}-citing-ask-' || n)::uuid, 'p0', 'ask/' || md5('{key}-citing-ask-' || n)::uuid || '#p0', 'issue', '{key}', 'mentions'
+  from generate_series(1, {citers} / 60) n;
+insert into refs (from_kind, from_id, to_kind, to_id, kind)
+  select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 60) n;
+insert into messages (id, issue_key, author, body)
+  select md5('{key}-background-message-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background message ' || n
+  from generate_series(1, 5000) n;
+insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+  select md5('{key}-background-message-' || n)::uuid, 'b' || b, 'message/' || md5('{key}-background-message-' || n)::uuid || '#b' || b, b, 'paragraph', 'sha', 'Background block', now(), now()
+  from generate_series(1, 5000) n cross join generate_series(0, 1) b;
+insert into asks (id, issue_key, author, question)
+  select md5('{key}-background-ask-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background ask ' || n
+  from generate_series(1, 2500) n;
+insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+  select md5('{key}-background-ask-' || n)::uuid, 'p' || b, 'ask/' || md5('{key}-background-ask-' || n)::uuid || '#p' || b, b, 'question', 'sha', 'Background part', 1, now()
+  from generate_series(1, 2500) n cross join generate_series(0, 3) b;
 insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
   select md5('{key}-citing-doc-' || n)::uuid, 'NEAR-' || (n % {near} + 1), 'NEAR', '{key}-cite' || n, 'Citing document ' || n, 'doc', '{"kind":"user","id":"bob"}'
   from generate_series(1, {citedocs}) n;

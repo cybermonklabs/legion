@@ -560,7 +560,11 @@ var linksInQuery = sync.OnceValue(func() string {
 // block's own row by its node id, through its blocks table's hash index on node_id
 // (document_blocks_node_id, comment_blocks_node_id, message_blocks_node_id, ask_blocks_node_id),
 // and the row of its document or item by its key, so it costs a probe for each row it tests. It
-// answers false for a kind that is no block.
+// answers false for a kind that is no block. Each probe ends in `offset 0`: Postgres turns an
+// `exists` keyed on an outer column into a test of membership in a hashed subplan where it
+// expects many rows to test, and that subplan reads every block of the table its join keeps,
+// which in the seeded shapes of TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt was a
+// Seq Scan of each blocks table; it does not turn one whose query holds an OFFSET.
 //
 // The statement held every such block as a row of targets before, and kept a link read by a range
 // of node ids (byRange) where targets held its target: every own block was read, tested and
@@ -576,12 +580,14 @@ func ownBlock(kindExpr, idExpr string) string {
 	arms := []string{`when '` + BlockNodeKind + `' then exists (
 				select 1 from document_blocks d join artifacts a on a.id = d.artifact_id
 				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
+				offset 0
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
 				select 1 from `+tables.blocks+` b join `+tables.items+` x on x.id = b.`+tables.item+`
 				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				offset 0
 			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
 	}
 	return `case ` + kindExpr + `

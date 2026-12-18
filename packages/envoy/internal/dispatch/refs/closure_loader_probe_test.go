@@ -19,8 +19,9 @@ import (
 // most 503s on production (linkedShape), each loader is called with the ids of its kind the read's
 // two statements answer for bob, as Closure calls it, and its statement is explained under each
 // plan-cache mode (explaintest.ExplainBuffered): the loops of every scan of graph_nodes, summed,
-// are at most the rows the loader's statement answers, and no scan of comments, messages or asks
-// reads an index of the id's text (comments_id_text and its siblings).
+// are at most the rows the loader's scans of its own table read (the rows they answered and their
+// filters removed), and no scan of comments, messages or asks reads an index of the id's text
+// (comments_id_text and its siblings).
 //
 // Negative control: main 2847aebb's statement of each loader (refstest.Main2847aebbClosure),
 // bound as that build bound it, fails the check under each mode: it probes graph_nodes' primary
@@ -74,24 +75,26 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 		control := explaintest.Statement{SQL: loader.main, Args: loader.mainArgs(ids[loader.kind])}
 		check := func(tb testing.TB, mode string, plan []explaintest.Node) {
 			tb.Helper()
-			answered := plan[0].Rows * plan[0].Loops
-			probes := 0.0
+			read, probes := 0.0, 0.0
 			var faults []string
 			for _, node := range plan {
 				if node.Relation == "graph_nodes" {
 					probes += node.Loops
 				}
-				if node.Relation == loader.table && strings.HasSuffix(node.Index, "_id_text") {
-					faults = append(faults, fmt.Sprintf("  %s reads %s by the text of its id", node.String(), loader.table))
+				if node.Relation == loader.table {
+					read += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+					if strings.HasSuffix(node.Index, "_id_text") {
+						faults = append(faults, fmt.Sprintf("  %s reads %s by the text of its id", node.String(), loader.table))
+					}
 				}
 			}
-			if probes > answered {
-				faults = append(faults, fmt.Sprintf("  graph_nodes is read %.0f times for the %.0f nodes the statement answers", probes, answered))
+			if probes > read {
+				faults = append(faults, fmt.Sprintf("  graph_nodes is read %.0f times for the %.0f rows of %s the statement reads", probes, read, loader.table))
 			}
 			if len(faults) > 0 {
 				tb.Errorf("under %s the %s loader reads more than once per node:\n%s", mode, loader.kind, strings.Join(faults, "\n"))
 			} else {
-				t.Logf("under %s the %s loader reads graph_nodes %.0f times for the %.0f nodes it answers", mode, loader.kind, probes, answered)
+				t.Logf("under %s the %s loader reads graph_nodes %.0f times for the %.0f rows of %s it reads", mode, loader.kind, probes, read, loader.table)
 			}
 		}
 		for _, mode := range explaintest.PlanCacheModes {
