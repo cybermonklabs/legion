@@ -817,8 +817,8 @@ func (b *bridge) holdWithOwed(d delivery) {
 // restart's owed attempts (holdWithOwed).
 const owedUndecidedReason = "whether a Claude Code took this delivery before the restart is not known: the transcript cannot be read, and the first read that succeeds decides it; this answer claims no take, no refusal and no write"
 
-// releaseWithOwed decides, once a read has loaded the restored transcript, each delivery that waits
-// with the owed attempts, as those attempts are decided (owedReadEnded). One a stop meant to
+// releaseWithOwed decides, once a read has loaded the restored transcript and a read of it has
+// decided the owed attempts (owedReadEnded), each delivery that waits with them. One a stop meant to
 // withdraw waits on while that stop has not answered (intentWaits), and is then taken where the
 // snapshot records its row and otherwise withdrawn with the stop's words, late (decideStopped). Each
 // other goes back to the queue's head, in the order it was held, where the snapshot decides it as
@@ -949,10 +949,14 @@ func (b *bridge) decideOwed() {
 	b.rereadOwed()
 }
 
-// owedReadEnded decides, on end, a read decideOwed started that succeeded, each attempt a failed
-// read at the restart left owed and that still is, as the restart would have (recoverAttempt):
-// taken on its row or a turn it began, handed over once more on complete context loss
-// (replayBar), or withdrawn late where a stop meant to withdraw it.
+// owedReadEnded decides, on end, a read decideOwed or the read of the native transcript that
+// loaded the restored transcript (reconciled) started that succeeded, each attempt a failed read at
+// the restart left owed and that still is, as the restart would have (recoverAttempt): taken on its
+// row or a turn it began, handed over once more on complete context loss (replayBar), or withdrawn
+// late where a stop meant to withdraw it. Where a read has loaded the restored transcript, what
+// waited with those attempts is decided with them, on that snapshot (releaseWithOwed,
+// answerQueuedNatively), before them, so each attempt handed over once more goes ahead of it
+// (replay); otherwise the read that loads it decides that.
 func (b *bridge) owedReadEnded(end recoveryReadEnd) {
 	if end.err != nil {
 		b.log.Printf("the read of the restored transcript failed again: %v", end.err)
@@ -964,6 +968,10 @@ func (b *bridge) owedReadEnded(end recoveryReadEnd) {
 	}
 	b.rows.found(end.read.found)
 	b.log.Printf("a read of the restored transcript succeeded: the restart decides the %d attempts its failed read left owed", len(owed))
+	if b.restoredLoaded && len(b.withOwed) > 0 {
+		b.releaseWithOwed()
+		b.answerQueuedNatively()
+	}
 	for _, a := range owed {
 		b.attempts[a].outcome = ""
 		b.recoverAttempt(a, end.read, nil)
@@ -971,6 +979,23 @@ func (b *bridge) owedReadEnded(end recoveryReadEnd) {
 	b.recheckQueue()
 	b.reportRecovered()
 	b.startQueued()
+}
+
+// answerQueuedNatively answers each queued delivery with a native UUID on the loaded snapshot of
+// the transcript, in the order they came, as a read that succeeds does (reconciled): one whose row
+// it records is never written. Each other keeps its place, and each unsent line an exact line
+// claimed is superseded then (supersedeQueued).
+func (b *bridge) answerQueuedNatively() {
+	kept := b.queue[:0]
+	for _, d := range b.queue {
+		if d.uuid != "" && b.answeredNatively(d, kept, true) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	clear(b.queue[len(kept):])
+	b.queue = kept
+	b.supersedeQueued()
 }
 
 // owedAttempts are the attempts a failed read at the restart left owed, in handover order.
@@ -1695,30 +1720,40 @@ func (b *bridge) noticeOf(d delivery) (event, message string, ok bool) {
 }
 
 // answeredNotice answers d where it is a relay's notice of a person's Send whose line the bridge
-// refused, or whose card the first-start rule decided or holds, and the bridge holds that Send
-// withdrawn, still holds an attempt of it (owes), took it on a row (takeRows), still holds the card
-// on a read of Dispatch's record (cardReads), or refused it because whether Claude Code took it
-// cannot be told (refusedSend.untold), and answers whether it did. Such a
-// notice never reaches Claude Code: its summary is the Send's own words, which a withdrawn Send
-// must not bring and a Send the bridge still delivers, or that may have run, would bring a second
-// time. It is answered withdrawn, which settles the relay's notice without a take
+// refused, or whose card the first-start rule decided or holds, or which the current plugin names
+// in the fields after the notice's event id (noticeSend), and the bridge holds that Send withdrawn,
+// still holds an attempt of it (owes), took it on a row (takeRows), still holds the card on a read
+// of Dispatch's record (cardReads), or refused it because whether Claude Code took it cannot be
+// told (refusedSend.untold), and answers whether it did. Such a notice never reaches Claude Code:
+// an older plugin's summary is the Send's own words, which a withdrawn Send must not bring and a
+// Send the bridge still delivers, or that may have run, would bring a second time, and every
+// notice says that its message is not coming back, so Claude Code would read that Send again
+// itself. It is answered withdrawn, which settles the relay's notice without a take
 // (src/legion-inbox.ts), and no journal record is written of it. A notice of a Send the bridge
 // holds nothing of goes on as any line does: the relay's word that its message was not shown.
 func (b *bridge) answeredNotice(d delivery) bool {
 	event, message, ok := b.noticeOf(d)
+	line, of := event, "a line of Dispatch message "+message
 	if !ok {
-		return false
+		var attempt int
+		if message, attempt, ok = noticeSend(d); !ok {
+			return false
+		}
+		// The current plugin writes a person's Send's line under the Send's message id, so the
+		// bridge keeps that line's refusal under it.
+		event, _ = noticeEvent(d)
+		line, of = message, fmt.Sprintf("attempt %d of Dispatch message %s", attempt, message)
 	}
 	withdrawal, withdrawn := b.withdrawnSends[message]
 	reason := withdrawal.reason
 	if !withdrawn {
 		_, resting := b.takeRows[JournalAttempt{ID: message, UUID: heldTag(message)}]
-		if !b.refused[event].untold && !b.owes(message) && b.cardReads[event] == nil && !resting {
+		if !b.refused[line].untold && !b.owes(message) && b.cardReads[line] == nil && !resting {
 			return false
 		}
 		reason = "the Legion bridge holds Dispatch message " + message + " and delivers it itself; this notice of it is not shown"
 	}
-	b.log.Printf("Envoy delivery %s is a relay's notice of event %s, a line of Dispatch message %s, which the bridge withdrew or holds: it is answered withdrawn, and never handed to Claude Code", d.id, event, message)
+	b.log.Printf("Envoy delivery %s is a relay's notice of event %s, %s, which the bridge withdrew or holds: it is answered withdrawn, and never handed to Claude Code", d.id, event, of)
 	b.retireHeld(d)
 	d.refuse("withdrawn", reason)
 	return true

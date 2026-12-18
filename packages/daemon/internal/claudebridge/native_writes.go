@@ -126,8 +126,11 @@ func (b *bridge) readNative() {
 // fails refuses among them only a delivery of a UUID already refused at such a bound, the same way
 // and unwritten (unread, refuseUnread), and decides none of the rest, since an earlier process may
 // have written any of them. Once a read loads the restored transcript, the deliveries that waited
-// with a restart's owed attempts since their bound come back to the queue first, and this pass
-// decides them with the rest (releaseWithOwed).
+// with a restart's owed attempts since their bound come back to the queue first where no owed
+// attempt is left, and this pass decides them with the rest (releaseWithOwed); where one is, that
+// read starts the read of the restored transcript that decides the owed attempts at once, and they
+// wait for that decision (owedReadEnded), since the first read that succeeds decides them with
+// those attempts.
 //
 // The stops whose turns ended while their withdrawals waited for a read are settled next, in
 // order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
@@ -194,8 +197,13 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.readFailure = snapshot.err
 	}
 	b.answerUnechoed(snapshot.err)
-	if snapshot.err == nil && b.restoredLoaded {
+	switch {
+	case snapshot.err != nil || !b.restoredLoaded:
+	case len(b.owedAttempts()) == 0:
 		b.releaseWithOwed()
+	case snapshot.restoring && len(b.withOwed) > 0 && b.recoveryReading == nil:
+		b.log.Printf("the read of the native transcript that loaded the restored transcript starts the read that decides the attempts the restart's failed read left owed, and what waits with them")
+		b.startRecoveryRead()
 	}
 	kept := b.queue[:0]
 	for _, d := range b.queue {
@@ -398,14 +406,16 @@ func (b *bridge) readAgain() {
 // unechoed, a stop in settling that waits for the transcript (awaitsTranscript), a frame that
 // became undecided, or the gap of a seeking frame that passed, since the last read started
 // (readWanted), while no snapshot is loaded a queued delivery with a native UUID (deliver), a
-// delivery that waits with a restart's owed attempts (releaseWithOwed), or an open journal beside a
-// snapshot loaded without the restored rows, before which no frame is handed over unless a
-// restart's owed attempt passed its bound (sendable): one a read made while the journal was shut,
-// or the one that bound loads (passRestart).
+// delivery that waits with a restart's owed attempts while no read has loaded the restored
+// transcript (releaseWithOwed), or an open journal beside a snapshot loaded without the restored
+// rows, before which no frame is handed over unless a restart's owed attempt passed its bound
+// (sendable): one a read made while the journal was shut, or the one that bound loads
+// (passRestart). Once a read has loaded it, such a delivery waits for the read of the restored
+// transcript that decides the owed attempts, on that read's own clock (rereadOwed).
 func (b *bridge) awaitsRead() bool {
 	return len(b.unechoed) > 0 || slices.ContainsFunc(b.settling, b.awaitsTranscript) || b.readWanted ||
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" }) ||
-		len(b.withOwed) > 0 || b.native != nil && b.journal != nil && !b.restoredLoaded
+		len(b.withOwed) > 0 && !b.restoredLoaded || b.native != nil && b.journal != nil && !b.restoredLoaded
 }
 
 // transcriptEvidence decides each frame the evidence rule holds after its step ended (stepEnded,

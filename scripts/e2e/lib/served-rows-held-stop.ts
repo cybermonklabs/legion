@@ -9,6 +9,7 @@ import { BEHIND_LINE, UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
   type BackgroundTask,
   controlClaude,
+  handedLine,
   handoverOf,
   openCard,
   ownTurnAhead,
@@ -841,10 +842,11 @@ export async function heldStale(ctx: RowContext): Promise<void> {
  * awaiting_take, its row shows no line that it waits behind an unconfirmed message, and the
  * session's count leaves H out until its take clears its hold. H's answer goes while the reads
  * still fail, so its echo takes it and nothing else is decided then: the count is the same before
- * and after that take. The restart's queue also holds frames the count does include, such as a
- * relay's notices. A take no sync of the transcript covers is answered take_unrecorded and keeps
+ * and after that take. A take no sync of the transcript covers is answered take_unrecorded and keeps
  * its attempt awaiting_take until its settled line goes out (claudebridge's holdUnsynced), so the
- * hold is judged after that line, once the reads work again.
+ * hold is judged after that line, once the reads work again. The plugin's own read of the
+ * transcript fails too, so it cannot tell whether Claude Code has G or H: no relay's notice that
+ * either was not shown reaches Claude Code, since the bridge owes G and hands H over itself.
  */
 export async function heldStaleRestart(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -956,6 +958,18 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
     const afterSettled = reads.filter(
       (read) => settledAt !== undefined && read.at >= settledAt + 2_000
     );
+    // A notice names its Send's Dispatch message in its summary and, from the current plugin, in a
+    // field of its own.
+    const notices = session
+      .journalFile()
+      .filter(
+        (record) =>
+          record.kind === "handover" &&
+          (recordAt(record) ?? 0) >= restartedAt &&
+          handedLine(record).includes("message not shown") &&
+          [g.id, h.id].some((id) => handedLine(record).includes(id))
+      )
+      .map((record) => ({ id: record.id, at: record.at, line: handedLine(record) }));
     Object.assign(ctx.facts, {
       restartedAt,
       restored,
@@ -964,6 +978,7 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
       hTaken,
       liftedAt,
       settledAt,
+      notices,
     });
     check(
       premise.fUndecided && premise.gHandedOver > 0 && premise.hHeld && premise.hHandedOver === 0,
@@ -999,6 +1014,11 @@ export async function heldStaleRestart(ctx: RowContext): Promise<void> {
         afterSettled.every((read) => read.reason === null),
       "H's take clears its hold: once its settled line goes out, after a read of the transcript covers its row, H is held no more",
       { hTaken, liftedAt, settledAt, afterSettled }
+    );
+    check(
+      notices.length === 0,
+      "no relay's notice that G or H was not shown reaches Claude Code after the restart: the bridge owes G and hands H over itself",
+      notices
     );
   } finally {
     readable?.();

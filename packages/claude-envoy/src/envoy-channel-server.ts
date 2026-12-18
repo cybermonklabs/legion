@@ -249,6 +249,7 @@ import {
   commandRecoveryAnswer,
   commandRecoveryTakes,
   createUserTurnRouter,
+  NativeWriteUnknownError,
   nativeWritesUnread,
   type PreparedUserTurn,
   pendingWrites,
@@ -2793,12 +2794,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       identity.id === sessionID &&
       (await routing?.router.answerGivenUp?.(send, drop)) === true
     // In place of the words, which Dispatch keeps, the message and attempt `dispatch read` shows
-    // them by.
+    // them by; the notice's own fields name them too, for the Legion bridge.
     const summary = `a person's message, Dispatch message ${send.id} attempt ${send.attempt}; its words are not shown here`
     const told = await ledger.liveFailed(
       sessionID,
       { ...envelope, payload_summary: summary },
       cause,
+      { messageId: send.id, attempt: send.attempt },
     )
     return replied || told
   }
@@ -3018,7 +3020,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * instead, with no throw, so its refusals count toward no give-up and no notice ever names it. So
    * is a frame whose line the bridge never answered before the inbox's connection ended
    * (`InboxUnansweredError`): the bridge may hold that line still and hand it to Claude Code, so a
-   * give-up would tell the person of a message that may yet run.
+   * give-up would tell the person of a message that may yet run. So too is a frame of an attempt
+   * whose native write this session cannot tell (`NativeWriteUnknownError`): recovery decides that
+   * attempt, and a give-up would tell the session that a Send it may have, or will get from
+   * recovery, is not coming back.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -3077,7 +3082,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         await settleGivenUp(owner, frame, error)
         return
       }
-      if (error instanceof InboxUnrecordedSendError || error instanceof InboxUnansweredError) {
+      if (
+        error instanceof InboxUnrecordedSendError ||
+        error instanceof InboxUnansweredError ||
+        error instanceof NativeWriteUnknownError
+      ) {
         frame.nak()
         return
       }

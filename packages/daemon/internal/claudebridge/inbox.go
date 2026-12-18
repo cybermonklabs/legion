@@ -709,6 +709,48 @@ func noticeEvent(d delivery) (string, bool) {
 	return event, event != ""
 }
 
+// noticeMessageField and noticeAttemptField open the lines that follow the event id in the notice
+// the current plugin's relay writes when it gives up the frame of a person's Send: the Send's
+// Dispatch message and attempt (reportFailed in packages/claude-envoy, failureNoticeFields in
+// packages/envoy-client). They come before every field a sender sets, since a person's Send's line
+// names its message id and never the frame's event id, which is all the header names.
+const (
+	noticeMessageField = "  message_id: "
+	noticeAttemptField = "  attempt: "
+)
+
+// noticeSend is the Dispatch message and attempt of the person's Send whose frame d, a relay's
+// notice (noticeEvent), gives up, as the fields after its event id name them, and whether they
+// do: a notice of an older plugin, or of any frame but a person's Send, names none.
+func noticeSend(d delivery) (message string, attempt int, ok bool) {
+	if _, ok := noticeEvent(d); !ok {
+		return "", 0, false
+	}
+	lines := strings.SplitN(strings.TrimPrefix(d.content, noticeHeader), "\n", 4)
+	if len(lines) < 3 {
+		return "", 0, false
+	}
+	value, ok := strings.CutPrefix(lines[1], noticeMessageField)
+	if !ok {
+		return "", 0, false
+	}
+	if message, ok = toonString(value); !ok || message == "" {
+		return "", 0, false
+	}
+	value, ok = strings.CutPrefix(lines[2], noticeAttemptField)
+	if !ok {
+		return "", 0, false
+	}
+	if value, ok = toonString(value); !ok {
+		return "", 0, false
+	}
+	attempt, err := strconv.Atoi(value)
+	if err != nil || attempt < 1 {
+		return "", 0, false
+	}
+	return message, attempt, true
+}
+
 // cardLines is what is left to read of a card's content, a line at a time.
 type cardLines struct{ rest string }
 

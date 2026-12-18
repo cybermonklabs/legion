@@ -1970,6 +1970,61 @@ test("a person's Send the bridge refuses with no code counts toward the give-up:
   }
 })
 
+// The Legion bridge keeps a person's Send's line under the Send's Dispatch message id, never under
+// its frame's event id, which is all the failure notice's header names. So the notice of a person's
+// Send's frame names its message and attempt in the two fields right after the event id, before
+// every field a sender sets, where the bridge reads them to keep the notice of a Send it holds from
+// Claude Code.
+test("the failure notice of a person's Send names its Dispatch message and attempt in the fields right after its event id", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  const session = await pane(directory)
+  try {
+    for (let delivered = 1; delivered <= 3; delivered += 1) await session.deliver(delivered)
+    expect(inbox.notices()).toHaveLength(1)
+    const [notice] = inbox.notices()
+    expect(notice?.message).toBeUndefined()
+    expect(notice?.content?.split("\n").slice(0, 5)).toEqual([
+      "envoy:",
+      "  notice: message not shown",
+      `  event_id: evt-${MESSAGE}-1`,
+      `  message_id: ${MESSAGE}`,
+      '  attempt: "1"',
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// A restored Send whose native write the restore's failed read of Claude Code's transcript leaves
+// unknown is recovery's to decide: the Legion bridge's journal owes the line it holds, and a
+// recovery pass settles it once a read does. Each frame of it that comes back meanwhile hands
+// nothing to the bridge and is answered nak, counting toward no give-up, so no failure notice
+// tells the session that the Send is not coming back.
+test("a frame of a restored Send whose write the restore's failed read leaves unknown is answered nak past the third time, with no failure notice and no line", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [KEY], receipt_states: [[KEY, "reserved"]] }))
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, async () => {
+    throw new Error("the transcript cannot be read")
+  })
+  try {
+    await until("the restore's failed read", () => session.state().nativeUnknown(KEY))
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.notices()).toEqual([])
+    expect(inbox.sends()).toEqual([])
+    expect(session.state().nativeUnknown(KEY)).toBe(true)
+    expect(session.dispatchCalls.filter(([call]) => call === "accept")).toEqual([])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 /** The error reply of a Send the bridge answered not taken at each offer, by the lasting drop its
  *  last answer names: the words the person reads on the Send's card. */
 const GIVEN_UP_REPLIES = {

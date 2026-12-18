@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A frame of a restored Send whose write the plugin cannot tell, as after a restart whose read of
+  Claude Code's transcript failed, is now offered again with no failure counted toward the relay's
+  give-up, so no "message not shown" notice names it: recovery decides that Send, the Legion
+  bridge's journal or the plugin's own recovery pass. Before, the relay gave such a frame up at its
+  third delivery and told the session the message was not shown and not coming back, while the
+  bridge had handed it over or still owed it. The failure notice of a person's Send now names the
+  Send's Dispatch message and attempt in fields of their own (`message_id`, `attempt`) right after
+  the event id, so the Legion bridge can tie the notice to the Send it holds.
+time: 2026-12-18T02:00:00Z
+custom:
+    Issue: LINUX-2471

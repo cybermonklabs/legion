@@ -915,6 +915,13 @@ function pickedEffort(value: string): ModEffort | undefined {
   return value !== "" && Number.isFinite(number) ? number : undefined
 }
 
+/** The refusal of a frame of an attempt this session holds a reservation of whose native write
+ *  it cannot tell (`UserTurnState.nativeUnknown`). Recovery decides that attempt: the Legion
+ *  bridge's journal, which owes the line it holds, or a recovery pass once a read or Dispatch's
+ *  thread settles it. So the frame counts toward no give-up, and no failure notice tells the
+ *  session that a Send it may have, or will get from recovery, is not coming back. */
+export class NativeWriteUnknownError extends UserTurnAcceptanceUnresolvedError {}
+
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
   const rowRecipient = options.sessionId()
@@ -1733,7 +1740,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         const saved = settleSaved()
         if (saved !== undefined) return saved
         if (state.nativeUnknown(key)) {
-          throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+          throw new NativeWriteUnknownError(delivery, nativeUnknownReason(state, key))
         }
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
@@ -2943,10 +2950,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // bridge held its line back, for good (`nativeUnknown`). Its frame neither hands the Send
       // over again nor becomes a card, and returns to the listener.
       if (state.nativeUnknown(key)) {
-        throw new UserTurnAcceptanceUnresolvedError(
-          rendered.delivery,
-          nativeUnknownReason(state, key),
-        )
+        throw new NativeWriteUnknownError(rendered.delivery, nativeUnknownReason(state, key))
       }
       return preparedFrame(frameOptions?.handoffEnds, async (frameEnds) => {
         const accept = await accepted(

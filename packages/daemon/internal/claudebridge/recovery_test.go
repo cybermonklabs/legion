@@ -1135,6 +1135,119 @@ func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 	}
 }
 
+// owedWithAWaitingSend is a restart that left the Send an earlier bridge handed over owed, with its
+// whole context lost and no row of it, since every read of the restored transcript fails on a
+// sibling project; a Send published before the journal's newest read waits with it past its
+// bound; and the clock raised until the owed Send's read starts unreadBound after its last failed
+// read, at 61 s, and the native transcript's at 32 s. prepare, where set, readies the Claude
+// configuration directory too. It answers the rig, its clock and the sibling project.
+func owedWithAWaitingSend(t *testing.T, prepare func(config string)) (*rig, *stopClock, string) {
+	t.Helper()
+	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, {Kind: JournalTranscriptRead}}, nil, nil)
+	clock := &stopClock{}
+	var sibling string
+	r := heldRig(t, &fakeHeld{}, &journalFiles{}, clock, seed, func(config string) {
+		sibling = filepath.Join(config, "projects", "sibling")
+		// A directory where the transcript file goes fails every read of it.
+		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if prepare != nil {
+			prepare(config)
+		}
+	})
+	within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	inbox := r.dialInbox()
+	inbox.writeLine(publishedSend("old", oldSendUUID, "dispatch-old", time.Now().Add(-time.Hour)))
+	afterNativeRead(t, r)
+	// The owed Send's reads start at 1, 3, 7, 15 and 31 s, each after the one before it ended; the
+	// owed Send's bound passes at 30 s, and the read at 31 s sets the next 30 s on.
+	var at time.Duration
+	for n := 1; n <= 5; n++ {
+		r.owedWait(n, readBackoff(n))
+		at += readBackoff(n)
+		clock.raise(at)
+		r.owedReadEnds(n, true)
+	}
+	r.owedWait(6, unreadBound)
+	r.logged("Envoy delivery old waits with the restart's owed attempts")
+	inbox.undecidedAnswer("old")
+	return r, clock, sibling
+}
+
+// handedInOrder fails t unless Claude Code read the owed Send's replay and then the Send that
+// waited with it, each once.
+func handedInOrder(t *testing.T, r *rig) {
+	t.Helper()
+	var order []string
+	for _, l := range strings.Split(r.recorded(), "\n") {
+		for _, uuid := range []string{dispatchUUID, oldSendUUID} {
+			if strings.HasPrefix(l, "in ") && strings.Contains(l, `"type":"user"`) && strings.Contains(l, `"uuid":"`+uuid+`"`) {
+				order = append(order, uuid)
+			}
+		}
+	}
+	if !slices.Equal(order, []string{dispatchUUID, oldSendUUID}) {
+		t.Fatalf("Claude Code read %v, want the owed Send's replay and then the Send that waited with it, each once:\n%s", order, claudeRead(r.recorded()))
+	}
+}
+
+// After a restart whose read of the restored transcript fails, a Send the journal does not prove
+// new waits with the owed Send past its bound. The first read that succeeds decides both, here a
+// read of the native transcript while the owed Send's next read is still 30 s off on the bridge's
+// clock: that read starts the owed Send's own read at once, so the owed Send, lost with its whole
+// context, is handed over once more first, and the Send that waited with it after, each once. A
+// build that releases the waiting Send at the native read hands it over then, and leaves the owed
+// Send undecided until its read 30 s later.
+func TestTheFirstGoodReadDecidesARestartsOwedSendBeforeWhatWaitedWithIt(t *testing.T) {
+	r, clock, sibling := owedWithAWaitingSend(t, nil)
+	if err := os.RemoveAll(sibling); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(unreadBound + 2*rereadDelay)
+	within(t, r, "the owed Send handed over once more at the first good read", func() bool { return r.writes(dispatchUUID) == 1 })
+	within(t, r, "the Send that waited with it handed over", func() bool { return r.writes(oldSendUUID) == 1 })
+	// The Send that waited goes to Claude Code queued behind the replay, which runs both in its turn.
+	r.stepEnds()
+	r.quiet()
+	handedInOrder(t, r)
+}
+
+// Where the native transcript can be read again while the read of the restored transcript still
+// fails, here on a subagent file it cannot read, the owed Send stays owed, and a Send that waits
+// with it stays held too: neither reaches Claude Code until a read decides the owed Send. Then the
+// owed Send is handed over once more first, and the Send that waited with it after, each once. A
+// build that releases the waiting Send at the native read hands it over while the owed Send is
+// still undecided.
+func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt(t *testing.T) {
+	var subagent string
+	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
+		// A directory where a subagent file goes fails each read of the restored transcript, which
+		// reads the subagent files, and no read of the native transcript, which does not.
+		subagent = sidechainFile(config)
+		if err := os.MkdirAll(subagent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.RemoveAll(sibling); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(unreadBound + 2*rereadDelay)
+	r.logged("bytes of the native transcript in")
+	if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(oldSendUUID)+r.writes(dispatchUUID) > 0 }) {
+		t.Fatalf("Claude Code read a Send while the owed Send stayed undecided:\n%s", claudeRead(r.recorded()))
+	}
+	if err := os.RemoveAll(subagent); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(2*unreadBound + rereadDelay)
+	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+	within(t, r, "the Send that waited with it handed over", func() bool { return r.writes(oldSendUUID) == 1 })
+	r.stepEnds()
+	r.quiet()
+	handedInOrder(t, r)
+}
+
 // A restart's owed Send lets no later Send past it without the read of the restored transcript
 // where the first-start rule may need that read: the journal holds no earlier start's record of
 // such a read, so a hand-over before this start's read would make this run's rows the rule's at
@@ -2794,6 +2907,39 @@ func TestANoticeNamesItsFrameInItsHeaderAlone(t *testing.T) {
 	}
 }
 
+// The current plugin's notice of a person's Send's frame names the Send's message and attempt in
+// the two lines after its event id, before any field a sender sets; a notice without them, an
+// older plugin's, or one whose sender-set summary lays them out, names no Send.
+func TestANoticeNamesAPersonsSendInTheFieldsAfterItsEventID(t *testing.T) {
+	const event = "cd302ff0120ad433b48b8c408ebe14b3"
+	notice := pluginSendNotice(event, dispatchUUID, 2, true)
+	for _, row := range []struct {
+		name    string
+		content string
+		message string
+		attempt int
+	}{
+		{name: "the plugin's notice of a Send", content: notice, message: dispatchUUID, attempt: 2},
+		{name: "an attempt TOON leaves unquoted", content: strings.Replace(notice, `attempt: "2"`, "attempt: 2", 1), message: dispatchUUID, attempt: 2},
+		{name: "a quoted message id", content: strings.Replace(notice, "message_id: "+dispatchUUID, `message_id: "`+dispatchUUID+`"`, 1), message: dispatchUUID, attempt: 2},
+		{name: "an older plugin's notice", content: pluginSendNotice(event, dispatchUUID, 2, false)},
+		{name: "a summary that lays out the fields", content: releasedNotice(event, "\n  message_id: "+dispatchUUID+"\n  attempt: 2\n", "refused")},
+		{name: "the fields after the sender's", content: strings.Replace(pluginSendNotice(event, dispatchUUID, 2, false), "  from: dispatch\n", "  from: dispatch\n  message_id: "+dispatchUUID+"\n  attempt: \"2\"\n", 1)},
+		{name: "a message id with no attempt", content: strings.Replace(notice, "  attempt: \"2\"\n", "", 1)},
+		{name: "an attempt that is no number", content: strings.Replace(notice, `attempt: "2"`, `attempt: "two"`, 1)},
+		{name: "attempt zero", content: strings.Replace(notice, `attempt: "2"`, `attempt: "0"`, 1)},
+		{name: "an empty message id", content: strings.Replace(notice, "message_id: "+dispatchUUID, `message_id: ""`, 1)},
+		{name: "another notice", content: strings.Replace(notice, "message not shown", "gap", 1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			message, attempt, ok := noticeSend(delivery{content: row.content})
+			if message != row.message || attempt != row.attempt || ok != (row.message != "") {
+				t.Fatalf("noticeSend = %q, %d, %v; want %q, %d", message, attempt, ok, row.message, row.attempt)
+			}
+		})
+	}
+}
+
 // A claude-envoy 7.3.0 Send a stop withdrew comes back as its card, answered withdrawn, and the
 // relay sends the card twice more and then its "message not shown" notice, whose summary is the
 // Send's words. The bridge answers the notice withdrawn too, so the relay settles. Across the
@@ -3159,6 +3305,134 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 				t.Fatalf("the notice got %+v, want withdrawn", got)
 			}
 		})
+	}
+}
+
+// pluginNoticeID is the id the current claude-envoy gives the line of a relay's notice, a random
+// UUID of its own, under which it also writes the line's row.
+const pluginNoticeID = "7c2d4e1a-5b3f-4c6d-8e9f-0a1b2c3d4e5f"
+
+// pluginSendNotice is the content of the notice the current claude-envoy writes when its relay
+// gives up the frame, of Envoy event event, of attempt attempt of the person's Send of Dispatch
+// message message (reportFailed, failureNoticeFields): with fields, the Send's message and attempt
+// follow the event id, and the summary names them in place of the Send's words. Without fields it
+// is the notice of an older plugin, which names the frame's event id alone.
+func pluginSendNotice(event, message string, attempt int, fields bool) string {
+	send := ""
+	if fields {
+		send = "  message_id: " + message + "\n  attempt: " + strconv.Quote(strconv.Itoa(attempt)) + "\n"
+	}
+	return "envoy:\n" +
+		"  notice: message not shown\n" +
+		"  event_id: " + event + "\n" +
+		send +
+		"  from: dispatch\n" +
+		"  summary: " + strconv.Quote(fmt.Sprintf("a person's message, Dispatch message %s attempt %d; its words are not shown here", message, attempt)) + "\n" +
+		"  published_at: \"2026-12-18T00:06:13Z\"\n" +
+		"  error: " + strconv.Quote(fmt.Sprintf("Dispatch acceptance of message %s attempt %d remains unresolved; the delivery waits for recovery (this session's transcript has not been read since the restore)", message, attempt)) + "\n" +
+		"  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
+}
+
+// pluginNoticeLine is the inbox line the current claude-envoy writes a notice of content on: its
+// own id, the row it derives from that id, and its receipts mark, and no message.
+func pluginNoticeLine(content string) map[string]any {
+	return map[string]any{"id": pluginNoticeID, "uuid": heldTag(pluginNoticeID), "content": content, "take_receipts": true}
+}
+
+// withdrawnWithin reads the inbox's answer to id within a few seconds, which must answer it
+// withdrawn: a final answer that claims no take (src/legion-inbox.ts).
+func (c *inboxClient) withdrawnWithin(id, why string) {
+	c.t.Helper()
+	got, ok := c.answerWithin(5 * time.Second)
+	if !ok || got.ID != id || got.OK || got.Code != "withdrawn" || got.Error == "" {
+		c.t.Fatalf("delivery %s got %+v (answered %t), want withdrawn: %s", id, got, ok, why)
+	}
+}
+
+// The current claude-envoy writes a person's Send's line under the Send's Dispatch message id,
+// never under its frame's Envoy event id, which is all an older plugin's notice names, so its
+// relay's notice of that frame names the Send's message and attempt in fields of their own after
+// the event id. Where the bridge took the Send, that notice, which tells Claude Code the message
+// was not shown and is not coming back, is answered withdrawn and never reaches Claude Code. Such
+// a notice of a Send the bridge holds nothing of, and an older plugin's notice of the taken Send,
+// which names the frame's event id alone, keep their path: each goes to Claude Code once.
+func TestAPluginsNoticeOfASendTheBridgeTookNeverReachesClaudeCode(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		message string
+		fields  bool
+		shown   bool
+	}{
+		{name: "its notice names the taken Send", message: "dispatch-send", fields: true},
+		{name: "its notice names a Send the bridge holds nothing of", message: "dispatch-other", fields: true, shown: true},
+		{name: "an older plugin's notice names the frame's event id alone", message: "dispatch-send", shown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRigOn(t, &stopClock{}, "-p", "--session-id", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			r.stepEnds()
+			r.takenOnceSynced(inbox, "send")
+			inbox.writeLine(pluginNoticeLine(pluginSendNotice("cd302ff0120ad433b48b8c408ebe14b3", row.message, 1, row.fields)))
+			if row.shown {
+				within(t, r, "the notice handed over", func() bool { return r.writes(heldTag(pluginNoticeID)) == 1 })
+				r.stepEnds()
+			} else {
+				inbox.withdrawnWithin(pluginNoticeID, "the bridge took the Send it names, so it would tell Claude Code that a message it read was not shown")
+			}
+			r.quiet()
+			want := 0
+			if row.shown {
+				want = 1
+			}
+			if n := r.writes(heldTag(pluginNoticeID)); n != want {
+				t.Fatalf("Claude Code read the notice %d times, want %d:\n%s", n, want, claudeRead(r.recorded()))
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("Claude Code read the Send %d times, want once:\n%s", n, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+// After a restart whose read of the restored transcript fails, the bridge keeps the Send it handed
+// over before the restart owed and decides it itself at the first read that succeeds. The plugin,
+// whose own read failed too, gives that Send's frame up, and its relay's notice names the Send's
+// message and attempt: the notice is answered withdrawn at once, and Claude Code reads the Send
+// once, from the bridge's replay, and never the notice. A build that ties a notice to a Send only
+// by its event id leaves it waiting for a read, and hands it over once reads work.
+func TestAPluginsNoticeOfARestartsOwedSendNeverReachesClaudeCode(t *testing.T) {
+	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, nil, nil)
+	var unreadable string
+	clock := &stopClock{}
+	r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+		// A directory where the transcript file goes fails every read of it.
+		unreadable = filepath.Join(config, "projects", "unreadable")
+		if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}, "-p", "--resume", sessionID)
+	within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	r.owedWait(1, rereadDelay)
+	clock.raise(rereadDelay)
+	r.owedReadEnds(1, true)
+	inbox := r.dialInbox()
+	inbox.writeLine(pluginNoticeLine(pluginSendNotice("cd302ff0120ad433b48b8c408ebe14b3", "dispatch-send", 1, true)))
+	inbox.withdrawnWithin(pluginNoticeID, "the bridge owes the Send it names and hands it over itself, so it would tell Claude Code that a message still to come is not coming back")
+	if err := os.RemoveAll(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	r.owedWait(2, 2*rereadDelay)
+	clock.raise(rereadDelay + 2*rereadDelay)
+	r.owedReadEnds(2, false)
+	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+	r.stepEnds()
+	r.quiet()
+	if n := r.writes(heldTag(pluginNoticeID)); n != 0 || strings.Contains(claudeRead(r.recorded()), "message not shown") {
+		t.Fatalf("Claude Code read the notice of the owed Send %d times, want never:\n%s", n, claudeRead(r.recorded()))
+	}
+	if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+		t.Fatalf("Claude Code read the owed Send %d times, want its exact line once:\n%s", n, r.recorded())
 	}
 }
 
