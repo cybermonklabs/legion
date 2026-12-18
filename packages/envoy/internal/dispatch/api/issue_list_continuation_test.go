@@ -149,13 +149,13 @@ func (rig *continuationRig) requireTraced(t *testing.T, target string, before in
 			continue
 		}
 		if wire.Failed {
-			t.Fatalf("%s: the database refused a statement (%s): %s", target, wire.Code, abbreviated(text))
+			t.Fatalf("%s: the database refused a statement (%s): %s", target, wire.Code, abbreviatedStatement(text))
 		}
 		for next < len(statements) && strings.TrimSpace(statements[next].sent) != text {
 			next++
 		}
 		if next == len(statements) {
-			t.Fatalf("%s: the database ran a statement the request's trace does not hold in its order: %s", target, abbreviated(text))
+			t.Fatalf("%s: the database ran a statement the request's trace does not hold in its order: %s", target, abbreviatedStatement(text))
 		}
 		next++
 	}
@@ -190,8 +190,9 @@ func listStatements(statements []speedStatement) []string {
 	return texts
 }
 
-// abbreviated is sql on one line, cut to 160 characters, for a failure to name a statement by.
-func abbreviated(sql string) string {
+// abbreviatedStatement is sql on one line, cut to 160 characters, for a failure to name a statement
+// by.
+func abbreviatedStatement(sql string) string {
 	line := strings.Join(strings.Fields(sql), " ")
 	if len(line) > 160 {
 		return line[:160] + "…"
@@ -199,11 +200,11 @@ func abbreviated(sql string) string {
 	return line
 }
 
-// abbreviatedAll is each of texts abbreviated, one a line.
+// abbreviatedAll is each of texts abbreviated (abbreviatedStatement), one a line.
 func abbreviatedAll(texts []string) string {
 	lines := make([]string, len(texts))
 	for i, text := range texts {
-		lines[i] = fmt.Sprintf("  %d. %s", i+1, abbreviated(text))
+		lines[i] = fmt.Sprintf("  %d. %s", i+1, abbreviatedStatement(text))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -580,6 +581,13 @@ func oracleResolvesTo(issues map[string]storedIssueMeta, key string, level int16
 	return priority != nil && *priority == level
 }
 
+// oracleResolvedPriority is the priority the issue key resolves to for a reader who may read every
+// issue (oracleReadablePriority).
+func oracleResolvedPriority(issues map[string]storedIssueMeta, key string) *int16 {
+	priority, _ := oracleReadablePriority(issues, key, func(storedIssueMeta) bool { return true })
+	return priority
+}
+
 // oracleAdvances reports whether the issue key passes the advances filter of the priorities named
 // matches, over stated (loadStatedAdvances): without own, where it or an issue above it states one;
 // with own=true, where it states one that no issue above it states.
@@ -697,7 +705,7 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 	}
 	for index, statement := range statements {
 		if (index < begin || index > commit) && (strings.Contains(statement.sent, "issues") || namesContinuationTable(statement.sent)) {
-			t.Errorf("%s: statement %d, outside its transaction (%d to %d), reads the list: %s", label, index, begin, commit, abbreviated(statement.sent))
+			t.Errorf("%s: statement %d, outside its transaction (%d to %d), reads the list: %s", label, index, begin, commit, abbreviatedStatement(statement.sent))
 		}
 	}
 	if routeStatus {
@@ -967,7 +975,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			for _, text := range inTransaction {
 				for _, summary := range []string{"subjects_chain", "blockers", "open_asks"} {
 					if text != byKeyText && regexp.MustCompile(`\b`+summary+`\b`).MatchString(text) {
-						t.Errorf("a statement of the page that is not its read by key names the summary term %s: %s", summary, abbreviated(text))
+						t.Errorf("a statement of the page that is not its read by key names the summary term %s: %s", summary, abbreviatedStatement(text))
 					}
 				}
 			}
@@ -1031,7 +1039,7 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 		t.Errorf("%s: status=%d (%s) and without continuation %d (%s), want both 200", label, opted.resp.Code, opted.resp.Body.String(), plain.resp.Code, plain.resp.Body.String())
 		return
 	}
-	requireSamePage(t, label, opted, plain)
+	requireSameAnswer(t, label, opted, plain)
 	requireNoNextLink(t, label, opted.resp)
 	requireNoContinuationRows(t, label, database)
 
@@ -1053,15 +1061,15 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 			if at < 0 {
 				at = strings.Index(statement.sent, "issue_continuation")
 			}
-			t.Errorf("%s: sent a statement of the continuation tables: …%s", label, abbreviated(statement.sent[at:]))
+			t.Errorf("%s: sent a statement of the continuation tables: …%s", label, abbreviatedStatement(statement.sent[at:]))
 		case keyStatements[statement.sent]:
-			t.Errorf("%s: sent a key statement: %s", label, abbreviated(statement.sent))
+			t.Errorf("%s: sent a key statement: %s", label, abbreviatedStatement(statement.sent))
 		}
 	}
 }
 
-// requireSamePage fails unless opted answers the items and the total that plain answers.
-func requireSamePage(t testing.TB, label string, opted, plain continuationAnswer) {
+// requireSameAnswer fails unless opted answers the items and the total that plain answers.
+func requireSameAnswer(t testing.TB, label string, opted, plain continuationAnswer) {
 	t.Helper()
 	optedPage := decodeBody[v2IssueListTestPage](t, opted.resp)
 	plainPage := decodeBody[v2IssueListTestPage](t, plain.resp)
@@ -1173,7 +1181,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 					if opted.resp.Code != http.StatusOK || plain.resp.Code != http.StatusOK {
 						t.Fatalf("status=%d (%s) and without continuation %d (%s), want both 200", opted.resp.Code, opted.resp.Body.String(), plain.resp.Code, plain.resp.Body.String())
 					}
-					requireSamePage(t, label, opted, plain)
+					requireSameAnswer(t, label, opted, plain)
 					requireNoNextLink(t, label, opted.resp)
 					requireNoContinuationRows(t, label, database)
 					prefix := row.set
@@ -1494,7 +1502,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		testwait.Receive(t, "the roster read's call of the listener", arrived)
 		for _, statement := range rig.trace.peek() {
 			if isBeginStatement(statement.sent) || strings.Contains(statement.sent, "issues") {
-				t.Errorf("while the listener held its answer the request sent %s: the roster is read before the transaction opens", abbreviated(statement.sent))
+				t.Errorf("while the listener held its answer the request sent %s: the roster is read before the transaction opens", abbreviatedStatement(statement.sent))
 			}
 		}
 		holding.Store(false)
@@ -2279,7 +2287,7 @@ func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) 
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, `explain (analyze, buffers, serialize binary, format json) `+statement.sql, statement.arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", abbreviated(statement.sql), err)
+		t.Fatalf("explain %s: %v", abbreviatedStatement(statement.sql), err)
 	}
 	// explaintest reads the plan's nodes; the blocks of serializing the answer stand beside the
 	// plan, in its Serialization, which explaintest does not read.
@@ -2290,7 +2298,7 @@ func readKeyRows(t *testing.T, database *store.Store, statement speedStatement) 
 		} `json:"Serialization"`
 	}
 	if err := json.Unmarshal(raw, &serialized); err != nil || len(serialized) != 1 {
-		t.Fatalf("decode the plan of %s (%v): %s", abbreviated(statement.sql), err, raw)
+		t.Fatalf("decode the plan of %s (%v): %s", abbreviatedStatement(statement.sql), err, raw)
 	}
 	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 	var read keyRowsRead
@@ -3029,26 +3037,26 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 				want = pinnedPlanSettings
 			}
 			if entry.settings != want {
-				t.Errorf("%s: statement %d (key statement %s) ran with settings %+v, want %+v", label, index, abbreviated(entry.sql), entry.settings, want)
+				t.Errorf("%s: statement %d (key statement %s) ran with settings %+v, want %+v", label, index, abbreviatedStatement(entry.sql), entry.settings, want)
 			}
 			continue
 		}
 		isRestore := index > 0 && observed[index-1].sql == keyText && strings.Contains(entry.sql, "set_config")
 		if wantPinned && isRestore {
 			if entry.settings != pinnedPlanSettings {
-				t.Errorf("%s: statement %d (restore %s) ran with settings %+v, want %+v", label, index, abbreviated(entry.sql), entry.settings, pinnedPlanSettings)
+				t.Errorf("%s: statement %d (restore %s) ran with settings %+v, want %+v", label, index, abbreviatedStatement(entry.sql), entry.settings, pinnedPlanSettings)
 			}
 			continue
 		}
 		if !wantPinned && strings.Contains(entry.sql, "set_config") {
-			t.Errorf("%s: statement %d sent a settings statement (%s), want none for a non-plain key statement", label, index, abbreviated(entry.sql))
+			t.Errorf("%s: statement %d sent a settings statement (%s), want none for a non-plain key statement", label, index, abbreviatedStatement(entry.sql))
 		}
 		if entry.settings != baseline {
-			t.Errorf("%s: statement %d (%s) ran with settings %+v, want baseline %+v", label, index, abbreviated(entry.sql), entry.settings, baseline)
+			t.Errorf("%s: statement %d (%s) ran with settings %+v, want baseline %+v", label, index, abbreviatedStatement(entry.sql), entry.settings, baseline)
 		}
 	}
 	if !sawKey {
-		t.Errorf("%s: never saw key statement %s among %d statements", label, abbreviated(keyText), len(observed))
+		t.Errorf("%s: never saw key statement %s among %d statements", label, abbreviatedStatement(keyText), len(observed))
 	}
 }
 
@@ -3149,7 +3157,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 		failures := &collectedFailures{TB: t}
 		requirePlanPins(failures, "the control", observed, keyText, true, baseline)
 		named := slices.ContainsFunc(failures.failures, func(failure string) bool {
-			return strings.Contains(failure, abbreviated(byKeyText))
+			return strings.Contains(failure, abbreviatedStatement(byKeyText))
 		})
 		if !named {
 			t.Errorf("requirePlanPins passed a request whose readPageSummaries ran with enable_seqscan=off, or failed without naming the statement: %q", failures.failures)

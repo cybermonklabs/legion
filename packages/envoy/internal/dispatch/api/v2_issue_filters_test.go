@@ -2174,23 +2174,38 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// filter terms its priority=, advances= and own= filters need, each also in its routes form under
 	// route_status=live, and the statement that keeps the keys a route_status read's roster chose.
 	// Each row reads a first page of one issue, so every list of two or more keeps the rest, and its
-	// kept keys are held to the oracle: priority= of the level the most issues resolve to
-	// (oracleResolvedPriority), advances=any of the relations the issues state
-	// (loadStatedAdvances), and own=true beside it, which a set with ancestor= or key= reads in its
-	// advances form. Each key statement's text holds the terms its form names and no other
-	// (requireKeyStatementTerms).
-	stated := loadStatedAdvances(t, database)
+	// kept keys are held to the oracle as each credential reads the chains: priority= of the level
+	// the most issues resolve to (oracleResolvedPriority), each issue's priority as the credential
+	// reads it (oracleReadablePriority), advances=any of the relations the issues state as the
+	// credential reads them (oracleReadableAdvances), and own=true beside it, which a set with
+	// ancestor= or key= reads in its advances form. Each key statement's text holds the terms its
+	// form names and no other (requireKeyStatementTerms).
 	levels := map[int16]int{}
-	var level int16
+	var keptLevel int16
 	for key := range issues {
 		if resolved := oracleResolvedPriority(issues, key); resolved != nil {
 			levels[*resolved]++
-			if levels[*resolved] > levels[level] || levels[*resolved] == levels[level] && *resolved < level {
-				level = *resolved
+			if levels[*resolved] > levels[keptLevel] || levels[*resolved] == levels[keptLevel] && *resolved < keptLevel {
+				keptLevel = *resolved
 			}
 		}
 	}
-	anyPriority := func(string) bool { return true }
+	keptPriority := func(c accessCred, m storedIssueMeta) bool {
+		priority, _ := oracleReadablePriority(issues, m.Key, seesOf(c))
+		return priority != nil && *priority == keptLevel
+	}
+	keptAdvances := func(c accessCred, m storedIssueMeta, ownOnly bool) bool {
+		own, inherited := oracleReadableAdvances(issues, stated, m.Key, seesOf(c))
+		if !ownOnly {
+			return len(own) > 0 || len(inherited) > 0
+		}
+		for priority := range own {
+			if !inherited[priority] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, indexRow := range []struct {
 		name, target string
 		keep         func(storedIssueMeta) bool
@@ -2225,7 +2240,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						query string
 					}{
 						{set.query != "", set.query}, {openOnly, "open=true"}, {pinned, "pinned=true"},
-						{form.priority, "priority=" + strconv.Itoa(int(level))}, {form.advances, "advances=any"}, {form.own, "own=true"},
+						{form.priority, "priority=" + strconv.Itoa(int(keptLevel))}, {form.advances, "advances=any"}, {form.own, "own=true"},
 						{routes, "route_status=live"},
 					} {
 						if query.set {
@@ -2238,8 +2253,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						expected: func(c accessCred) []storedIssueMeta {
 							return filterOracle(c, func(m storedIssueMeta) bool {
 								return set.keep(m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
-									(!form.priority || oracleResolvesTo(issues, m.Key, level)) &&
-									(!form.advances || oracleAdvances(issues, stated, m.Key, anyPriority, form.own))
+									(!form.priority || keptPriority(c, m)) &&
+									(!form.advances || keptAdvances(c, m, form.own))
 							})
 						},
 					})
@@ -2336,7 +2351,14 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 					if !priorityCreds[cred.name] {
 						return
 					}
-					for _, filter := range []string{strconv.Itoa(int(level)), "none"} {
+					// A key statement's row whose target names priority= or advances= already reads
+					// that filter in its own form (keptPriority, keptAdvances): a second value would
+					// read the union of the two.
+					priorities := []string{strconv.Itoa(int(level)), "none"}
+					if strings.Contains(row.target, "priority=") {
+						priorities = nil
+					}
+					for _, filter := range priorities {
 						target := withQuery(row.target, "priority="+filter)
 						got, total := read(target)
 						var kept []storedIssueMeta
@@ -2355,6 +2377,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 					advances := []advancesRead{{"advances=access-01", "access-01", false}, {"advances=none", "none", false}}
 					if row.stored {
 						advances = append(advances, advancesRead{"advances=access-01&own=true", "access-01", true})
+					}
+					if strings.Contains(row.target, "advances=") || strings.Contains(row.target, "own=") {
+						advances = nil
 					}
 					for _, filter := range advances {
 						target := withQuery(row.target, filter.query)

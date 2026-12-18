@@ -44,9 +44,8 @@
 -- Two new tables and their indexes: the migration locks only the relations it creates, the
 -- foreign key's SHARE ROW EXCLUSIVE included, which falls on issue_continuations, and it reads,
 -- locks and rewrites no existing table or row. The release before this one neither reads nor
--- writes these tables, so it serves beside this one on the migrated database: an expansion, as a
--- rolling update requires of a migration (cmd/dispatch/README.md, "Database migrations"). Its
--- census answers 0.
+-- writes these tables, so it serves beside this one on the migrated database, as a rolling update
+-- requires of a migration (cmd/dispatch/README.md, "Two builds at once").
 create table issue_continuations (
   id uuid primary key,
   owner text not null,

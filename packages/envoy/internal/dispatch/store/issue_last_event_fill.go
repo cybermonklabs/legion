@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // IssueNewestEventID is the id of the newest event of the issue whose key the SQL expression key
@@ -141,7 +142,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin an issue_last_event fill batch: %w", err)

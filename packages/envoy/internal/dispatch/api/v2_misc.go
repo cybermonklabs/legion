@@ -173,17 +173,18 @@ type blockLinksV2 struct {
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
 // answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
-	who := s.requestReader(r)
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, who, documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -206,12 +207,14 @@ type referenceTargetsV2Query struct {
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -259,10 +262,12 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured. %s A search of "+
+	"degraded. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
-	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
+	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
+	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
+	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+

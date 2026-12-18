@@ -101,15 +101,14 @@ function hereDocumentCorpus(): string[] {
   ];
 }
 
-/** Commands whose head line carries a `#`: the trailing comment AskGate puts an override flag in,
- * as the agent wrote it and as AskGate writes it back (every word quoted), with and without a
- * here-document after it, a comment holding what would be a second command, an
+/** Commands whose head line carries a `#`: a trailing comment of plain and of quoted words, with
+ * and without a here-document after it, a comment holding what would be a second command, an
  * expansion or a here-document opener, a `#` inside quotes and inside a word, a `#` after a
  * backslash or a Unicode blank, and a comment before a second command. */
 function commentCorpus(): string[] {
   return [
-    "dispatch comment --issue X-1 --body hi # --advisor-rebuttal 'r'",
-    "dispatch comment --issue X-1 --body hi # '--advisor-rebuttal' 'r'",
+    "dispatch comment --issue X-1 --body hi # see 'r'",
+    "dispatch comment --issue X-1 --body hi # 'see' 'r'",
     "dispatch x #c",
     "dispatch x\t# c",
     "dispatch x # c; echo SECOND",
@@ -123,16 +122,8 @@ function commentCorpus(): string[] {
     "dispatch x \\ # c",
     lines("dispatch x # c", "echo SECOND"),
     lines("dispatch x # <<'EOF'", "echo SECOND", "EOF"),
-    lines(
-      "dispatch ask --issue X-1 --question-file - <<'EOF' # --advisor-rebuttal 'r'",
-      "a",
-      "EOF"
-    ),
-    lines(
-      "dispatch ask --issue X-1 --question-file - <<'EOF' # '--advisor-rebuttal' 'r'",
-      "a",
-      "EOF"
-    ),
+    lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a", "EOF"),
+    lines("dispatch ask --issue X-1 --question-file - <<'EOF' # 'see' 'r'", "a", "EOF"),
     lines("dispatch x <<-'EOF' # c", "\ta", "\tEOF"),
     lines("dispatch x <<'EOF' # c", "a", "EOF", "echo SECOND"),
     lines("dispatch x <<'EOF'# c", "a", "EOF"),
@@ -199,17 +190,13 @@ describe("a dispatch command's head", () => {
     expect(dispatchCommandHead("dispatch search --query x")).toBe("dispatch search --query x");
   });
 
-  test("drops the comment that ends the head line, as bash does, and the override AskGate keeps there", () => {
-    expect(
-      dispatchCommandHead("dispatch comment --issue X-1 --body hi # --advisor-rebuttal 'r'")
-    ).toBe("dispatch comment --issue X-1 --body hi");
+  test("drops the comment that ends the head line, as bash does", () => {
+    expect(dispatchCommandHead("dispatch comment --issue X-1 --body hi # see 'r'")).toBe(
+      "dispatch comment --issue X-1 --body hi"
+    );
     expect(
       dispatchCommandHead(
-        lines(
-          "dispatch ask --issue X-1 --question-file - <<'EOF' # --advisor-rebuttal 'r'",
-          "a question",
-          "EOF"
-        )
+        lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a question", "EOF")
       )
     ).toBe("dispatch ask --issue X-1 --question-file -");
     expect(dispatchCommandHead("dispatch x 'a # b' # c")).toBe("dispatch x 'a # b'");
@@ -260,17 +247,10 @@ describe("a dispatch command's head", () => {
       );
       expect(accepted).toContain(lines("dispatch x <<-'EOF'", "\tEOF\t", "\t\tEOF"));
       expect(accepted).toContain(
-        lines(
-          "dispatch ask --issue X-1 --question-file - <<'EOF' # --advisor-rebuttal 'r'",
-          "a",
-          "EOF"
-        )
+        lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a", "EOF")
       );
-      expect(accepted).toContain("dispatch comment --issue X-1 --body hi # --advisor-rebuttal 'r'");
-      // The form AskGate writes back: each word of the override quoted.
-      expect(accepted).toContain(
-        "dispatch comment --issue X-1 --body hi # '--advisor-rebuttal' 'r'"
-      );
+      expect(accepted).toContain("dispatch comment --issue X-1 --body hi # see 'r'");
+      expect(accepted).toContain("dispatch comment --issue X-1 --body hi # 'see' 'r'");
       expect(accepted.length).toBeGreaterThan(20);
     }
   );

@@ -1107,7 +1107,7 @@ func serveStream(t *testing.T, logged *lockedBuffer, fake *clocktest.Fake, targe
 				t.Fatalf("the stand-in stream panicked with %v, want http.ErrAbortHandler", recovered)
 			}
 		}()
-		HandlerFuncOn("/api/v1/issues", handler(cancel), fake).ServeHTTP(httptest.NewRecorder(), request)
+		HandlerFuncOn("/api/v1/issues", handler(cancel), fake, nil).ServeHTTP(httptest.NewRecorder(), request)
 	}()
 	return line(t, logged)
 }
@@ -1439,7 +1439,7 @@ func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 						t.Fatalf("the stand-in panicked with %v, want http.ErrAbortHandler", recovered)
 					}
 				}()
-				HandlerFuncOn(route, each.handler(fake, cancel), fake).ServeHTTP(httptest.NewRecorder(), request)
+				HandlerFuncOn(route, each.handler(fake, cancel), fake, nil).ServeHTTP(httptest.NewRecorder(), request)
 			}()
 			got := line(t, logged)
 			accesslogtest.Timings(t, got)

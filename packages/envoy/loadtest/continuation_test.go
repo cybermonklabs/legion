@@ -1264,11 +1264,13 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	}
 }
 
-// TestTheContinuationDirtyGroupRefusesASharePastItsBounds holds the dirty group's reading of
-// issues' pages to a share of pages not all-visible of at least 9% and at most 12% of relpages
-// (dirtyShareError): 900 of 10,000 pages and 1,200 of them pass, 899 and 1,201 do not, nor does a
-// table with no pages; the error names the share it read, the bounds and the share at the start of
-// the list's first-page phase; and a dirty group whose reading holds 25% not all-visible ends as a
+// TestTheContinuationDirtyGroupRefusesASharePastItsBounds holds the dirty group to the pages it
+// dirtied, at least 9% and at most 12% of relpages, and to a reading of issues' pages that then
+// holds at least 9% of them not all-visible (dirtyShareError): 900 and 1,200 dirtied of 10,000
+// pass, 899 and 1,201 do not; 1,000 dirtied with 2,500 not all-visible, a heap that held pages
+// not all-visible before the group, passes; 1,000 dirtied with 899 not all-visible does not, nor
+// does a table with no pages; the error names what it read, the bounds and the share at the start
+// of the list's first-page phase; and a dirty group that dirtied 500 of 10,000 pages ends as a
 // harness failure, no verdict, after the reading is kept in summary.json and before any wait of
 // the gate or any request, with autovacuum put back.
 //
@@ -1277,29 +1279,33 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 	start := &issuesVisibility{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 10_000, AllVisible: 9_950}}
 	for _, c := range []struct {
+		dirtied       int64
 		notAllVisible int64
 		pages         int64
 		ok            bool
-	}{{900, 10_000, true}, {899, 10_000, false}, {1_200, 10_000, true}, {1_201, 10_000, false}, {0, 0, false}} {
-		reading := issuesVisibility{Phase: "first-issues-dirty10", relationVisibility: relationVisibility{Pages: c.pages, AllVisible: c.pages - c.notAllVisible}}
+	}{
+		{900, 900, 10_000, true}, {899, 899, 10_000, false}, {1_200, 1_200, 10_000, true}, {1_201, 1_201, 10_000, false},
+		{1_000, 2_500, 10_000, true}, {1_000, 899, 10_000, false}, {0, 0, 0, false},
+	} {
+		reading := issuesVisibility{Phase: "first-issues-dirty10", relationVisibility: relationVisibility{Pages: c.pages, AllVisible: c.pages - c.notAllVisible}, RowsDirtied: c.dirtied}
 		err := dirtyShareError("first-issues-dirty10", reading, start)
 		if c.ok != (err == nil) {
-			t.Errorf("%d of %d pages not all-visible: dirtyShareError is %v, want an error only outside 9%% to 12%%", c.notAllVisible, c.pages, err)
+			t.Errorf("%d dirtied and %d of %d pages not all-visible: dirtyShareError is %v, want an error only for a dirtied share outside 9%% to 12%% or under 9%% not all-visible", c.dirtied, c.notAllVisible, c.pages, err)
 		}
 		if err != nil && c.pages > 0 {
-			for _, want := range []string{reading.share(), "9% to 12%", "at the start of first-issues it was 0.50% (50 of 10000 pages)"} {
+			for _, want := range []string{reading.share(), "9%", "at the start of first-issues it was 0.50% (50 of 10000 pages)"} {
 				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal of %d of %d pages %q names no %q", c.notAllVisible, c.pages, err, want)
+					t.Errorf("the refusal of %d dirtied and %d of %d pages %q names no %q", c.dirtied, c.notAllVisible, c.pages, err, want)
 				}
 			}
 		}
 	}
 
-	db := &fakeWindowDB{pages: []relationVisibility{{Pages: 10_000, AllVisible: 7_500}}, dirtied: 1_000}
+	db := &fakeWindowDB{pages: []relationVisibility{{Pages: 10_000, AllVisible: 7_500}}, dirtied: 500}
 	cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
 	err := cost.dirtyGroup(context.Background(), continuationIssues, true)
-	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "25.00% (2500 of 10000 pages)") || !strings.Contains(err.Error(), "9% to 12%") {
-		t.Errorf("a dirty group with 25%% of its pages not all-visible ended with %v, want a harness failure naming that share and the bounds", err)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "dirtied 500 of the 10000 pages") || !strings.Contains(err.Error(), "9% to 12%") {
+		t.Errorf("a dirty group that dirtied 500 of 10,000 pages ended with %v, want a harness failure naming what it dirtied and the bounds", err)
 	}
 	if want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", callAutovacuumReset}; !slices.Equal(callRuns(*calls), want) {
 		t.Errorf("the refused dirty group ran %v, want %v: no wait of the gate, no request, autovacuum put back", callRuns(*calls), want)
@@ -1308,7 +1314,7 @@ func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
 		t.Fatal(err)
 	}
-	if kept := summary.IssuesVisibility; len(kept) != 2 || kept[1].Phase != "first-issues-dirty10" || kept[1].AllVisible != 7_500 || kept[1].RowsDirtied != 1_000 {
+	if kept := summary.IssuesVisibility; len(kept) != 2 || kept[1].Phase != "first-issues-dirty10" || kept[1].AllVisible != 7_500 || kept[1].RowsDirtied != 500 {
 		t.Errorf("summary.json holds issues_visibility %+v, want the refused reading kept after the first-issues one", kept)
 	}
 }

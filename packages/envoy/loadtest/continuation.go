@@ -110,10 +110,10 @@ const (
 	// continuationDirtySuffix ends the form of each dirty group (first-<list>-dirty10): the first
 	// pages of a list sent once a tenth of issues' heap pages are dirtied.
 	continuationDirtySuffix = "-dirty10"
-	// dirtyShareMinPercent and dirtyShareMaxPercent bound the share of issues' pages that the
-	// visibility map does not mark all-visible once a tenth of them are dirtied, in percent of
-	// relpages: a dirty group whose reading lies outside them did not dirty a tenth of an otherwise
-	// all-visible heap, and ends the run as a harness failure.
+	// dirtyShareMinPercent and dirtyShareMaxPercent bound the share of issues' pages a dirty group
+	// dirties, in percent of relpages, and dirtyShareMinPercent the share the visibility map then
+	// does not mark all-visible: a dirty group outside them did not dirty a tenth of the heap, and
+	// ends the run as a harness failure (dirtyShareError).
 	dirtyShareMinPercent = 9
 	dirtyShareMaxPercent = 12
 	// continuationAutovacuumWait is the most the run waits, once it puts autovacuum back on issues
@@ -1107,7 +1107,7 @@ func (d continuationDB) largest(ctx context.Context) (continuationSize, error) {
 func (d continuationDB) visibleCounts(ctx context.Context, caller string) ([]continuationProjectCount, error) {
 	var sees []string
 	var restricted, private, listed bool
-	if err := d.conn.QueryRow(ctx, access.VisibleProjectsSQL(), caller, false, true, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := d.conn.QueryRow(ctx, access.VisibleProjectsSQL, caller, false, true, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
 		return nil, fmt.Errorf("read the projects %s sees: %w", caller, err)
 	}
 	rows, err := d.conn.Query(ctx, continuationProjectCountsStatement, sees)
@@ -2034,29 +2034,37 @@ func (r *continuationCost) issuesStatement(ctx context.Context, statement string
 	return rows, nil
 }
 
-// dirtyShareError answers the harness failure of a dirty group whose reading of issues' pages,
-// dirty, holds a share of pages not all-visible outside dirtyShareMinPercent to
-// dirtyShareMaxPercent of relpages, naming that share, the bounds and, where start (the reading at
-// the start of the list's first-page phase) is set, its share; nil where the share lies within
-// them.
+// dirtyShareError answers the harness failure of a dirty group whose update dirtied a share of
+// issues' pages outside dirtyShareMinPercent to dirtyShareMaxPercent of relpages (dirtied, the rows
+// it updated, one on each page it dirtied), or whose reading of issues' pages, dirty, then holds
+// fewer than dirtyShareMinPercent of relpages not all-visible, naming the shares, the bounds and,
+// where start (the reading at the start of the list's first-page phase) is set, its share; nil
+// otherwise. A page an append wrote since the last autovacuum of issues stays not all-visible
+// beside the pages the group dirties, so the share after the group is at least a tenth but can be
+// more: the group judges what it dirtied, not the state it found.
 func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibility) error {
-	not := dirty.notAllVisible()
-	if dirty.Pages > 0 && not*100 >= dirty.Pages*dirtyShareMinPercent && not*100 <= dirty.Pages*dirtyShareMaxPercent {
-		return nil
-	}
 	at := ""
 	if start != nil {
 		at = fmt.Sprintf("; at the start of %s it was %s", start.Phase, start.share())
 	}
-	return fmt.Errorf("before %s: %s of the pages of issues are not all-visible once a tenth of them are dirtied, outside the %d%% to %d%% the group needs%s",
-		phase, dirty.share(), dirtyShareMinPercent, dirtyShareMaxPercent, at)
+	dirtied := dirty.RowsDirtied
+	if dirty.Pages == 0 || dirtied*100 < dirty.Pages*dirtyShareMinPercent || dirtied*100 > dirty.Pages*dirtyShareMaxPercent {
+		return fmt.Errorf("before %s: the group dirtied %d of the %d pages of issues, outside the %d%% to %d%% the group needs (%s not all-visible after it%s)",
+			phase, dirtied, dirty.Pages, dirtyShareMinPercent, dirtyShareMaxPercent, dirty.share(), at)
+	}
+	if dirty.notAllVisible()*100 < dirty.Pages*dirtyShareMinPercent {
+		return fmt.Errorf("before %s: %s of the pages of issues are not all-visible once a tenth of them are dirtied, under the %d%% the group needs%s",
+			phase, dirty.share(), dirtyShareMinPercent, at)
+	}
+	return nil
 }
 
 // dirtyFirstPages is the body of a dirty group: it turns autovacuum off on issues, dirties a tenth
 // of its heap's pages (continuationDirtyStatement), analyzes it, reads and keeps the pages
-// (recordIssuesPages) and refuses a share of pages not all-visible outside 9% to 12%
-// (dirtyShareError), waits through the gate (a later window, since the run has made its first), and
-// sends continuationRequests first pages of list as phase. It puts nothing back: dirtyGroup does.
+// (recordIssuesPages) and refuses a group that dirtied outside 9% to 12% of them or left under 9%
+// not all-visible (dirtyShareError), waits through the gate (a later window, since the run has made
+// its first), and sends continuationRequests first pages of list as phase. It puts nothing back:
+// dirtyGroup does.
 func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuationList, phase string) error {
 	if _, err := r.issuesStatement(ctx, continuationAutovacuumOffStatement); err != nil {
 		return err
