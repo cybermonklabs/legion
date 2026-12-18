@@ -160,9 +160,20 @@ function ToolFallbackTrigger({
       <TruncatedText className="min-w-0 flex-1" title={title}>
         {title}
       </TruncatedText>{" "}
-      <span className={`shrink-0 ${failed ? dangerText : textMutedOnCanvas}`}>
-        {subagents === undefined ? TOOL_STATUS_WORDS[status] : childStates(subagents)}
-      </span>
+      {subagents === undefined ? (
+        <span className={`shrink-0 ${failed ? dangerText : textMutedOnCanvas}`}>
+          {TOOL_STATUS_WORDS[status]}
+        </span>
+      ) : (
+        // The children's states can outgrow a phone's row; they give up width before the title
+        // does, and keep their whole words in the tooltip.
+        <TruncatedText
+          className={`max-w-1/3 ${failed ? dangerText : textMutedOnCanvas}`}
+          title={childStates(subagents)}
+        >
+          {childStates(subagents)}
+        </TruncatedText>
+      )}
       {ran === undefined ? null : (
         <>
           {" "}
