@@ -308,11 +308,13 @@ theorem idleCarried_of {a b : State} {t u : Task} (h : IdleCarried a t) (hv : vi
     (hps : b.pullRequest.state = a.pullRequest.state)
     (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase)
     (hso : StartOwed a t → IdleCarried b u) (hor : OpenRunAt a t → IdleCarried b u) : IdleCarried b u := by
-  rcases h with h | h | h | ⟨h1, h2, h3⟩
+  rcases h with h | h | h | ⟨h1, h2, h3⟩ | h
   · exact hso h
   · exact hor h
   · exact Or.inr (Or.inr (Or.inl (by rw [phaseAt_view hv]; exact h)))
-  · exact Or.inr (Or.inr (Or.inr ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2, by rw [hpb]; exact h3⟩))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2, by rw [hpb]; exact h3⟩)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (by rw [(view_eq hv).2.2.2.1]; exact h))))
 
 theorem startOwed_of {a b : State} {t u : Task} (h : StartOwed a t) (hv : view u = view t)
     (ho : ∀ o ∈ a.owed, o.task = t.id → o.place = t.«at» → o ∈ b.owed) : StartOwed b u := by
@@ -1356,7 +1358,7 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     · exact hx
   · right
     intro _
-    refine ⟨Or.inl rfl, Or.inr ⟨rfl, Or.inr (Or.inl rfl)⟩, fun _ => hok, fun h => ?_, fun h => ?_, fun h => ?_,
+    refine ⟨Or.inl rfl, Or.inr ⟨rfl, Or.inr (Or.inl rfl)⟩, fun _ => Or.inl hok, fun h => ?_, fun h => ?_, fun h => ?_,
       fun h => ?_, fun h => ?_, fun _ h => ?_⟩
     · rcases h with h | h <;> exact absurd h (by dsimp only; decide)
     · exact absurd h (by dsimp only; decide)
@@ -1450,7 +1452,8 @@ theorem carried_idle {s : State} {t : Task} (hrun : t.state = TaskRunning) (hw :
     (hcl : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hic : IdleCarried s t) : Carried s t := by
-  refine ⟨Or.inl hrun, Or.inl hw, fun _ => hstep, fun h => ?_, fun h => ?_, fun h => ?_, fun _ => hcl, fun _ => hic,
+  refine ⟨Or.inl hrun, Or.inl hw, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_, fun _ => hcl,
+    fun _ => hic,
     fun _ h => ?_⟩
   · rcases h with h | h
     · rw [hrun] at h; exact absurd h (by decide)
@@ -1748,7 +1751,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       simp only [Bool.and_eq_true, beq_iff_eq] at hB
       have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
       exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
-        (Or.inr (Or.inr (Or.inr ⟨hph, hB.1.2, hB.2⟩)))
+        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
   · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
@@ -1816,7 +1819,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
       simp only [Bool.and_eq_true, beq_iff_eq] at hB
       have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
       exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
-        (Or.inr (Or.inr (Or.inr ⟨hph, hB.1.2, hB.2⟩)))
+        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
   · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
@@ -1923,7 +1926,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm hch he => absurd he (hocc hI o hm hch))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
   · exact core_same (by same_rfl) h3
-  refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => hstep, fun h => ?_, fun h => ?_, fun h => ?_,
+  refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_,
     fun h => ?_, fun h => ?_, fun _ _ => ?_⟩
   · rcases h with h | h
     · rw [hrun] at h; exact absurd h (by decide)

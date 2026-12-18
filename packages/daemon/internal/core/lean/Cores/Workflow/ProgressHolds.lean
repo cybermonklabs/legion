@@ -94,11 +94,14 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     · exact hr ha.1
   | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
+  | needsWait hu _ _ _ _ => exact hr hu.1
+  | startReady hu _ => exact hr hu.1
 
-/-- A running task that waits for nothing has no next move where nothing is owed to it, no run of its step is open,
-and it stands at neither an acceptance nor a merge. -/
-theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
-    (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging) : ¬ NextMove reaches s t := by
+/-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
+to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
+theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (h0 : t.«at» ≠ 0)
+    (hO : ¬ StartOwed s t) (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging) :
+    ¬ NextMove reaches s t := by
   have hw : t.wait = "" := hI.2
   have hs : t.state = TaskRunning := hI.1
   intro h
@@ -129,6 +132,8 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
       obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
       exact hR ⟨r, hr, h1, h2, h3⟩
   | mergeQueued hm => exact hM hm.2.1
+  | needsWait hu _ _ _ _ => exact h0 hu.2.2
+  | startReady hu _ => exact h0 hu.2.2
 
 /-- A running task that waits for its agent has no next move where no held start of it stands (M2 needs one). -/
 theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
@@ -153,6 +158,8 @@ theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs :
     · exact hna ha.2
   | notice _ hn _ => cases hn <;> exact hne ‹Idle t›.2
   | mergeQueued hm => exact hne hm.1.2
+  | needsWait hu _ _ _ _ => exact hne hu.2.1
+  | startReady hu _ => exact hne hu.2.1
 
 /-- M2 with nothing holding the agent: the held start at index 0 of a state with no running steps. -/
 theorem held_unoccupied {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
@@ -259,7 +266,7 @@ theorem lingers_cx :
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel))
+        (by decide +kernel) (by decide +kernel))
 
 /-! ## (2) A retro held for children (R29, R13, R5, R37) -/
 
@@ -388,7 +395,7 @@ verifying or done. -/
 theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : ∀ t ∈ s.tasks, Unheld t) : ∀ t ∈ s'.tasks, Unheld t := by
   cases hw with
-  | readAnswer i inputs => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
+  | readAnswer i inputs _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
   | joinAnswer i head inputs _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
   | startRun r _ _ => exact h
   | runEnd r _ _ => exact h

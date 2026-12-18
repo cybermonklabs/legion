@@ -129,7 +129,7 @@ def MergeHeld (s : State) : Prop :=
 def Local (attests : Bool) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
-    (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
+    (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.wait = WaitAttestation → implements t = true → merges t = true)
@@ -143,8 +143,9 @@ theorem carried_iff (s : State) (t : Task) : Carried s t ↔
   unfold Carried Local MergeHeld
   simp only [and_assoc, and_comm, and_left_comm]
 
-theorem Local.running_step {a : Bool} {t : Task} (h : Local a t) (hr : t.state = TaskRunning) :
-    (stepAt t t.«at»).2 = true :=
+/-- A running task stands at a step of its line, or has not started: at place 0, waiting for nothing. -/
+theorem Local.running {a : Bool} {t : Task} (h : Local a t) (hr : t.state = TaskRunning) :
+    (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "" :=
   h.2.2.1 hr
 
 theorem implements_line {t' t : Task} (h : t'.line = t.line) : implements t' = implements t := by
@@ -192,11 +193,12 @@ theorem carried_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.gener
     (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
     (hT : Same t' t) (h : Carried s t) : Carried s' t' := by
   refine carried_frame hT hat hmq (fun hi hc => ?_) (fun _ _ i hi => ?_) h
-  · rcases hc with hc | hc | hc | ⟨h1, h2, h3⟩
+  · rcases hc with hc | hc | hc | ⟨h1, h2, h3⟩ | hc
     · exact Or.inl (startOwed_of ho hT.1 hT.2.2.1 hc)
     · exact hrun hi hc
     · exact Or.inr (Or.inr (Or.inl (hT.phase.trans hc)))
-    · exact Or.inr (Or.inr (Or.inr ⟨hT.phase.trans h1, hm h2 h3⟩))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, hm h2 h3⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans hc))))
   · refine heldStart_of hw hg hT.1 hT.2.2.1 (fun w hwt => invalidAgentWait_eq hg ha ?_ ?_) hi
     · rw [hwt]; exact hidx
     · rw [hwt]; exact hfound
@@ -473,7 +475,7 @@ theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t 
 
 /-- A re-admission carries each task whole but for its own pull request, which the new generation may drop: a carried
 task carries what it carried, but where it runs at a step waiting for nothing or for its agent, and then the
-re-admission leaves its start owed. -/
+re-admission leaves its start owed. A task that has not started (place 0) is idle at no step and carries that. -/
 theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitted s s') (hL : Ledger P s) :
     Ledger ((P ++ handOffs s').filter fun p => p ∉ ([] : List (String × Int64))) s' := by
   obtain ⟨-, -, hlen, ht, hs'⟩ := h
@@ -491,17 +493,22 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitt
   have hS := hSk k hk
   rw [hS.1, hS.2.2.1] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
-  have hstep : (s'.tasks.getD k default).state = TaskRunning →
-      (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := fun hr => by
-    rw [hS.2.2.1, stepAt_line hS.2.1]; exact ((carried_iff s _).1 hC).1.running_step (hS.2.2.2.1 ▸ hr)
+  have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
   have hout : (s'.tasks.getD k default).state = TaskRunning →
-      ¬ ((s'.tasks.getD k default).wait = "" ∨ (s'.tasks.getD k default).wait = WaitAgent) :=
-    fun hr hw => hnH (mem_handOffs hu hr (hstep hr) hw)
-  refine carried_frame (s := s) hS (by rw [hs']) (fun hi _ => ?_) (fun hi _ => ?_)
+      ¬ ((stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true ∧
+        ((s'.tasks.getD k default).wait = "" ∨ (s'.tasks.getD k default).wait = WaitAgent)) :=
+    fun hr hw => hnH (mem_handOffs hu hr hw.1 hw.2)
+  refine carried_frame (s := s) hS (by rw [hs']) (fun _ _ h => by rw [hs']; exact h) (fun hi _ => ?_)
     (fun hr ha => ?_) hC
-  · exact absurd (Or.inl ((hS.idle.2 hi).2)) (hout (hS.idle.2 hi).1)
-  · exact absurd (Or.inl ((hS.idle.2 hi).2)) (hout (hS.idle.2 hi).1)
-  · exact absurd (Or.inr (hS.2.2.2.2.1.trans ha)) (hout (hS.2.2.2.1.trans hr))
+  · have hi' := hS.idle.2 hi
+    rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
+    · exact absurd ⟨hs, Or.inl hi'.2⟩ (hout hi'.1)
+    · exact Or.inr (Or.inr (Or.inr (Or.inr h0)))
+  · have hr' := hS.2.2.2.1.trans hr
+    have ha' := hS.2.2.2.2.1.trans ha
+    rcases hLoc.running hr' with hs | ⟨-, hw0⟩
+    · exact absurd ⟨hs, Or.inr ha'⟩ (hout hr')
+    · rw [ha'] at hw0; exact absurd hw0 (by decide)
 
 /-! ## Every write -/
 
@@ -519,7 +526,7 @@ theorem writeKeeps : WriteKeeps := by
       x ∉ (P ++ Q).filter (fun p => p ∉ ([] : List (String × Int64))) → x ∉ P ∧ x ∉ ([] : List (String × Int64)) :=
     fun _ hx => ⟨(Writes.not_mem_append_filter hx).1, List.not_mem_nil⟩
   cases hW with
-  | readAnswer i inputs => exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs) hnil hL
+  | readAnswer i inputs _ => exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs) hnil hL
   | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
   | runEnd r _ hover =>
