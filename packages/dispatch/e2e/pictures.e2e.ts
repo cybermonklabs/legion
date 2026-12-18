@@ -340,6 +340,100 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
     const linkName = `${issue.key} notes-md`;
+    // DIAG(pictures-drag): a log of the events and layout around the drag, printed on failure.
+    await page.evaluate(() => {
+      const log: unknown[] = [];
+      Reflect.set(window, "__dragLog", log);
+      const name = (node: Node | null): string | null => {
+        if (node === null) return null;
+        const element = node instanceof Element ? node : node.parentElement;
+        if (element === null) return node.nodeName;
+        const picture = element.closest("[data-dispatch-doc-picture]");
+        if (picture !== null) {
+          const source = picture.getAttribute("data-dispatch-doc-picture") ?? "";
+          return `${source.endsWith("@v1") ? "V" : "U"}:${element.tagName}`;
+        }
+        const block = element.closest("p, img, h1, h2, div");
+        return `${element.tagName}/${(block?.textContent ?? "").slice(0, 20)}`;
+      };
+      const top = (selector: string): number | null => {
+        const element = document.querySelector(selector);
+        return element === null ? null : Math.round(element.getBoundingClientRect().top);
+      };
+      const selected = (): string | null => {
+        const selection = window.getSelection();
+        if (selection === null || selection.rangeCount === 0) return null;
+        return `${selection.isCollapsed ? "caret" : "range"}@${name(selection.anchorNode)}`;
+      };
+      const place = () => ({
+        below: top('p[data-block-id]:last-of-type'),
+        focus: name(document.activeElement),
+        logo: top('img[alt="logo"]'),
+        sel: selected(),
+        u: top('[data-dispatch-doc-picture$="artifact/notes-md"] a'),
+        v: top('[data-dispatch-doc-picture$="@v1"] a'),
+      });
+      const types = [
+        "pointerover",
+        "pointerdown",
+        "mousedown",
+        "focusin",
+        "dragstart",
+        "dragenter",
+        "drop",
+        "dragend",
+        "pointerup",
+        "mouseup",
+        "scroll",
+      ];
+      for (const type of types) {
+        document.addEventListener(
+          type,
+          (event) => {
+            const point =
+              event instanceof MouseEvent
+                ? {
+                    at: name(document.elementFromPoint(event.clientX, event.clientY)),
+                    x: Math.round(event.clientX),
+                    y: Math.round(event.clientY),
+                  }
+                : {};
+            const target = event.target instanceof Node ? name(event.target) : String(event.target);
+            log.push({ t: Math.round(performance.now()), target, type, ...point, ...place() });
+          },
+          true
+        );
+      }
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const sources =
+            "sources" in entry && Array.isArray(entry.sources)
+              ? entry.sources.map((source: LayoutShiftAttribution) => ({
+                  from: Math.round(source.previousRect.top),
+                  node: name(source.node),
+                  to: Math.round(source.currentRect.top),
+                }))
+              : [];
+          log.push({ sources, t: Math.round(entry.startTime), type: "layout-shift", ...place() });
+        }
+      }).observe({ buffered: true, type: "layout-shift" });
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const target = record.target;
+          if (!(target instanceof Element)) continue;
+          if (target.closest("[data-dispatch-doc-picture]") === null && !target.matches(".ProseMirror"))
+            continue;
+          log.push({
+            added: [...record.addedNodes].map((node) => name(node)),
+            removed: record.removedNodes.length,
+            t: Math.round(performance.now()),
+            target: name(target),
+            type: "mutation",
+            ...place(),
+          });
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
 
     // The picture loads lazily, so it is scrolled to before its load can fail and give way to
     // the link.
@@ -380,12 +474,35 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     const versionedLine = `![notes.md](${versioned})`;
     const unversionedLine = `![notes.md](${unversioned})`;
     const markdown = async () => (await getIssueArtifactText(issue.key, "spec")).markdown;
-    await expect
-      .poll(async () => {
-        const text = await markdown();
-        return text.indexOf(versionedLine) > text.indexOf(unversionedLine);
-      })
-      .toBe(true);
+    try {
+      await expect
+        .poll(async () => {
+          const text = await markdown();
+          return text.indexOf(versionedLine) > text.indexOf(unversionedLine);
+        })
+        .toBe(true);
+    } catch (error) {
+      const log = await page.evaluate(() => Reflect.get(window, "__dragLog"));
+      throw new Error(
+        `DIAG(pictures-drag) markdown=${JSON.stringify(await markdown())}\nDIAG(pictures-drag) log=${JSON.stringify(log)}\n${String(error)}`
+      );
+    }
+    const passed = await page.evaluate(() => Reflect.get(window, "__dragLog"));
+    console.log(
+      `DIAG-OK(pictures-drag) ${JSON.stringify(
+        Array.isArray(passed)
+          ? passed.filter(
+              (entry) =>
+                typeof entry === "object" &&
+                entry !== null &&
+                "type" in entry &&
+                ["pointerdown", "mousedown", "dragstart", "drop", "scroll", "layout-shift"].includes(
+                  String(entry.type)
+                )
+            )
+          : passed
+      )}`
+    );
     const moved = await markdown();
     // Split around the line: two parts is exactly one occurrence.
     expect(moved.split(versionedLine)).toHaveLength(2);
