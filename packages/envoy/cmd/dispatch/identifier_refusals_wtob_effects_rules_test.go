@@ -224,6 +224,7 @@ func TestIdentifierWToBListV2Effects(t *testing.T) {
 	t.Run("WB-13", wtobFxTestWB13)
 	t.Run("WB-14c", wtobFxTestWB14c)
 	t.Run("WB-15", wtobFxTestWB15)
+	t.Run("WB-15-delivery-retry", wtobFxTestWB15DeliveryRetry)
 	t.Run("WB-16-17", wtobFxTestWB16WB17)
 	t.Run("WB-18", wtobFxTestWB18)
 	t.Run("WB-19", wtobFxTestWB19)
@@ -1414,6 +1415,18 @@ func wtobFxTestWB12d(t *testing.T) {
 	wtobFxExpect(t, "payload.by of the removal's own actor under another session", false, wtobFxEffects(compareWToB, completion(actor("sess-c"), actor("")), wtobWB12dAnswer))
 	wtobFxExpect(t, "payload.by of an earlier request no row of B's window holds", false, wtobFxEffects(compareWToB,
 		completion(`{"kind":"session","id":"sess-e","act":{"session":"sess-e"}}`, `{"kind":"session","id":"sess-e"}`), wtobWB12dAnswer))
+	formed := func(body, recorded string) identifierWToBCase {
+		c := build("subscription.removed", recorded)
+		c.Request.Body = []byte(`{"actor":{"kind":"session","id":` + body + `}}`)
+		return c
+	}
+	wtobFxExpect(t, "a leading lone CR in the body's session, recorded trimmed", true, wtobFxEffects(compareWToB, formed(`"\rsess-a"`, "sess-a"), wtobWB12dAnswer))
+	wtobFxExpect(t, "a trailing lone CR in the body's session, recorded trimmed", true, wtobFxEffects(compareWToB, formed(`"sess-a\r"`, "sess-a"), wtobWB12dAnswer))
+	wtobFxExpect(t, "an interior lone CR in the body's session, recorded as sent", true, wtobFxEffects(compareWToB, formed(`"sess\ra"`, "sess\ra"), wtobWB12dAnswer))
+	wtobFxExpect(t, "a leading lone CR in the body's session, recorded as sent", false, wtobFxEffects(compareWToB, formed(`"\rsess-a"`, "\rsess-a"), wtobWB12dAnswer))
+	wtobFxExpect(t, "a trailing lone CR in the body's session, recorded as sent", false, wtobFxEffects(compareWToB, formed(`"sess-a\r"`, "sess-a\r"), wtobWB12dAnswer))
+	wtobFxExpect(t, "an interior lone CR in the body's session, recorded without it", false, wtobFxEffects(compareWToB, formed(`"sess\ra"`, "sessa"), wtobWB12dAnswer))
+	wtobFxExpect(t, "a body whose session is a lone CR alone, with a session recorded", false, wtobFxEffects(compareWToB, formed(`"\r"`, "sess-a"), wtobWB12dAnswer))
 }
 
 func wtobFxTestWB13(t *testing.T) {
@@ -1519,6 +1532,31 @@ func wtobFxTestWB14c(t *testing.T) {
 		map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, map[string]any{"artifact_id": doc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(10)})}},
 		[]r4TableRow{mark(1, inWindow, actor)}, nil)
 	wtobFxExpect(t, "a W version row the delete changed rather than removed", false, wtobFxEffects(compareWToB, keptVersions, wtobWB14cAnswer))
+	const issue = "K-1"
+	issueEvent := func(key, carried, kind string) r4TableRow {
+		return wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "issue_key": key, "artifact_id": nil, "type": kind, "actor": actor,
+			"payload": map[string]any{"artifact": map[string]any{"id": carried, "issue_key": issue}}})
+	}
+	onIssue := func(event r4TableRow, by any, closing bool) identifierWToBCase {
+		events := map[string][]r4TableRow{"events": {event}}
+		c := build(events, []r4TableRow{mark(1, inWindow, by)}, events)
+		if closing {
+			c.RightAfter = wtobTestSnapshot(t, map[string][]map[string]any{"artifacts": {{"id": doc, "issue_key": issue}}})
+		}
+		return c
+	}
+	wtobFxExpect(t, "an issue's document's mark naming the actor of the issue event that carries the document", true, wtobFxEffects(compareWToB,
+		onIssue(issueEvent(issue, doc, "artifact.removed"), actor, true), wtobWB14cAnswer))
+	wtobFxExpect(t, "an issue's document's mark beside an issue event that carries another document", false, wtobFxEffects(compareWToB,
+		onIssue(issueEvent(issue, "other", "artifact.removed"), actor, true), wtobWB14cAnswer))
+	wtobFxExpect(t, "an issue's document's mark beside an event of another issue", false, wtobFxEffects(compareWToB,
+		onIssue(issueEvent("K-2", doc, "artifact.removed"), actor, true), wtobWB14cAnswer))
+	wtobFxExpect(t, "an issue's document's mark beside an issue event of another type", false, wtobFxEffects(compareWToB,
+		onIssue(issueEvent(issue, doc, "artifact.renamed"), actor, true), wtobWB14cAnswer))
+	wtobFxExpect(t, "an issue's document's mark with no closing artifacts row of the document", false, wtobFxEffects(compareWToB,
+		onIssue(issueEvent(issue, doc, "artifact.removed"), actor, false), wtobWB14cAnswer))
+	wtobFxExpect(t, "an issue's document's mark naming an actor other than its event's", false, wtobFxEffects(compareWToB,
+		onIssue(issueEvent(issue, doc, "artifact.removed"), map[string]any{"kind": "session", "id": "sess-b"}, true), wtobWB14cAnswer))
 }
 
 func wtobFxTestWB15(t *testing.T) {
@@ -1579,6 +1617,108 @@ func wtobFxTestWB15(t *testing.T) {
 	if !jsonEqualExact(l, r) {
 		t.Errorf("the two reports differ beyond their ids and B's Nats-Msg-Id: %v %v", l, r)
 	}
+}
+
+func wtobFxTestWB15DeliveryRetry(t *testing.T) {
+	const session, wEvent, wEvent2 = "sess-a", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	receiptSubject := contracts.LegacyDispatchIssueSubject("K-1", "message.delivery")
+	receipt := wtobFxOutboxNote(1, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
+	// B's window opens at stream head 40, so its one notification is sequence 41.
+	bReceipt := wtobFxOutboxNote(41, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
+	wWake := func(seq int64, event, target string) map[string]any {
+		return wtobFxNote(seq, bus.LegionWakeTopic, map[string]any{"event_id": event, "source": "listener", "source_event_id": event, "topic": bus.LegionWakeTopic,
+			"dedupe_key": "legion.wake." + event, "trace_id": "trace-1", "payload": fmt.Sprintf(`{"kind":"agent","session":%q,"at":1765972800000}`, target)}, nil)
+	}
+	messages := map[string][]r4TableRow{"message_deliveries": {wtobFxRow("message_id=msg-1,attempt=2", "added", nil,
+		map[string]any{"message_id": "msg-1", "attempt": wtobFxNum(2), "delivery": "steer", "session_id": session, "state": "queued"})}}
+	comments := map[string][]r4TableRow{"comment_deliveries": {wtobFxRow("comment_id=cmt-1,target=session:sess-a,attempt=2", "added", nil,
+		map[string]any{"comment_id": "cmt-1", "target": "session:" + session, "attempt": wtobFxNum(2), "delivery": "steer", "session_id": session, "state": "queued"})}}
+	mentions := wtobTestSnapshot(t, map[string][]map[string]any{"comment_mentions": {{"comment_id": "cmt-1", "target": "session:" + session, "delivery": "aside"}}})
+	messageKey := "legion.wake.agent.sess-a.agent.sess-a.msg-1:steer"
+	commentKey := "legion.wake.agent.sess-a.agent.sess-a.cmt-1:session:sess-a:aside"
+	stored := func(seq uint64, key string) []identifierStoredWake {
+		return []identifierStoredWake{{Sequence: seq, Subject: bus.LegionWakeTopic, MsgID: key}}
+	}
+	build := func(pattern string, tables map[string][]r4TableRow, wakes []map[string]any, copies []identifierStoredWake) identifierWToBCase {
+		wCalls := append([]map[string]any{receipt}, wakes...)
+		w := wtobFxDelta(wtobFxLWin, wtobFxClonedTables(tables), map[string][]map[string]any{"nats": wCalls}, map[string]int64{"nats_stream_head": int64(len(wCalls))})
+		b := wtobFxDelta(wtobFxRWin, wtobFxClonedTables(tables), map[string][]map[string]any{"nats": {bReceipt}}, map[string]int64{"nats_stream_head": 1})
+		b.StreamHead, b.StoredWakes = 40, copies
+		return identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(w, nil), B: wtobFxNeutral(b, nil), RightAfter: mentions,
+			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: pattern, Path: strings.Replace(pattern, "{id}", "x-1", 1)}}
+	}
+	one := []map[string]any{wWake(2, wEvent, session)}
+	message := build("/api/v2/messages/{id}/deliveries", messages, one, stored(37, messageKey))
+	wtobFxExpect(t, "a message delivery's Retry whose wake B's stream stored before the window", true, wtobFxEffects(compareWToB, message, wtobWB15Answer))
+	wtobFxExpect(t, "a comment delivery's Retry keyed by the mode the comment recorded on its mention", true,
+		wtobFxEffects(compareWToB, build("/api/v2/comments/{id}/deliveries", comments, one, stored(37, commentKey)), wtobWB15Answer))
+	wtobFxExpect(t, "at the window's opening head itself", true, wtobFxEffects(compareWToB, build("/api/v2/messages/{id}/deliveries", messages, one, stored(40, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, message, wtobWB15Answer))
+	wtobFxExpect(t, "no prior copy on B", false, wtobFxEffects(compareWToB, build("/api/v2/messages/{id}/deliveries", messages, one, nil), wtobWB15Answer))
+	wtobFxExpect(t, "a prior copy stored after the window's opening", false, wtobFxEffects(compareWToB, build("/api/v2/messages/{id}/deliveries", messages, one, stored(41, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "two copies under the key", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, one, append(stored(36, messageKey), stored(37, messageKey)...)), wtobWB15Answer))
+	wtobFxExpect(t, "a copy keyed by the attempt's mode rather than the mention's", false,
+		wtobFxEffects(compareWToB, build("/api/v2/comments/{id}/deliveries", comments, one, stored(37, "legion.wake.agent.sess-a.agent.sess-a.cmt-1:session:sess-a:steer")), wtobWB15Answer))
+	wtobFxExpect(t, "a W wake for another session", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "sess-b")}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "two W wakes", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, session), wWake(3, wEvent2, session)}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "the rule on a v1 deliveries route", false, wtobFxEffects(compareWToB, build("/api/v1/messages/{id}/deliveries", messages, one, stored(37, messageKey)), wtobWB15Answer))
+}
+
+// TestIdentifierDeliveryTargetWakes holds the two judgments the deliveries cases' wakes rest on: which
+// listener answers to Dispatch's send owe the target's agent wake (identifierSendOwesWake), an
+// answer of no listener shape failing, and which step a case takes on its delivery target before
+// its window (identifierDeliveryTargetStep), no route but the four delivery routes taking either.
+func TestIdentifierDeliveryTargetWakes(t *testing.T) {
+	t.Parallel()
+	t.Run("send-answers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			answer string
+			owes   bool
+			fails  bool
+		}{
+			{"a 404 no live session", http.StatusNotFound, `{"error":"no live session sess-a","state":"gone","last_seen":1765972800000}`, true, false},
+			{"a 200 stored for a stopped target that is gone", http.StatusOK, `{"event_id":"e","recipient":"sess-a","recipient_state":"gone","state":"stopped","last_seen":1765972800000}`, true, false},
+			{"an ordinary 200", http.StatusOK, `{"event_id":"e","recipient":"sess-a","recipient_state":"live","state":"connected"}`, false, false},
+			{"a 200 handed to a Legion daemon", http.StatusOK, `{"event_id":"e","recipient":"sess-a","recipient_state":"gone","state":""}`, false, false},
+			{"a 404 of another refusal", http.StatusNotFound, `{"error":"unknown session sess-a"}`, false, false},
+			{"a 409 for a stopped target", http.StatusConflict, `{"error":"the session is stopped"}`, false, false},
+			{"a 200 of an unknown shape", http.StatusOK, `{"event_id":"e"}`, false, true},
+			{"a 404 that is no refusal", http.StatusNotFound, `not found`, false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				owes, err := identifierSendOwesWake(tc.status, []byte(tc.answer))
+				if (err != nil) != tc.fails || owes != tc.owes {
+					t.Fatalf("owes=%t err=%v, want owes=%t failing=%t", owes, err, tc.owes, tc.fails)
+				}
+			})
+		}
+	})
+	t.Run("target-steps", func(t *testing.T) {
+		for _, tc := range []struct {
+			method, pattern string
+			want            identifierTargetStep
+		}{
+			{http.MethodPost, "/api/v1/messages/{id}/deliveries", identifierTargetRegistered},
+			{http.MethodPost, "/api/v1/comments/{id}/deliveries", identifierTargetRegistered},
+			{http.MethodPost, "/api/v2/messages/{id}/deliveries", identifierTargetLapsed},
+			{http.MethodPost, "/api/v2/comments/{id}/deliveries", identifierTargetLapsed},
+			{http.MethodGet, "/api/v2/messages/{id}/deliveries", identifierTargetUntouched},
+			{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", identifierTargetUntouched},
+			{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", identifierTargetUntouched},
+			{http.MethodPost, "/api/v2/issues/{key}/messages", identifierTargetUntouched},
+			{http.MethodPost, "/api/v2/comments/{id}/replies", identifierTargetUntouched},
+			{http.MethodPost, "/api/v2/agents/{session_id}/messages", identifierTargetUntouched},
+		} {
+			if got := identifierDeliveryTargetStep(tc.method, tc.pattern); got != tc.want {
+				t.Errorf("%s %s takes step %d, want %d", tc.method, tc.pattern, got, tc.want)
+			}
+		}
+	})
 }
 
 func wtobFxTestWB16WB17(t *testing.T) {

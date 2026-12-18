@@ -10218,6 +10218,13 @@ type identifierRequestEffectDelta struct {
 	Window identifierTimeWindow
 	// StreamHead is the notification stream's last sequence at the before snapshot.
 	StreamHead int64
+	// StoredWakes is each wake report the notification stream held at the window's close under the
+	// agent wake key of a target a send of the window owed its wake (identifierSendOwesWake), and
+	// WakePublishes each wake report publish the stack's listener sent in the window, with the
+	// stream's reply to it. No comparison reads either: WB-15 binds W's wake report of a delivery's
+	// Retry to the copy B's stream stored before the window (wtobWB15DeliveryRetry).
+	StoredWakes   []identifierStoredWake  `json:",omitempty"`
+	WakePublishes []identifierWakePublish `json:",omitempty"`
 	// Endpoints is, by call log, the host this stack's own stand-in answers that log's calls on.
 	Endpoints map[string]string
 	// BuildCommit and BuiltCommit are the /healthz commit of the stack an R4 window read the delta

@@ -1303,23 +1303,34 @@ func (r *wtobFxRefusedWrite) presentedToken() (identifierWindowToken, error) {
 	return r.b.Tokens[i], nil
 }
 
-// names reports whether events row after is one the write appended on its item. A decision's
-// events are its comment's owner's and a removal's its subscription's. A document's write appends
-// to the owner ownerForArtifact names (api/owner.go:48-53 at B): a project document's events name
-// the document, and an issue's document's name its issue alone and carry the document in
-// payload.artifact (api/artifact_rename.go:133, api/artifact_removal.go:181,320 at B).
+// names reports whether events row after is one the write appended on its item: a decision's on
+// its comment's owner, a removal's on its subscription's, and a document's write's on its
+// document's owner (wtobFxDocumentEvent).
 func (r *wtobFxRefusedWrite) names(after map[string]any) bool {
-	if r.doc != "" && wtobFxText(after["artifact_id"]) == r.doc {
-		return true
-	}
 	switch r.kind {
 	case wtobFxRename, wtobFxRestore, wtobFxDelete:
-		payload, _ := after["payload"].(map[string]any)
-		artifact, _ := payload["artifact"].(map[string]any)
-		issue := wtobFxText(after["issue_key"])
-		return after["artifact_id"] == nil && issue != "" && issue == r.documentIssue() && wtobFxText(artifact["id"]) == r.doc
+		return wtobFxDocumentEvent(after, r.doc, r.documentIssue())
 	}
-	return r.doc == "" && r.issue != "" && wtobFxText(after["issue_key"]) == r.issue && after["artifact_id"] == nil
+	if r.doc != "" {
+		return wtobFxText(after["artifact_id"]) == r.doc
+	}
+	return r.issue != "" && wtobFxText(after["issue_key"]) == r.issue && after["artifact_id"] == nil
+}
+
+// wtobFxDocumentEvent reports whether events row after is one a write on document doc appended to
+// the owner ownerForArtifact names (api/owner.go:48-53 at B): a project document's events name the
+// document, and the events of a document of issue issue name that issue alone and carry the
+// document in payload.artifact (api/artifact_rename.go:133, api/artifact_removal.go:181,320 at B).
+func wtobFxDocumentEvent(after map[string]any, doc, issue string) bool {
+	if doc == "" {
+		return false
+	}
+	if wtobFxText(after["artifact_id"]) == doc {
+		return true
+	}
+	payload, _ := after["payload"].(map[string]any)
+	artifact, _ := payload["artifact"].(map[string]any)
+	return after["artifact_id"] == nil && issue != "" && wtobFxText(after["issue_key"]) == issue && wtobFxText(artifact["id"]) == doc
 }
 
 func (r *wtobFxRefusedWrite) collectEvents() {
@@ -2714,11 +2725,11 @@ func wtobFxCutActSession(l, r map[string]any, text []byte, sessions map[string]s
 }
 
 // wtobFxRemovalSessions is, by place, the session act.session holds in a subscription event B
-// appends: in its actor, the session the removal's body names; in its payload's by, the session of
-// the request whose actor by copies (subscriptionRemovedPayload, api/subscribers.go:483-489,698 at
-// B), the removal's own unless the event completes an earlier pending request, whose payload it
-// copies (:599-605,619-629), and then the act.session of that request's
-// subscription.remove_requested actor among requested, B's window's events of that type.
+// appends: in its actor, session, the session the removal's body names; in its payload's by, the
+// session of the request whose actor by copies (subscriptionRemovedPayload,
+// api/subscribers.go:483-489,698 at B), the removal's own unless the event completes an earlier
+// pending request, whose payload it copies (:599-605,619-629), and then the act.session of that
+// request's subscription.remove_requested actor among requested, B's window's events of that type.
 func wtobFxRemovalSessions(event map[string]any, session string, requested []map[string]any) (map[string]string, error) {
 	out := map[string]string{"actor": session, "payload.by": session}
 	actor, _ := event["actor"].(map[string]any)
@@ -2750,12 +2761,14 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // wtobWB12dAnswer permits B's act.session of a subscription removal's events both builds write
 // (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
-// in the outbox envelope's payload copy.
+// in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2571-2575 at
+// B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
 		return nil
 	}
-	session := wtobFxBodySession(c.Request.Body)
+	session := strings.TrimSpace(wtobFxBodySession(c.Request.Body))
 	w, b, ok := wtobFxObserved(c)
 	if session == "" || !ok {
 		return nil
@@ -2939,7 +2952,9 @@ var wtobFxDeletedOnW = []string{
 // wtobWB14cAnswer takes out what a document delete both builds accept leaves different: on W the
 // document's rows its removal deletes or rewrites (api/artifact_removal.go:118,238 at W), on B the
 // deletion mark it inserts in its own table and the question_document_revisions row the mark's
-// trigger writes (api/artifact_removal.go:114-116,219-223 at B).
+// trigger writes (api/artifact_removal.go:114-116,219-223 at B). The mark's deleted_by is the actor
+// of the artifact.removed event the delete appends to its document's owner (wtobFxDocumentEvent),
+// whose issue B's closing artifacts row of the document names.
 func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
 		return nil
@@ -2981,9 +2996,13 @@ func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 		}
 	}
 	if rows, present := b.Tables["artifact_deletions"]; present {
+		issue := ""
+		if artifact, err := wtobAfterRow(c, "artifacts", "id", doc); err == nil {
+			issue = wtobFxText(artifact["issue_key"])
+		}
 		var actor any
 		for _, row := range wtobFxAdded(b, "events") {
-			if after := wtobFxImage(row, "after"); after["type"] == "artifact.removed" && wtobFxText(after["artifact_id"]) == doc {
+			if after := wtobFxImage(row, "after"); after["type"] == "artifact.removed" && wtobFxDocumentEvent(after, doc, issue) {
 				actor = after["actor"]
 			}
 		}
@@ -3103,10 +3122,20 @@ func wtobFxWakeRule(bCalls []map[string]any) func(left, right any) (any, any, bo
 // wtobWB15Answer permits B's keyed wake reports and takes out W's extra stored reports of one
 // message: the send route's and the durable's, or a re-send under the same key, which B's stream
 // stores once under the report's one Nats-Msg-Id. A W report is extra only beside a B report of
-// the same wake.
+// the same wake, but for a Retry of a delivery (wtobWB15DeliveryRetry), whose one copy on B is
+// stored before the window.
 func wtobWB15Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
-	if !ok || !slices.ContainsFunc(w.Calls["nats"], wtobFxWake) || !slices.ContainsFunc(b.Calls["nats"], wtobFxWake) {
+	if !ok {
+		return nil
+	}
+	if !slices.ContainsFunc(b.Calls["nats"], wtobFxWake) {
+		if identifierWToBRoute(c, http.MethodPost, wtobWB15DeliveryRoutes...) {
+			return wtobWB15DeliveryRetry(c, w, b, out)
+		}
+		return nil
+	}
+	if !slices.ContainsFunc(w.Calls["nats"], wtobFxWake) {
 		return nil
 	}
 	out.Paths = append(out.Paths, wtobFxPath("WB-15", "effect:nats-calls[*]", wtobFxWakeRule(b.Calls["nats"])))
@@ -3135,6 +3164,193 @@ func wtobWB15Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-15", "W's extra stored wake report", 0, "nats", extra, w, "nats_stream_head"))
 	}
 	return nil
+}
+
+// wtobWB15DeliveryRoutes are the routes whose Retry of a delivery sends the delivery's message
+// again under the key of its first send, so a target that has no entry owes the same agent wake
+// at both sends (identifierSendOwesWake): W stores a fresh report at each, and B's stream keeps
+// only the first under its one key (agentWakeID, envoy/cmd/listener/wake.go:560-562 at B).
+var wtobWB15DeliveryRoutes = []string{"/api/v2/messages/{id}/deliveries", "/api/v2/comments/{id}/deliveries"}
+
+// wtobWB15DeliveryRetry takes out the one agent wake report W stored in the window of a delivery's
+// Retry, where B's window stored none, only where B's stream held, at the window's close, exactly
+// one report on the shared wake subject under the key of that delivery's wake
+// (wtobWB15DeliveryKey), at or below B's stream head at the window's opening: B's listener
+// published it again in the window and the stream answered it a duplicate of the copy the first
+// send stored. W's stream head counts one message fewer.
+func wtobWB15DeliveryRetry(c *identifierWToBCase, w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	var wakes []int
+	for i, call := range w.Calls["nats"] {
+		if wtobFxWake(call) {
+			wakes = append(wakes, i)
+		}
+	}
+	if len(wakes) == 0 {
+		return nil
+	}
+	session, key, err := wtobWB15DeliveryKey(c, b)
+	if err != nil {
+		return err
+	}
+	if len(wakes) != 1 {
+		return fmt.Errorf("W's window holds %d wake reports where B's holds none, want the delivery target's one", len(wakes))
+	}
+	if report := wtobFxWakeReport(identifierPublishEnvelope(w.Calls["nats"][wakes[0]])); report["kind"] != "agent" || report["session"] != session {
+		return fmt.Errorf("W's wake report is not the agent wake of the delivery's target")
+	}
+	var copies []identifierStoredWake
+	for _, stored := range b.StoredWakes {
+		if stored.Subject == bus.LegionWakeTopic && stored.MsgID == key {
+			copies = append(copies, stored)
+		}
+	}
+	if len(copies) != 1 {
+		return fmt.Errorf("B's stream held %d wake reports under the delivery's wake key at the window's close, want the one its first send stored", len(copies))
+	}
+	if b.StreamHead < 0 || copies[0].Sequence > uint64(b.StreamHead) {
+		return fmt.Errorf("B's wake report under the delivery's wake key is at stream sequence %d, past the stream head %d of the window's opening", copies[0].Sequence, b.StreamHead)
+	}
+	out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-15", "W's wake report of a delivery whose wake B's stream stored before the window", 0, "nats", wakes, w, "nats_stream_head"))
+	return nil
+}
+
+// wtobWB15DeliveryKey is the target session of the delivery B's window added an attempt of, and
+// the key B's listener stores that target's agent wake under, built from B's own rows and never
+// from W's: legion.wake.agent.<session>.<the send's dedupe key> (agentWakeID,
+// envoy/cmd/listener/wake.go:560-562 at B), the send's dedupe key being agent.<session>.<Dispatch's
+// idempotency key> (contracts.AgentSendDedupeKey, envoy/internal/contracts/dedupe.go:20-22 at B).
+// Dispatch keys a message's send by the message and the attempt's mode
+// (api/message_delivery.go:959 at B), and a comment's by the comment, the mention's target and the
+// mode the comment recorded on that mention, never the attempt's (model.CommentMentionIdempotencyKey,
+// api/comment_delivery.go:1162 at B), which only the mention's comment_mentions row holds.
+func wtobWB15DeliveryKey(c *identifierWToBCase, b *identifierRequestEffectDelta) (session, key string, err error) {
+	table := "message_deliveries"
+	if identifierWToBRoute(c, http.MethodPost, "/api/v2/comments/{id}/deliveries") {
+		table = "comment_deliveries"
+	}
+	rows := wtobFxAdded(b, table)
+	if len(rows) != 1 {
+		return "", "", fmt.Errorf("B's window added %d %s rows, want the Retry's one attempt", len(rows), table)
+	}
+	attempt := wtobFxImage(rows[0], "after")
+	session = wtobFxText(attempt["session_id"])
+	var idempotency string
+	switch table {
+	case "message_deliveries":
+		idempotency = wtobFxText(attempt["message_id"]) + ":" + wtobFxText(attempt["delivery"])
+	default:
+		comment, target := wtobFxText(attempt["comment_id"]), wtobFxText(attempt["target"])
+		if target != "session:"+session {
+			return "", "", fmt.Errorf("B's comment delivery attempt targets no session of its own row")
+		}
+		mentions, err := wtobAfterWhere(c, "comment_mentions", "comment_id", comment)
+		if err != nil {
+			return "", "", err
+		}
+		mentions = slices.DeleteFunc(mentions, func(row map[string]any) bool { return row["target"] != target })
+		if len(mentions) != 1 {
+			return "", "", fmt.Errorf("B's after snapshot holds %d comment_mentions rows of the delivery's mention, want one", len(mentions))
+		}
+		idempotency = comment + ":" + target + ":" + wtobFxText(mentions[0]["delivery"])
+	}
+	if session == "" || strings.HasPrefix(idempotency, ":") || strings.HasSuffix(idempotency, ":") {
+		return "", "", fmt.Errorf("B's %s row names no session, no message or comment, or no mode", table)
+	}
+	return session, "legion.wake.agent." + session + ".agent." + session + "." + idempotency, nil
+}
+
+// identifierStoredWake is a wake report the notification stream held at a window's close on the
+// shared wake subject under the agent wake key of a target a send of the window owed its wake: its
+// stream sequence, subject and Nats-Msg-Id.
+type identifierStoredWake struct {
+	Sequence uint64 `json:"sequence"`
+	Subject  string `json:"subject"`
+	MsgID    string `json:"msg_id"`
+}
+
+// identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
+// the subject, the Nats-Msg-Id, the report's kind and session, and the stream's reply, which
+// either stored it (Seq), named it a duplicate of a copy already stored under its Nats-Msg-Id
+// (Duplicate) or refused it (Error).
+type identifierWakePublish struct {
+	Subject   string `json:"subject"`
+	MsgID     string `json:"msg_id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Session   string `json:"session,omitempty"`
+	Replied   bool   `json:"replied"`
+	Stream    string `json:"stream,omitempty"`
+	Seq       uint64 `json:"seq,omitempty"`
+	Duplicate bool   `json:"duplicate,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// acked reports whether the stream's reply acknowledged the publish, as stored or as a duplicate.
+func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" && p.Seq > 0 }
+
+// identifierSendOwesWake reports whether the listener's answer to one of Dispatch's sends (POST
+// /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
+// within the gone horizon that no Legion daemon took (W 6cece6d2 cmd/listener/api.go:1142-1194, B
+// b8d58194 :1210-1263), and answer such a send in one of two shapes: the 404 "no live session"
+// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1261), and otherwise
+// the 200 that stores the message, with state stopped and recipient_state gone (W :1236,1265, B
+// :1304,1344). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
+// cmd/listener/legion_handoff.go:270 at W, :277 at B), and owes none here. A 200 or 404 whose body
+// reads as neither listener shape is an error; any other status owes none.
+func identifierSendOwesWake(status int, answer []byte) (bool, error) {
+	switch status {
+	case http.StatusNotFound:
+		var refusal struct {
+			Error *string `json:"error"`
+		}
+		if json.Unmarshal(answer, &refusal) != nil || refusal.Error == nil {
+			return false, errors.New("the listener answered a send 404 with no refusal")
+		}
+		return strings.HasPrefix(*refusal.Error, contracts.NoLiveSession+" "), nil
+	case http.StatusOK:
+		var sent struct {
+			State          *string `json:"state"`
+			RecipientState string  `json:"recipient_state"`
+		}
+		if json.Unmarshal(answer, &sent) != nil || sent.State == nil {
+			return false, errors.New("the listener answered a send 200 with no state")
+		}
+		return *sent.State == "stopped" && sent.RecipientState == "gone", nil
+	}
+	return false, nil
+}
+
+// identifierTargetStep is what a case does to its delivery target's listener registration before
+// its window (identifierDeliveryTargetStep).
+type identifierTargetStep int
+
+const (
+	// identifierTargetUntouched leaves the registration as the case's seeds made it.
+	identifierTargetUntouched identifierTargetStep = iota
+	// identifierTargetRegistered registers the target again right before the window, so it reads
+	// live and its send owes no wake.
+	identifierTargetRegistered
+	// identifierTargetLapsed has the listener reap the target before the case's seeds, so the
+	// seeded send and the window's send each owe its agent wake.
+	identifierTargetLapsed
+)
+
+// identifierDeliveryTargetStep is the step a case of route method pattern takes on its delivery
+// target. The fixture registers that target once per stack, and the listener holds it only for its
+// gone horizon (an hour) after, so without a step of its own a delivery's send would owe a wake by
+// how long the stack had run. A v1 delivery case registers the target again, so its send owes none,
+// and a v2 delivery case lapses it, so its send owes the wake WB-15's delivery take-out reads
+// (wtobWB15DeliveryRetry): the states the list's W-to-B entries hold for those routes.
+func identifierDeliveryTargetStep(method, pattern string) identifierTargetStep {
+	if method != http.MethodPost {
+		return identifierTargetUntouched
+	}
+	switch {
+	case pattern == "/api/v1/messages/{id}/deliveries", pattern == "/api/v1/comments/{id}/deliveries":
+		return identifierTargetRegistered
+	case slices.Contains(wtobWB15DeliveryRoutes, pattern):
+		return identifierTargetLapsed
+	}
+	return identifierTargetUntouched
 }
 
 func wtobWB15Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

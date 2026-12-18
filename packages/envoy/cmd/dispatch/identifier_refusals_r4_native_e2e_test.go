@@ -3297,25 +3297,79 @@ const (
 	r4NativeTargetRefusedBadKey = "target-read-refused-on-a-refused-key"
 )
 
-// r4NativeMovedRoleCutLanded reports whether landing, the NATS proxy's record of a moved-role try's
-// cut (r4NativeNATSCutLanding), shows the cut where the case arms it: fired just after the proxy
-// relayed the answers to the role's two claim reads (isClaim), the last two requests it answered,
-// with no other claim read answered since the arm and nothing in flight. The target read starts
-// only once the second answer reaches the listener, so the record is the same whether the try won
-// or missed.
-func r4NativeMovedRoleCutLanded(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) bool {
-	n := len(landing.Answered)
-	if !landing.Fired || len(landing.InFlight) != 0 || n < 2 {
-		return false
+// r4NativeMovedRoleOffPathReads are the reads a listener makes beside a moved-role send, off the
+// send's path, which a cut may find answered or in flight without moving where it falls. The send's
+// own reads, at W 6cece6d2 and B b8d58194 alike, are the role's claim from the role bucket stream's
+// leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
+// role_keep.go:1503-1506 at W, api.go:1148 and role_keep.go:1898-1901 at B), the same claim again by
+// the resolution from the leaders (send_role.go:67, role_holder.go:126-127 and
+// internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
+// :1919-1920 at B; internal/store/roles.go:1198-1200 at W and :1218-1220 at B), and then the
+// holder's session record from the session bucket stream's leader, the target read
+// (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
+// :281-284 at B; internal/session/registry.go:1512-1514 at W and :1610-1612 at B). Nothing the
+// route does before the first claim read sends a request: B's size check sends nothing
+// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3684), and the sender limit is the process's
+// own count. Each entry names its bucket's stream and the key it reads, and the worker that reads
+// it.
+var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
+	// The selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new
+	// connection (internal/bus/marker_gate.go:103-104 and :138 at W and B; guardFixedNaming installs
+	// the hook on each gated connection, cmd/listener/consumer_naming.go:82 at both) through the
+	// selection store's leader read of its sentinel (consumernames/kv.go:168 and :284 at W, :164 and
+	// :280 at B). A try's cut follows the previous try's, whose reconnect runs that hook.
+	{subject: "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers", lastBySubj: "$KV.envoy_session_consumers.envoy.bucket"},
+}
+
+// r4NativeMovedRoleOffPath reports whether seen is one of r4NativeMovedRoleOffPathReads: its
+// subject, and the key its body asks for.
+func r4NativeMovedRoleOffPath(seen r4NativeNATSSeen) bool {
+	for _, read := range r4NativeMovedRoleOffPathReads {
+		if seen.Subject != read.subject {
+			continue
+		}
+		var req struct {
+			LastBySubj string `json:"last_by_subj"`
+		}
+		if json.Unmarshal(seen.Body, &req) == nil && req.LastBySubj == read.lastBySubj {
+			return true
+		}
+	}
+	return false
+}
+
+// r4NativeMovedRoleCutMisplaced is why landing, the NATS proxy's record of a moved-role try's cut
+// (r4NativeNATSCutLanding), does not show the cut where the case arms it, and "" where it does: fired
+// just after the proxy relayed the answers to the role's two claim reads (isClaim), with no other
+// claim read answered since the arm, no read answered after the first claim read and none in flight,
+// each judged without the reads off the send's path (r4NativeMovedRoleOffPathReads). A read
+// answered before the first claim read is none of the send's, which reads nothing before it. The
+// target read starts only once the second answer reaches the listener, so the record is the same
+// whether the try won or missed. The reason names a read by r4NativeNATSSeenLabel, which holds no
+// key.
+func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) string {
+	if !landing.Fired {
+		return "the cut did not fire"
+	}
+	for _, seen := range landing.InFlight {
+		if !r4NativeMovedRoleOffPath(seen) {
+			return r4NativeNATSSeenLabel(seen) + " was in flight at the cut"
+		}
 	}
 	claims := 0
 	for _, seen := range landing.Answered {
-		if isClaim(seen.Subject, seen.Body) {
+		switch {
+		case r4NativeMovedRoleOffPath(seen):
+		case isClaim(seen.Subject, seen.Body):
 			claims++
+		case claims > 0:
+			return r4NativeNATSSeenLabel(seen) + " was answered after the first claim read"
 		}
 	}
-	last, before := landing.Answered[n-1], landing.Answered[n-2]
-	return claims == 2 && isClaim(last.Subject, last.Body) && isClaim(before.Subject, before.Body)
+	if claims != 2 {
+		return fmt.Sprintf("%d claim reads were answered, not two", claims)
+	}
+	return ""
 }
 
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
@@ -3480,31 +3534,47 @@ func r4NativeSendAnswer(t *testing.T, proxy *r4NativeFaultProxy) (int, string, b
 }
 
 // TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads holds a moved-role try's stand-in check
-// to a record whose cut fired just after the role's two claim reads with nothing in flight, and
-// fails a record whose cut did not fire, that holds a request in flight, a third claim read, or
-// another request after the second claim read.
+// to a record whose cut fired just after the role's two claim reads with nothing of the send's in
+// flight: a read answered before the claims, and the selection bucket's cutover marker read in
+// flight or answered between the claims, leave it landed. It fails, naming why, a record whose cut
+// did not fire, fired before the claim reads or after one, holds a third claim read, a read
+// answered between or after the claim reads, the holder's session read in flight, or in flight a
+// read of a bucket no off-path entry names or of another key of the selection bucket.
 func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 	t.Parallel()
-	claim := r4NativeNATSSeen{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_roles", Body: []byte(`{"last_by_subj":"$KV.envoy_roles.role"}`)}
+	read := func(bucket, key string) r4NativeNATSSeen {
+		return r4NativeNATSSeen{Subject: "$JS.API.STREAM.MSG.GET.KV_" + bucket, Body: []byte(`{"last_by_subj":"$KV.` + bucket + `.` + key + `"}`)}
+	}
+	claim := read("envoy_roles", "role")
 	other := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions"}
-	session := r4NativeNATSSeen{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_sessions", Body: []byte(`{"last_by_subj":"$KV.envoy_sessions.holder"}`)}
+	session := read("envoy_sessions", "holder")
+	marker := read("envoy_session_consumers", "envoy.bucket")
+	selection := read("envoy_session_consumers", "ses_other")
+	interests := read("envoy_interests", "ses_other")
 	isClaim := func(subject string, payload []byte) bool {
 		return subject == claim.Subject && string(payload) == string(claim.Body)
 	}
 	for _, c := range []struct {
 		name    string
 		landing r4NativeNATSCutLanding
-		landed  bool
+		why     string
 	}{
-		{"just after the two claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim, claim}}, true},
-		{"no cut", r4NativeNATSCutLanding{Answered: []r4NativeNATSSeen{other, claim, claim}}, false},
-		{"a read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{session}}, false},
-		{"a third claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, other, claim, claim}}, false},
-		{"another read after the claims", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, session}}, false},
-		{"one claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim}}, false},
+		{"just after the two claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim, claim}}, ""},
+		{"the cutover marker's read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim, claim}, InFlight: []r4NativeNATSSeen{marker}}, ""},
+		{"the cutover marker's read answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, marker, claim}}, ""},
+		{"no cut", r4NativeNATSCutLanding{Answered: []r4NativeNATSSeen{other, claim, claim}}, "the cut did not fire"},
+		{"the cut before the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other}}, "0 claim reads"},
+		{"one claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim}}, "1 claim reads"},
+		{"a third claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, claim}}, "3 claim reads"},
+		{"a read answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, other, claim}}, r4NativeNATSSeenLabel(other) + " was answered after"},
+		{"the holder's session read answered after the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, session}}, r4NativeNATSSeenLabel(session) + " was answered after"},
+		{"the holder's session read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{session}}, r4NativeNATSSeenLabel(session) + " was in flight"},
+		{"another bucket's read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{interests}}, r4NativeNATSSeenLabel(interests) + " was in flight"},
+		{"another key of the selection bucket in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{selection}}, r4NativeNATSSeenLabel(selection) + " was in flight"},
 	} {
-		if landed := r4NativeMovedRoleCutLanded(c.landing, isClaim); landed != c.landed {
-			t.Errorf("%s: landed=%t, want %t", c.name, landed, c.landed)
+		why := r4NativeMovedRoleCutMisplaced(c.landing, isClaim)
+		if (why == "") != (c.why == "") || !strings.Contains(why, c.why) {
+			t.Errorf("%s: why=%q, want %q", c.name, why, c.why)
 		}
 	}
 }
@@ -3699,8 +3769,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				"message":        "moved role send",
 			})
 			landing := natsProxy.CutLanding()
-			if !r4NativeMovedRoleCutLanded(landing, isClaim) {
-				t.Fatalf("%s target-read/moved-role-send try %d: the cut fell elsewhere than just after the role's two claim reads: %s", role, try, r4NativeCutLandingLine(landing))
+			if why := r4NativeMovedRoleCutMisplaced(landing, isClaim); why != "" {
+				t.Fatalf("%s target-read/moved-role-send try %d: the cut fell elsewhere than just after the role's two claim reads: %s: %s", role, try, why, r4NativeCutLandingLine(landing))
 			}
 			_, lastErr := r4NativeJSONErrorField(t, lastAns.body)
 			if r4NativeMovedRoleHit(holderID, shownBy(role), lastAns.status, lastErr) {
@@ -3843,8 +3913,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 						((mPtr != nil && *mPtr != "") || (settledState == "pending" && claimedNil && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 				})
 				landing := natsProxy.CutLanding()
-				if !r4NativeMovedRoleCutLanded(landing, isClaim) {
-					t.Fatalf("%s D06 dispatch message try %d: the cut fell elsewhere than just after the role's two claim reads: %s", role, try, r4NativeCutLandingLine(landing))
+				if why := r4NativeMovedRoleCutMisplaced(landing, isClaim); why != "" {
+					t.Fatalf("%s D06 dispatch message try %d: the cut fell elsewhere than just after the role's two claim reads: %s: %s", role, try, why, r4NativeCutLandingLine(landing))
 				}
 				// Whether the try hit the target read is the listener's own answer to the send:
 				// Dispatch records that answer in its own words, which the case then judges.
