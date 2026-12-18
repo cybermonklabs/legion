@@ -111,21 +111,13 @@ begin
       raise exception 'meaning vector owner %/% waits for the partition of project %', p_kind, p_owner, v_project
         using errcode = '55P03', detail = p_kind || '/' || p_owner;
     end if;
-    if p_kind = 'issue' then
-      select array_agg(e.id) into v_ids
-        from public.embeddings e
-       where e.kind = 'issue' and e.id = p_owner and e.id > coalesce(p_after, '')
-         and e.embedding is not null and e.model is not null;
-    else
-      with owned as materialized (
-        select e.id, e.embedding is not null and e.model is not null as held
-          from public.embeddings e
-         where e.kind = p_kind and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-           and split_part(e.id, '#', 1) = p_owner and e.id > coalesce(p_after, '')
-      )
-      select array_agg(s.id order by s.id) into v_ids
-        from (select o.id from owned o where o.held order by o.id limit p_limit) s;
-    end if;
+    select array_agg(s.id order by s.id) into v_ids from (
+      select e.id from public.embeddings e
+       where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+              or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+         and e.id > coalesce(p_after, '') and e.embedding is not null and e.model is not null
+       order by e.id limit p_limit
+    ) s;
     if v_ids is null then
       return query select null::text, 0::bigint;
       return;
