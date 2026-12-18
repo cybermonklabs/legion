@@ -849,8 +849,18 @@ inductive CloseAct : State → Act → Prop
   /-- A run's end (`record.EndRun`). -/
   | runEnd (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns.erase r })
   /-- G16. A run's start (`record.StartRun`): an owed task's start the `Settle` queued, or the first step of a task it
-  made ready, with what `EngineWrite.startRun` writes beside the open run. -/
-  | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : CloseAct s (.write (startWrite s r run rows))
+  made ready (`runStarts`, `runReady`, `corerun/workflowcore/workflowcore.go:159-168`), so of a task of the plan at its
+  place, running and waiting for nothing, with `EngineWrite.startRun`'s premises (the same `record.StartRun`) and what
+  it writes beside the open run. -/
+  | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") →
+      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
+        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
+          (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
+            s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
+      StartRows s r rows → CloseAct s (.write (startWrite s r run rows))
   /-- The record's running steps the next load reads. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
   /-- W4, G13. The move of a ready task (`ReadyAt`) to its first step (place 1), running and waiting for nothing, its
@@ -862,9 +872,11 @@ inductive CloseAct : State → Act → Prop
   /-- G1 inside the close: `startReady`'s move marks the issue moved (`engine_transition.go:459`). -/
   | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → CloseAct s (.write { s with movedAt := m })
   /-- G10 inside the close: `startReady`'s move out of admitted records the run's start
-  (`engine_transition.go:481-499`). -/
-  | runStarted (s : State) (tasks : List Task) : s.attests = false →
-      CloseAct s (.write { s with attests := true, tasks })
+  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`). -/
+  | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
+      (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
+        ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
+      (∀ t ∈ s.tasks, t.«at» ≤ 1) → CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
   `corerun/workflowcore/events.go:180-203`). -/
   | handOff (s : State) («at» : Core.Time) (start : Owe) : CloseAct s (.event (NewAwaitAgent «at» start))
