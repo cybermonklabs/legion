@@ -1374,15 +1374,16 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
-// At 1440 px with the column the window gives and the seven tokens: once Create token closes the
-// New token dialog, the panel with the made token's one-time value stands in the viewport, above
-// the token list, and its first line holds the focus.
-test("c-c-token-layout (4): at 1440 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
+// At 1440 px with the 896 px column of (1) and the seven tokens: once Create token closes the New
+// token dialog, the panel with the made token's one-time value stands in the viewport, above the
+// token list, and its first line holds the focus.
+test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
   await mintSevenNames();
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
+  await setSettingsColumn(page, 896);
   await expect(tokenList(page)).toBeVisible();
   await openNewToken(page);
   const made = await makeToken(page, "Shown once");
