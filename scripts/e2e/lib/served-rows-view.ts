@@ -2,6 +2,7 @@
 // page is the person: every request carries X-Dispatch-User. A script the page runs before its
 // own records, at the animation frame after each change of the page, the first time each run
 // token shows in an assistant row and in a user row, so a row can read when the browser drew it.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   BrowserContext,
@@ -169,10 +170,18 @@ async function sendState(box: Locator, button: Locator): Promise<Record<string, 
   };
 }
 
+/** What a view keeps beyond what its rows read: with `socketFrames`, every frame of the page's live
+ *  socket (`/ws/live`), both ways, in `socket-<session>.jsonl` in the row's directory. */
+export interface ViewOptions {
+  socketFrames?: boolean;
+}
+
 export class LiveView {
   page!: Page;
   session = "";
   private shots = 0;
+  private sockets = 0;
+  private recording = false;
 
   constructor(
     private readonly context: BrowserContext,
@@ -181,16 +190,58 @@ export class LiveView {
     private readonly dir: string
   ) {}
 
-  async open(session: string): Promise<void> {
+  async open(session: string, options: ViewOptions = {}): Promise<void> {
     this.session = session;
     this.page ??= await this.context.newPage();
     await this.page.addInitScript(DRAWS);
+    if (options.socketFrames && !this.recording) {
+      this.recording = true;
+      this.recordSocketFrames();
+    }
     await this.page.goto(`${this.stack.dispatch}/agents/${encodeURIComponent(session)}/live`, {
       waitUntil: "domcontentloaded",
     });
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
     await this.page.getByTestId("agent-composer").waitFor({ timeout: 60_000 });
     this.record.emit({ kind: "view-open", session });
+  }
+
+  /** Where the page's live socket frames go (`ViewOptions.socketFrames`). */
+  get socketFramesPath(): string {
+    return join(this.dir, `socket-${this.session.slice(0, 8)}.jsonl`);
+  }
+
+  /** The page's live socket frames as kept so far, in order: when the driver read each, which
+   *  socket of the page carried it, which way, and the frame, parsed where it is JSON. */
+  socketFrames(): { at: number; socket: number; way: "in" | "out"; frame: unknown }[] {
+    if (!existsSync(this.socketFramesPath)) return [];
+    return readFileSync(this.socketFramesPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  }
+
+  /** Keeps every frame of each live socket the page opens from now on, a reload's included. */
+  private recordSocketFrames(): void {
+    this.page.on("websocket", (socket) => {
+      if (!new URL(socket.url()).pathname.endsWith("/ws/live")) return;
+      const n = ++this.sockets;
+      const keep = (way: "in" | "out", payload: string | Buffer) => {
+        const text = typeof payload === "string" ? payload : payload.toString("utf8");
+        let frame: unknown = text;
+        try {
+          frame = JSON.parse(text);
+        } catch {}
+        appendFileSync(
+          this.socketFramesPath,
+          `${JSON.stringify({ at: Date.now(), socket: n, way, frame })}\n`
+        );
+      };
+      keep("out", "opened");
+      socket.on("framereceived", ({ payload }) => keep("in", payload));
+      socket.on("framesent", ({ payload }) => keep("out", payload));
+      socket.on("close", () => keep("in", "closed"));
+    });
   }
 
   async close(): Promise<void> {

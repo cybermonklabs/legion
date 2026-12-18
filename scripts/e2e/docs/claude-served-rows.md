@@ -159,5 +159,6 @@ A run that selects `handoff-main-dispatch` builds main's Dispatch as well, from 
 ## Evidence
 
 `--out` holds `report.md` and `report.json`, each row's verdict on each pin with the assertion a failed row failed and the values it was judged on; `proof.jsonl`, the run's record; `provider.jsonl`, every model request and when its answer went out; `store.jsonl`, each change of the store proxy; `stack.json` and `launch-builder.json`; `logs/`; and `rows/<row>-<pin>/`, with `facts.json`, the screenshots, each bridge's stderr and frames, each launch's record, and per session its journal (file and store row), transcript and plugin data.
+`answer-resume-overlap` and `answer-resume-overlap-open` also keep the claude-envoy server's stderr (`plugin-stderr-<session>.log`) and every frame of the page's live socket (`socket-<session>.jsonl`), and a failure's facts end with both, so a live answer the page never drew shows where it stopped.
 
 Exit status: 0 every selected row passed; 1 a row or a step failed (`FAIL <step>: …`); 2 refused.

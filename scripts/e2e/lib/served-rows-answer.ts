@@ -8,7 +8,9 @@ import { check, field, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView, RowState } from "./served-rows-view";
 
 /** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
- *  Dispatch's history reads the page made. */
+ *  Dispatch's history reads the page made; and, for a session and view that keep them, the
+ *  claude-envoy server's stderr and the agent frames of the page's live socket, each whole in the
+ *  row's directory (plugin-stderr-*.log, socket-*.jsonl) and its end here. */
 async function undrawnDiagnosis(
   ctx: RowContext,
   session: Session,
@@ -29,7 +31,44 @@ async function undrawnDiagnosis(
     pageLast: shown.slice(-3),
     historiesHolding: histories.filter((body) => body.includes(live)).length,
     histories: histories.length,
+    plugin: session.pluginLines(/\S/).slice(-80),
+    socket: agentFrames(view).slice(-150),
   };
+}
+
+/** The agent view's frames of the page's live socket, with every unsubscribe, each by its time, its
+ *  socket, its way, and what names it: its type, subscription and event, and its data's kind,
+ *  sequence and message. */
+function agentFrames(view: LiveView): Record<string, unknown>[] {
+  return view.socketFrames().flatMap(({ at, socket, way, frame }): Record<string, unknown>[] => {
+    if (typeof frame === "string") return [{ at, socket, way, frame }];
+    const type = field(frame, "type");
+    const agent =
+      type === "agent" ||
+      type === "ended" ||
+      type === "unsubscribe" ||
+      field(field(frame, "view"), "kind") === "agent";
+    if (!agent) return [];
+    const data = field(frame, "data");
+    const replayed = field(data, "frames");
+    return [
+      {
+        at,
+        socket,
+        way,
+        type,
+        sub: field(frame, "sub"),
+        event: field(frame, "event"),
+        reason: field(frame, "reason"),
+        kind: field(data, "kind"),
+        seq: field(data, "seq"),
+        message: field(field(data, "message"), "id") ?? field(data, "id"),
+        responding: field(data, "responding"),
+        frames: Array.isArray(replayed) ? replayed.length : undefined,
+        unwatchedThrough: field(data, "unwatchedThrough"),
+      },
+    ];
+  });
 }
 
 /** A resume after `kill`, a live Send from the page (reloaded after the new registration, or kept
@@ -40,7 +79,11 @@ async function resumeAndSend(
   reload: boolean,
   shot: string
 ): Promise<boolean> {
-  const { session, view } = await ctx.anchored();
+  // The overlap rows keep the claude-envoy server's stderr and the page's live socket frames,
+  // which tell where a live answer the page never drew stopped.
+  const { session, view } = await ctx.anchored(kill === "bridge" ? { pluginStderr: true } : {}, {
+    socketFrames: kill === "bridge",
+  });
   const relaunchedAt = await session.relaunch(kill);
   const histories: string[] = [];
   const keep = async (response: Response) => {

@@ -11,7 +11,7 @@ import type { Provider } from "./served-rows-provider";
 import { Session, type SessionOptions } from "./served-rows-session";
 import { type RunRecord, type Stack, token, waitFor } from "./served-rows-stack";
 import type { StoreProxy } from "./served-rows-store";
-import { type Dispatch, LiveView } from "./served-rows-view";
+import { type Dispatch, LiveView, type ViewOptions } from "./served-rows-view";
 
 export class RowContext {
   /** The values the row was judged on, which the report keeps beside its verdict. */
@@ -68,10 +68,10 @@ export class RowContext {
   }
 
   /** The live view of `session`, open in a page of its own. */
-  async view(session: Session): Promise<LiveView> {
+  async view(session: Session, options: ViewOptions = {}): Promise<LiveView> {
     const view = new LiveView(this.browser, this.stack, this.record, this.dir);
     this.views.push(view);
-    await view.open(session.id);
+    await view.open(session.id, options);
     return view;
   }
 
@@ -86,10 +86,11 @@ export class RowContext {
   /** A fresh session and its live view, with an anchor Send answered, drawn and written, so its
    *  transcript exists and its turn is over. */
   async anchored(
-    options: Omit<SessionOptions, "pin"> = {}
+    options: Omit<SessionOptions, "pin"> = {},
+    viewOptions: ViewOptions = {}
   ): Promise<{ session: Session; view: LiveView }> {
     const session = await this.session(options);
-    const view = await this.view(session);
+    const view = await this.view(session, viewOptions);
     const anchor = token("anchor");
     const sent = await view.send(`Served rows anchor: reply with ${anchor}.`);
     await this.answeredAndDrawn(view, anchor);
