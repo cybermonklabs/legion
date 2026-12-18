@@ -49,8 +49,9 @@ type Supervisor interface {
 	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
 	// the placement of a caller by its pod's issue.
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
-	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
-	// tree stops.
+	// TreeLiveClaims is the claims of tree the store reads through its claims_live index, which
+	// leaves none out now that no claim is retired: what an operator's close of the tree reads, of
+	// which it stops each whose session has not ended (treeOthers).
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
 	// session: what a claim grant proves itself against.
@@ -582,9 +583,10 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
+// A claim whose session has ended (queued) answers 409 CLAIM_RETIRED, the code's wire name, even
+// after its machine has left memory. The end clears the capability, so after authentication fails
+// the machine's state decides the refusal, or the stored claim does when no machine exists. Other
+// unknown claims and wrong secrets answer
 // claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
 // 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
 // is on its way to the store, and what it is answered
@@ -670,8 +672,8 @@ func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Reque
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret, and
-// owed answers a retired claim's recorded session that it owes nothing.
+// what to answer: activity and turn outcome name a claim whose session ended even without its
+// secret, and owed answers such a claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

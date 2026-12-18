@@ -76,7 +76,7 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 		t.Fatal("the state reports no lowest plugin contract, want the lowest of the claims that hold a process")
 	}
 	if reported != lowest {
-		t.Errorf("the lowest plugin contract = %d, want %d: a queued, failed or retired claim holds no process and lowers it by nothing, and a claim recording none moves it either way",
+		t.Errorf("the lowest plugin contract = %d, want %d: a queued or failed claim holds no process and lowers it by nothing, and a claim recording none moves it either way",
 			reported, lowest)
 	}
 }

@@ -411,13 +411,13 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 		t.Fatalf("stop the controller = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	if state := h.stored(token).State; state != supervise.StateQueued {
-		t.Fatalf("the stopped controller is %s, want it retired: the state the keeper's own retry starts again", state)
+		t.Fatalf("the stopped controller is %s, want it queued: the state the keeper launches again", state)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
 
 	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-		string(token)+" is retired, so it runs no Oh My Pi session to compact; "+
+		string(token)+" is queued, so it runs no Oh My Pi session to compact; "+
 			controllerKeeperName+" starts it again instead")
 	if strings.Contains(recorder.Body.String(), "fresh_session") {
 		t.Errorf("the refusal is %s, want it to name no fresh session: that door refuses the controller", recorder.Body)
