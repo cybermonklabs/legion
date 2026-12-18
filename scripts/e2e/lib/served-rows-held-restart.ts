@@ -1900,7 +1900,9 @@ async function stopWhileRecording(
  * the bridge's stdout, so its frames back up unread and the bridge reads no more of Claude Code's
  * output. A Stop then waits for Claude Code's output; once the shim reads again, G's own result,
  * which Claude Code wrote before the press, ends G's turn: that Stop did not take, so it withdraws
- * nothing and records no intent for F, and F is handed over once, in order, after G.
+ * nothing, no intent for F stands, and F is handed over once, in order, after G. The bridge may
+ * press first, recording F's intent, where G's result still waits in Claude Code's own write
+ * buffer, which an empty pipe does not show; the result then drops that intent.
  */
 async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Rec): Promise<void> {
   const { session, view, f } = owed;
@@ -1966,24 +1968,57 @@ async function deferredStop(ctx: RowContext, owed: Owed, part: string, facts: Re
       stop.pressedAt
     )
     .map((line) => line.line);
-  const intents = session
-    .journalFile()
-    .filter(
+  const fRecords = () =>
+    session
+      .journalFile()
+      .filter(
+        (record) =>
+          record.uuid === f.handover.uuid && Date.parse(String(record.at)) >= stop.pressedAt - 1_000
+      );
+  const standing = () => {
+    const records = fRecords();
+    return records.filter(
       (record) =>
         record.kind === "stop_target" &&
-        record.message === f.id &&
-        Date.parse(String(record.at)) >= stop.pressedAt - 1_000
+        !records.some(
+          (other) =>
+            other.kind === "released" &&
+            other.stop === record.stop &&
+            Number(other.seq) > Number(record.seq)
+        )
     );
-  Object.assign(facts, { stop, answer, pressedLines, intents });
+  };
+  await waitFor(
+    "each intent the Stop recorded for F to be released",
+    () => standing().length === 0,
+    10_000,
+    100
+  ).catch(() => undefined);
+  const records = fRecords();
+  const kept = standing();
+  const withdrawals = records.filter((record) => record.kind === "withdrawn");
+  Object.assign(facts, {
+    stop,
+    answer,
+    pressedLines,
+    intents: records.filter((record) => record.kind === "stop_target"),
+    released: records.filter((record) => record.kind === "released"),
+    standing: kept,
+    withdrawals,
+  });
   check(
-    facts.behind !== undefined && facts.deferred !== undefined && pressedLines.length === 0,
-    `${part}: the Stop waits behind Claude Code's unread output, and G's own result settles it before the bridge presses it`,
+    facts.behind !== undefined && facts.deferred !== undefined,
+    `${part}: the Stop waits behind Claude Code's unread output`,
     { behind: facts.behind, deferred: facts.deferred, pressedLines }
   );
   check(
-    answer?.outcome === "nothing" && answer.withdrew === "[]" && intents.length === 0,
-    `${part}: that Stop did not take: it withdraws nothing and records no intent for F`,
-    { answer, intents }
+    answer?.outcome === "nothing" &&
+      answer.withdrew === "[]" &&
+      field(stop.body, "outcome") === "nothing_to_stop" &&
+      kept.length === 0 &&
+      withdrawals.length === 0,
+    `${part}: G's own result settles that Stop, which did not take: it withdraws nothing, and no intent for F stands`,
+    { answer, stop: stop.body, standing: kept, withdrawals, records }
   );
   const unblockedAt = Date.now();
   owed.unblock();
