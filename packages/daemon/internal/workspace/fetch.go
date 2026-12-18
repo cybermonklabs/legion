@@ -113,7 +113,9 @@ func (s CacheStream) bound() time.Duration {
 // Source, the cache's bucket (SourceBucket) or its /tar (SourceTar), with why the bucket was not
 // used (TarReason); from the bucket, each pack and index it downloaded and verified (Objects),
 // their bytes and how long the manifest and the downloads took; from /tar, its length and how long
-// it streamed (Bytes, Duration); and how long the history from either took to verify.
+// it streamed (Bytes, Duration); how long the history from either took to verify; and, where /tar
+// vouched for the history it streamed and the clone held exactly that history, the digest it
+// vouched for (VouchedHistory, VerifiedHistoryHeader), so no `git fsck` ran in the pod.
 //
 // On a failure StreamCache answers the zero report until it has chosen where the history comes
 // from, and the report as it stood once it has (Source), so its caller can say which and why,
@@ -127,6 +129,7 @@ type StreamReport struct {
 	Bytes          int64
 	Duration       time.Duration
 	VerifyDuration time.Duration
+	VouchedHistory string
 }
 
 // bound is the time each clocked stage of the fetch gets once it may start: Bound, or FetchTimeout.
@@ -198,8 +201,9 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 // the cache's token, unpacked (unpackCacheInto) and verified (verifyCache) within the stream's own
 // bound, counted from the stream's end: the stream holds the low-speed bound rather than a clock,
 // and the bucket's attempt held a bound of its own, so neither leaves the verification less than its
-// whole bound. A pack the tar streamed without its index is indexed here. A refusal of the bucket's
-// answer (a 401, another repository) is the fill's failure, as /tar's is.
+// whole bound. A pack the tar streamed without its index is indexed here, and the history /tar
+// vouched for (VerifiedHistoryHeader) is the verification's to take or check. A refusal of the
+// bucket's answer (a 401, another repository) is the fill's failure, as /tar's is.
 func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheStream, gitDir string) error {
 	held, err := holdGitDir(gitDir)
 	if err != nil {
@@ -219,15 +223,19 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 		return fmt.Errorf("remove what the repository cache's bucket filled %s with: %w", gitDir, err)
 	}
 	started := stream.Clock.Now()
-	streamed, err := unpackCacheInto(ctx, run, stream, gitDir)
+	streamed, vouched, err := unpackCacheInto(ctx, run, stream, gitDir)
 	verifying := stream.Clock.Now()
+	taken := false
 	if err == nil {
-		err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true)
+		taken, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
 	}
 	if err != nil {
 		return fmt.Errorf("fill the clone from the repository cache %s: %w", stream.URL, err)
 	}
 	r.Bytes, r.Duration, r.VerifyDuration = streamed, verifying.Sub(started), stream.Clock.Now().Sub(verifying)
+	if taken {
+		r.VouchedHistory = vouched
+	}
 	return nil
 }
 
@@ -734,8 +742,10 @@ func askCache(ctx context.Context, request CacheStream, path string, withToken b
 	return response, nil
 }
 
-// unpackCacheInto streams the repository cache's tar into the clone's existing .git directory.
-func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDir string) (int64, error) {
+// unpackCacheInto streams the repository cache's tar into the clone's existing .git directory, and
+// answers how many bytes it read and the digest of the history the cache vouched for on its answer
+// (VerifiedHistoryHeader), "" where it vouched for none.
+func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDir string) (int64, string, error) {
 	bounded, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream := &countingReader{window: time.After}
@@ -747,10 +757,10 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 	// A request the cache refuses or does not answer fails outside the issue's volume. What the
 	// answer streams is written to the volume, so a failure from there on is not.
 	if err != nil {
-		return 0, OutsideVolume(stream.stalledBy(err))
+		return 0, "", OutsideVolume(stream.stalledBy(err))
 	}
 	if response.StatusCode != http.StatusOK {
-		return 0, OutsideVolume(fmt.Errorf("GET %s answered %s", response.Request.URL, response.Status))
+		return 0, "", OutsideVolume(fmt.Errorf("GET %s answered %s", response.Request.URL, response.Status))
 	}
 	stream.reader = response.Body
 	archive := tar.NewReader(stream)
@@ -760,16 +770,16 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 			break
 		}
 		if err != nil {
-			return 0, fmt.Errorf("read the repository cache's tar: %w", err)
+			return 0, "", fmt.Errorf("read the repository cache's tar: %w", err)
 		}
 		if err := unpackEntry(gitDir, header, archive); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
-		return 0, fmt.Errorf("read the repository cache's tar: %w", err)
+		return 0, "", fmt.Errorf("read the repository cache's tar: %w", err)
 	}
-	return stream.read.Load(), nil
+	return stream.read.Load(), strings.TrimSpace(response.Header.Get(VerifiedHistoryHeader)), nil
 }
 
 // verifyCache holds the history the cache's tar, or its bucket, filled a clone's .git directory
@@ -811,7 +821,17 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // no object missing, so it is no history that is not whole: it fails naming the bound
 // (errHistoryCheckRanOut), with none of git's words. The packs' check and the history's are two
 // steps on steps, pack-check and history-check.
-func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
+//
+// Where the cache vouched for the history it streamed (vouched, the digest its answer carried in
+// VerifiedHistoryHeader), and the clone, once its packs verify, holds exactly that history (the
+// same refs byte for byte and the same packs and indexes, by the checksums pack-check just held
+// them to: HistoryOf, HistoryDigest), the cache's check of that history is this one's, and no
+// `git fsck` runs: verifyCache answers true. The cache ran that check on those very refs and packs
+// (repocache's verifyHistory), and taking its word adds no writer to the list above, since whoever
+// answers at the cache's address already names every object the clone reads. A clone holding any
+// other history (a ref or a pack more, fewer or other), and an answer that vouched for none, are
+// checked here with `git fsck`, and verifyCache answers false.
+func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool, vouched string) (bool, error) {
 	steps.Begin("pack-check")
 	packDir := filepath.Join(gitDir, "objects", "pack")
 	// A missing or unreadable pack directory contributes no pack, but never skips
@@ -819,7 +839,7 @@ func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitD
 	entries, _ := os.ReadDir(packDir)
 	hash, err := objectHash(ctx, run, gitDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -830,41 +850,48 @@ func verifyCache(ctx context.Context, run Runner, clock Clock, steps Steps, gitD
 		index := strings.TrimSuffix(pack, ".pack") + ".idx"
 		indexed, err := pathExists(index)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if indexed {
 			if err := packChecksums(pack, index, hash); err != nil {
-				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
+				return false, fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 			}
 			continue
 		}
 		if !indexHere {
-			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
+			return false, fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
 		}
 		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+name)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := CacheGitWithin(ctx, run, gitDir, left, "index-pack", pack); err != nil {
-			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
+			return false, fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 		}
 	}
 	steps.Begin("history-check")
+	if vouched != "" {
+		// A history that cannot be read is no history the cache vouched for: git's check below
+		// reads it and says what is wrong.
+		if files, err := HistoryOf(gitDir, hash().Size()); err == nil && HistoryDigest(files) == vouched {
+			return true, nil
+		}
+	}
 	left, err := remaining(clock, deadline, whose, bound, "checking the repository cache's history is whole")
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The check runs as CacheGitWithin would, but keeps the run's Result: a checked run's error does
 	// not say whether its bound ended it.
 	fsck := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fsck", "--connectivity-only", "--no-dangling", "--no-progress"})
 	result, err := runCommandTimeout(ctx, run, fsck, isolatedGitConfig, gitDir, left)
 	if err == nil && result.TimedOut {
-		return fmt.Errorf("the %s %s bound %w", whose, bound, errHistoryCheckRanOut)
+		return false, fmt.Errorf("the %s %s bound %w", whose, bound, errHistoryCheckRanOut)
 	}
 	if _, err := checkedResult(fsck, result, err); err != nil {
-		return fmt.Errorf("%w: %w", errHistoryNotWhole, err)
+		return false, fmt.Errorf("%w: %w", errHistoryNotWhole, err)
 	}
-	return nil
+	return false, nil
 }
 
 // errHistoryNotWhole is verifyCache's refusal of a history whose refs reach an object the clone

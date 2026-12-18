@@ -1,0 +1,15 @@
+kind: Changed
+body: >-
+  The repository cache checks that its clone's history is whole once for each snapshot it serves:
+  the whole history after a fill, a narrowing or a repack, and after a fetch only what the fetch
+  added, with `git rev-list --objects` from the history it checked before. It keeps the snapshot it
+  checked beside the clone (`.legion-verified-history`), and a /tar of exactly that snapshot names
+  its digest in the `Legion-Verified-History` header. An issue pod's `workspace-init` whose clone
+  then holds exactly that history (the same refs and the same packs and indexes, by the checksums
+  `pack-check` holds them to) runs no `git fsck --connectivity-only`, and logs
+  `history=<digest> checked whole by the repository cache`; any other clone, and a stream with no
+  such header, is checked in the pod as before. A fresh clone of a large repository no longer
+  spends minutes of CPU in the `history-check` step at each start of a pod.
+time: 2026-12-18T06:29:42Z
+custom:
+    Issue: pod-start-history-check
