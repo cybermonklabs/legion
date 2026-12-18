@@ -7,6 +7,7 @@
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import { loadEarlier } from "./served-rows-answer";
 import type { DispatchExchange, DispatchRule } from "./served-rows-dispatch-proxy";
 import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
@@ -786,11 +787,28 @@ export async function watch65(ctx: RowContext): Promise<void> {
     sends.map(({ sent }) => sent.id)
   );
   await card.shot("cards");
-  const keptText = sends
-    .filter(
-      ({ sent }) => !cards[sent.id]?.includes(DELIVERED) || cards[sent.id]?.includes(NOT_YET_KNOWN)
+  // The Agents page reads a session's 50 conversations that moved last
+  // (packages/envoy/internal/dispatch/api/messages.go:1359-1371), so the oldest Sends of 65 have
+  // no card there; each of those is read on its live-view row, its earlier history loaded.
+  const undrawn = sends.filter(({ sent }) => cards[sent.id] === undefined);
+  const presses = await loadEarlier(
+    view,
+    undrawn.map(({ token: t }) => t)
+  );
+  const rows = Object.fromEntries(
+    await Promise.all(
+      undrawn.map(async ({ sent }) => [sent.id, (await view.rowOf(sent.id))?.text] as const)
     )
-    .map(({ label, sent }) => ({ label, card: cards[sent.id] }));
+  );
+  await view.shot("earlier-rows");
+  const keptText = sends
+    .filter(({ sent }) =>
+      cards[sent.id] === undefined
+        ? rows[sent.id] === undefined || rows[sent.id]?.includes(NOT_YET_KNOWN)
+        : !cards[sent.id]?.includes(DELIVERED) || cards[sent.id]?.includes(NOT_YET_KNOWN)
+    )
+    .map(({ label, sent }) => ({ label, card: cards[sent.id], row: rows[sent.id] }));
+  ctx.facts.readOnLiveRow = { labels: undrawn.map(({ label }) => label), presses };
   const notOnce = sends
     .map(({ label, sent }) => ({ label, posts: posts.get(sent.id) ?? [] }))
     .filter((sent) => !postedOnceBy(sent.posts, restart?.fresh));
@@ -819,8 +837,8 @@ export async function watch65(ctx: RowContext): Promise<void> {
   );
   check(
     keptText.length === 0,
-    "Watch-65: no card keeps the cannot-be-told text after its outcome: each reads delivered",
-    { keptText }
+    "Watch-65: no card keeps the cannot-be-told text after its outcome: each card the Agents page draws reads delivered, and each older Send's live-view row drops the text",
+    { keptText, readOnLiveRow: ctx.facts.readOnLiveRow }
   );
 }
 
