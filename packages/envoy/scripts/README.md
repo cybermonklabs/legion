@@ -134,7 +134,8 @@ holds `predecessor_events`.
 `TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the server's statement, behind a lock on `broker_schema_migrations`, and before a send while busy processes use up the `cpu.max` quota, and requires a record over each stall that holds it in its own part, an UNKNOWN verdict, and no record for a run with no stall.
 The record of the wait alone shows the test container's `cpu.stat` `nr_throttled` and `throttled_usec` unchanged where that file is readable, and the record of the wait among the busy processes shows both risen, beside a rise of `throttled_usec` over the whole burn.
 On the proof's Job class (a 4-CPU quota over a 100 ms CFS period, 8 CPUs visible), 12 busy processes alone gave largest gaps of 64-65 ms, since a throttled cgroup ran again within the period; that one configuration says nothing of others, so the injected wait makes the gap and its record shows whether the throttling fell inside it.
-Without a usable quota the busy-process case skips, and fails where `AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA=1`, which the `route.sh` that runs the proof's Job sets.
+The busy-process case runs only where `AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA=1`, which the `route.sh` that runs the proof's Job sets, and fails there without a usable quota.
+A CI leg gives a test no such quota, and the database-skip count of `cipherd_multiprocess_test` refuses a skip, so the case is not run there.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
