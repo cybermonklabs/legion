@@ -658,6 +658,25 @@ func templateEntry(key string) *templateDatabase {
 // template1, the one Postgres copies where a create database names none.
 const emptyTemplate = "template1"
 
+// CopyOf returns the connection string of a new database that is a file copy of source, a
+// database this package handed t (Empty's, say), dropped after t ends, with JIT off: two databases
+// that must hold the same rows take one restore and one copy rather than two restores. Postgres
+// copies a database only while no session is connected to it, so source must have none open.
+func CopyOf(t testing.TB, source string) string {
+	t.Helper()
+	ready(t)
+	parsed, err := url.Parse(source)
+	if err != nil {
+		// url.Parse's error can quote the URL's password, so none of it is printed.
+		t.Fatalf("storetest.CopyOf: the source's URL does not parse")
+	}
+	name := randomName(t, "dispatch_test_")
+	var timing cloneTiming
+	defer clones.record(&timing)
+	createTestDatabase(t, name, strings.TrimPrefix(parsed.Path, "/"), nil, &timing)
+	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+}
+
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
 // ends. The template is made once per key in the test binary (makeTemplate), by the first test

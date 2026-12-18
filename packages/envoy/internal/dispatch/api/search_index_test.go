@@ -1565,6 +1565,12 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		// operatorArguments are the arguments of the meaning statements for each project and
 		// operator query, keyed by both: the statements of one project bind the same BM25 read.
 		operatorArguments := map[[2]string][]any{}
+		// bm25Answers is, for each project, the arguments the BM25 read for documentSearchWord and
+		// its capped count add after a statement's own (presentSearchArguments, given none of a
+		// statement's own): the read depends on the search's parameters alone, which the set's
+		// statements of one project share, so it runs once for the project rather than once for
+		// each statement.
+		bm25Answers := map[string][]any{}
 		// bm25Read is each project whose BM25 read for documentSearchWord has been planned and
 		// checked: every statement of one project binds that one read, so it is checked once, as
 		// each operator query's read is below. genericRead is each text whose generic plan has
@@ -1578,7 +1584,12 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			if meaning {
 				arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
 			}
-			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
+			answers, read := bm25Answers[project]
+			if !read {
+				answers = presentSearchArguments(t, ctx, fixture.database, parameters, nil)
+				bm25Answers[project] = answers
+			}
+			arguments = slices.Concat(arguments, answers)
 			t.Run(name, func(t *testing.T) {
 				if !bm25Read[project] {
 					bm25Read[project] = true
@@ -1672,6 +1683,13 @@ var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id
 // the planner's statistics say so. They are written as SQL, as newDocumentSearchFixture writes its
 // documents, and the tables' own triggers fill each row's search vector. A block written so names
 // no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
+//
+// The drain leaves the rows it took from search_items_queue dead, and every later drain
+// (presentSearchArguments, explainBM25Read) reads them all, also where it takes no row: about
+// 1,600 blocks and 22 ms a drain on the pod, for each of the hundreds of drains a run of
+// TestEverySearchStatementReadsEachGrowingTableThroughAnIndex makes, each under the one lock every
+// writer of search_items takes. So the queue is vacuumed after the drain. No statement the plans
+// are read of reads the queue.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -1708,4 +1726,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 		}
 	}
 	drainThenAnalyze(t, ctx, fixture.database, "analyze")
+	if _, err := fixture.database.Pool.Exec(ctx, "vacuum search_items_queue"); err != nil {
+		t.Fatalf("vacuum search_items_queue: %v", err)
+	}
 }
