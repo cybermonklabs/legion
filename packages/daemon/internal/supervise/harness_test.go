@@ -488,9 +488,45 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
+	// So is the message mark the store's own (markMessage), which a write never sets and a move
+	// into retired clears, as the store's putClaim keeps it.
+	c.MessageMarkAt = time.Time{}
+	if stored && c.State != StateRetired {
+		c.MessageMarkAt = held.MessageMarkAt
+	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
 	return nil
+}
+
+// markMessage is the store's mark of token's claim for a message that has waited since at, by the
+// rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
+// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
+// has worked past and never an earlier one that stands.
+func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.claims[token]
+	if !ok || c.State == StateRetired {
+		return time.Time{}
+	}
+	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
+		return c.MessageMarkAt
+	}
+	c.MessageMarkAt = at
+	s.claims[token] = c
+	return at
+}
+
+// markMessage is the daemon's mark of m's claim for a message that has waited since at: the store's
+// write of the mark (store.MarkClaimMessage), then, where the store answers a mark, the
+// MessageMarked the daemon posts with that answer once the write has committed.
+func (h *harness) markMessage(m *Machine, at time.Time) {
+	h.t.Helper()
+	token := m.Claim().Token
+	if mark := h.store.markMessage(token, at); !mark.IsZero() {
+		h.mustPostTo(m, MessageMarked{Claim: token, At: mark})
+	}
 }
 
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {

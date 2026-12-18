@@ -178,6 +178,7 @@ go_test(
         "meaning_vectors_queue_rate_test.go",
         "meaning_vectors_repair_stall_test.go",
         "meaning_vectors_sequential_move_test.go",
+        "meaning_vectors_settled_test.go",
         "meaning_vectors_sync_locks_test.go",
         "meaning_vectors_sync_owner_test.go",
         "meaning_vectors_test.go",

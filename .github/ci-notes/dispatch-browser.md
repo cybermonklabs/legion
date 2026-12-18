@@ -51,7 +51,9 @@ keeps its key, so its result comes from the cache wherever an earlier run stored
 inputs. The real-stack groups are the lists of
 `packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
 runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list of them. The files no
+to, so a pull request that adds a spec changes one group and edits no list of them. A group added
+at the end changes the number the hash is taken modulo, and so the group of every spec placed by
+its hash: a change that adds one names each such spec in the group it ran in first. The files no
 group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
@@ -559,6 +561,15 @@ what makes the rule a read at bump time rather than a check on every run. Read i
 The target stops its store with SIGKILL once the no-growth check has read it, and waits for
 nothing: the store is the target's own, it goes with the target's runtime, and nothing reads it
 after the check.
+
+A stop signal is the one outcome after which the check asks the store nothing. The signal that
+stops a target, Bazel's at the target's timeout, goes to the target's whole process group, the
+store included, and SeaweedFS 3.97's master drops its volume server as soon as the store has it,
+while the volume server waits out its 10 s. A check that asked the master then read "the master
+lists no volume server" and printed it as a file-store error, though the store had served every
+row until the signal: `e2e_full_shard_20` in run 50223462540 timed out at 904 s and showed only
+that error. After a signal the target runs `one-collection.sh check-log`, the check's read of the
+store's log for a growth, and its record `file-store-check.txt` names the step it ran.
 
 A SIGTERM asks for SeaweedFS 3.97's graceful stop, and that stop can outlast any bound a leg can
 spare. `weed server`'s interrupt hooks run one after another (weed/util/grace), and the volume

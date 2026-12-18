@@ -63,6 +63,7 @@ go_test(
         anchored(_SOURCE_WALK),
     ],  # keep
     embed = [":pg"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/testlog",
@@ -79,7 +80,8 @@ go_test(
     ],
 )
 
-# The source checks read the checkout and load Envoy's store with the host Go tool.
+# The source checks read the checkout and load Envoy's store with the host Go tool; they open no
+# database, so the part starts none of pg_test's services.
 # keep
 go_test_part(
     name = "pg_source_walk_test",
@@ -97,6 +99,7 @@ go_test_part(
         "//tools:go.mod",
         "//tools:go.sum",
     ],
+    services = [],
     tags = [
         "external",
         "no-sandbox",
