@@ -894,8 +894,8 @@ test("an update refusal that changed nothing reads the document again on the ref
   }
 });
 
-// A refusal whose store transaction failed changes nothing the store sends, so the page backs off,
-// and it still names the edit the refusal cost, which only this tab's memory keeps.
+// A refusal that changed nothing yet cost an edit: the page backs off, and the notice still names
+// the edit, here one only this tab's memory keeps.
 test("an update refusal that changed nothing but cost an edit says the edit was not saved and is kept in this tab, and backs off", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({

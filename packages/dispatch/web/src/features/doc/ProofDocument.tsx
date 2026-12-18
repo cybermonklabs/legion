@@ -1271,8 +1271,7 @@ export function ProofDocument({
                 }
                 // A refusal that changed nothing - no message named the update, or the store
                 // failed - meets the same refusal at the next admission, so it backs off as a
-                // refused socket does, and stops. The notice above still names the edits it cost,
-                // such as those a failed store transaction left kept only in this tab.
+                // refused socket does, and stops. The notice above still names any edits it cost.
                 backOff(
                   updateRefusals,
                   "the server keeps refusing this page's edits; reload the page to try again"

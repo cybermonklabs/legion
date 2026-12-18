@@ -461,11 +461,16 @@ export async function openPendingEdits(
         // this line is one the read does not see, and goes to `sinceRead`.
         const rows = readable();
         // This tab's rows in memory that the reader keeps and cannot send: a store of IndexedDB
-        // restores no row from memory, so it counts none there as one to send.
+        // restores no row from memory, so it counts none there as one to send. They are counted
+        // first, so a stored row under a key this tab keeps in memory as one that parks, which no
+        // admission of this tab sends, counts as kept too.
         const keptInMemory = memoryDocumentRows(artifactId).filter(
           (row) => visibleTo(row, writer.login) && keptUnsent(row, deleteCount)
         );
         const fresh = new PendingCount();
+        for (const row of keptInMemory) {
+          fresh.add(keyText([row.artifactId, row.clientId, row.seq]), { at: row.at, kept: true });
+        }
         // A row of v36.7.0's form, which a tab of that build or of v37.0.0 writes and deletes
         // telling no tab: while the document holds one, no count of it holds for longer than the
         // read it came from.
@@ -476,9 +481,6 @@ export async function openPendingEdits(
             kept: keptUnsent(row, deleteCount),
           });
           if (!row.artifactId.startsWith(NEW_FORM)) heldOldForm = true;
-        }
-        for (const row of keptInMemory) {
-          fresh.add(keyText([row.artifactId, row.clientId, row.seq]), { at: row.at, kept: true });
         }
         for (const apply of sinceRead) apply(fresh);
         sinceRead = undefined;
@@ -822,18 +824,21 @@ function memoryDocumentRows(artifactId: string): PendingRow[] {
   );
 }
 
-/** `rows` with each key once, the first row of a key kept: the kept rows list a row IndexedDB holds
- *  before the row this tab keeps in memory under the same key, so the person sees one edit. */
+/** `rows` with each key once: the kept rows list a row IndexedDB holds before the row this tab
+ *  keeps in memory under the same key, so the person sees one edit, and list it as parked where
+ *  either copy parks, since no admission of this tab sends a key this tab keeps parked. */
 function onceByKey(rows: readonly PendingRow[]): PendingRow[] {
-  const seen = new Set<string>();
-  return rows.filter((row) => {
+  const byKey = new Map<string, PendingRow>();
+  for (const row of rows) {
     const key = keyText([row.artifactId, row.clientId, row.seq]);
-    if (seen.has(key)) {
-      return false;
+    const first = byKey.get(key);
+    if (first === undefined) {
+      byKey.set(key, row);
+    } else if (rowParks(row) && !rowParks(first)) {
+      byKey.set(key, { ...first, parked: true });
     }
-    seen.add(key);
-    return true;
-  });
+  }
+  return [...byKey.values()];
 }
 
 /** Every document whose rows show to `login`, each once with those rows, in either form, those

@@ -40,13 +40,12 @@ export interface PendingState {
  * and the server never took; `kept` counts those of them kept as rows that park, in the store or in
  * this tab's memory, and `keptInTab` those of `kept` kept only in this tab's memory, which a reload
  * loses: an edit whose write the store refused, and every refused edit where the store could not be
- * read. `changed` is true whenever the refusal took refused content out of what the page would send
- * again, a recovery row it parked or an edit only in memory included, so the host knows a fresh
- * admission will not meet the same refusal again. Where the store's transaction failed, the stored
- * rows stay as they were: `dropped` counts the refused edits no stored row held, all of `kept` is
- * in memory, and `changed` is false where a stored row was to park, since the page still sends that
- * row. Where the store could not be read, every refused edit this page holds is kept in memory, and
- * a stored copy of one is parked, not sent, at the next writable admission in this tab.
+ * read or did not take the park. `changed` is true whenever the refusal took refused content out of
+ * what the page would send again, a recovery row it parked or an edit only in memory included, so
+ * the host knows a fresh admission will not meet the same refusal again. Where the store's
+ * transaction failed or the store could not be read, the refused rows the store still holds are
+ * kept in memory as rows that park, and the next writable admission in this tab parks their stored
+ * copies and does not send them.
  */
 export interface RefusalOutcome {
   changed: boolean;
@@ -1399,9 +1398,22 @@ export function startPendingSync({
           await keepInMemory(artifactId, unwritten, deleteCount, writer);
         }
         if (!replaced) {
-          // An edit that holds no refused content and whose write failed is in no row, and the
-          // recovery row that held it did not commit: the recovery update is kept in this tab's
-          // memory for the next writable admission, which sends what it adds.
+          // The store parked nothing, so the refused rows it holds are kept in this tab's memory
+          // as rows that park too: the next admission in this tab parks their stored copies and
+          // does not send them (`admit`). An edit that holds no refused content and whose write
+          // failed is in no row, and the recovery row that held it did not commit: the recovery
+          // update is kept in memory for that admission, which sends what it adds.
+          const keptRows = [
+            ...parkedRows.map((row) => ({ key: row.key, update: row.update })),
+            ...recoveryParks.map((row) => ({
+              key: row.key,
+              kind: "recovery" as const,
+              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+            })),
+          ];
+          if (keptRows.length > 0) {
+            await keepInMemory(artifactId, keptRows, deleteCount, writer);
+          }
           if (
             unstored.some(
               (entry, index) => entry.stored === false && !tainted[stored.length + index]
@@ -1409,15 +1421,6 @@ export function startPendingSync({
           ) {
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
-          // The stored rows are as they were, so a row that was to park is still sent and the
-          // next admission meets the same refusal.
-          await report();
-          return {
-            changed: droppedUnstored.size > 0 && park.length === 0,
-            dropped: droppedUnstored.size,
-            kept: unwritten.length,
-            keptInTab: unwritten.length,
-          };
         }
         const gone = new Set(park.map(keyText));
         const parkedSeqs = new Set(
@@ -1433,7 +1436,7 @@ export function startPendingSync({
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
           kept: parkedRows.length + unwritten.length,
-          keptInTab: unwritten.length,
+          keptInTab: unwritten.length + (replaced ? 0 : parkedRows.length),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);

@@ -413,8 +413,9 @@ test("the kept documents name each document holding rows once, in either form, w
 });
 
 // A refusal on a store it could not read keeps each refused edit in this tab's memory under its
-// own key, which the store may hold too: the kept rows list that edit once, the stored row first.
-test("a key both IndexedDB and this tab's memory hold is listed once, as the stored row", async () => {
+// own key, parked, which the store may hold too, unparked: the kept rows list that edit once, as
+// parked, and the count holds it as kept, since no admission of this tab sends it.
+test("a key IndexedDB holds and this tab's memory holds parked is listed once and counted as parked", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 84, 0, alice);
   const update = edit(84, "kept twice");
@@ -424,9 +425,11 @@ test("a key both IndexedDB and this tab's memory hold is listed once, as the sto
 
   const read = await readKeptRows(artifact, "alice");
   const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
+  const reader = await open(artifact, 9, 0, alice);
 
-  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, false]]);
-  expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, false]]);
+  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
 test("discarding deletes exactly the keys it is given, in either form", async () => {
