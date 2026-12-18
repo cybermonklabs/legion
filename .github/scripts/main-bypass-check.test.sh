@@ -702,13 +702,20 @@ done
 echo "case: the App's latest merge-bot check run is what counts"
 # A later run from the App is its later verdict on the head. A success the App answered with a
 # failing run later, as a revoked check reads, starts a run; a failure it answered with a later
-# success, as a re-tested head reads, starts nothing. The input order is not the runs' order.
-bot_refused "$(list "$(head_pull 43 2026-12-18T03:50:55Z "$bot_landed" "$bot_head" \
-  "$(list "$(merge_bot_run $((app_check + 1)) failure "$merge_bot_app")" "$(merge_bot_run "$app_check" success "$merge_bot_app")")")")" \
-  "1 pull request(s) were read for it: pull request #43 has 2 merge-bot check run(s) at its head $bot_head, success from app 5341240, failure from app 5341240: the latest from app 5341240 concluded failure"
-bot_landing "$(list "$(head_pull 43 2026-12-18T03:50:55Z "$bot_landed" "$bot_head" \
-  "$(list "$(merge_bot_run $((app_check + 1)) success "$merge_bot_app")" "$(merge_bot_run "$app_check" failure "$merge_bot_app")")")")"
-check "  a later success after a failure starts nothing" "$(is "$out" "")"
+# success, as a re-tested head reads, starts nothing. Each pair is read in both input orders, the
+# later run first and then the earlier one first, since the runs' order is their ids.
+for order in later-first earlier-first; do
+  revoked=("$(merge_bot_run $((app_check + 1)) failure "$merge_bot_app")" "$(merge_bot_run "$app_check" success "$merge_bot_app")")
+  retested=("$(merge_bot_run $((app_check + 1)) success "$merge_bot_app")" "$(merge_bot_run "$app_check" failure "$merge_bot_app")")
+  if [ "$order" = earlier-first ]; then
+    revoked=("${revoked[1]}" "${revoked[0]}")
+    retested=("${retested[1]}" "${retested[0]}")
+  fi
+  bot_refused "$(list "$(head_pull 43 2026-12-18T03:50:55Z "$bot_landed" "$bot_head" "$(list "${revoked[@]}")")")" \
+    "1 pull request(s) were read for it: pull request #43 has 2 merge-bot check run(s) at its head $bot_head, success from app 5341240, failure from app 5341240: the latest from app 5341240 concluded failure"
+  bot_landing "$(list "$(head_pull 43 2026-12-18T03:50:55Z "$bot_landed" "$bot_head" "$(list "${retested[@]}")")")"
+  check "  a later success after a failure, listed $order, starts nothing" "$(is "$out" "")"
+done
 
 echo "case: a pull request merged at a commit that is not the push's head starts a run"
 # A commit pushed on top of #43's landing, which GitHub associates with #43.
@@ -720,8 +727,10 @@ check "and says where the pull request was merged" \
   "$(contains "$err" "1 pull request(s) were read for it: pull request #43 was merged at $bot_landed, not at it: not tested\$")"
 
 echo "case: a pull request that is not merged starts a run"
-# #44 as the probe read it before its merge, its head already carrying the App's merge-bot.
-bot_refused "$(list "$(head_pull 44 '' '' 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec \
+# #44 open, its head already carrying the App's merge-bot. GitHub gives an open pull request a
+# merge_commit_sha too, its test merge; here it names the push's head, so the merged state alone
+# refuses it.
+bot_refused "$(list "$(head_pull 44 '' "$bot_landed" 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec \
   "$(list "$(merge_bot_run "$app_check" success "$merge_bot_app")")")")" \
   "1 pull request(s) were read for it: pull request #44 is not merged"
 

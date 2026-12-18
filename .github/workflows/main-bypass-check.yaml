@@ -64,14 +64,17 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
-    # nothing here needs another scope. The check-run and pull-request reads need no `checks` or
-    # `pull-requests`: GitHub serves both for a public repository without them (docs.github.com,
-    # each endpoint's page), as the ci-ok reads under this block alone show. The checkout needs
-    # no `contents: read`, because this repository is public and GitHub serves a public
-    # repository's git data to any valid token.
+    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that.
+    # The check-run reads need `checks: read` and the read of the head's pull requests
+    # `pull-requests: read`, each GitHub's documented scope for its route. GitHub also serves
+    # both routes for a public repository without them, but these reads run on every push to
+    # main before any route decides, so a refusal would fail the job for every push; the scopes
+    # take that doubt away. The checkout needs no `contents: read`, because this repository is
+    # public and GitHub serves a public repository's git data to any valid token.
     permissions:
       actions: write
+      checks: read
+      pull-requests: read
     steps:
       # The job reads nothing of the tree but .github/scripts/main-bypass-check.sh, so the
       # .github cone is the whole checkout it needs; the commits it reads it fetches without trees.

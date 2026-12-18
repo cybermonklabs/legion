@@ -27,11 +27,11 @@
 # tests a staging ref holding main and every pull request of its batch, then lands them one at a
 # time: it checks that main is the staging's base plus the batch's squash commits so far, posts
 # the check run merge-bot as GitHub App 5341240 on the pull request's head, and squash-merges it
-# with that head pinned, a push each. Main's ruleset refuses a merge whose head carries no
-# merge-bot from that App. A native stack lands by one merge-async call: GitHub squash-merges
-# every layer, one commit each in stack order, or none, and refuses the call unless every
-# layer's head carries the App's merge-bot, which the bot posts only once the staging of main and
-# every layer passed. So a push of the bot's has the squash commit of a pull request whose head
+# with that head pinned, a push each. After the cutover, main's ruleset refuses a merge whose head
+# carries no merge-bot from that App. A native stack lands by one merge-async call: GitHub
+# squash-merges every layer, one commit each in stack order, or none, and refuses the call unless
+# every layer's head carries the App's merge-bot, which the bot posts only once the staging of main
+# and every layer passed. So a push of the bot's has the squash commit of a pull request whose head
 # carries that check as its head, a stack's layers in one push included, where each commit under
 # the top layer's is a layer that carried the check too. As in a train's landing, the commits
 # before a batch's last name trees no run tested alone, and its last names the tree the staging
@@ -87,20 +87,31 @@
 # Each part of C is there for a pull request that would otherwise count:
 #   * 11: GitHub associates a commit with pull requests it did not merge at that commit, such as
 #     an open one whose head holds the commit.
-#   * 12: merge-bot is the check main's ruleset requires from App 5341240, and the App posts it on
-#     a head only once the staging of main and its batch passed and main is still what that
-#     staging was built on. Any workflow job named merge-bot posts a check run of that name too,
-#     from GitHub Actions, and answers nothing here. A later run from the App is its later verdict
-#     on the head, so a success it answered with a failure, as a revoked check reads, does not
-#     count.
+#   * 12: merge-bot is the check main's ruleset requires from App 5341240 after the cutover, and
+#     the App posts it on a head only once the staging of main and its batch passed and main is
+#     still what that staging was built on. Any workflow job named merge-bot posts a check run of
+#     that name too, from GitHub Actions, and answers nothing here. A later run from the App is its
+#     later verdict on the head, so a success it answered with a failure, as a revoked check reads,
+#     does not count.
 #   * 13: a force-push of main back to an earlier landing of the bot's has a head the bot landed,
 #     and takes off main what landed after it; the run it gets compares with the commit it moved
 #     main from, and so with what it removed. A stack's layers in one push move main from under
 #     the lowest layer, which the head's history holds.
-# C trusts a merge-bot success from App 5341240 as main's ruleset does. It reads neither who
-# merged the pull request nor whether main moved after the App posted the check: GitHub merges on
-# a success posted before main moved, and the bot's own check of main before it posts is what
-# refuses that case.
+# C trusts a merge-bot success from App 5341240 as main's ruleset does after the cutover. It reads
+# neither who merged the pull request, nor whether main moved after the App posted the check, nor
+# the pull request's base. So these read as tested, though no run tested what they put on main:
+#   * a merge into main after the App posted, once main moved: a person's, a second pull
+#     request's at the same head (a check run belongs to the commit), or the bot's own when main
+#     moved between its post and its merge. GitHub merges on a success posted before main moved,
+#     and nothing here refuses it;
+#   * a fast-forward push to main, which needs a ruleset bypass, whose head is the squash commit of
+#     a pull request merged into another branch and whose head carries the App's success. No base
+#     is read because a native stack's top layer keeps the layer under it as its base after the
+#     stack merged into main. A bypass pusher can already pass over this whole workflow with a
+#     skip marker, so this gives them nothing new;
+#   * a check run any holder of an App 5341240 installation token with checks: write posts. The
+#     App's published permissions include checks: write, so the boundary is Cipher, the secrets
+#     broker, handing that permission to the merge bot alone.
 # The bypass check's own dispatched run never counts: its commit is the head of no merge-group run
 # and its branch is main. That is deliberate, and it starts no second dispatch, because this check
 # runs on a push alone and the run it dispatches pushes nothing.
