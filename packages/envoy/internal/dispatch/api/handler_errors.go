@@ -396,6 +396,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
+			// PLANTED FAULT A: a requirement that holds a list is answered as the server's fault (500 INTERNAL), not 409 DOC_SCHEMA, so this build reads it unlike the earlier build.
+			if strings.Contains(outside.Cause.Error(), `"requirement"`) {
+				writeError(w, r, apicode.DocSchemaInternal, err.Error())
+				return
+			}
 			writeError(w, r, apicode.DocSchema, outside.Error())
 			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
