@@ -1466,6 +1466,8 @@ type OpenEvent = "C" | "D+" | "D-" | "D-+" | "Dg" | "Ds" | "Dx" | "L" | "R" | "T
 interface OpenOutcome {
   readonly held: boolean;
   readonly moves: "marked" | "none" | "opens" | "section" | "steady";
+  /** The thread's read landed after the document placed it, so it draws inside its block's slot. */
+  readonly inSlot: boolean;
 }
 
 /** Where the column stands once the thread is placed at its section with no turn to hold. */
@@ -1578,7 +1580,7 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
     }
     if (moves === "opens") at = "alone";
     else if (moves !== "none") at = "document";
-    return { held, moves };
+    return { held, moves, inSlot: event === "T+" && !left && placed() };
   });
 }
 
@@ -1861,6 +1863,9 @@ for (const { newest, order } of OPEN_ROWS) {
         const reading = turnInColumn(view.container);
         await steps[event]();
         const step = `${event}, step ${index + 1}`;
+        if (outcome?.inSlot) {
+          expect(reply()?.closest("[data-dispatch-thread-slot]") ?? null, step).not.toBeNull();
+        }
         expect(scroller.style.getPropertyValue("overflow-anchor"), step).toBe(
           outcome?.held === true ? "none" : ""
         );
