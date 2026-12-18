@@ -496,7 +496,8 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 // more than 5,000 rows held, at 20,000 the six of 5,214 to 18,492 candidates read 0.12 to 6.73 s
 // faster, each with the ordered scans' keyword list in its order, and no search read more than
 // 0.41 s slower; at 50,000 two read 0.65 and 0.90 s slower, from a sequential scan of the words to
-// 50,001 rows, and at 250,000 a search whose words 198,765 rows held read 4.23 s slower.
+// 50,001 rows, and at 250,000 the two whose words about 200,000 rows held read 4.06 and 4.23 s
+// slower.
 const searchBM25ConditionCandidateLimit = 20000
 
 // searchBM25Depths are the bm25 read's three depths (searchBM25ReadSQL), named so that no caller
