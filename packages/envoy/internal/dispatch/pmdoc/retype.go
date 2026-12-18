@@ -231,5 +231,5 @@ func validateTransformed(out, doc *Node, layout *Layout) error {
 	if err := out.Validate(); err != nil {
 		return err
 	}
-	return refuseUncreatableIn(out.Children, func() *Node { return doc }, true, layout)
+	return refuseUncreatableIn(out.Children, func() *Node { return doc }, func() []*Node { return out.Children }, layout)
 }

@@ -364,8 +364,13 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element held holds that this build cannot create, never add one.
-	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
+	// A write may keep an element held holds that this build cannot create, never add one. The
+	// document parsed whole over held is the whole document the write stores.
+	var document func() []*Node
+	if live == held {
+		document = func() []*Node { return []*Node{doc} }
+	}
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, document, layout); err != nil {
 		return nil, err
 	}
 	carryBlockIDs(doc, live)

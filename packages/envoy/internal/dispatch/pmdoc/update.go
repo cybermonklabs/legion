@@ -86,7 +86,10 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 	if err := standInAmong(written, "a block write"); err != nil {
 		return err
 	}
-	if err := refuseUncreatable(written, heldInFragment(frag)); err != nil {
+	// A `minutes` value is paired by its block's place in the whole document the write stores
+	// (heldMinutes), which is held's blocks where the runs keep them and want's elsewhere.
+	document := heldInFragment(frag)
+	if err := refuseUncreatableIn(written, document, func() []*Node { return blocksAfter(document(), children, runs) }, nil); err != nil {
 		return err
 	}
 	elements := changedElements(frag, runs)
@@ -114,6 +117,36 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 		}
 	}
 	return nil
+}
+
+// blocksAfter is the top-level blocks of the document a block write stores (UpdateDocumentBlocks):
+// the blocks of held, the document the write starts from, where runs keep them, the blocks of
+// children, the written document's, where runs change or insert them, and none where runs delete
+// them. A held document holding fewer blocks than runs keep gives the blocks it holds, so a block
+// past its end is paired with none (heldMinutes).
+func blocksAfter(held *Node, children []*Node, runs []BlockRun) []*Node {
+	var kept []*Node
+	if held != nil {
+		kept = held.Children
+	}
+	blocks := make([]*Node, 0, len(children))
+	old, next := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			blocks = append(blocks, kept[min(old, len(kept)):min(old+run.Blocks, len(kept))]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockChanged:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockInserted:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return blocks
 }
 
 // writtenBlocks is the blocks of children, want's, that runs changed or inserted: the blocks a
