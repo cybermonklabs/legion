@@ -559,7 +559,7 @@ async function readSends(
  * row keeps the undecided input's held line, never "Not delivered", and invites no new Send; G,
  * handed over, keeps its hold and never reads "Not delivered", and once its session is gone reads
  * the undecided input's held line; H, never handed over, keeps its held line under the
- * never-handed-over text a gone session may give it (Verification v44's reading). A quick resume
+ * never-handed-over text a gone session may give it. A quick resume
  * then continues F's recovery: F is written once. The cards are read before the session leaves,
  * F's showing the undecided input's held line in place of the waiting line (L-reason): the Agents
  * page draws a Send's card only for a session in its live list (EndedAgentsWithReplies).
@@ -2287,7 +2287,7 @@ export async function stopKillResponse(ctx: RowContext): Promise<void> {
 /**
  * S5f: a person's Send F handed over and queued behind Claude Code's own turn, then an agent's
  * message A: the bridge does not hand A over while F is queued and unstarted, the Stop cancels F,
- * F is withdrawn on cancelled: true, and A is delivered once after the Stop. Then, decision 14(b)'s
+ * F is withdrawn on cancelled: true, and A is delivered once after the Stop. Then, the
  * coalesced part: F queued while Claude Code holds the notice of its own background task queued:
  * the bridge sends F's cancel; where Claude Code answers it true, F is withdrawn and the notice
  * reaches the agent once; either way the row records whether F runs after the Stop and whether the
@@ -2427,7 +2427,7 @@ async function agentBehindNotice(ctx: RowContext): Promise<void> {
   );
   check(
     fCancels.length >= 1,
-    "decision 14(b): with Claude Code holding its own task notice queued, the bridge sends F's cancel",
+    "the coalesced part: with Claude Code holding its own task notice queued, the bridge sends F's cancel",
     { fCancels }
   );
   if (fAnswer?.cancelled === true)

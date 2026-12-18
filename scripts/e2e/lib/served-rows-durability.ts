@@ -63,8 +63,8 @@ interface HandoffSample {
  * Claude Code: the write of its line to Claude Code's stdin, which a sampler of that pipe sees
  * (claude-served-rows/stdin-sampler.ts), or, where Claude Code read the line within the
  * sampler's millisecond, the bridge's reading of its echo, a later time. The bridge writes the line
- * only once its handover record is durable and its client has recorded the handoff in Dispatch
- * (decision 1(a)). Every sample is counted; the p90 is at most 1 s. Beside it, as diagnosis:
+ * only once its handover record is durable and its client has recorded the handoff in Dispatch.
+ * Every sample is counted; the p90 is at most 1 s. Beside it, as diagnosis:
  * Dispatch's accept to the handoff, the handover record's time, the time the handoff record added
  * (the bridge's line that names how long after it asked Dispatch held the record), and Claude
  * Code's own row of the Send.
@@ -210,11 +210,11 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
 }
 
 /**
- * Idle controls, for R4 of LINUX-2408, LINUX-2414 and LINUX-2415: while no turn runs because a
- * Send is held, no Stop is offered; a Stop that names the ended turn is answered nothing_to_stop,
- * withdraws nothing and leaves the held Send held. The session store is down at the bridge's
- * start; a turn of the daemon's own prompt, which needs no record, runs and ends, with the
- * bridge's turns watch naming it; then a person's Send G is refused unrecorded and held.
+ * Idle controls: while no turn runs because a Send is held, no Stop is offered; a Stop that names
+ * the ended turn is answered nothing_to_stop, withdraws nothing and leaves the held Send held. The
+ * session store is down at the bridge's start; a turn of the daemon's own prompt, which needs no
+ * record, runs and ends, with the bridge's turns watch naming it; then a person's Send G is refused
+ * unrecorded and held.
  */
 export async function idleControls(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
@@ -294,7 +294,7 @@ export async function idleControls(ctx: RowContext): Promise<void> {
 /**
  * Idle controls' undecided variant, in the window after F's 30 s bound and before any turn: Claude
  * Code is frozen with its transcript unreadable, and F is handed over. At F's bound F is undecided
- * and later frames go past it (decision 6(b)), so the bridge's turn ends with F owned and held
+ * and later frames go past it, so the bridge's turn ends with F owned and held
  * undecided_input, and nothing waits behind F. Then no Stop is offered, a Stop that names F's
  * ended turn is answered nothing_to_stop, F keeps its held line and is neither withdrawn nor
  * written again, and no turn starts.
@@ -610,7 +610,7 @@ function journalTail(session: Session): () => Record<string, unknown>[] {
 }
 
 /**
- * Holds' first part, decision 7(c), under `fault`: F is handed over with the journal writable (a
+ * Holds' first part, under `fault`: F is handed over with the journal writable (a
  * handover record the journal refuses would hold F itself), the stand-in holds its answer, the
  * fault starts, and the answer, a Bash tool call that leaves a marker file, is released. During
  * the fault that answer is not at Claude Code (no assistant row carries it), it is not drawn, the
@@ -916,7 +916,7 @@ function unprovedTakes(journal: Record<string, unknown>[], id: string): Record<s
 /**
  * 8 MiB: G's first answer, a tool call that sleeps 8 s, reaches Claude Code with the store up;
  * the store stops while the tool runs, and the later answer, over 8 MiB of text, runs through the
- * capture (decision 7(c)), so Claude Code writes more than 8 MiB of stdout lines the bridge cannot
+ * capture, so Claude Code writes more than 8 MiB of stdout lines the bridge cannot
  * record: its reader stops at the cap and Claude Code's writes wait. Once the store returns, no
  * line is lost (the journal's local file and its store row hold the same records, in order), the
  * answer reaches Claude Code whole, G runs once, and no take, settlement or recovery is recorded
@@ -1120,7 +1120,7 @@ async function assistantRowsOf(view: LiveView, t: string): Promise<(string | nul
  * the view draws V's answer from the plugin's events while no transcript row of the turn is
  * written; the session is then killed whole and restarted. Nothing is replayed (the stand-in gets
  * one request that carries V), and the next start's repair writes the turn's rows back from the
- * bridge's observed-row records (decision 10(a)), labelled as Legion's, so a reload and a fetch of
+ * bridge's observed-row records, labelled as Legion's, so a reload and a fetch of
  * earlier history show V's answer once.
  */
 export async function viewBeforeRow(ctx: RowContext): Promise<void> {

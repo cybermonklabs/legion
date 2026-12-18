@@ -1,5 +1,0 @@
-kind: Fixed
-body: Claude Code saves a Send's native-write receipt retry and the bridge's take before acknowledging its settled line, including a line whose attempt has no hold or reservation in this process. It saves a settled line's rehanded-row mapping before the take and acknowledgement too. A restarted plugin posts the saved retry without another settled line and clears it when Dispatch confirms the receipt.
-time: 2026-12-17T12:43:23Z
-custom:
-    Issue: settled-receipt-retry

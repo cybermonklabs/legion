@@ -335,7 +335,7 @@ function checkFrozenStop(part: string, frozen: FrozenStop): void {
 }
 
 /**
- * S6, decision 13(b): Stop while F's answer is held at the stand-in, so F's turn runs, with Claude
+ * S6: Stop while F's answer is held at the stand-in, so F's turn runs, with Claude
  * Code frozen past the Stop's bound (4 s on the current plugin: its stated wait less 0.5 s). With G
  * and H held in the bridge's queue, and again with nothing held, the bridge answers not_taken at
  * that bound, naming nothing, and leaves its queue as it was, so G and H are never withdrawn and,
@@ -904,7 +904,7 @@ async function crashBeforeOutcome(
 }
 
 /**
- * Bound-durable-view on S6's set-up, decisions 16(a) and 13(b): F handed over to a frozen Claude
+ * Bound-durable-view on S6's set-up: F handed over to a frozen Claude
  * Code that reports no state of it, G and H behind it in the bridge's queue (undecidedAhead). The
  * Stop's object is F, through its intent and its cancel; G and H stay plain queued lines that the
  * pending Stop holds back (killOnceReleased), and the same again with a crash before the Stop's

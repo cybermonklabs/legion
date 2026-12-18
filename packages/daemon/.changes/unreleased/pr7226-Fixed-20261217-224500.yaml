@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The Claude Code bridge reads the transcript again for a frame it left undecided until evidence decides it, 1 s after the frame went undecided and backing off to 30 s. Before, it read only when the frame went undecided and when its step ended, so where those reads failed, as while a project directory could not be read, a session with nothing else to read for never read again, and a frame Claude Code had taken stayed undecided until the next start. A read that finds no row of the frame still decides nothing: the frame stays undecided and owned, and is never handed over again.
-time: 2026-12-17T22:45:00Z
-custom:
-  Issue: pr7226

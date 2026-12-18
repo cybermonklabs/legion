@@ -125,7 +125,7 @@ import { Dispatch } from "./lib/served-rows-view";
 interface Row {
   name: string;
   check: string;
-  // The row of the check's procedure (plan-mechanism, "Check procedures") the row runs.
+  // The row of the check's procedure that the row runs.
   procedure: string;
   // Whether the timing of Claude Code's hooks matters to the row's claim. The stack runs no
   // daemon, so claude-envoy offers no legion_phase_hook tool and the role plugin's
@@ -378,7 +378,7 @@ const ROWS: Row[] = [
   {
     name: "stop-frozen",
     check: "c-held-status-view",
-    procedure: "S6: a Stop of a Claude Code frozen past the Stop's bound (decision 13(b))",
+    procedure: "S6: a Stop of a Claude Code frozen past the Stop's bound",
     hooks: "no: Claude Code is frozen from before the handoff to past the Stop's bound",
     run: stopFrozen,
   },
@@ -588,7 +588,7 @@ const ROWS: Row[] = [
     name: "stop-agent-behind",
     check: "c-held-status-view",
     procedure:
-      "S5f: an agent's message behind a queued F; and decision 14(b)'s coalesced part, F queued beside Claude Code's own task notice",
+      "S5f: an agent's message behind a queued F; and the coalesced part, F queued beside Claude Code's own task notice",
     hooks:
       "no: both parts wait behind Claude Code's own background-task turn, held at the stand-in, and the coalesced part's notice is a second task's",
     run: stopAgentBehind,
@@ -657,7 +657,7 @@ const ROWS: Row[] = [
     name: "stop-taken-repair",
     check: "c-held-status-view",
     procedure:
-      "S5g's taken variant and its agent-message variant, decision 3's taken case (c): a Stop before the model answers, a crash, the transcript restored without the stopped turn's rows; the start writes the frame's row and the interrupt row, nothing is replayed",
+      "S5g's taken variant and its agent-message variant: a Stop before the model answers, a crash, the transcript restored without the stopped turn's rows; the start writes the frame's row and the interrupt row, nothing is replayed",
     hooks:
       "no: the frame is taken from its echo at the Stop's abort, and the claims are of the restart's repair and decision",
     run: stopTakenRepair,
@@ -674,7 +674,7 @@ const ROWS: Row[] = [
     name: "stop-fault",
     check: "c-held-status-view",
     procedure:
-      "S5g's fault variant, decision 3's Stop-fault case (a): a crash before the Stop's records are durable, the journal not writable and the store stalled; stopped within its bound, replayed once at most",
+      "S5g's fault variant: a crash before the Stop's records are durable, the journal not writable and the store stalled; stopped within its bound, replayed once at most",
     hooks:
       "no: the Stop comes while the turn's model answer is held, and the claims are of its answer and the restart",
     run: stopFault,
@@ -691,7 +691,7 @@ const ROWS: Row[] = [
     name: "stop-frozen-restart",
     check: "c-held-status-view",
     procedure:
-      "S6-agent: a Stop of a frozen Claude Code answered not_taken, then decision 13(a)'s restart: an agent's message, a notice, a person's Send by C1 and on a failed read, and the undecided repeat",
+      "S6-agent: a Stop of a frozen Claude Code answered not_taken, then a restart: an agent's message, a notice, a person's Send by C1 and on a failed read, and the undecided repeat",
     hooks: "no: Claude Code is frozen from before the handoff to the restart",
     run: stopFrozenRestart,
   },

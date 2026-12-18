@@ -18,7 +18,7 @@ Each copy is the bridge's `Journal` over its own `ompsessions.JournalStore`, so 
 One process with no copies makes Oh My Pi's tables first, as the launcher's keeper does before any bridge writes.
 
 Each copy writes its capture's start, then plays one turn every `--period-ms` for `--turns` turns, starting at a random point of the first period.
-The turn is [`claude-served-rows/load-turn.jsonl`](../claude-served-rows/load-turn.jsonl), one turn of a real served session's journal: run `20261217T052518Z-c2306597134b-346b` of `claude-served-rows.sh`, row Send to handoff on Claude Code 2.1.311, journal records 27 to 37 (handover, three response records, take, two observed rows with the output and owed records, ack, sealed).
+The turn is [`claude-served-rows/load-turn.jsonl`](../claude-served-rows/load-turn.jsonl), one turn of a real served session's journal: a run of `claude-served-rows.sh`, row Send to handoff on Claude Code 2.1.311, journal records 27 to 37 (handover, three response records, take, two observed rows with the output and owed records, ack, sealed).
 The records that share one time were one `Append` call of the bridge, so the turn is eight calls, at the times they came after the handover, and the default period, 4951 ms, is the time from that handover to the next.
 Each turn has identities of its own, so it is a new attempt, as a person's next Send is.
 

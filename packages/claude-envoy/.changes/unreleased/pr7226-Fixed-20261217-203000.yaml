@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A person's Send that waited behind the Legion bridge's hold of the session's earlier lines, as behind a full in-flight limit of agent messages the bridge holds while its journal cannot be opened, no longer reaches Claude Code as a card once that wait passes Dispatch's minute. The plugin records since when the bridge has held at least one of the session's lines unanswered without a break, and keeps that time in the turn file (inbox_held) beside the held lines, so a restart keeps it. Where that record shows the hold running from the time Envoy stored the Send to the Send's receipt, on its first delivery, or from a receipt within the minute to the accept, the accept states that the frame waited behind the bridge's hold (handled=behind_bridge_hold), Dispatch takes it past the minute where nothing answered the attempt, and the Send reaches Claude Code once as the person's own turn. A copy delivered before and received past the minute, or a wait with a gap in that hold, states nothing and keeps its card, as before.
-time: 2026-12-17T20:30:00Z
-custom:
-  Issue: pr7226

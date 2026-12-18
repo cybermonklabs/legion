@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  With a session writer audience, a Claude Code generation's journal reaches the session table again: the start command names the bridge's `legion` as `agentExecutable`, and the launcher's session proxy admits the shim's oldest direct child that runs it, pinned by its pid and start time, beside the launcher, while Claude Code and every command it runs stay refused. Before, the proxy admitted the launcher alone for a Claude Code generation and refused the bridge's journal store, so no hand-over, take or output record became durable. In a microVM pod `legion claude-bridge` makes itself not dumpable before its first session connection and refuses to start where it cannot, and a writer Claude Code start that names no `agentExecutable`, as an older daemon sends, is refused at the start with a message that names the missing field.
-time: 2026-12-17T10:05:00Z
-custom:
-  Issue: pr7226

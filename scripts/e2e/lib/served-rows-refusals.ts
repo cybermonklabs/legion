@@ -238,7 +238,7 @@ export async function unrecordedStopped(ctx: RowContext): Promise<void> {
  * daemon's own prompt, which needs no record, then runs with its answer held, and Stop is pressed:
  * it names S only once S's withdrawal record is durable, which it cannot be while the store is
  * down. The session then restarts with the store still down, where S, stopped before any output,
- * may run (decision 3's Stop case (a)), and the store returns. A Send the Stop named never runs,
+ * may run, and the store returns. A Send the Stop named never runs,
  * and no Send is shown withdrawn (Dispatch's withdrawn_at, which the view reads) and then run.
  */
 export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {

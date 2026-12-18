@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  The Claude Code bridge journal keeps what an observed row's line shows in a `shown` field, and what sealed a turn in a `cause` field. Neither shares the `reason` field that carries the words of refusals and withdrawals, so the lost-row repair decides nothing by a field that could hold a refusal's words.

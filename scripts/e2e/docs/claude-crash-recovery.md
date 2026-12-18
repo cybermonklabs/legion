@@ -300,7 +300,7 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   Both fixtures keep the launcher's save, second restart and second resumed-request comparisons.
 
 - `owned-task-notice` and `owned-plugin-prompt`: a turn with no hand-over whose write is lost: Claude Code's own turn for a finished background task, or an agent's message sent through the Envoy listener.
-  The bridge records no observed row of a turn with no hand-over, so the restart brings none of it back, and `owned-task-notice` fails, naming the rows the session lost; decision 12(a) leaves such a turn outside the merge set.
+  The bridge records no observed row of a turn with no hand-over, so the restart brings none of it back, and `owned-task-notice` fails, naming the rows the session lost.
   In a Legion launch the claude-envoy server writes an agent's message into the bridge's inbox, so the bridge hands it over and records it, and `owned-plugin-prompt` stops at its setup, naming that hand-over: only claude-envoy's mod in a session with no bridge inbox submits it as a prompt without `asUser`.
 
 - `taken-incomplete-failed` and `taken-incomplete-held`: a person's Send whose answer calls Bash, the tool's result held so the turn never ends; the take's sync commits, then every later sync of the turn's records fails (`-failed`) or the first of them is in flight at the kill (`-held`), while the capture's records of the model's answers are synced.
@@ -400,12 +400,12 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 - `final-waits-for-result`, in `settle-final-no-result`, after a restart: a frame with a final state waits for a result with no bound, so the dropped fold is not answered within 100 s, and the claim fails.
 
 - `parents-from-order`, in `owned-turn-start-ctl-parents-from-order`, `owned-fold-ctl-parents-from-order` and `owned-folds-ctl-parents-from-order`: a lost row's parent is the row Claude Code showed before it, so a repaired row rests on that row though the transcript holds the parent Claude Code gave it, and the `branch` claim fails.
-  It has no row on `owned-killed-turn`: in run `20261217T133219Z-458ad7494771-97db`, on both pins, each repaired row of that fixture rested on the row Claude Code showed before it or on a row the repair wrote, so the control changes no parent there.
+  It has no row on `owned-killed-turn`: on both pins, each repaired row of that fixture rested on the row Claude Code showed before it or on a row the repair wrote, so the control changes no parent there.
 
 - `repair-as-new-leaf`, in `owned-turn-start-ctl-new-active-leaf`, `owned-fold-ctl-new-active-leaf`, `owned-folds-ctl-new-active-leaf` and `owned-killed-turn-ctl-new-active-leaf`: the repair rests its first row on the transcript's last row, so the walk by parent from the later Send's row comes round to it again and the probe's request carries the lost turn after the later Send, and the `continuity` and `resume` claims both fail.
 
 - `false-native-id`, in `owned-unnamed-answer-ctl-false-native-id`: the repair gives an answer whose line named no message id one made from its display id, and the `repair` claim fails.
-  It has no row on `owned-fold`, `owned-folds` or `owned-killed-turn`: in run `20261217T133219Z-458ad7494771-97db`, on both pins, every answer those fixtures repaired named its message id (no repaired row got a `display_id`), so the control has no answer to give one.
+  It has no row on `owned-fold`, `owned-folds` or `owned-killed-turn`: on both pins, every answer those fixtures repaired named its message id (no repaired row got a `display_id`), so the control has no answer to give one.
 
 - `duplicate-on-retry`, in `owned-turn-start-interrupted-ctl-duplicate-retry`, `owned-fold-interrupted-ctl-duplicate-retry`, `owned-folds-interrupted-ctl-duplicate-retry` and `owned-killed-turn-interrupted-ctl-duplicate-retry`: the repair writes every recorded row without reading the transcript for it, and the finishing start's `repair` claim fails.
 

@@ -45,7 +45,7 @@ async function afterDeadline(ctx: RowContext, view: LiveView, id: string) {
 
 /**
  * The first no-resume kill of step (13): F is handed over to a Claude Code that is frozen, so it
- * holds no take evidence, after Dispatch read F's handoff record (decision 1(a)) and the stdin
+ * holds no take evidence, after Dispatch read F's handoff record and the stdin
  * handoff; the bridge is killed and nothing resumes it. Beyond the gone horizon F stays not yet
  * known: its row reads the undecided input's held line, never "Not delivered", with no Retry, and
  * a reload keeps it.
@@ -109,7 +109,7 @@ export async function goneUndecided(ctx: RowContext): Promise<void> {
  * The no-resume G row of step (13): a later Send G that the bridge held behind a running turn and
  * never handed to Claude Code; the bridge is killed and nothing resumes it. Beyond the gone
  * horizon G reads "Not delivered …" as never handed over, not kept not yet known by a mark
- * written before the bridge's handoff (decision 1(a)), and the Send of the running turn, which
+ * written before the bridge's handoff, and the Send of the running turn, which
  * Claude Code took, is not.
  */
 export async function goneNeverHanded(ctx: RowContext): Promise<void> {

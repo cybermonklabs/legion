@@ -408,7 +408,7 @@ export async function padAfterLeaf(
 }
 
 /**
- * R's continuity through the served consumers, decision 10(a): Q and its answer A are written;
+ * R's continuity through the served consumers: Q and its answer A are written;
  * then every append Claude Code makes to its transcript fails while LOST, a person's Send, and its
  * answer run, so the live page draws them from the plugin's events while the transcript loses
  * them; writes go on, and LATER, a later Send of the same Claude Code, is written, naming as its
@@ -416,15 +416,15 @@ export async function padAfterLeaf(
  * start's repair writes LOST and its answer back (REPAIRED) from the bridge's observed-row
  * records, labelled as Legion's. Before the restart, by 15 s past the bridge's 30 s bound from
  * LOST's take, LOST's card shows its held or not-saved text, and it never reads Delivered at any
- * read; the live page's order then is kept as a fact only, since the live session
- * before a restart is the R2 reduction the root accepted. A reload, and, once later turns push
+ * read; the live page's order then is kept as a fact only, since nothing repairs the live session
+ * before a restart. A reload, and, once later turns push
  * them past the first page, a fetch of earlier history and Dispatch's transcript read each show
  * Q, A, LOST, its answer and LATER once, in order; the repaired answer's identity is the one the
  * live page showed for it before the restart or a Legion-labelled one, never another native
  * identity; nothing runs twice. The raw parent walk from LATER steps past a missing row only
  * where that row is one Claude Code never printed:
- * no observed-row record of the bridge names it, so the repair had no copy of it, as with the
- * never-printed kinds the architect allows; any other missing parent fails the row.
+ * no observed-row record of the bridge names it, so the repair had no copy of it; any other
+ * missing parent fails the row.
  */
 export async function answerRepaired(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();

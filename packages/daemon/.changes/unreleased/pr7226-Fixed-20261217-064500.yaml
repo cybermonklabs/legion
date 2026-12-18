@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  A Claude Code bridge whose Stop waits for a read of the transcript that keeps failing now holds only the Sends that Stop may still withdraw, those queued before its turn ended. A Send that arrives after the Stop answered goes by the ordinary rules: behind an undecided input until that input's 30 s bound, then on to Claude Code. Before, every later Send stayed unanswered and unwritten for as long as the reads failed.

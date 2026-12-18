@@ -538,7 +538,7 @@ function responsesAfter(session: Session, frame: Frame): Rec[] {
 }
 
 /**
- * S5g's taken variant, decision 3's taken case under its option (c), for a person's Send and for
+ * S5g's taken variant, for a person's Send and for
  * an agent's message: a Stop before the model answers, so the frame is taken from its echo while
  * the Stop is pending and the capture records no response; then a crash, the transcript restored
  * without the stopped turn's rows, and a restart. The start writes the frame's exact row and then
@@ -723,11 +723,11 @@ export async function stopTakenRepair(ctx: RowContext): Promise<void> {
 
 /**
  * S5g's tool variant, its no-replay assertion: the stopped turn received a model response with a
- * tool_use before the Stop, so its take is outside decision 3's taken case. After the crash, the
+ * tool_use before the Stop, so its take is outside the stopped-turn repair. After the crash, the
  * restored transcript and the restart, F is taken and not handed over again: its tool runs once
  * and one model request carries it. The bridge's repair of the rows it observed may put F's rows
  * back before that decision, so the row records which take the restart names. Its R2 part, the
- * Send in the resumed agent's context, leaves the merge set; the row records the card's words for it.
+ * Send in the resumed agent's context, is not checked: the row records the card's words for it.
  */
 export async function stopTakenTool(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -812,7 +812,7 @@ export async function stopTakenTool(ctx: RowContext): Promise<void> {
 }
 
 /**
- * S5g's fault variant, decision 3's Stop-fault case under its option (a): the crash comes before
+ * S5g's fault variant: the crash comes before
  * the Stop's records are durable, once with the journal not writable (each sync of the journal
  * fails, on the seam bridge) and once with the store stalled past the Stop's 1 s wait. The Stop
  * answers stopped within its bound with its records pending, and after the restart, with the
@@ -1218,7 +1218,7 @@ function checkNotTaken(part: string, frozen: FrozenStop): void {
 
 /**
  * One frame handed over to a stopped Claude Code, a Stop answered not_taken at its bound, and
- * decision 13(a)'s restart, which the row drives once the Stop's released record of the frame is
+ * a restart, which the row drives once the Stop's released record of the frame is
  * durable: with the transcript readable, or with every read of it failing (`failedRead`).
  */
 async function frozenThenRestart(
@@ -2774,8 +2774,7 @@ async function legacyUnknownPart(ctx: RowContext, facts: Rec): Promise<void> {
  * writes it, and holds no line of it; the card and row show the waiting line and the cannot-tell
  * text, with no hold and no count change, no "Failed:" headline and no Retry. The restart's own
  * read succeeds and leaves nothing owed, and every read fails from then on: after a read that
- * leaves a Send owed, a Send the journal proves new goes past it at its bound and is written
- * (decisions 165 and 170).
+ * leaves a Send owed, a Send the journal proves new goes past it at its bound and is written.
  */
 async function queuedBeforeSnapshot(ctx: RowContext, facts: Rec): Promise<void> {
   const part = "a Send queued before the first snapshot";

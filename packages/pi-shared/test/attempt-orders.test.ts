@@ -1094,7 +1094,7 @@ test("an Oh My Pi frame of an attempt a Stop withdrew reads the saved withdrawal
         for (const [labels, arrivals, outcome] of cases) {
           const steps = labelledOrder(variant, labels);
           const order = `${host}/${kind}/${mode} ${formatOrder(steps)}`;
-          // Claude Code's frame asks Dispatch what it holds (ruling C of the second correction).
+          // Claude Code's frame asks Dispatch what it holds.
           expect({
             order,
             arrivals: referenceArrivals(steps, variant),

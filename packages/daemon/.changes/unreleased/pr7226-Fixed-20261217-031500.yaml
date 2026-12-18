@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  A Claude Code bridge restart asks for the handoff record of a Send marked handoff_record that the earlier bridge saved behind input Claude Code had not decided, before it writes that Send. Before, the saved record dropped the mark, so the restarted bridge wrote the Send without its handoff record and a gone session read it as never handed over.

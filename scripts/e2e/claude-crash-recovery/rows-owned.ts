@@ -280,7 +280,7 @@ export const OWNED_FIXTURES: Record<string, (c: Case) => Promise<Rec>> = {
   folds: lostMixedFolds,
   "killed-turn": lostKilledTurn,
 };
-// The fixtures of a turn with no hand-over, which the head does not record (decision 12(a)).
+// The fixtures of a turn with no hand-over, which the bridge does not record.
 export const UNRECORDED_FIXTURES: Record<string, (c: Case) => Promise<Rec>> = {
   "task-notice": lostTaskNotice,
   "plugin-prompt": lostPluginPrompt,
@@ -404,8 +404,7 @@ async function ownedLive(c: Case, frames: Rec[], answers: Rec[]): Promise<[Rec, 
       later_row_parent: laterRow && get(laterRow, "parentUuid"),
       later_row_parent_in_transcript:
         laterRow !== null && rows.some((r) => get(r, "uuid") === get(laterRow, "parentUuid")),
-      gated:
-        "live-session part: no repair while Claude Code lives (decision 10(a)); fails until the root accepts the R2 reduction",
+      gated: "live-session part, facts only: the bridge repairs no row while Claude Code lives",
     },
   });
   setup(laterRow, "the later Send's row did not reach the transcript");
@@ -1594,9 +1593,8 @@ export function gapHeadResults(root: string, head: string | null): void {
   }
 }
 
-/** A turn with no hand-over whose write Claude Code lost: the head records none of its rows, so
- * the restart brings none back. Decision 12(a) leaves such a turn outside the merge set; the row
- * fails, naming what the session lost. */
+/** A turn with no hand-over whose write Claude Code lost: the bridge records none of its rows, so
+ * the restart brings none back, and the row fails, naming what the session lost. */
 export async function ownedUnrecorded(c: Case, fixture: string): Promise<void> {
   c.answerWords = true;
   await c.prepare(true);
@@ -1632,15 +1630,15 @@ export async function ownedUnrecorded(c: Case, fixture: string): Promise<void> {
       missing_from_next_request: lostWords
         .filter((x) => !blocks.some((b) => x === b[2]))
         .map((x) => cut(x, 0, 200)),
-      gated: "outside the merge set under decision 12(a)",
+      gated: "the bridge records no turn without a hand-over",
     },
   });
   require(missing.length ===
-    0, "outside the merge set under decision 12(a): the restart brought back none of the lost turn with no hand-over; " +
+    0, "the bridge records no turn without a hand-over: the restart brought back none of the lost turn; " +
     `the session lost ${missing.map((w) => `${str(w.type)} ${str(get(w, "uuid"))}`).join("; ")}`);
 }
 
-// The words of decision 1(a)'s report of a take a restart found with its turn incomplete, as
+// The words of the report of a take a restart found with its turn incomplete, as
 // Dispatch shows them on a Send's card, its live row and its inbox thread.
 const STOPPED_TURN_TEXT =
   "Taken by the session; the session stopped before this turn finished. The session may have started tools that " +

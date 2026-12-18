@@ -12,8 +12,18 @@ body: |-
   answers 409 RECOVER_NO_ACCEPTANCE where this session has no
   acceptance of the attempt, 409 ACCEPT_ALREADY_ACCEPTED where another attempt of the message was
   accepted, and a server error, never 404 MESSAGE_NOT_FOUND, where the database read fails. The accept
-  and recover answers say answered=true for an attempt that a stored reply, host refusal or Stop
-  settled, and recovery leaves the receipt evidence as it is.
+  answers, of the v1 accept route and of PUT /api/v2/messages/{id}/deliveries/{attempt}/state for an
+  attempt its session already accepted, and the recover answer say answered=true for an attempt
+  that a stored reply, host refusal or Stop settled, and recovery leaves the receipt evidence as it
+  is.
+  A late first accept of a person's Send with write_receipt=required may state why it comes late in
+  handled: before_receipts, where the session's earlier plugin, a release before write receipts,
+  recorded the attempt handled and never accepted it, or behind_bridge_hold, where the frame waited
+  behind the hold of the session's bridge, which held the session's earlier lines unanswered.
+  Dispatch takes such an accept past the minute only from the attempt's own session, for an attempt
+  never accepted, not withdrawn, not failed and unanswered: no stored reply and no error reply's
+  reason. Every other late first accept stays 409 ACCEPT_STALE. handled without
+  write_receipt=required, or with any other value, is 400 MESSAGE_INPUT.
   Dispatch itself checks each accepted Send whose write is unconfirmed once the listener's gone
   horizon (ENVOY_SESSION_GONE_HORIZON, one hour by default) has passed. It marks the Send not
   delivered only when the listener says the session is gone; a failed lookup counts as not gone, and

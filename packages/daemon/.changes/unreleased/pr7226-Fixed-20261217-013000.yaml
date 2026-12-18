@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  A Claude Code bridge's start writes back the lost rows of a turn whose frame Claude Code took while a Stop was pending, where the Stop did not end that turn and the turn ran on. Only turns the stopped-turn repair owes or has made are left to that repair. Before, every row of such a frame's turn was dropped from the repair with no log.

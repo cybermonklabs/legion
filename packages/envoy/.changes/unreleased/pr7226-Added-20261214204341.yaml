@@ -8,6 +8,14 @@ body: |-
   reply, host refusal or withdrawal treat it as unsettled. A reason on anything but an error reply
   without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable reply_reason column
   with a not-valid check, rewriting no row.
+  Such a reply replaces that same session's own moved-Send reply on an attempt it accepted and no
+  Stop withdrew: the attempt names no reply, stores the reason and appends its message.delivery
+  receipt. Every other error or body after an answer is a retry of that answer, and another
+  session's moved-Send reply stays. The web app draws no moved-Send reply that the session's
+  cannot-tell reply replaced, on the Agents page's card and thread, the Inbox's thread or the live
+  view: the attempt reads not yet known in its place, also after a reload. Such a moved-Send reply
+  counts as no unread reply in `GET /api/v1/me/agents/state`'s `unread_replies` (the Agents page's
+  New replies badge) or in the conversation window's unread flag.
   The dashboard shows the reply's words, "Claude Code cannot tell whether this message reached the
   session. It may already have arrived, so it was not sent again. If you send it again, it may run
   twice.", with no "Failed:" headline and no Retry. On the message card, in the Inbox thread and in

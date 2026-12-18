@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A handoff line of a Send whose reservation this session no longer holds, as for a hold the turn
-  state restored after a plugin restart, records the handoff of the attempt its row id names
-  before the line is acknowledged, in place of acknowledging it with no record.
-time: 2026-12-17T02:30:00Z
-custom:
-  Issue: pr7226

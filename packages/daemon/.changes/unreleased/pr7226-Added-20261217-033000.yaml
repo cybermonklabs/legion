@@ -1,3 +1,0 @@
-kind: Added
-body: |-
-  A Claude Code bridge restart that takes a person's Send with its turn incomplete, and finds no row of it in the restored transcript, tells the Send's client so on its cannot-tell answer and line: the report turn_incomplete, with the tool names the journal's output records of its turn carry, whether the journal can say the turn used no tool, whether the turn reached its own result, and that its history was lost.
