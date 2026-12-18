@@ -122,8 +122,9 @@ timing() {
 # A cluster of an earlier start on this port (svcinit restarts a service under ibazel) is replaced:
 # initdb refuses a directory that is not empty. Its pg-<port>.started and pg_ready.sh's marker
 # pg-<port>.timed go with it, so the new server's first passing check writes its own lines.
-# Trial T2 only, never merged: the cluster lives on the test container's memory-backed /dev/shm.
-cluster=/dev/shm/pg-$PORT
+# Trial T2 only, never merged: the cluster lives on the memory-backed emptyDir the trial's Job mounts
+# at /pgmem.
+cluster=/pgmem/pg-$PORT
 rm -rf -- "$cluster" "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
