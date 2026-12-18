@@ -131,6 +131,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err := listingRefusal(c.Accounts, c.Reads, jobs); err != nil {
 		return Config{}, err
 	}
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: removed, and replaced by
+	// BROKER_EXCHANGE_ISSUE_CREATE_PODS. A broker of this build still starts with it set: it logs a
+	// WARN line naming it and ignores it (config's ignoredVars), so no account it names holds
+	// issue-create. Take it out of the deployment when you set BROKER_EXCHANGE_ISSUE_CREATE_PODS;
+	// a later release refuses to start while it is set.
+
 	// BROKER_EXCHANGE_ISSUE_CREATE_PODS: for each listed Kubernetes service account, the name of
 	// the one pod of it whose exchanged tokens hold the OAuth scope issue-create when not narrowed
 	// to reading, such as a project's controller pod among the project's issue pods, which all run
