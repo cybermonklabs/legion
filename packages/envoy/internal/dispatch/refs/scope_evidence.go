@@ -96,20 +96,49 @@ func ScopeEvidenceByKind(kind, id string) string {
 	return sourceByKind(kind, id, ``, sourceEvidence)
 }
 
-// CommentListScopeEvidence is the evidence of a list of comments, as one SQL expression of type
-// text: the md5 of each comment's own evidence (ScopeEvidence) and that of the item whose block it
-// replies to (replies_to_block), in the order of the comments' ids, and null where no comment is
-// listed. A reply's quote of a block names that block's item's document, read for the reader
-// apart from the reply's own (ScopeOf of the item: an ask's, which tests the ask's own node, or a
-// comment's), so a list that answers both depends on both. where is the caller's own SQL
-// predicate over comments aliased c, which the expression reads as given.
-//
-// The item is the one replyBlockHolder reads from the block's node, `<kind>/<uuid>#<block>`
-// (text.TargetID), so a stored value that names no uuid names no item, as an id ScopeOf cannot
-// read names none. Each comment is walked on its own, its whole chain, wherever its parents and
-// the documents it names belong.
-func CommentListScopeEvidence(where string) string {
-	quoted := ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`))
-	return `(select md5(string_agg(row(c.id, ` + ScopeEvidence("comment", `c.id`) + `, ` + quoted + `)::text, ',' order by c.id))
-		from comments c where (` + where + `))`
+// A comment list a server keeps between reads (api's commentListCache) holds each row as one
+// reader's build wrote it, the documents the row names among it (ScopeColumn). The store's
+// triggers mark every comment whose scope reads a row or a visibility a write moved
+// (20261218021151_comment_list_scope_marks), so a kept row no mark names holds the documents a
+// build would read for its reader; what such a row cannot tell is whether another reader reads
+// other documents. sourceReaderBound tells it.
+
+// sourceReaderBound is whether the scope of the source of kind kind whose id is scope_source.id
+// can answer one reader otherwise than another: whether a node the walk with no test reads - the
+// source, each comment of its chain, and each ask, message and document its scope is read from -
+// is reserved for its author (reservedNode). A reader's walk is the walk with no test as far as
+// the first node that reader may not see, and a node no author reserved is one every reader sees,
+// so where the walk with no test passes no reserved node every reader's walk is that walk and
+// answers alike. It reads the nodes sourceEvidence reads the visibility of. A document version,
+// whose scope is its own id, and a kind whose sources belong to no document answer false.
+func sourceReaderBound(kind string) string {
+	switch kind {
+	case "ask":
+		return `coalesce((select ` + reservedNode("ask", `k.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
+			` + askScopeFrom(`scope_source.id`, nil) + `), false)`
+	case "comment":
+		return `coalesce((with recursive ` + commentScopeWalk(`scope_source.id`, nil) + `
+			select bool_or(` + reservedNode("comment", `w.id::text`) + `
+			       or coalesce((select ` + reservedNode("artifact", `scope_own.ref_key`) + `
+			                    from artifacts scope_own where scope_own.id = w.own_doc), false)
+			       or (w.own_doc is null and w.reply_to is null and coalesce((select ` + reservedNode("artifact", `scope_spec.ref_key`) + `
+			                    from artifacts scope_spec where scope_spec.id = w.spec_doc), false)))
+			from walk w), false)`
+	case "message":
+		return `coalesce((select ` + reservedNode("message", `m.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
+			` + messageScopeFrom(`scope_source.id`, nil) + `), false)`
+	}
+	return `false`
+}
+
+// CommentScopesReaderBound is an SQL expression of type boolean: whether the documents of the
+// comment whose id is the SQL expression id - its body's (ScopeColumn) and that of the block it
+// quotes, whose node the SQL expression quotes holds (ReplyBlockScopeColumn) - can answer one
+// reader otherwise than another (sourceReaderBound). It walks nothing where the store holds no node
+// of those kinds that is not project (anyScopeNodeReserved), which the statement that carries it
+// reads once.
+func CommentScopesReaderBound(id, quotes string) string {
+	kind, item := replyBlockHolder(quotes)
+	return `(case when ` + anyScopeNodeReserved() + ` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
+		` as id) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
 }

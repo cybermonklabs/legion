@@ -20,8 +20,7 @@ import (
 )
 
 // scopeDependencyRoute is one route whose answer a validator read before its rows decides
-// (readCommentListBasis, readCommentPageBasis, readCommentThreadPageBasis or issueEventBasis), and
-// whose answer the server may keep.
+// (readCommentListBasis or issueEventBasis), and whose answer the server may keep.
 type scopeDependencyRoute struct {
 	route    string
 	target   func(f *scopeDependencyFixture) string
@@ -39,11 +38,11 @@ func (route scopeDependencyRoute) name() string {
 	return http.MethodGet + " " + route.route
 }
 
-// scopeDependencyRoutes are the reads of the six routes that read readCommentListBasis,
-// readCommentPageBasis, readCommentThreadPageBasis or issueEventBasis: answerCommentList for an
-// issue's comment list, whole and as a page of its threads, and for a project document's,
-// listIssueCommentsV2, listArtifactCommentsV2, listIssueEvents and listIssueEventsV2. Each page
-// holds every item of its list; scopePageBounds reads pages that hold some.
+// scopeDependencyRoutes are the reads of the six routes that read readCommentListBasis or
+// issueEventBasis: answerCommentList for an issue's comment list, whole and as a page of its
+// threads, and for a project document's, listIssueCommentsV2, listArtifactCommentsV2,
+// listIssueEvents and listIssueEventsV2. Each page holds every item of its list; scopePageBounds
+// reads pages that hold some.
 var scopeDependencyRoutes = []scopeDependencyRoute{
 	{route: "/api/v1/issues/{key}/comments", texts: scopedArrayOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/issues/" + f.issue + "/comments" }},
@@ -187,11 +186,12 @@ type scopeDependencyFixture struct {
 // bob, and whose body is not the kept one. Each combination a route cannot hold is listed with its
 // reason (scopeDependency.reasonFor), so the matrix is whole.
 //
-// A page's validator reads the inputs of the texts that page answers, and of no other text of its
-// list (scopePageBounds): for a page past the first item of its list, after a comment the page
-// answers, or one above the page's comments in their chain of replies, is reserved, bob's read
-// with his kept ETag is answered 200; after a comment the page does not answer is reserved, which
-// moves the ETag of the same route's page that answers every item, it is answered 304.
+// A page of a comment list stands on its list's validator, which every write a comment's document
+// is decided from moves (the store marks the comment, 20261218021151_comment_list_scope_marks)
+// (scopePageBounds): for a page past the first item of its list, after a comment the page answers,
+// or one above the page's comments in their chain of replies, is reserved, bob's read with his
+// kept ETag is answered 200 with the document refs.ScopeOf now answers; after a comment the page
+// does not answer is reserved, it is answered 200 with the page's bytes as they were.
 func TestTextReadValidatorTracksEachScopeDependency(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
@@ -515,8 +515,8 @@ var (
 	scopedThreadComments = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"}}
 )
 
-// scopePageBounds are pages of the three reads that answer some of their list (readCommentPageBasis,
-// readCommentThreadPageBasis): a page of two of an issue's comments, at an offset past the first,
+// scopePageBounds are pages of the three reads that answer some of their list, each on its list's
+// basis (readCommentListBasis): a page of two of an issue's comments, at an offset past the first,
 // that answers the middle and the end of a chain of replies whose root is before it; a page of one
 // of a project document's comments, past the first; and a page of one of an issue's comment
 // threads, below the cursor that the first page of one thread gives.
@@ -606,15 +606,16 @@ func scopedCommentIDs(t *testing.T, what string, body []byte, texts []scopedText
 // and their ETags, the page must answer what the bound holds, then only the probe's comment's node
 // is reserved from him, with no event and no comment written, and he sends each kept ETag as
 // If-None-Match. The whole list answers that comment, so its answer must be a 200, which shows the
-// change moved a validator that reads the comment; the page's must be a 200 where the probe moves
-// it and a 304 where it does not. The node ends open, as the seed wrote it.
+// change moved a validator that reads the comment. The page stands on the same validator, so its
+// answer must be a 200 too: with other bytes where the probe moves it, and with the bytes it was
+// kept with where it does not. The node ends open, as the seed wrote it.
 func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.Store, served *server, f *scopeDependencyFixture,
 	bound scopePageBound, page, whole string, probe scopePageProbe, reserved string,
 ) {
 	t.Helper()
 	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	awaitQuietDatabase(t, database, false)
-	kept := map[string]string{}
+	kept, bodies := map[string]string{}, map[string][]byte{}
 	for _, target := range []string{page, whole} {
 		response := scopedGet(t, handler, target, "bob", false, nil)
 		if response.Code != http.StatusOK {
@@ -626,6 +627,7 @@ func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.
 		if target != page {
 			continue
 		}
+		bodies[target] = bytes.Clone(response.Body.Bytes())
 		want := make([]string, len(bound.holds))
 		for i, name := range bound.holds {
 			want[i] = f.texts.id(name)
@@ -643,11 +645,14 @@ func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.
 	}
 	again := scopedGet(t, handler, page, "bob", false, http.Header{"If-None-Match": {kept[page]}})
 	switch {
-	case probe.moves && again.Code != http.StatusOK:
-		t.Errorf("bob's read of %s with the ETag kept before %s (%s) was reserved: status=%d, want 200: the page answers a "+
-			"comment whose document that node decides", page, probe.node, probe.what, again.Code)
-	case !probe.moves && again.Code != http.StatusNotModified:
-		t.Errorf("bob's read of %s with the ETag kept before %s (%s) was reserved: status=%d, want 304: the page answers no "+
-			"comment whose document that node decides, so its validator reads nothing of it", page, probe.node, probe.what, again.Code)
+	case again.Code != http.StatusOK:
+		t.Errorf("bob's read of %s with the ETag kept before %s (%s) was reserved: status=%d, want 200: the page stands on "+
+			"its list's validator, which the reservation moved", page, probe.node, probe.what, again.Code)
+	case probe.moves && bytes.Equal(again.Body.Bytes(), bodies[page]):
+		t.Errorf("bob's read of %s once %s (%s) was reserved answers the bytes kept before it: the page answers a "+
+			"comment whose document that node decides", page, probe.node, probe.what)
+	case !probe.moves && !bytes.Equal(again.Body.Bytes(), bodies[page]):
+		t.Errorf("bob's read of %s once %s (%s) was reserved answers other bytes than those kept before it: the page "+
+			"answers no comment whose document that node decides", page, probe.node, probe.what)
 	}
 }

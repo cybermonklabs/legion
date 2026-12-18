@@ -37,9 +37,9 @@ var commentListWarm = commentListWarmPlan{active: 7 * 24 * time.Hour, minComment
 // took, so it holds at most half of one connection. It builds what a read would build
 // (commentListAnswer), so the next read of the list builds from the kept one. No request names a
 // reader here, so it builds as everyReader: the first read of each reader builds again only the
-// rows that name another document for that reader (updateCommentList). It waits and reads the time
-// on the server's clock. It stops when ctx ends; a list it could not build is logged and left to
-// its first read.
+// rows whose documents another reader may read otherwise (updateCommentList). It waits and reads
+// the time on the server's clock. It stops when ctx ends; a list it could not build is logged and
+// left to its first read.
 //
 // The candidates are read once a start, over the issues heap, which a scan reads whole in less than
 // any index of events reads a week of events.

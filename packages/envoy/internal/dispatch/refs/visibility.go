@@ -758,6 +758,31 @@ func visibilityEvidence(kind, address string) string {
 		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
 }
 
+// reservedNode is an SQL expression of type boolean: whether the store holds the node of kind at
+// address reserved for its author, the one state of a node in which VisibleKind(kind, address,
+// param) answers one reader otherwise than another (visibleWhere), read for every reader at once.
+// kind is an ask, an artifact, a comment or a message (scope_evidence.go). Like visibilityEvidence
+// it opens with VisibilityMarker and reads the row's visibility once; it reads graph_nodes_hidden,
+// the store's index of the rows that are not project.
+func reservedNode(kind, address string) string {
+	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
+		StoredKindOf(kind) + `' and visible_node.id = ` + address + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+}
+
+// anyScopeNodeReserved is an SQL expression of type boolean that a statement evaluates once, as a
+// subquery that reads nothing of the row it is read beside: whether the store holds any node of a
+// kind a scope reads (scopedKinds) that is not project, a read of graph_nodes_hidden's first column
+// alone. The store takes no node of these kinds reserved for its author from any writer
+// (nodeKind.authorOnly), so it is false wherever the store's writers alone wrote it.
+func anyScopeNodeReserved() string {
+	kinds := make([]string, len(scopedKinds))
+	for index, kind := range scopedKinds {
+		kinds[index] = `'` + StoredKindOf(kind) + `'`
+	}
+	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes visible_node where visible_node.kind in (` +
+		strings.Join(kinds, ", ") + `) and visible_node.visibility <> '` + graphstore.VisibilityProject + `'))`
+}
+
 // authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the
 // acting credential bound at param, by the row's own kind: the whole credential for a kind whose
 // entry compares that (credentialComparedKinds), with a block's kind read off its id

@@ -37,16 +37,23 @@ func readerCredential(who model.Actor) string {
 	return ""
 }
 
-// writeReaderScopes writes into a validator's hash the two lines that make it who's own: who's
-// credential, and scopes, the evidence the validator's basis statement read of every input of
-// the scope of each text the answer holds (refs.CommentListScopeEvidence, eventScopeEvidence).
-// A validator one reader was given then matches no other reader's answer, so a borrowed one is
-// answered neither 304 nor the bytes kept for its first reader (listAnswers keys an answer by its
-// validator), and a change to anything a text's document is decided from - a node's visibility a
-// write with no event moved among them - moves the validator, whether the answer named that
-// document or not.
+// writeReader writes into a comment list's validator's hash the line that makes it who's own,
+// who's credential: a validator one reader was given then matches no other reader's answer, so a
+// borrowed one is answered neither 304 nor the bytes kept for its first reader (listAnswers keys
+// an answer by its validator). What a comment's document is decided from moves the list's own
+// watermark (commentListStamp), which the validator hashes beside it.
+func writeReader(hash hash.Hash, who model.Actor) {
+	_, _ = fmt.Fprintf(hash, "reader=%q\n", readerCredential(who))
+}
+
+// writeReaderScopes writes into an event log's validator's hash the two lines that make it who's
+// own: who's credential (writeReader), and scopes, the evidence the validator's basis statement
+// read of every input of the scope of each text the answer holds (eventScopeEvidence), so a change
+// to anything a text's document is decided from - a node's visibility a write with no event moved
+// among them - moves the validator, whether the answer named that document or not.
 func writeReaderScopes(hash hash.Hash, who model.Actor, scopes string) {
-	_, _ = fmt.Fprintf(hash, "reader=%q\nscopes=%s\n", readerCredential(who), scopes)
+	writeReader(hash, who)
+	_, _ = fmt.Fprintf(hash, "scopes=%s\n", scopes)
 }
 
 // readerSQL is SQL of a read's statement that reads its reader's credential at one placeholder,

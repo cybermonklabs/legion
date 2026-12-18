@@ -261,12 +261,12 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 //     its ETag, and each reply's block, its mentions and its delivery attempts are read as
 //     everyReader, as every reader was answered them before. The document each comment's text
 //     resolves against is the one part read for the request's own reader (hydrateCommentReads),
-//     and that reader's credential and the evidence of those documents are in the ETag the
-//     answer is kept under (writeReaderScopes), so no reader is handed another's. The rows a
-//     server keeps between builds of a list (commentListCache) are read the same way, and each
-//     build reads its own reader's documents for every row (updateCommentList), so the list a
-//     starting server warms with no request to name a reader is built as everyReader
-//     (warmCommentLists);
+//     and that reader's credential is in the ETag the answer is kept under (writeReader), so no
+//     reader is handed another's. The rows a server keeps between builds of a list
+//     (commentListCache) are read the same way, and a build reads again each row whose
+//     documents another reader may read otherwise that another reader's build made
+//     (updateCommentList), so the list a starting server warms with no request to name a reader
+//     is built as everyReader (warmCommentLists);
 //   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.

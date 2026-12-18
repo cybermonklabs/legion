@@ -300,13 +300,14 @@ func questionDocumentOf(t *testing.T, answer []byte, id, what string) string {
 }
 
 // A row of a comment list names the document its comment's body resolves against for the reader
-// (question_document), so a list kept from one reader's read is answered to another only once the
-// other's documents are read for every row: a row naming another document for the second reader is
-// built again, and a row naming the same one is kept. alice keeps a document reserved for her, which
-// the comment on it names to her and to bob not at all; the comment on the issue names one document
-// to both. alice reads, then bob, then alice, then bob, each answered the list read whole for the
-// reader and each built from the list kept before it. Then the document opens to bob, with no
-// comment written and so no mark moved, and bob's next read names it.
+// (question_document), so a list kept from one reader's read is answered to another only once each
+// row whose documents another reader may read otherwise is read again for the other: such a row is
+// built again, and a row every reader reads alike is kept. alice keeps a document reserved for her,
+// which the comment on it names to her and to bob not at all; the comment on the issue names one
+// document to both. alice reads, then bob, then alice, then bob, each answered the list read whole
+// for the reader and each built from the list kept before it. Then the document opens to bob, a
+// write of its visibility alone, which marks the comment that names it, and bob's next read names
+// it.
 func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTR")
@@ -499,7 +500,7 @@ func readCommentListHistory(t *testing.T, served *server, list restoredCommentLi
 // stands at history's again, and each of also writes, through exec, what else the case takes back.
 // It writes in one transaction with the triggers off, as a restore writes, so it raises no
 // watermark and marks nothing: session_replication_role turns off the store's ordinary triggers,
-// and the five comment-list triggers, which fire in every session, are disabled until the
+// and the comment-list triggers (commentListTriggers), which fire in every session, are disabled until the
 // restore's end, when it enables them again as the migration made them. The two tables truncated
 // take new storage, as a restore's tables do (commentListStamp).
 func restoreCommentList(t *testing.T, served *server, list restoredCommentList, history commentListHistory, gone []string,
@@ -543,14 +544,21 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	}
 }
 
-// commentListTriggers are the triggers that mark and guard the comment lists (migration
-// 20261213074229), each with its table.
+// commentListTriggers are the triggers that mark and guard the comment lists (migrations
+// 20261213074229 and 20261218021151), each with its table.
 var commentListTriggers = []struct{ table, name string }{
 	{"comments", "comments_watermark"},
 	{"comment_mentions", "comment_mentions_watermark"},
 	{"comment_deliveries", "comment_deliveries_watermark"},
 	{"comment_watermarks", "comment_watermarks_guard"},
 	{"comment_list_marks", "comment_list_marks_guard"},
+	{"comments", "comments_scope_marks"},
+	{"asks", "asks_scope_marks"},
+	{"messages", "messages_scope_marks"},
+	{"artifacts", "artifacts_scope_marks"},
+	{"graph_nodes", "graph_nodes_scope_marks_insert"},
+	{"graph_nodes", "graph_nodes_scope_marks_delete"},
+	{"graph_nodes", "graph_nodes_scope_marks_update"},
 }
 
 // restoreEvents takes list's owner's events back to history's event sequence, as a restore does:

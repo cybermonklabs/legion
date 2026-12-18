@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // A comment list of a large issue holds thousands of comments, and its watermark moves with any one
@@ -38,12 +37,13 @@ import (
 // The answer is the one the whole build writes for the request's reader, byte for byte: the rows in
 // the order the list orders them (created_at, then id), each encoded as the list's encoder encodes
 // it, between "[" and "]\n". What a row shows that no mark of it covers is the block it answers,
-// which is read from another item (refs.ReplyBlocks), and the documents its body and that block
-// resolve against (question_document, hydrateCommentReads), which are the reader's own and move
-// with writes no mark records (refs.ScopeEvidence). Every build reads the block of each such row
-// again, and the documents of every comment of the list for its own reader, and builds again each
-// row whose body names another document for that reader. So a row is answered to a reader only
-// once a build for that reader has read the documents it names and found them the row's.
+// which is read from another item (refs.ReplyBlocks), so every build reads the block of each such
+// row again. The documents its body and that block resolve against (question_document,
+// hydrateCommentReads) are decided from rows beyond the comment's own and from who may see them,
+// and a write of any of those marks the comment too (20261218021151_comment_list_scope_marks), so
+// a row no mark names still names the documents its build read. Those are its reader's: where
+// another reader may read them otherwise (refs.CommentScopesReaderBound), the row records whose
+// build made it, and a build for any other reader reads it again (commentListRow.readerBound).
 
 // commentListCacheBytes is the least the kept lists may hold, and their bound where the process's
 // memory is not known; a server holds a share of its memory between this and memorybudget.Ceiling
@@ -69,9 +69,10 @@ const commentListEntryBytes = 512
 
 // commentListKey names one kept list: its owner as the request spelled it, whether that owner is a
 // document rather than an issue, the ?artifact= scope and the trees variant, each of which gives
-// the list other bytes. The reader, who also gives it other bytes, is no part of it: every build
-// reads its reader's documents for every row (updateCommentList), so one list serves each reader,
-// and the list a starting server warms (warmCommentLists) serves the first read of each.
+// the list other bytes. The reader, who also gives it other bytes, is no part of it: a build for one
+// reader reads again each row whose documents another reader's build read otherwise
+// (updateCommentList), so one list serves each reader, and the list a starting server warms
+// (warmCommentLists) serves the first read of each.
 type commentListKey struct {
 	owner    string
 	document bool
@@ -80,10 +81,12 @@ type commentListKey struct {
 }
 
 // commentListRow is one comment of a kept list: what orders it, its JSON exactly as the answer
-// writes it, the document its body names for the reader it was built for, and, for a comment that
-// answers a block, the node of that block and where in the JSON its block starts and ends, which is
-// what every build needs to read the block again and write it in place. A row is never changed once
-// made, so two lists share the rows they both hold.
+// writes it, and, for a comment that answers a block, the node of that block, where in the JSON
+// its block starts and ends and the document it resolves against, which is what every build needs
+// to read the block again and write it in place. readerBound is the credential of the reader whose
+// build made the row (readerCredential) where another reader may read its documents otherwise,
+// and nil where every reader reads them alike. A row is never changed once made, so two lists
+// share the rows they both hold.
 type commentListRow struct {
 	id             string
 	createdAt      time.Time
@@ -91,7 +94,8 @@ type commentListRow struct {
 	repliesToBlock string
 	blockAt        int
 	blockEnd       int
-	scope          model.TextScope
+	blockScope     model.TextScope
+	readerBound    *string
 }
 
 // commentListPiece is a run of a kept list's rows compressed on its own as raw deflate, flushed to
@@ -136,33 +140,41 @@ const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 
 // commentListStorageSQL is a stamp's storage: the hash of the oid and relfilenode of each table a
 // comment list is read and marked from, of the oid and xmin of each trigger that marks or guards
-// those tables with its function's oid and xmin, and of comment_list_mark's oid and xmin; or the
-// empty string where one of them is missing or a trigger does not fire in every session
-// (commentListStamp.settle): disabled, or turned back on for ordinary sessions only, as a
-// data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL). Writes such a trigger
-// misses move nothing the stamp reads, so a hash of its state would stand through them. A table's
-// relfilenode changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting ALTER
-// TABLE); a trigger's row is written again when it is disabled or enabled, a function's when it is
-// replaced; a restore with --clean makes each of them again. Each is looked up by its name as the
+// those tables with its function's oid and xmin, and of the oid and xmin of each function those
+// triggers call; or the empty string where one of them is missing or a trigger does not fire in
+// every session (commentListStamp.settle): disabled, or turned back on for ordinary sessions only,
+// as a data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL). Writes such a
+// trigger misses move nothing the stamp reads, so a hash of its state would stand through them. A
+// table's relfilenode changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting
+// ALTER TABLE); a trigger's row is written again when it is disabled or enabled, a function's when
+// it is replaced; a restore with --clean makes each of them again. The tables are the comment
+// tables and those a comment's documents are decided from (asks, messages, artifacts and the
+// store's nodes, 20261218021151_comment_list_scope_marks). Each is looked up by its name as the
 // statement runs (to_regclass, to_regprocedure), through the search path that resolves the
 // statement's own table names: a '...'::regclass literal is resolved when a statement is prepared,
 // and a statement a connection keeps would go on naming a table a restore dropped.
 const commentListStorageSQL = `coalesce((
-	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
+	select case when count(*) = 26 then md5(string_agg(part, ',' order by part)) end
 	from (
 		select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
-		from unnest(array['comments', 'comment_mentions', 'comment_deliveries', 'comment_watermarks', 'comment_list_marks']) as kept(name)
+		from unnest(array['comments', 'comment_mentions', 'comment_deliveries', 'comment_watermarks', 'comment_list_marks',
+		                  'asks', 'messages', 'artifacts', 'graph_nodes']) as kept(name)
 		join pg_class c on c.oid = to_regclass(kept.name)
 		union all
 		select concat_ws(' ', 'trigger', t.tgname, t.oid, t.xmin, p.oid, p.xmin)
 		from (values ('comments', 'comments_watermark'), ('comment_mentions', 'comment_mentions_watermark'),
 		             ('comment_deliveries', 'comment_deliveries_watermark'), ('comment_watermarks', 'comment_watermarks_guard'),
-		             ('comment_list_marks', 'comment_list_marks_guard')) as kept(rel, name)
+		             ('comment_list_marks', 'comment_list_marks_guard'), ('comments', 'comments_scope_marks'),
+		             ('asks', 'asks_scope_marks'), ('messages', 'messages_scope_marks'), ('artifacts', 'artifacts_scope_marks'),
+		             ('graph_nodes', 'graph_nodes_scope_marks_insert'), ('graph_nodes', 'graph_nodes_scope_marks_delete'),
+		             ('graph_nodes', 'graph_nodes_scope_marks_update')) as kept(rel, name)
 		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name and t.tgenabled = 'A'
 		join pg_proc p on p.oid = t.tgfoid
 		union all
 		select concat_ws(' ', 'function', p.proname, p.oid, p.xmin)
-		from pg_proc p where p.oid = to_regprocedure('comment_list_mark(text, uuid, uuid)')
+		from unnest(array['comment_list_mark(text, uuid, uuid)', 'comment_list_mark_scope(uuid[])', 'comment_list_mark_below(uuid[])',
+		                  'comment_list_mark_document(uuid, text)', 'comment_quoted_item(text)']) as kept(name)
+		join pg_proc p on p.oid = to_regprocedure(kept.name)
 	) as storage
 ), '')`
 
@@ -346,19 +358,23 @@ func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner o
 	return answer, nil
 }
 
-// buildCommentList reads owner's list whole for who (loadOwnerComments): each reply's block as
-// everyReader, as every reader is answered it, and the documents each row names for who. The list
-// is kept at the stamp the request's validator read, which is no later than the rows it reads, so
-// a write between the two is read again by the next build rather than missed.
+// buildCommentList reads owner's list whole for who: each reply's block as everyReader, as every
+// reader is answered it, and the documents each row names for who (hydrateComments). The list is
+// kept at the stamp the request's validator read, which is no later than the rows it reads, so a
+// write between the two is read again by the next build rather than missed.
 func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
-	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, who, owner, filter)
+	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, filter)
+	if err != nil {
+		return nil, err
+	}
+	comments, scopes, err := s.hydrateComments(ctx, s.deps.Store.Pool, everyReader, &who, comments)
 	if err != nil {
 		return nil, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	rows, err := newCommentListRows(comments, reads)
+	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
 	if err != nil {
 		return nil, err
 	}
@@ -366,16 +382,17 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 }
 
 // updateCommentList builds owner's list for who from kept: it reads, in one snapshot, the comments
-// marked past kept's watermark and the documents every comment of the list names for who, then the
-// comments marked or whose body names another document for who than kept's row of it names, with
-// their mentions and delivery attempts, and the block each row that answers one names, and keeps
-// every other row as kept holds it. The snapshot is what makes the answer one the whole build could
-// have given: a row that no mark past the watermark names had no write after it, so kept holds it
-// as the snapshot does, a row that names the document the snapshot reads for who is the row the
-// whole build makes for who, and a write of two rows is read whole or not at all. That holds only
-// where the history the snapshot reads continues the one kept was read at
-// (commentList.continuedBy); where it does not, the list is built whole and kept at the stamp the
-// snapshot read.
+// marked past kept's watermark, then those comments and each kept row a build for another reader
+// made whose documents another reader may read otherwise (commentListRow.readerBound), with their
+// mentions, delivery attempts and documents for who, and the block each row that answers one
+// names, and keeps every other row as kept holds it. The snapshot is what makes the answer one the
+// whole build could have given: a row that no mark past the watermark names had no write after it,
+// of its own rows or of any row its documents are decided from
+// (20261218021151_comment_list_scope_marks), so kept holds it as the snapshot does; such a row
+// names who's documents where every reader reads them alike or a build for who made it; and a
+// write of two rows is read whole or not at all. That holds only where the history the snapshot
+// reads continues the one kept was read at (commentList.continuedBy); where it does not, the list
+// is built whole and kept at the stamp the snapshot read.
 func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
 	_, value, err := commentOwnerColumn(owner)
 	if err != nil {
@@ -392,10 +409,8 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	defer func() { _ = tx.Rollback(ctx) }()
 	var now commentListStamp
 	var marked commentListMarkColumns
-	var named commentListDocumentColumns
-	if err := tx.QueryRow(ctx, query, value, kept.watermark, filter, refs.VisibilityArg(who)).Scan(
-		&now.watermark, &now.raisedBy, &now.epoch, &now.storage, &marked.comments, &marked.seqs, &marked.xmins,
-		&named.comments, &named.bodies, &named.blocks); err != nil {
+	if err := tx.QueryRow(ctx, query, value, kept.watermark).Scan(
+		&now.watermark, &now.raisedBy, &now.epoch, &now.storage, &marked.comments, &marked.seqs, &marked.xmins); err != nil {
 		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
 	}
 	now.settle()
@@ -404,18 +419,17 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		_ = tx.Rollback(ctx)
 		return s.buildCommentList(ctx, who, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
 	}
-	documents := named.byComment()
+	credential := readerCredential(who)
 	ids := make([]string, len(markedMarks))
 	changed := make(map[string]bool, len(markedMarks))
 	for index, mark := range markedMarks {
 		ids[index] = uuid.UUID(mark.comment).String()
 		changed[ids[index]] = true
 	}
-	// A kept row built for another reader, or before a write no mark records moved what its body's
-	// document is decided from, can name another document than who's; it is read again as a marked
-	// row is, and so is one no comment of the list holds now.
+	// A kept row another reader's build made, whose documents another reader may read otherwise,
+	// is read again as a marked row is.
 	for _, row := range kept.rows {
-		if !changed[row.id] && documents.of(row.id).body != row.scope {
+		if !changed[row.id] && row.readerBound != nil && *row.readerBound != credential {
 			ids = append(ids, row.id)
 			changed[row.id] = true
 		}
@@ -424,9 +438,6 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if len(ids) > 0 {
 		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, ids); err != nil {
 			return nil, fmt.Errorf("read the comments the kept list reads again: %w", err)
-		}
-		if err := hydrateCommentSides(ctx, tx, nil, fresh); err != nil {
-			return nil, err
 		}
 	}
 	// Every comment whose block is read again: the fresh ones, and each kept row that answers a
@@ -450,21 +461,20 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if err := hydrateCommentReplyBlocks(ctx, tx, everyReader, replies...); err != nil {
 		return nil, err
 	}
+	var scopes map[string]commentScopes
+	if len(fresh) > 0 {
+		if scopes, err = hydrateCommentSides(ctx, tx, &who, fresh); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	// Each row made afresh, and each block read again, names the documents the snapshot read for
-	// who, as hydrateCommentSides names them on the whole build's rows.
-	for index := range fresh {
-		read := documents.of(fresh[index].ID)
-		fresh[index].Scope = read.body
-		if fresh[index].ReplyBlock != nil {
-			fresh[index].ReplyBlock.Scope = read.block
-		}
-	}
-	for index := range asked {
+	// A block read again for a row no mark names resolves against the document the row's block
+	// did: no write moved what that document is decided from, and the row is who's.
+	for index, row := range again {
 		if asked[index].ReplyBlock != nil {
-			asked[index].ReplyBlock.Scope = documents.of(asked[index].ID).block
+			asked[index].ReplyBlock.Scope = row.blockScope
 		}
 	}
 	// One read of display trees for the fresh rows and the blocks read again, as one whole build
@@ -476,7 +486,7 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
 	reader.resolve()
-	freshRows, err := newCommentListRows(fresh, reads)
+	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -552,24 +562,13 @@ func (c commentListMarkColumns) marks() []commentListMark {
 }
 
 // commentListUpdateSQL is updateCommentList's one statement for the list of the owner whose column
-// of comments is column (commentOwnerColumn), bound as the owner, the kept watermark, the
-// ?artifact= scope and who's credential (refs.VisibilityArg): the list's stamp, the marks past the
-// kept watermark (commentListMarksSQL), and every comment of the list, by comment, with the
-// document its body and the block it answers each resolve against for who (refs.ScopeColumn,
-// refs.ReplyBlockScopeColumn), as scopedCommentSideTablesQuery names them on the whole build's
-// rows (commentListDocumentColumns). The list's comments are those readOwnerComments reads.
+// of comments is column (commentOwnerColumn), bound as the owner and the kept watermark: the list's
+// stamp and the marks past the kept watermark (commentListMarksSQL).
 func commentListUpdateSQL(column string) string {
 	return `
-		select ` + commentListStampSQL + `, ` + commentListMarksSQL(column, "m.seq > $2") + `, d.comments, d.bodies, d.blocks
+		select ` + commentListStampSQL + `, ` + commentListMarksSQL(column, "m.seq > $2") + `
 		from (values (1)) as one(x)
 		left join (select seq, xmin from comment_watermarks where ` + column + ` = $1) w on true
-		cross join lateral (
-			select array_agg(c.id order by c.id),
-			       array_agg(` + refs.ScopeColumn("comment", "c.id", "$4") + ` order by c.id),
-			       array_agg(` + refs.ReplyBlockScopeColumn("c.replies_to_block", "$4") + ` order by c.id)
-			from comments c
-			where c.` + column + ` = $1 and ($3 = '' or c.anchor->>'artifact_id' = $3)
-		) d(comments, bodies, blocks)
 	`
 }
 
@@ -580,72 +579,70 @@ var (
 	artifactCommentListUpdateQuery = commentListUpdateSQL("artifact_id")
 )
 
-// commentListDocumentColumns is the documents commentListUpdateSQL reads, one array a column, by
-// comment: the comments, the document of each one's body and that of the block it answers, nil for
-// none. Each is nil where the list holds no comment.
-type commentListDocumentColumns struct {
-	comments [][16]byte
-	bodies   []*string
-	blocks   []*string
-}
-
-// commentListDocuments is the documents each comment of a list names for one reader, by comment.
-type commentListDocuments map[[16]byte]commentScopes
-
-// byComment is the columns as commentListDocuments.
-func (c commentListDocumentColumns) byComment() commentListDocuments {
-	documents := make(commentListDocuments, len(c.comments))
-	for index, comment := range c.comments {
-		documents[comment] = commentScopes{body: model.ScopeNamed(c.bodies[index]), block: model.ScopeNamed(c.blocks[index])}
-	}
-	return documents
-}
-
-// of is the documents of the comment whose id is id: the zero commentScopes, which name no document
-// and so no row's, where the list holds no such comment.
-func (d commentListDocuments) of(id string) commentScopes {
-	comment, err := uuid.Parse(id)
-	if err != nil {
-		return commentScopes{}
-	}
-	return d[comment]
-}
-
 // replyBlockMember is the key of the member that holds the block a reply answers: shapedComment's
 // own field, after the embedded comment's and the body tree's, and followed by no member but the
-// document the row names (model.NamedDocument), an id or null. No key inside the block it holds is
-// named so, so its last occurrence is the member.
+// document the row names (model.NamedDocument), an id or null, or by none where the row names
+// none. No key inside the block it holds is named so, so its last occurrence is the member.
 var replyBlockMember = []byte(`"reply_block":`)
+
+// questionDocumentMember is the key of the member that follows the block where the row names a
+// document (model.NamedDocument), with the comma before it.
+var questionDocumentMember = []byte(`,"question_document":`)
 
 // newCommentListRows is the rows of comments, shaped as reads holds them, each encoded exactly as
 // the list's encoder writes it in the answer (encodeListAnswer): json.Marshal and the encoder share
 // one encoding, HTML escaping included, and an element of a slice is addressable, which a pointer
-// to it keeps. Each row keeps the document its comment's body names (model.Comment.Scope), and a row
-// that answers a block keeps where in its JSON that block starts and ends, so a later build that
-// reads the block again writes it in place (commentListRow.withBlock).
-func newCommentListRows(comments []model.Comment, reads []shapedComment) ([]*commentListRow, error) {
+// to it keeps. scopes is the documents each comment names for credential's reader
+// (hydrateCommentSides): a row whose documents another reader may read otherwise keeps credential
+// (commentListRow.readerBound), and a row that answers a block keeps that block's document and
+// where in its JSON the block starts and ends, so a later build that reads the block again writes
+// it in place (commentListRow.withBlock). The block ends where the members after it start, which
+// the row's own document spells (replyBlockEnd), so no block is encoded twice.
+func newCommentListRows(comments []model.Comment, reads []shapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
 		if err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
-		row := &commentListRow{id: comments[index].ID, createdAt: comments[index].CreatedAt, encoded: encoded, scope: comments[index].Scope}
+		read := scopes[comments[index].ID]
+		row := &commentListRow{id: comments[index].ID, createdAt: comments[index].CreatedAt, encoded: encoded, blockScope: read.block}
+		if read.readerBound {
+			row.readerBound = &credential
+		}
 		if node := comments[index].RepliesToBlock; node != nil {
-			block, err := json.Marshal(reads[index].ReplyBlock)
-			if err != nil {
-				return nil, fmt.Errorf("encode the list answer: %w", err)
-			}
 			at := bytes.LastIndex(encoded, replyBlockMember)
-			if at < 0 || !bytes.HasPrefix(encoded[at+len(replyBlockMember):], block) {
+			end, ok := replyBlockEnd(encoded, reads[index].QuestionDocument)
+			if at < 0 || !ok || end < at+len(replyBlockMember) {
 				return nil, fmt.Errorf("encode the list answer: the row of comment %s holds its block in no %s member", row.id, replyBlockMember)
 			}
-			at += len(replyBlockMember)
-			row.repliesToBlock, row.blockAt, row.blockEnd = *node, at, at+len(block)
+			row.repliesToBlock, row.blockAt, row.blockEnd = *node, at+len(replyBlockMember), end
 		}
 		rows[index] = row
 	}
 	return rows, nil
+}
+
+// replyBlockEnd is where the block member of a row whose JSON is encoded ends: at the row's close,
+// or at the document the row names where it names one, written as model.NamedDocument writes
+// document (replyBlockMember). It is false where encoded does not end so.
+func replyBlockEnd(encoded []byte, document model.TextScope) (int, bool) {
+	end := len(encoded) - len(`}`)
+	if end < 0 || encoded[end] != '}' {
+		return 0, false
+	}
+	if !document.Named {
+		return end, true
+	}
+	named, err := document.MarshalJSON()
+	if err != nil {
+		return 0, false
+	}
+	end -= len(questionDocumentMember) + len(named)
+	if end < 0 || !bytes.HasPrefix(encoded[end:], questionDocumentMember) || !bytes.HasPrefix(encoded[end+len(questionDocumentMember):], named) {
+		return 0, false
+	}
+	return end, true
 }
 
 // withBlock is r with block, the JSON of the block it answers, in place of the block it holds.
@@ -726,7 +723,7 @@ func newCommentList(stamp commentListStamp, createdAt time.Time, rows []*comment
 		built.charge += int64(cap(piece.deflated))
 	}
 	for _, row := range rows {
-		built.charge += commentListRowBytes + int64(cap(row.encoded)+len(row.id)+len(row.repliesToBlock)+len(row.scope.Document))
+		built.charge += commentListRowBytes + int64(cap(row.encoded)+len(row.id)+len(row.repliesToBlock)+len(row.blockScope.Document))
 	}
 	if len(rows) > 0 {
 		// The pieces' text opens the list, so only its close is left of the empty list's "[]\n".

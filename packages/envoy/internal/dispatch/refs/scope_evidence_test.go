@@ -73,9 +73,13 @@ func sameText(left, right *string) bool {
 // back to its project moves the evidence again, to evidence it never held: the node is as it was,
 // and a key computed before it was reserved must not be the key of an answer read meanwhile.
 //
-// The comment list's evidence (CommentListScopeEvidence) moves with the evidence of each comment it
-// lists and with that of the item a listed comment quotes a block of, whose own scope the quote
-// reads: reserving the quoted ask moves the list's evidence and not the quoting comment's.
+// Each step marks every comment whose own evidence moves, or the evidence of the item it quotes a
+// block of, whose own scope the quote reads (the store's triggers,
+// 20261218021151_comment_list_scope_marks): reserving the quoted ask marks the quoting comment,
+// whose own evidence stays. The issue's comment list's watermark moves exactly at the steps that
+// move such evidence of one of its comments, and the steps below that move none move it not at
+// all. Four steps more move rows rather than visibility: the anchor of a thread's root, which
+// every reply under it reads, and the block of an ask, which its reply reads.
 //
 // The evidence is read for every source in one statement, by kind, and once more beside the rows
 // of each kind's own table under the alias the evidence's own read of that kind uses, and each
@@ -89,6 +93,11 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	// The marking triggers are deferred to the commit, and this transaction never commits: each
+	// fires at the end of its statement instead, so each step's marks are read after it.
+	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+		t.Fatalf("fire the marking triggers at each statement: %v", err)
+	}
 	const (
 		issue = "ACME-1"
 		// bare is an issue whose spec a step makes and takes away, other one whose document a
@@ -180,16 +189,21 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	scopes := func(author, others string) [3]string { return [3]string{author, others, others} }
 
 	// state is what one moment of the fixture answers: each source's evidence and the scope each
-	// reader reads of it, and the evidence of the list of the issue's comments.
+	// reader reads of it; each comment's evidence with that of the item it quotes a block of, and
+	// the value its mark holds (0 for none); and the watermark of the issue's comment list.
 	type state struct {
-		evidence map[Target]string
-		scopes   map[Target][3]string
-		list     *string
+		evidence  map[Target]string
+		scopes    map[Target][3]string
+		listed    map[string]string
+		marks     map[string]int64
+		watermark int64
 	}
 	everySource := `
 		select source.kind, source.id::text, ` + ScopeEvidenceByKind(`source.kind`, `source.id`) + `
 		from unnest($1::text[], $2::uuid[]) as source(kind, id)`
-	issueList := `select ` + CommentListScopeEvidence(`c.issue_key = 'ACME-1'`)
+	everyComment := `select c.id::text, row(` + ScopeEvidence("comment", `c.id`) + `, ` + ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`)) + `)::text,
+		coalesce((select m.seq from comment_list_marks m where m.comment_id = c.id), 0)
+		from comments c`
 	readEvidence := func(t *testing.T, into map[Target]string) {
 		t.Helper()
 		rows, err := tx.Query(ctx, everySource, kinds, ids)
@@ -214,7 +228,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	}
 	read := func(t *testing.T) state {
 		t.Helper()
-		now := state{evidence: map[Target]string{}, scopes: map[Target][3]string{}}
+		now := state{evidence: map[Target]string{}, scopes: map[Target][3]string{}, listed: map[string]string{}, marks: map[string]int64{}}
 		readEvidence(t, now.evidence)
 		if len(now.evidence) != len(sources) {
 			t.Fatalf("the evidence of every source answered %d rows for %d sources", len(now.evidence), len(sources))
@@ -230,11 +244,24 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			}
 			now.scopes[source.Target] = answered
 		}
-		if err := tx.QueryRow(ctx, issueList).Scan(&now.list); err != nil {
-			t.Fatalf("read the evidence of the issue's comments: %v", err)
+		rows, err := tx.Query(ctx, everyComment)
+		if err != nil {
+			t.Fatalf("read the evidence and the mark of every comment: %v", err)
 		}
-		if now.list == nil {
-			t.Fatal("the issue's comments have no evidence, and it lists some")
+		defer rows.Close()
+		for rows.Next() {
+			var id, listed string
+			var mark int64
+			if err := rows.Scan(&id, &listed, &mark); err != nil {
+				t.Fatalf("read the evidence and the mark of a comment: %v", err)
+			}
+			now.listed[id], now.marks[id] = listed, mark
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the evidence and the mark of every comment: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select coalesce((select seq from comment_watermarks where issue_key = 'ACME-1'), 0)`).Scan(&now.watermark); err != nil {
+			t.Fatalf("read the watermark of the issue's comments: %v", err)
 		}
 		return now
 	}
@@ -249,7 +276,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		// changes are the sources whose scope moves for some reader, each with what every
 		// reader reads before and after: exactly the sources whose evidence moves.
 		changes []change
-		// list is whether the evidence of the issue's comment list moves.
+		// list is whether the watermark of the issue's comment list moves.
 		list bool
 		// undoes is the step this one reverses, by its place, where the evidence must not come
 		// back with what that step moved: a visibility, whose evidence is durable. It is -1 for a
@@ -282,6 +309,31 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			changes[index] = change{target, scopes(document, ""), scopes(document, document)}
 		}
 		return changes
+	}
+	// moved is a step's changes for sources every reader reads alike before and after.
+	moved := func(targets []Target, before, after [3]string) []change {
+		changes := make([]change, len(targets))
+		for index, target := range targets {
+			changes[index] = change{target, before, after}
+		}
+		return changes
+	}
+	// anchor anchors the comment id to document, or to none where document is "".
+	anchor := func(id, document string) func(t *testing.T) {
+		return func(t *testing.T) {
+			if _, err := tx.Exec(ctx, `update comments set anchor = case when $2 = '' then null else jsonb_build_object('artifact_id', $2::text) end
+				where id = $1`, id, document); err != nil {
+				t.Fatalf("anchor comment %s to %q: %v", id, document, err)
+			}
+		}
+	}
+	// blockOn moves the block of the ask id to document.
+	blockOn := func(id, document string) func(t *testing.T) {
+		return func(t *testing.T) {
+			if _, err := tx.Exec(ctx, `update asks set block_artifact_id = $2 where id = $1`, id, document); err != nil {
+				t.Fatalf("move the block of ask %s to %s: %v", id, document, err)
+			}
+		}
 	}
 	threadSpec := []Target{{"comment", root}, {"comment", reply}, {"comment", nested}}
 	readsSpec := append(append([]Target{}, threadSpec...),
@@ -327,6 +379,14 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			writeNodeVisibility(t, tx, "comment", unrelatedComment, graphstore.VisibilityAuthor)
 			writeNodeVisibility(t, tx, "artifact", unrelatedAddress, graphstore.VisibilityAuthor)
 		}, nil, false, -1},
+		{"anchor the thread's root to a document", anchor(root, notes),
+			moved(threadSpec, scopes(spec, spec), scopes(notes, notes)), true, -1},
+		{"take that anchor away again", anchor(root, ""),
+			moved(threadSpec, scopes(notes, notes), scopes(spec, spec)), true, -1},
+		{"move the block ask's block to another issue's document", blockOn(blockAsk, elsewhere),
+			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(notes, notes), scopes(elsewhere, elsewhere)), true, -1},
+		{"move it back", blockOn(blockAsk, notes),
+			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(elsewhere, elsewhere), scopes(notes, notes)), true, -1},
 	}
 
 	history := make([]state, 0, len(steps)+1)
@@ -361,8 +421,13 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 				t.Errorf("%s: the evidence of %s moved, and nothing its scope is read from did", step.name, source.name)
 			}
 		}
-		if moved := !sameText(before.list, after.list); moved != step.list {
-			t.Errorf("%s: the evidence of the issue's comment list moved %t; want %t", step.name, moved, step.list)
+		for id, listed := range after.listed {
+			if listed != before.listed[id] && after.marks[id] <= before.marks[id] {
+				t.Errorf("%s: the evidence of comment %s moved, and its mark holds %d as before the step", step.name, id, after.marks[id])
+			}
+		}
+		if moved := after.watermark != before.watermark; moved != step.list {
+			t.Errorf("%s: the watermark of the issue's comment list moved %t; want %t", step.name, moved, step.list)
 		}
 		if step.undoes < 0 {
 			continue
@@ -380,20 +445,16 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 					step.name, names[c.source], steps[step.undoes].name)
 			}
 		}
-		if steps[step.undoes].list && sameText(after.list, earlier.list) {
-			t.Errorf("%s: the evidence of the issue's comment list is back to what it was before %q", step.name, steps[step.undoes].name)
-		}
 	}
 	final := history[len(history)-1]
 
-	// A kind ScopeOf answers no document for has no evidence, and nor has a list of no comment.
+	// A kind ScopeOf answers no document for has no evidence.
 	for _, none := range []struct {
 		name, statement string
 		args            []any
 	}{
 		{"ScopeEvidence of an issue", `select ` + ScopeEvidence("issue", `$1::uuid`), []any{root}},
 		{"ScopeEvidenceByKind of an issue", `select ` + ScopeEvidenceByKind(`$1::text`, `$2::uuid`), []any{"issue", root}},
-		{"CommentListScopeEvidence of no comment", `select ` + CommentListScopeEvidence(`false`), nil},
 	} {
 		var evidence *string
 		if err := tx.QueryRow(ctx, none.statement, none.args...).Scan(&evidence); err != nil {

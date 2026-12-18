@@ -130,9 +130,7 @@ func threadPageValues(key string, people []string) string {
 // selectThreadPage is the final select shared by the three page statements. It seeks below
 // before, then sorts by newest activity and largest UUID first. The window counts the
 // filtered threads after that position before the limit, so selectThreads computes remaining
-// without a second read that could see a different set. The comment list's basis statement for a
-// page of comment threads reads it too, as the roots of the threads that page answers
-// (commentThreadPageBasisQuery).
+// without a second read that could see a different set.
 const selectThreadPage = `
  select id::text, last_activity_at, count(*) over ()
  from threads
@@ -150,9 +148,8 @@ func (p threadPage) args(key string) []any {
 	return []any{key, p.author, at, id, p.limit}
 }
 
-// commentArgs binds commentThreadPageQuery's parameters, and those of the comment list's basis
-// statement for the same page (commentThreadPageBasisQuery): args, then artifact, which the root
-// of each thread must be anchored in where it names a document, and the person filter.
+// commentArgs binds commentThreadPageQuery's parameters: args, then artifact, which the root of
+// each thread must be anchored in where it names a document, and the person filter.
 func (p threadPage) commentArgs(key, artifact string) []any {
 	return append(p.args(key), artifact, p.person)
 }
@@ -229,9 +226,7 @@ type commentThreadPage struct {
 }
 
 // commentThreadsWith is the threads of an issue's comments that commentThreadPageQuery selects a
-// page of, as the common table expression it opens with. The comment list's basis statement for
-// the same page opens with it too (commentThreadPageBasisQuery), so the threads a page answers and
-// the threads its validator reads are one selection. Writers flatten reply_to to the root, so
+// page of, as the common table expression it opens with. Writers flatten reply_to to the root, so
 // grouping needs no walk. Ask comments belong to their ask, and a group without its own root is
 // not a comment thread.
 //
