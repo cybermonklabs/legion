@@ -872,7 +872,9 @@ const pruneStatement = `
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
 	), ranks as (
-		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+		delete from server_process_rank_lock_order r
+		where r.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = r.instance)
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k
 		where k.instance in (select instance from pruned)

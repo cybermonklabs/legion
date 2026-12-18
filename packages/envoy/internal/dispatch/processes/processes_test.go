@@ -205,6 +205,18 @@ func reportsEditors(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// registersRankOrder reports whether id has its row in server_process_rank_lock_order, which
+// admit writes beside its server_processes row.
+func registersRankOrder(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var exists bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select from server_process_rank_lock_order where instance = $1)`, id).Scan(&exists); err != nil {
+		t.Fatalf("read process %s's row in server_process_rank_lock_order: %v", id, err)
+	}
+	return exists
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -454,7 +466,7 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 }
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
-// each with all three registration rows, and keeps every newer one, live or not, with its own.
+// each with all four registration rows, and keeps every newer one, live or not, with its own.
 // It deletes too orphan rows in every registration table, which a process of this build leaves
 // where an earlier build's prune deleted its server_processes row.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
@@ -480,8 +492,11 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from orphaned
+		), ranks as (
+			insert into server_process_rank_lock_order (instance, rank_lock_order)
+			select instance, $2::integer from orphaned
 		)
-		select instance::text from orphaned`, KeywordSpecVectors).Scan(&orphan); err != nil {
+		select instance::text from orphaned`, KeywordSpecVectors, RankLockOrder).Scan(&orphan); err != nil {
 		t.Fatalf("add registration rows with no server_processes row: %v", err)
 	}
 
@@ -531,6 +546,15 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	}
 	if exists, _ := processestest.KeywordRegistration(t, database, orphan); exists {
 		t.Error("the prune loop left a row in server_process_keyword_spec_vectors whose process has no server_processes row")
+	}
+	if registersRankOrder(t, database, old.ID) {
+		t.Error("the prune loop left the pruned process's row in server_process_rank_lock_order")
+	}
+	if !registersRankOrder(t, database, recent.ID) || !registersRankOrder(t, database, live.ID) {
+		t.Error("the prune loop deleted the row in server_process_rank_lock_order of a process whose row it kept")
+	}
+	if registersRankOrder(t, database, orphan) {
+		t.Error("the prune loop left a row in server_process_rank_lock_order whose process has no server_processes row")
 	}
 	for _, id := range []string{recent.ID, live.ID} {
 		if exists, vectors := processestest.KeywordRegistration(t, database, id); !exists || vectors != KeywordSpecVectors {
