@@ -42,6 +42,7 @@ const generated = [
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+  resolve(import.meta.dir, "../../envoy/commitid/commitid_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
