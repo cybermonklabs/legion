@@ -50,7 +50,7 @@ func (b *binaryOrigin) template() (*originTemplate, error) {
 func requireTemplate(t testing.TB) *originTemplate {
 	t.Helper()
 	if origins == nil {
-		t.Fatal("mergewindowtest: this test binary can build no origin: its TestMain runs the tests through mergewindowtest.Main or mergewindowtest.Run")
+		t.Fatal("mergewindowtest: this test binary can build no origin: its TestMain runs the tests through neither mergewindowtest.Main nor mergewindowtest.Run")
 	}
 	built, err := origins.template()
 	if err != nil {

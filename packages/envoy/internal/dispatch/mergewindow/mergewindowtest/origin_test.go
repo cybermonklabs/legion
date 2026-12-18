@@ -10,7 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestMain builds the one origin each test's origins copy (mergewindowtest.Main).
+// TestMain runs the tests through Main: the first test that makes an origin builds the binary's
+// one, and each test's origins copy it.
 func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
 // Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
