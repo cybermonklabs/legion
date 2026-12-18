@@ -490,14 +490,15 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 // searchBM25ConditionCandidateLimit is the most rows a query's condition's words may meet for the
 // read's kinds to read their condition-first rows (searchBM25ConditionGate); more, and each kind
 // reads its ordered scan, as before. Reading a condition's rows costs about what its candidates
-// cost, and the ordered scans do not; and a higher limit costs the gate more where its words scan
-// is sequential. On production on 2026-12-18 (second runs of
-// dispatch://INFRA-8556/artifact/infra8556-gate-production-txt), over the 11 searches whose words
-// more than 5,000 rows held, at 20,000 the six of 5,214 to 18,492 candidates read 0.12 to 6.73 s
-// faster, each with the ordered scans' keyword list in its order, and no search read more than
-// 0.41 s slower; at 50,000 two read 0.65 and 0.90 s slower, from a sequential scan of the words to
-// 50,001 rows, and at 250,000 a search whose words 198,765 rows held read 4.23 s slower.
-const searchBM25ConditionCandidateLimit = 20000
+// cost, and the ordered scans do not, while counting them through the words function costs little
+// (searchConditionWordsFunction). On production on 2026-12-18, over the 11 searches whose words more
+// than 5,000 rows held (second runs; the words at 16 MB of
+// dispatch://INFRA-8556/artifact/infra8556-words2-production-txt beside the rest of the read of
+// dispatch://INFRA-8556/artifact/infra8556-func-production-txt), at 100,000 the nine of 5,217 to
+// 77,737 candidates read 0.15 to 7.26 s faster than the ordered scans, and the two whose words
+// about 200,000 rows held, which still read the ordered scans, 0.23 and 0.24 s slower; at 50,000
+// the one of 77,737 read 0.18 s slower and none faster.
+const searchBM25ConditionCandidateLimit = 100000
 
 // searchBM25Depths are the bm25 read's three depths (searchBM25ReadSQL), named so that no caller
 // passes one in another's place: rescore, the rows of each wide body scan scored from their text
@@ -617,7 +618,7 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // searchBM25ConditionCandidates is the definition of the CTE of a read's condition candidates: the
 // kind and ctid of every row of search_items that holds the words of the query's condition, bound
 // at must, as the condition joins them, a phrase's words joined by AND
-// (searchBM25ConditionCandidateTest), to one past limit, of every kind, project and reader. Every
+// (searchBM25ConditionWordsQuery), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
 // is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
 // each read it ran a phrase's heap recheck once a kind (searchBM25ConditionCandidateLimit holds the
@@ -627,38 +628,44 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
 // past limit however many rows hold the words; cmd/dispatch/README.md holds the gate's time on
-// production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded).
+// production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded), and
+// for it the function is never called.
 //
 // The candidates are of every project and reader, so the gate counts rows its reader may not read,
 // as INFRA-6722 spec v17's R5 lets the keyword statistics do; they feed the gate and never the
 // answer (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 //
-// The scan of the words is a CTE of its own, condition_words, and the limit is outside it. Postgres
-// plans a CTE for every row it can return and runs it only as far as its reader reads, so the scan
-// stops at the limit all the same; a limit over the scan itself prices a sequential scan of
-// search_items at the share of the table it expects to read before the limit, and under the read's
-// settings, where a sequential scan and the bitmap scan a GIN index needs each count one disabled
-// node, that made a sequential scan the cheaper read of a test's few hundred items
-// (TestTheConditionFirstRowsAreReadThroughTheGINIndex).
+// The words are read by searchConditionWordsFunction, whose own settings make the scan a bitmap scan
+// of the GIN index with an exact bitmap however many rows hold them
+// (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem).
 func searchBM25ConditionCandidates(must string, limit int) string {
 	return fmt.Sprintf(`%[1]s as materialized (
-  select s.kind, s.ctid as item
-    from search_items s
-   where %[3]s and %[4]s),
-     %[2]s as materialized (
-  select words.kind, words.item from %[1]s words
-   limit %[5]d)`, searchBM25ConditionWordsName, searchBM25ConditionCandidatesName, searchBM25ConditionBounded(must), searchBM25ConditionCandidateTest(must), limit+1)
+  select w.kind, w.item from public.%[2]s(%[4]s, %[5]d) w
+   where %[3]s)`, searchBM25ConditionCandidatesName, searchConditionWordsFunction, searchBM25ConditionBounded(must),
+		searchBM25ConditionWordsQuery(must), limit+1)
 }
 
-// searchBM25ConditionWordsName is the CTE of the scan of a read's condition's words, which the
-// read's condition candidates limit (searchBM25ConditionCandidates).
-const searchBM25ConditionWordsName = "condition_words"
+// searchConditionWordsFunction is the function that reads a condition's words: the kind and ctid
+// of the first rows of search_items that meet a tsquery, to a count (migration
+// 20261218151056_search_condition_words). PostgreSQL never inlines a function that sets a
+// setting, so it plans the function's statement on its own, under the function's settings, and
+// restores them when it returns (TestTheWordsFunctionsSettingsHoldForItsStatementAlone). Those
+// settings turn sequential scans off and bitmap scans on, against the read's, so the scan reads the
+// GIN index search_items_search; under the read's, a sequential scan and a bitmap scan each count
+// one disabled node, and the planner chose the sequential scan where many rows hold the words,
+// which tests each row's stored vector: 0.80 s to count 50,001 rows of a search on production on
+// 2026-12-18. And they hold work_mem at 16 MB, which keeps the bitmap exact: at the server's 4 MB
+// the bitmap of such a search went lossy, and its recheck tested the stored vectors anyway (0.72 s
+// for the same count), where at 16 MB the count took 86-109 ms. A TID bitmap holds about 64 bytes a
+// heap page exactly, so 16 MB holds about 262,000 pages; search_items had 155,902
+// (dispatch://INFRA-8556, the words2 read).
+const searchConditionWordsFunction = "search_condition_words"
 
-// searchBM25ConditionCandidateTest is the test of a row's words against the query's condition,
-// bound at must, with each phrase's words joined by AND: `'a' <-> 'b'` and `'a' <2> 'b'` read as
-// `'a' & 'b'`. A row that meets the condition holds its words, so it meets this test.
-func searchBM25ConditionCandidateTest(must string) string {
-	return `s.search @@ regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery`
+// searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at
+// must, with each phrase's words joined by AND: `'a' <-> 'b'` and `'a' <2> 'b'` read as
+// `'a' & 'b'`. A row that meets the condition holds its words, so it meets this query.
+func searchBM25ConditionWordsQuery(must string) string {
+	return `regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery`
 }
 
 // searchBM25CandidatesOf is the test that reads a row of kind from the condition's candidates by

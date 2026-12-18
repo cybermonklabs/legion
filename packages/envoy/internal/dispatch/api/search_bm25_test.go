@@ -1034,13 +1034,13 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
 // ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
 // candidate_text), which a candidate no wide body scan scored is scored from. On the narrow path a
-// query that writes a condition also reads the rows that hold the condition's words once, at most
-// one bitmap heap scan of search_items_search in the CTE condition_words
-// (searchBM25ConditionCandidates), and each kind its own of them by ctid, at most one Tid Scan in
-// that kind's CTE (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading
-// nothing. There is no other read of the table: on the narrow path the index over every kind's
-// text lends its statistics to the read's order and is scanned by none, and the newest items a
-// query of conditions alone reads are no read of a query with words.
+// query that writes a condition reads the rows that hold the condition's words through the words
+// function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
+// for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
+// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing. There is
+// no other read of the table: on the narrow path the index over every kind's text lends its
+// statistics to the read's order and is scanned by none, and the newest items a query of conditions
+// alone reads are no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	conditionFirst := map[string]int{}
@@ -1065,14 +1065,11 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 	slices.Sort(want)
 	var got []string
-	everyWord, byCtid, texts, words := 0, 0, 0, 0
+	everyWord, byCtid, texts := 0, 0, 0
 	for _, read := range searchItemsReads(t, plan) {
 		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
 		_, asked := conditionFirst[kind]
 		switch {
-		case path == searchBM25Narrow && read.cte == "CTE "+searchBM25ConditionWordsName &&
-			read.NodeType == "Bitmap Heap Scan" && read.Index == searchItemsSearchIndex:
-			words++
 		case inCondition && asked && read.NodeType == "Tid Scan":
 			conditionFirst[kind]++
 		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
@@ -1085,13 +1082,10 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 			byCtid++
 		default:
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path the "+
-				"condition's words through %s and a kind's condition-first rows by ctid:\n%s",
-				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, searchItemsSearchIndex, explaintest.Outline(t, plan))
+				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
+				"kind's condition-first rows by ctid:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, plan))
 		}
-	}
-	if words > 1 {
-		t.Errorf("%s's bm25 read reads the condition's words %d times, want at most once:\n%s", name, words, explaintest.Outline(t, plan))
 	}
 	for kind, reads := range conditionFirst {
 		if reads > 1 {

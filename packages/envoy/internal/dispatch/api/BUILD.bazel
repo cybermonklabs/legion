@@ -1843,6 +1843,7 @@ go_test(
         "search_bm25_score_test.go",
         "search_bm25_test.go",
         "search_bm25_titles_test.go",
+        "search_bm25_words_test.go",
         "search_broadening_test.go",
         "search_busy_test.go",
         "search_count_label_guard_test.go",

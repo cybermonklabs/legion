@@ -99,8 +99,8 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 		})
 }
 
-// requireTheReadsDepths holds read, a bm25 read on path, to depths: on the narrow path its
-// condition_candidates CTE ends at one past depths.candidates, its gate compares with
+// requireTheReadsDepths holds read, a bm25 read on path, to depths: on the narrow path its words
+// function reads the condition's candidates to one past depths.candidates, its gate compares with
 // depths.candidates, and each kind's condition-first CTE ends at one past depths.cutoff and is
 // answered at depths.cutoff; on the wide path each kind's first depths.rescore rows are rescored.
 func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path, depths searchBM25Depths) {
@@ -120,8 +120,9 @@ func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path
 		}
 		return got[1]
 	}
-	if got := limit(searchBM25ConditionCandidatesName); got != fmt.Sprint(depths.candidates+1) {
-		tb.Errorf("%s holds the condition's candidates to %s, want one past %d", name, got, depths.candidates)
+	candidates := regexp.MustCompile(regexp.QuoteMeta(searchConditionWordsFunction) + `\(.*, (\d+)\) w\n`).FindStringSubmatch(read)
+	if candidates == nil || candidates[1] != fmt.Sprint(depths.candidates+1) {
+		tb.Errorf("%s holds the condition's candidates to %v, want one past %d", name, candidates, depths.candidates)
 	}
 	if !strings.Contains(read, fmt.Sprintf("from %s) <= %d", searchBM25ConditionCandidatesName, depths.candidates)) {
 		tb.Errorf("%s's gate does not compare the candidates with %d", name, depths.candidates)
