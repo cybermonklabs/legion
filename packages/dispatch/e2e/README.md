@@ -371,6 +371,7 @@ env:
 
 The tool reads the machine type from that name, which holds it for a node of a pool GKE made itself (`gk3-<cluster>-nap-e2-standard--<hash>-<suffix>`).
 On a node of another type, or with no name, it times nothing: it prints `CARRY-TIMING not run: node "<name>" is of type <type>, not e2-standard` on stderr and exits 2, and the Job's run is no c-limits result.
+A cluster whose node pools have hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`, with no machine type in it) reads `unknown` for every node, so a Job that MultiKueue places there never times: submit it again until it lands on a node whose name holds its type.
 It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the node's name and type, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each case whose median is over its gate, 50 ms for each alignment, band and embedding case and 1,000 ms for each whole `planCarry`, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
 

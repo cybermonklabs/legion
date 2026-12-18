@@ -3613,6 +3613,7 @@ describe("the unlike pool", () => {
    * matched to the replacer's a in hers, which she wrote after her copy where `later`.
    */
   const unitWith = (later: boolean): AlignedUnit => ({
+    absent: new Map(),
     copyClock: 0,
     deletes: [],
     element: undefined,

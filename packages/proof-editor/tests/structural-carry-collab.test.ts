@@ -3221,16 +3221,17 @@ describe("a hard break Bob deletes and another he inserts are told apart by noth
     string,
     string,
   ])[] = [
-    // The alignment matches Bob's new break, at the start, to Alice's copy of the one he deleted
-    // after b, so it reads Bob's deleted b as standing after the break, and b comes back.
+    // Bob's new break, at the start, stands before every item of his element, so no way of
+    // Alice's copy into it pairs her break with his: his break is carried at the start, his delete
+    // of b holds, and her copy of the break he deleted comes back, as the inline-node limit states.
     [
       "in b<hard break>cdf Bob deletes the break, then b, then puts a break at the start; Alice, stale, Tabs",
       "- first\n- b\\\n  cdf\n",
       "b\ncdf",
       bobEdits(1, 0, ["break", 0]),
       [alicePresses("Tab")],
-      "b<hardbreak>cdf",
-      "b<hardbreak>cdf",
+      "<hardbreak><hardbreak>cdf",
+      "<hardbreak><hardbreak>cdf",
     ],
     // Bob's break after b writes c and d again with his ids, and Alice's copy holds the c after b
     // and before her copy of the deleted break: the alignment cannot match Bob's c to it, so his
@@ -11215,4 +11216,275 @@ test("a thrown planner error leaves the update applied, the document intact and 
     expectConverged(room);
     expect(textOf(elementById(bob.doc, unit))).toBe("KTARGET");
   });
+});
+
+/** The hard breaks of the textblock with `unitId` in `doc`, each by the client that wrote it. */
+function breakWriters(doc: Y.Doc, unitId: string): number[] {
+  return elementById(doc, unitId)
+    .toArray()
+    .flatMap((child) =>
+      child instanceof Y.XmlElement && child.nodeName === "hardbreak" && child._item !== null
+        ? [child._item.id.client]
+        : []
+    );
+}
+
+/**
+ * Bob's edits of the textblock with `unitId` as the generated rows write them: a delete of
+ * `length` tokens at a content offset in one transaction, or a hard break put at one.
+ */
+function bobWrites(
+  ...edits: readonly (readonly ["delete", number, number] | readonly ["break", number])[]
+) {
+  return (view: EditorView, unitId: string): void => {
+    for (const edit of edits) {
+      const at = positionIn(view.state.doc, unitId, edit[1]);
+      if (edit[0] === "delete") view.dispatch(view.state.tr.delete(at, at + edit[2]));
+      else view.dispatch(view.state.tr.insert(at, view.state.schema.nodes.hardbreak.create()));
+    }
+  };
+}
+
+describe("a hard break Bob typed that the copy's ways into his element, in order, cannot hold is carried, though the copy holds a break of its own", () => {
+  // An inline node carries no author, so the alignment pairs Bob's break with the copy's break,
+  // here Alice's copy of the seed's break he deleted, and that pair would read as evidence that
+  // she had his. Each copy token copies an item of his element, in order: where no such way pairs
+  // his break with a copy token, she never had it, and it goes at the one place the ways leave.
+  for (const delivery of DELIVERIES) {
+    const [relay, via] = relayAndVia(delivery);
+    for (const order of ORDERS) {
+      test(`in d, a break and dd, Bob deletes the break and the d after it, then the first d, and puts a break after the d left; Alice, who saw none of it, Tabs, ${order}, through ${delivery}: his break stands at the end, written by his page`, async () => {
+        await withRoom(
+          "- first\n- d\\\n  dd\n",
+          { author: SEED_AUTHOR, clients: { alice: 3, bob: 4, carol: 2 }, relay },
+          async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              bobWrites(["delete", 1, 2], ["delete", 0, 1], ["break", 1]),
+              "d\ndd",
+              relay,
+              via,
+              order
+            );
+            expectHeld(room, unitId, { text: "d<hardbreak>dd<hardbreak>" });
+            for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+              expect(breakWriters(doc, unitId)).toEqual([3, 4]);
+            }
+          }
+        );
+      });
+    }
+  }
+  for (const relay of ["sender", "room"] as const) {
+    for (const via of VIAS) {
+      test(`in ba, a break and a, Bob deletes every letter and the break and puts a break at the start; Alice, who saw none of it, moves the item up as a cut and a paste, through the ${relay} relay, ${via}: his letters stay deleted, her copy of the seed's break comes back, as at main, and his break stands before it, written by his page`, async () => {
+        await withRoom(
+          "- first\n- ba\\\n  a\n",
+          { author: SEED_AUTHOR, clients: { alice: 3, bob: 2, carol: 4 }, relay },
+          async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              bobWrites(["delete", 0, 2], ["delete", 0, 2], ["break", 0]),
+              "ba\na",
+              relay,
+              via,
+              "the typing first",
+              aliceMovesUpInTwo()
+            );
+            expectHeld(room, unitId, { text: "<hardbreak><hardbreak>" });
+            for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+              expect(breakWriters(doc, unitId)).toEqual([2, 3]);
+            }
+          }
+        );
+      });
+    }
+  }
+});
+
+describe("where the frame that replaces the item brings a struct its sender had collected, Bob's page cannot tell its own hard break from the copy's: his unseen break is lost, as at main, and one she had reads once", () => {
+  // A collected struct may hold what the copy holds, anywhere, so the page reads no members and
+  // cannot show that the copy lacks his break; the copy's break pairs with his. Where Alice never
+  // had it, it is lost, as at main. Where she had it and pasted seed letters around it, which the
+  // room's encoding brings collected, the page reads the same, and carrying it would double it.
+  /** Whether a remote transaction on `doc` that deleted the element with `unitId` brought one. */
+  const watchReplacement = (doc: Y.Doc, unitId: string): boolean[] => {
+    const item = elementById(doc, unitId)._item;
+    const seen: boolean[] = [];
+    doc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (transaction.local || item === null || !Y.isDeleted(transaction.deleteSet, item.id)) {
+        return;
+      }
+      let collected = false;
+      for (const [client, after] of transaction.afterState) {
+        const before = transaction.beforeState.get(client) ?? 0;
+        for (const struct of transaction.doc.store.clients.get(client) ?? []) {
+          const added = struct.id.clock >= before && struct.id.clock < after;
+          collected ||= added && !(struct instanceof Y.Item);
+        }
+      }
+      seen.push(collected);
+    });
+    return seen;
+  };
+  const OPTIONS = { author: SEED_AUTHOR, clients: { alice: 2, bob: 3, carol: 4 } } as const;
+  for (const [relay, via] of [
+    ["sender", "one merged frame"],
+    ["room", "one merged frame"],
+    ["room", "a reconnect"],
+  ] as const) {
+    test(`in bb, a break and bb, Bob deletes the break and the b's after it and puts a break at the start; Alice, who saw none of it, types an emphasized b at 4 and moves the item up as a cut and a paste, through the ${relay} relay, ${via}: one break stands, her copy of the seed's`, async () => {
+      await withRoom("- first\n- bb\\\n  bb\n", { ...OPTIONS, relay }, async (room) => {
+        const unitId = textblockId(room.bob.view.state.doc, "bb\nbb");
+        const replaced = watchReplacement(room.bob.doc, unitId);
+        await deleteBesideATab(
+          room,
+          bobWrites(["delete", 2, 2], ["delete", 2, 1], ["break", 0]),
+          "bb\nbb",
+          relay,
+          via,
+          "the edit first",
+          [
+            (inner, unit) => typesAs(inner.alice.view, unit, 4, "b", "human:alice", "emphasis"),
+            ...aliceMovesUpInTwo(),
+          ]
+        );
+        expect(replaced).toContain(true);
+        expectHeld(room, unitId, { text: "bb<hardbreak>bbb" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(breakWriters(doc, unitId)).toEqual([2]);
+        }
+      });
+    });
+  }
+  for (const via of ["one merged frame", "a reconnect"] as const) {
+    test(`in bb, a break and bb, Bob deletes the break and the b's after it and puts a break at the start, and Alice has it; she pastes two seed b's before his break and one at the end and moves the item up as a cut and a paste, through the room relay, ${via}: his break reads once, her copy of it`, async () => {
+      await withRoom("- first\n- bb\\\n  bb\n", { ...OPTIONS, relay: "room" }, async (room) => {
+        const { alice, bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "bb\nbb");
+        bobWrites(["delete", 2, 2], ["delete", 2, 1], ["break", 0])(bob.view, unitId);
+        room.send(bob);
+        await room.settle();
+        expect(textOf(elementById(alice.doc, unitId))).toBe("<hardbreak>bb");
+        const replaced = watchReplacement(bob.doc, unitId);
+        if (via === "a reconnect") room.disconnect(bob);
+        const pastes = (offset: number, text: string) => {
+          const { doc, schema } = alice.view.state;
+          const marks = doc.nodeAt(positionIn(doc, unitId, 1))?.marks ?? [];
+          alice.view.dispatch(
+            alice.view.state.tr
+              .insert(positionIn(doc, unitId, offset), schema.text(text, marks))
+              .setMeta("uiEvent", "paste")
+          );
+        };
+        pastes(0, "bb");
+        pastes(5, "b");
+        expect(textOf(elementById(alice.doc, unitId))).toBe("bb<hardbreak>bbb");
+        for (const write of aliceMovesUpInTwo()) write(room, unitId);
+        if (via === "a reconnect") {
+          room.sync();
+          room.reconnect(bob);
+        } else {
+          room.send(alice, true);
+        }
+        await room.settle();
+        expect(replaced).toContain(true);
+        expectHeld(room, unitId, { text: "bb<hardbreak>bbb" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(breakWriters(doc, unitId)).toEqual([2]);
+        }
+      });
+    });
+  }
+});
+
+describe("where Bob's own element holds, beside his hard break, a child it can read only as collected content, his page cannot tell his break from the copy's: his unseen break is lost, as at main, and one she had reads once", () => {
+  // Bob kept the seed's break and put his own right after it; Carol, seen by Bob, typed over the
+  // seed's break, so his page holds that break, and the texts around it, as children Yjs collected
+  // whole. The copy's ways into his element may pair the copy's one break with his or with such a
+  // child, so nothing shows that the copy lacks his. Where Alice saw neither his break nor Carol's
+  // edit, the copy's break is hers of the seed's, and his is lost, as at main; where she saw both,
+  // it is hers of his, and carrying his would double it. No collected struct arrives.
+  for (const relay of ["sender", "room"] as const) {
+    for (const sawBob of [false, true]) {
+      const what = sawBob
+        ? "Alice, who has his break and Carol's edit, Tabs: his break reads once, her copy of it"
+        : "Alice, who saw neither, Tabs: his break is lost, as at main, and her copy of the seed's break stands";
+      test(`in b, a break and aaab, Bob deletes b and two a's and puts a break after the seed's; Carol, seen by Bob, types a strong a over the seed's break; ${what}, through the ${relay} relay`, async () => {
+        await withRoom(
+          "- first\n- b\\\n  aaab\n",
+          { author: SEED_AUTHOR, carol: true, clients: { alice: 2, bob: 3, carol: 4 }, relay },
+          async (room) => {
+            const { alice, bob, carol } = room;
+            if (carol === undefined) throw new Error("the room has no Carol");
+            const unitId = textblockId(bob.view.state.doc, "b\naaab");
+            bobWrites(["delete", 0, 1], ["delete", 1, 2], ["break", 1])(bob.view, unitId);
+            const { doc } = carol.view.state;
+            carol.view.dispatch(
+              carol.view.state.tr.setSelection(
+                TextSelection.create(doc, positionIn(doc, unitId, 1), positionIn(doc, unitId, 2))
+              )
+            );
+            const before = getCurrentActor();
+            setCurrentActor("human:carol");
+            try {
+              carol.view.dispatch(
+                carol.view.state.tr.addStoredMark(carol.view.state.schema.marks.strong.create())
+              );
+              typeText(carol.view, "a");
+            } finally {
+              setCurrentActor(before);
+            }
+            if (sawBob) {
+              room.send(bob);
+              room.send(carol);
+              await room.settle();
+              expect(breakWriters(alice.doc, unitId)).toEqual([3]);
+              alicePresses("Tab")(room, unitId);
+            } else {
+              alicePresses("Tab")(room, unitId);
+              room.send(carol);
+            }
+            // His break stands between two children his page can read only as collected content.
+            const item = elementById(bob.doc, unitId)
+              .toArray()
+              .find(
+                (child) => child instanceof Y.XmlElement && child._item?.id.client === 3
+              )?._item;
+            expect(item?.left?.content).toBeInstanceOf(Y.ContentDeleted);
+            expect(item?.right?.content).toBeInstanceOf(Y.ContentDeleted);
+            const replaced: boolean[] = [];
+            bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
+              const element = item?.parent;
+              const own = element instanceof Y.XmlElement ? element._item : null;
+              if (
+                transaction.local ||
+                own === null ||
+                !Y.isDeleted(transaction.deleteSet, own.id)
+              ) {
+                return;
+              }
+              let collected = false;
+              for (const [client, after] of transaction.afterState) {
+                const from = transaction.beforeState.get(client) ?? 0;
+                for (const struct of transaction.doc.store.clients.get(client) ?? []) {
+                  const added = struct.id.clock >= from && struct.id.clock < after;
+                  collected ||= added && !(struct instanceof Y.Item);
+                }
+              }
+              replaced.push(collected);
+            });
+            room.send(alice);
+            room.send(bob);
+            await room.settle();
+            expect(replaced).toEqual([false]);
+            expectConverged(room);
+            for (const page of [...room.pages.map((each) => each.doc), room.server]) {
+              expect(breakWriters(page, unitId)).toEqual([2]);
+            }
+          }
+        );
+      });
+    }
+  }
 });

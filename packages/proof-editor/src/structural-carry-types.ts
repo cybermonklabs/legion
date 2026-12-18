@@ -7,7 +7,7 @@
 
 import type * as Y from "yjs";
 import type { ItemId, ItemRange } from "./item-ranges";
-import type { Refusal } from "./structural-carry-alignment";
+import type { Member, Refusal } from "./structural-carry-alignment";
 import type { UnitOrder } from "./structural-carry-place";
 
 /** A run's formatting as Yjs writes it: each format key (a mark's name) and its value. */
@@ -191,6 +191,12 @@ export interface PendingMoveRecord {
   readonly attributes: readonly RecordedAttribute[];
   /** Where the unit's characters that were not visible before the cut stood among `characters`. */
   readonly order: UnitOrder;
+  /**
+   * The unit's members as the cut found them (`members`), for `absentNodes`, which reads their
+   * content alone: read where the unit held an inline node of the page's own and the cut's
+   * transaction brought no struct its sender had collected, else undefined.
+   */
+  readonly members: readonly Member[] | undefined;
 }
 
 /** The page's pending records of moves in two transactions, as `planCarry` reads them. */

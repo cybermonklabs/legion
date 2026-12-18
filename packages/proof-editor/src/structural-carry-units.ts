@@ -18,6 +18,7 @@ import {
   isCarryContainer,
   lastValue,
   marksKey,
+  members,
   type OrderReading,
   type Reading,
   rootOf,
@@ -66,6 +67,12 @@ export interface MatchedUnit extends AlignmentInput {
   readonly copyClock: number;
   /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
   readonly fallback: readonly [number, number] | undefined;
+  /**
+   * The page's own inline nodes its copy cannot hold, by unit index, which the alignment left
+   * out, each with the target index of the copy token it goes right after, -1 for the copy's
+   * start (`absentNodes`).
+   */
+  readonly absent: ReadonlyMap<number, number>;
 }
 
 /** A replaced unit, its alignment, and what the page's logged deletes in it explain. */
@@ -357,9 +364,10 @@ export class ReplacedUnits {
    * The pending record of `element`, a textblock this transaction deleted with no live twin
    * left, inside a list item or row it deleted too, that held a character of the page's own or
    * one the page deliberately deleted: the cut of a move in two transactions, which its paste
-   * takes, or a deliberate delete, which no paste takes.
+   * takes, or a deliberate delete, which no paste takes. Where `collected` answers true, the
+   * transaction brought a struct its sender had collected, and the record keeps no members.
    */
-  pendingRecord(element: Y.XmlElement): PendingMoveRecord | undefined {
+  pendingRecord(element: Y.XmlElement, collected: () => boolean): PendingMoveRecord | undefined {
     if (!this.replaced(element)) return undefined;
     const unitBlockId = this.blockIdBefore(element);
     if (unitBlockId === undefined || this.twin(unitBlockId, element) !== undefined) return;
@@ -386,6 +394,7 @@ export class ReplacedUnits {
     );
     if (containerBlockId === undefined || tokens === undefined) return undefined;
     if (!tokens.some(({ own }) => own) && !logged) return;
+    const nodes = tokens.some(({ node, own }) => own && node.kind === "element");
     const attributes: RecordedAttribute[] = [];
     for (const holder of holders) {
       const blockId = this.blockIdBefore(holder);
@@ -407,6 +416,18 @@ export class ReplacedUnits {
         length,
       })),
       containerBlockId,
+      // The paste's writer is not known yet, so no client's format keys read as certain: -1 names
+      // none. `absentNodes` reads content alone.
+      members:
+        nodes && !collected()
+          ? members(
+              this.reading,
+              element,
+              this.log.characters(unitBlockId),
+              this.log.removedFormats(unitBlockId),
+              -1
+            )
+          : undefined,
       order,
       unitBlockId,
     };

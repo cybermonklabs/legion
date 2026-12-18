@@ -666,6 +666,106 @@ function uniqueEmbedding(
   return embedding;
 }
 
+/** The name of the inline node whose key is `key`, `<name attributes>`. */
+function nodeName(key: string): string {
+  return key.slice(1, key.indexOf(" "));
+}
+
+/**
+ * The members at `asked`, the page's own inline nodes, that the copy cannot hold, by member
+ * index, each with the place every way of the copy into `members` leaves it: the target index of
+ * the copy token it goes right after, -1 for the copy's start, or null where the ways leave it
+ * more than one place. A way pairs the copy, the replacer's fresh tokens that are not `later`, in
+ * order, with members that can hold them: a character member a copy character of its content, an
+ * inline member a copy inline node of its name, a wildcard one copy character, and a child Yjs
+ * collected whole (`COLLECTED`), which may have been several texts and inline nodes, any run of
+ * copy tokens; a member may hold none. A copy wildcard, which may have been a format item, and a
+ * copy token no member can hold, which may copy a letter the page never had, may stand anywhere.
+ * Looks and attributes are not compared, and a collected child holds anything, so that a member
+ * the copy may hold never reads as one it cannot. Undefined where the copy has no way into the
+ * members, or where its table would pass `ALIGNMENT_BOUND`.
+ *
+ * Each copy token copies an item of the replaced element, so this rests, as every reading of the
+ * copy against the members does, on causal delivery and on the members holding every such item.
+ * A frame that brings structs its sender had collected breaks the latter: the copy may hold what
+ * they held, anywhere, and the planner reads no members then.
+ */
+export function absentNodes(
+  target: readonly TargetToken[],
+  replacer: number,
+  members: readonly Member[],
+  asked: readonly number[]
+): ReadonlyMap<number, number | null> | undefined {
+  const copy: number[] = [];
+  for (const [at, token] of target.entries()) {
+    if (inCopy(token, replacer)) copy.push(at);
+  }
+  const n = copy.length;
+  const m = members.length;
+  const width = m + 1;
+  if ((n + 1) * width > ALIGNMENT_BOUND) return undefined;
+  const collected = (j: number) => members[j].key === COLLECTED;
+  const holds = (j: number, i: number): boolean => {
+    const { key } = target[copy[i]];
+    const member = members[j].key;
+    if (key === WILDCARD || member === COLLECTED) return false;
+    if (isInlineKey(key)) return isInlineKey(member) && nodeName(member) === nodeName(key);
+    return member === WILDCARD || member === key;
+  };
+  const anyCollected = members.some(({ key }) => key === COLLECTED);
+  const free = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    let held = target[copy[i]].key !== WILDCARD && anyCollected;
+    for (let j = 0; j < m && !held; j++) held = holds(j, i);
+    free[i] = held ? 0 : 1;
+  }
+  // before[i * width + j]: whether the copy's first i tokens have a way into the first j members;
+  // after[i * width + j]: whether its tokens from i on have one into the members from j on.
+  const before = new Uint8Array((n + 1) * width).fill(1, 0, width);
+  for (let i = 1; i <= n; i++) {
+    for (let j = 0; j <= m; j++) {
+      const up = before[(i - 1) * width + j] === 1;
+      const way =
+        (free[i - 1] === 1 && up) ||
+        (j > 0 &&
+          (before[i * width + j - 1] === 1 ||
+            (collected(j - 1) && up) ||
+            (holds(j - 1, i - 1) && before[(i - 1) * width + j - 1] === 1)));
+      before[i * width + j] = way ? 1 : 0;
+    }
+  }
+  if (before[n * width + m] === 0) return undefined;
+  const after = new Uint8Array((n + 1) * width).fill(1, n * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m; j >= 0; j--) {
+      const down = after[(i + 1) * width + j] === 1;
+      const way =
+        (free[i] === 1 && down) ||
+        (j < m &&
+          (after[i * width + j + 1] === 1 ||
+            (collected(j) && down) ||
+            (holds(j, i) && after[(i + 1) * width + j + 1] === 1)));
+      after[i * width + j] = way ? 1 : 0;
+    }
+  }
+  const absent = new Map<number, number | null>();
+  for (const x of asked) {
+    let held = false;
+    for (let i = 0; i < n && !held; i++) {
+      held = holds(x, i) && before[i * width + x] === 1 && after[(i + 1) * width + x + 1] === 1;
+    }
+    if (held) continue;
+    let place: number | null | undefined;
+    for (let k = 0; k <= n && place !== null; k++) {
+      if (before[k * width + x] === 1 && after[k * width + x + 1] === 1) {
+        place = place === undefined ? (k === 0 ? -1 : copy[k - 1]) : null;
+      }
+    }
+    absent.set(x, place ?? null);
+  }
+  return absent;
+}
+
 /** Which of the three moves a cell of the alignment took. */
 const UP = 1;
 const LEFT = 2;

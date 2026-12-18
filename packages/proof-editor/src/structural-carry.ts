@@ -27,12 +27,15 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
+import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
 import {
   ALIGNMENT_BOUND,
+  absentNodes,
   alignTokens,
   alignTokensBanded,
   explainLogged,
+  inCopy,
+  type Member,
   type TargetToken,
 } from "./structural-carry-alignment";
 import {
@@ -76,6 +79,9 @@ import {
 
 /** The unwritten deletes of a page that has none. */
 const NOTHING_UNWRITTEN: readonly ItemRange[] = [];
+
+/** The absent inline nodes of a unit that has none. */
+const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
 
 /**
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
@@ -170,6 +176,8 @@ class Carry {
    * (`explainLogged`): kept apart, so each own token's boundary walks the page's evidence alone.
    */
   private readonly otherEvidence = new Map<number, Evidence[]>();
+  /** Each replaced element's members (`members`), read once for the transaction. */
+  private readonly memberReadings = new Map<Y.XmlElement, Member[] | undefined>();
 
   constructor(
     private readonly transaction: Y.Transaction,
@@ -189,7 +197,10 @@ class Carry {
     const pending: PendingMoveRecord[] = [];
     for (const element of units) {
       const input = this.units.unitInput(element);
-      const record = input === undefined ? this.units.pendingRecord(element) : undefined;
+      const record =
+        input === undefined
+          ? this.units.pendingRecord(element, () => this.collectedArrived())
+          : undefined;
       if (input !== undefined) inputs.push(input);
       if (record !== undefined) pending.push(record);
     }
@@ -234,17 +245,24 @@ class Carry {
    * `lostRuns` carries the page's own characters above that boundary at the target's start, where
    * a character the copy also holds reads twice, unless its marks name its author and the copy
    * holds a letter of its look beyond those the unit's letters account for (`keepSurplus`).
+   *
+   * A page's own inline node its copy cannot hold (`absentNodes`) is left out of the alignment: an
+   * inline node carries no author, so the copy's equal node, one of another writer or the copy of
+   * one the page deleted, would pair with it, and that pair would count as evidence that the
+   * replacer held it.
    */
   private align(input: AlignmentInput): MatchedUnit {
     const { replacer, target, targetTokens, tokens } = input;
+    const absent = this.absentNodes(input);
+    const aligned = absent.size === 0 ? tokens : tokens.filter((_, at) => !absent.has(at));
     let matches: Int32Array | undefined;
     try {
-      if (tokens.length === 0 || targetTokens.length === 0) {
-        matches = new Int32Array(tokens.length).fill(-1);
-      } else if ((tokens.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND) {
-        matches = alignTokens(tokens, targetTokens, replacer);
+      if (aligned.length === 0 || targetTokens.length === 0) {
+        matches = new Int32Array(aligned.length).fill(-1);
+      } else if ((aligned.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND) {
+        matches = alignTokens(aligned, targetTokens, replacer);
       } else {
-        matches = alignTokensBanded(tokens, targetTokens, replacer, ALIGNMENT_BOUND);
+        matches = alignTokensBanded(aligned, targetTokens, replacer, ALIGNMENT_BOUND);
       }
     } catch (error) {
       // Only the platform's refusal to allocate the table or the band takes the fallback.
@@ -253,7 +271,13 @@ class Carry {
     }
     const fallback = matches === undefined;
     if (!fallback) carryWork.alignments += 1;
-    matches ??= new Int32Array(tokens.length).fill(-1);
+    matches ??= new Int32Array(aligned.length).fill(-1);
+    if (absent.size > 0) {
+      const all = new Int32Array(tokens.length).fill(-1);
+      let next = 0;
+      for (let at = 0; at < tokens.length; at++) if (!absent.has(at)) all[at] = matches[next++];
+      matches = all;
+    }
     let copyClock = this.units.elementClock(target, replacer);
     for (const index of matches) {
       const matched = index < 0 ? undefined : targetTokens[index];
@@ -263,10 +287,82 @@ class Carry {
     }
     return {
       ...input,
+      absent,
       copyClock,
       fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
       matches,
     };
+  }
+
+  /**
+   * The page's own inline nodes of `input` its copy cannot hold, by unit index, each with the one
+   * place the copy's ways leave it (`absentNodes`): of those the alignment could pair, one equal to
+   * a node of the copy. One the ways leave more than one place, as where the page typed several
+   * breaks side by side and the copy's break may stand for any of them, stays in the alignment, as
+   * it always did: carried at its anchor where nothing pairs with it. The members are read only
+   * where the transaction that brought the copy, and for a paste the cut's too, brought no struct
+   * its sender had collected: one may hold what the copy holds, anywhere, so where one arrived no
+   * node is shown absent, the copy's equal node pairs with the page's as it always did, and the
+   * page's node is lost, as at `main`.
+   */
+  private absentNodes(input: AlignmentInput): ReadonlyMap<number, number> {
+    const { replacer, targetTokens, tokens } = input;
+    if (replacer === undefined) return NONE_ABSENT;
+    const asked: number[] = [];
+    let copied: Set<string> | undefined;
+    tokens.forEach(({ key, node, own }, at) => {
+      if (!own || node.kind !== "element") return;
+      copied ??= new Set(
+        targetTokens.flatMap((token) => (inCopy(token, replacer) ? [token.key] : []))
+      );
+      if (copied.has(key)) asked.push(at);
+    });
+    const found =
+      asked.length === 0
+        ? undefined
+        : input.record === undefined
+          ? this.membersOf(input, replacer)
+          : this.collectedArrived()
+            ? undefined
+            : input.record.members;
+    if (found === undefined) return NONE_ABSENT;
+    const memberAt = new Map(found.map((member, at): [string, number] => [itemKey(member), at]));
+    const pairs = asked.flatMap((at): [number, number][] => {
+      const member = memberAt.get(itemKey(tokens[at]));
+      return member === undefined ? [] : [[at, member]];
+    });
+    const places = absentNodes(
+      targetTokens,
+      replacer,
+      found,
+      pairs.map(([, member]) => member)
+    );
+    const absent = new Map<number, number>();
+    for (const [at, member] of pairs) {
+      const place = places?.get(member);
+      if (place !== undefined && place !== null) absent.set(at, place);
+    }
+    return absent;
+  }
+
+  /**
+   * The members of `input`'s replaced element, or undefined where they do not show every item a
+   * copy of it came from: a unit a pending record stands for, a transaction that brought a struct
+   * its sender had collected (`collectedArrived`), or an element `members` cannot read.
+   */
+  private membersOf(input: AlignmentInput, replacer: number): Member[] | undefined {
+    const { element } = input;
+    if (element === undefined || this.collectedArrived()) return undefined;
+    if (this.memberReadings.has(element)) return this.memberReadings.get(element);
+    const found = members(
+      this.reading,
+      element,
+      input.logged,
+      this.log.removedFormats(input.targetBlockId),
+      replacer
+    );
+    this.memberReadings.set(element, found);
+    return found;
   }
 
   /**
@@ -288,15 +384,7 @@ class Carry {
             replacer,
             logged,
             input.order,
-            input.element === undefined || this.collectedArrived()
-              ? undefined
-              : members(
-                  this.reading,
-                  input.element,
-                  logged,
-                  this.log.removedFormats(input.targetBlockId),
-                  replacer
-                ),
+            this.membersOf(input, replacer),
             (client) => this.boundary(replacer, copyClock, client),
             carryWork.refused
           );
@@ -490,6 +578,9 @@ class Carry {
    * In a unit that took the fallback, which matches nothing, the spares of a look are
    * only the copy's letters beyond those the unit's letters of that look account for
    * (`keepSurplus`).
+   * A page's own inline node its copy cannot hold (`MatchedUnit.absent`) goes at the one place the
+   * copy's ways into the replaced element leave it, where that place lies between the counterparts
+   * of the matched tokens around it; where it has no such place, it is not carried.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
@@ -547,6 +638,12 @@ class Carry {
         return;
       }
       if (!token.own || token.clock <= boundary(token.client)) return;
+      const absent = unit.absent.get(at);
+      if (absent !== undefined) {
+        const offset = absentOffset(unit, at, absent, anchor);
+        if (offset === undefined) return;
+        anchor = offset;
+      }
       const { node } = token;
       const restored = node.kind === "text" && this.log.restored(token);
       const written = node.kind === "text" ? this.log.writtenLook(token) : undefined;
@@ -677,6 +774,28 @@ class Carry {
     }
     return false;
   }
+}
+
+/**
+ * Where unit token `at`, a page's own inline node its copy cannot hold, goes in `unit`'s target:
+ * right after target token `after`, or at the start for -1, where that is no earlier than
+ * `anchor`, the place the tokens before it leave, and no later than the counterpart of the next
+ * matched token. Undefined where the alignment and the copy's ways into the members disagree.
+ */
+function absentOffset(
+  unit: MatchedUnit,
+  at: number,
+  after: number,
+  anchor: number
+): number | undefined {
+  const token = after < 0 ? undefined : unit.targetTokens[after];
+  const offset = token === undefined ? 0 : token.live ? token.offset + token.length : token.offset;
+  if (offset < anchor) return undefined;
+  for (let next = at + 1; next < unit.matches.length; next++) {
+    const matched = unit.matches[next];
+    if (matched >= 0) return unit.targetTokens[matched].offset < offset ? undefined : offset;
+  }
+  return offset;
 }
 
 /**
