@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -1005,79 +1006,26 @@ test("attestation keeps split required when either several tasks or needs cannot
   }
 });
 
-/** A Go program that prints `word`. */
-const goSays = (word: string) =>
-  `package main\n\nimport "fmt"\n\nfunc main() { fmt.Println(${JSON.stringify(word)}) }\n`;
-
-/** This process's environment with HOST_TOOLS first on PATH, and without the Go variables the
- * rows below set or leave to Go's own configuration, so the host's values decide none of them. */
-function goEnvironment(extra: Record<string, string> = {}) {
-  const { GOFLAGS: _flags, GOENV: _goenv, GOWORK: _work, ...inherited } = process.env;
-  return { ...inherited, PATH: `${hostBin}:${process.env.PATH ?? ""}`, ...extra };
-}
-
-/** What `argv` prints in `cwd` under `env`, trimmed. */
-function printedBy(argv: readonly string[], cwd: string, env: Record<string, string | undefined>) {
-  const got = Bun.spawnSync([...argv], { cwd, env, stdout: "pipe", stderr: "pipe" });
-  if (got.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${got.stderr.toString()}`);
-  return got.stdout.toString().trim();
-}
-
-// Catches: a kept build that a later call runs after the program's source changed, so a read runs
-// the program as it was; a source built again at every call; or a build kept under an overlay.
-test("the label-features program is built again in one process when its source changes, kept while it does not, and run by go run under an overlay", () => {
-  requireHostTools("go");
-  const dir = fresh("program");
-  const source = path.join(dir, "main.go");
-  const env = goEnvironment();
-  writeFileSync(source, goSays("one"));
-  const first = labelFeaturesCommand(dir, env, source);
-  expect(printedBy(first, dir, env)).toBe("one");
-  expect(labelFeaturesCommand(dir, env, source)).toEqual(first);
-  writeFileSync(source, goSays("two"));
-  const second = labelFeaturesCommand(dir, env, source);
-  expect(second).not.toEqual(first);
-  expect(printedBy(second, dir, env)).toBe("two");
-  const overlay = { ...env, GOFLAGS: `-overlay=${path.join(dir, "overlay.json")}` };
-  expect(labelFeaturesCommand(dir, overlay, source)).toEqual(["go", "run", source]);
-});
-
-// Catches: a build kept where Go's own configuration file names an overlay, which `go env` reports
-// and the process's GOFLAGS does not, so a read runs the program as the overlay stood at the build.
-test("the label-features program runs by go run where a GOENV file names an overlay, and follows the overlay's bytes between two calls in one process", () => {
-  requireHostTools("go");
-  const dir = fresh("program-goenv");
-  const source = path.join(dir, "main.go");
-  const replacement = path.join(dir, "replacement.go");
-  const overlay = path.join(dir, "overlay.json");
-  const goenv = path.join(dir, "go.env");
-  writeFileSync(source, goSays("source"));
-  writeFileSync(overlay, JSON.stringify({ Replace: { [source]: replacement } }));
-  writeFileSync(goenv, `GOFLAGS=-overlay=${overlay}\n`);
-  const env = goEnvironment({ GOENV: goenv });
-  writeFileSync(replacement, goSays("overlay A"));
-  const first = labelFeaturesCommand(dir, env, source);
-  expect(first).toEqual(["go", "run", source]);
-  expect(printedBy(first, dir, env)).toBe("overlay A");
-  writeFileSync(replacement, goSays("overlay B"));
-  expect(printedBy(labelFeaturesCommand(dir, env, source), dir, env)).toBe("overlay B");
-});
-
-// Catches: a build kept across labels whose Go configuration differs, where `go run` read each
-// label's own go.work; or a build kept after a label's go.work changed.
-test("the label-features program is built again for a label whose go.work changes Go's configuration, and kept for a label whose configuration is the same", () => {
-  requireHostTools("go");
-  const source = path.join(fresh("program-source"), "main.go");
-  writeFileSync(source, goSays("one"));
-  const env = goEnvironment();
-  const plain = labelFeaturesCommand(fresh("label-plain"), env, source);
-  expect(labelFeaturesCommand(fresh("label-plain"), env, source)).toEqual(plain);
-  const workspace = fresh("label-workspace");
-  writeFileSync(path.join(workspace, "go.mod"), "module example.com/label\n\ngo 1.21\n");
-  writeFileSync(path.join(workspace, "go.work"), "go 1.21\n\nuse .\n");
-  const inWorkspace = labelFeaturesCommand(workspace, env, source);
-  expect(inWorkspace).not.toEqual(plain);
-  expect(printedBy(inWorkspace, workspace, env)).toBe("one");
-  writeFileSync(path.join(workspace, "go.work"), "go 1.21\n\nuse .\n\n// another line\n");
-  expect(labelFeaturesCommand(workspace, env, source)).not.toEqual(inWorkspace);
+// Catches: a read that runs `go run` where the run names Bazel's build of label-features.go, one
+// that runs a build where the run names none, or a named build that does not exist taken as unset.
+test("label-features.go runs as the build SKILL_SCENARIOS_LABEL_FEATURES names, by go run where it names none, and a named build that does not exist is refused", () => {
+  const restore = captureEnvironment(["SKILL_SCENARIOS_LABEL_FEATURES"]);
+  try {
+    delete process.env.SKILL_SCENARIOS_LABEL_FEATURES;
+    expect(labelFeaturesCommand()).toEqual([
+      "go",
+      "run",
+      path.join(import.meta.dir, "label-features.go"),
+    ]);
+    const built = path.join(fresh("label-features-build"), "label_features");
+    writeFileSync(built, "");
+    process.env.SKILL_SCENARIOS_LABEL_FEATURES = built;
+    expect(labelFeaturesCommand()).toEqual([built]);
+    process.env.SKILL_SCENARIOS_LABEL_FEATURES = `${built}-missing`;
+    expect(() => labelFeaturesCommand()).toThrow(
+      `SKILL_SCENARIOS_LABEL_FEATURES names ${JSON.stringify(`${built}-missing`)}, which does not exist`
+    );
+  } finally {
+    restore();
+  }
 });

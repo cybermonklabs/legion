@@ -7,7 +7,6 @@
  * which of those roles attest an implementation task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -21,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
@@ -187,81 +187,13 @@ function command(label: string, argv: string[], env: Environment) {
 /** The program readLabelFeatures runs in each label. */
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-/** Go's settings that change what `go build` makes of one source file in a directory, as `go env`
- * reports their effective values there: from the environment, from the GOENV file, or from the
- * directory's go.work and go.mod, whose bytes the key reads too. */
-const GO_BUILD_SETTINGS = [
-  "GOFLAGS",
-  "GOTOOLCHAIN",
-  "GOVERSION",
-  "GOWORK",
-  "GOENV",
-  "GOMOD",
-  "GOOS",
-  "GOARCH",
-  "CGO_ENABLED",
-  "GOEXPERIMENT",
-] as const;
-
-/** This process's builds of a program, by the sha256 of its source and of its Go configuration. */
-const programBuilds = new Map<string, string>();
-let programDirectory: string | undefined;
-
-/** GO_BUILD_SETTINGS as `go env -json` gives them in `label` under `env`; undefined where it
- * fails or answers no object. */
-function goSettings(label: string, env: Environment): Record<string, string> | undefined {
-  const result = Bun.spawnSync(["go", "env", "-json", ...GO_BUILD_SETTINGS], {
-    cwd: label,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode !== 0) return undefined;
-  try {
-    const settings: unknown = JSON.parse(result.stdout.toString());
-    return typeof settings === "object" && settings !== null
-      ? (settings as Record<string, string>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The command that runs the Go program `source` in `label` under `env`, as `go run <source>` ran
- * it there: a binary built from `source` in `label`, kept for a later call with the same bytes of
- * `source` and the same Go configuration, where `go run` loaded and linked the program again for
- * each read, most of a second each on a 4-CPU runner. The configuration is GO_BUILD_SETTINGS as
- * `go env` reports them in `label`, with the bytes of the go.work and go.mod they name. Where that
- * GOFLAGS names an overlay, whose files no key here reads, or `go env` fails, it is `go run`
- * itself. The builds' directory goes as the process exits.
- */
-export function labelFeaturesCommand(
-  label: string,
-  env: Environment,
-  source = LABEL_FEATURES_GO
-): string[] {
-  const settings = goSettings(label, env);
-  if (settings === undefined || /(?:^|\s)--?overlay(?:[=\s]|$)/.test(settings.GOFLAGS ?? "")) {
-    return ["go", "run", source];
-  }
-  const hash = createHash("sha256").update(readFileSync(source));
-  for (const name of GO_BUILD_SETTINGS) hash.update(JSON.stringify([name, settings[name] ?? ""]));
-  for (const file of [settings.GOWORK, settings.GOMOD]) {
-    if (file && path.isAbsolute(file) && existsSync(file)) hash.update(readFileSync(file));
-  }
-  const key = hash.digest("hex");
-  const built = programBuilds.get(key);
-  if (built !== undefined) return [built];
-  if (programDirectory === undefined) {
-    const directory = mkdtempSync(path.join(os.tmpdir(), "label-features-program-"));
-    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
-    programDirectory = directory;
-  }
-  const binary = path.join(programDirectory, key);
-  command(label, ["go", "build", "-o", binary, source], env);
-  programBuilds.set(key, binary);
-  return [binary];
+/** The command that runs label-features.go: the build Bazel makes of it where the run names one
+ * (SKILL_SCENARIOS_LABEL_FEATURES: //packages/pi-legion:bun_test names :label_features, read
+ * through prebuiltProgram, which refuses a path that does not exist), else `go run` of the source
+ * at each read, in the label. */
+export function labelFeaturesCommand(): string[] {
+  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES");
+  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
 }
 
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
@@ -360,7 +292,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(JSON.parse(command(label, [...labelFeaturesCommand(label, env), label], env)));
+      .parse(JSON.parse(command(label, [...labelFeaturesCommand(), label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -464,9 +396,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
-            JSON.parse(
-              command(label, [...labelFeaturesCommand(label, env), "-step-roles", label], env)
-            )
+            JSON.parse(command(label, [...labelFeaturesCommand(), "-step-roles", label], env))
           );
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that

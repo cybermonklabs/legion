@@ -33,6 +33,11 @@
 //     judge's judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is
 //     written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
 //     run.
+//   score.ts runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]
+//     The runs named, each as the command above scores it, in this one process: one line of JSON
+//     for each --run, in the order given, a forward run's as its own form below prints it. A name
+//     of no scored scenario's run, and of no forward run, refuses them all with its reason before
+//     any is scored, and exit 2.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
@@ -3641,12 +3646,9 @@ function writeRunRow(dir: string, row: RunRow): RunRow {
  *  before its exit 2. */
 export class NoScoredRun extends Error {}
 
-/** `runs <runs dir> --run <name>` of a scored scenario's run that is no forward run: its model.txt,
- * its score and its row.json (the header says each), and the row it wrote, which the command line
- * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
- * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
- * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
-export function scoredRunRow(runsDir: string, name: string): RunRow {
+/** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
+ * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
+function namedScoredRun(runsDir: string, name: string) {
   const dir = path.join(runsDir, name);
   let scenario: CellScenario | undefined;
   let named: { label: string; case: string } | undefined;
@@ -3667,6 +3669,16 @@ export function scoredRunRow(runsDir: string, name: string): RunRow {
       `${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
     );
   }
+  return { dir, scenario, named };
+}
+
+/** `runs <runs dir> --run <name>` of a scored scenario's run that is no forward run: its model.txt,
+ * its score and its row.json (the header says each), and the row it wrote, which the command line
+ * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
+ * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
+ * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
+export function scoredRunRow(runsDir: string, name: string): RunRow {
+  const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
@@ -3699,24 +3711,33 @@ export function scoredRunRow(runsDir: string, name: string): RunRow {
   return writeRunRow(dir, row);
 }
 
-/** `runs <runs dir> --run <name>`: a forward run's (scoreForwardRun), else scoredRunRow's row as
- * one line of JSON, or its refusal and exit 2. */
-function scoreScoredRun(runsDir: string, name: string): void {
+/** The forward scenario a run's name names, with its fields, or undefined for a run of none. */
+function forwardRun(name: string) {
   const fields = runFields(name);
   const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
-  if (fields !== undefined && forward !== undefined) {
-    scoreForwardRun(runsDir, name, fields, forward);
-    return;
+  return fields !== undefined && forward !== undefined ? { fields, forward } : undefined;
+}
+
+/** `runs <runs dir> --run <name> [--run <name>…] [<runs dir> --run <name>…]`: each named run's row
+ * as one line of JSON, in the order given, in this one process: a forward run's
+ * (scoreForwardRun), else scoredRunRow's. A name of no scored scenario's run among them that names
+ * no forward run either refuses them all before any is scored: its reason, and exit 2. */
+function scoreScoredRuns(requests: readonly { runsDir: string; name: string }[]): void {
+  for (const { runsDir, name } of requests) {
+    if (forwardRun(name) !== undefined) continue;
+    try {
+      namedScoredRun(runsDir, name);
+    } catch (error) {
+      if (!(error instanceof NoScoredRun)) throw error;
+      console.error(`score.ts: ${error.message}`);
+      process.exit(2);
+    }
   }
-  let row: RunRow;
-  try {
-    row = scoredRunRow(runsDir, name);
-  } catch (error) {
-    if (!(error instanceof NoScoredRun)) throw error;
-    console.error(`score.ts: ${error.message}`);
-    process.exit(2);
+  for (const { runsDir, name } of requests) {
+    const forward = forwardRun(name);
+    if (forward === undefined) console.log(JSON.stringify(scoredRunRow(runsDir, name)));
+    else scoreForwardRun(runsDir, name, forward.fields, forward.forward);
   }
-  console.log(JSON.stringify(row));
 }
 
 /** One scenario's scorer: the row of the run `run` in `dir` under `label`. */
@@ -5216,12 +5237,25 @@ if (import.meta.main) {
   } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
     // unknown scenario and a surplus argument did: `cell` refuses each of those, and this is its
-    // sibling, so it refuses too.
-    if (rest.length !== 3 || (rest[2] ?? "") === "") {
-      console.error("score.ts: runs --run takes one run's name: runs <runs dir> --run <name>");
-      process.exit(2);
+    // sibling, so it refuses too, as it does a runs directory that no `--run` follows.
+    const requests: { runsDir: string; name: string }[] = [];
+    let at = 0;
+    while (at < rest.length) {
+      const runsDir = rest[at] ?? "";
+      const before = requests.length;
+      at++;
+      while (rest[at] === "--run" && (rest[at + 1] ?? "") !== "" && rest[at + 1] !== "--run") {
+        requests.push({ runsDir, name: rest[at + 1] ?? "" });
+        at += 2;
+      }
+      if (runsDir === "--run" || requests.length === before) {
+        console.error(
+          "score.ts: runs --run takes a run's name after each --run, and one --run or more after each runs directory: runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]"
+        );
+        process.exit(2);
+      }
     }
-    scoreScoredRun(rest[0] ?? "", rest[2] ?? "");
+    scoreScoredRuns(requests);
   } else if (command === "panels") {
     // Where the runs are, and so where their panels' directories go, is the caller's to say: a
     // directory's name tells neither.
@@ -5313,7 +5347,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...] | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
     );
     process.exit(2);
   }
