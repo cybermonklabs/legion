@@ -79,15 +79,8 @@ func TestOnMainTable(t *testing.T) {
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
-		// Site 1, the settle's stale join: the attester i's join holds a's earlier head.
-		{name: "a_stale_join_of_an_attester_on_main_is_not_rejoined",
-			start: msStaleJoin(TaskPassed, PullRequestOpen), on: []string{"i"},
-			event: NewSettle(300),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=passed wait= pass=0 pull=open joinAttempt=1"},
-			control: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2",
-				"effect join task=i attempt=2"}},
+		// Site 1, the settle's stale join, reads no on-main fact since LEGION 2026-12-18 20:16Z: it rejoins an
+		// attester on main as main does (merged_stands_table's site1 cases).
 		// Site 5: a passed task's own pull request event, before its line's end.
 		{name: "a_pull_request_event_of_a_passed_task_on_main_moves_nothing",
 			start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), on: []string{"b"},

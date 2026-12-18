@@ -368,13 +368,16 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
 			want: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "evidence m<-m read",
 				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
-		// Site 1, LEGION 22:52Z: a stale join does not rejoin i, whose own pull request merged.
+		// Site 1, LEGION 2026-12-18 20:16Z (main's stale-join rejoin, 689380f4 workflow/attestation.go:670-677): a
+		// stale join rejoins i, whose own pull request merged, as it rejoins one whose pull request is open (the
+		// control below), and sends none of its merged work back: i implements nothing, and its pull request stays
+		// merged. (Until 20:16Z, LEGION's rule of 2026-12-17 22:52Z skipped it.)
 		{name: "site1_stale_join_passed_merged", start: msStaleJoin(TaskPassed, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=passed wait= pass=0 pull=merged joinAttempt=1"}},
+				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
 		{name: "site1_stale_join_running_merged", start: msStaleJoin(TaskRunning, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait= pass=0 pull=merged joinAttempt=1"}},
+				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
 		{name: "site1_control_passed_open", start: msStaleJoin(TaskPassed, PullRequestOpen), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "effect join task=i attempt=2"}},
