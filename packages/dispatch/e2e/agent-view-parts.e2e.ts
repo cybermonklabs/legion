@@ -291,6 +291,11 @@ test("the to-do list draws as a card in its turn, and the current plan stays pin
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    // At the projects' 1280 px the page's navigation leaves the view under 768 px, where the bar
+    // reads "N of M done"; the wide form needs a wider window.
+    const viewport = page.viewportSize();
+    if (viewport === null) throw new Error("the page has no viewport to widen");
+    await page.setViewportSize({ height: viewport.height, width: 1_600 });
     await openParts(page, conversation);
     const card = partsView(page)
       .locator(`[data-message-id="${MESSAGE_IDS.completed}"]`)
