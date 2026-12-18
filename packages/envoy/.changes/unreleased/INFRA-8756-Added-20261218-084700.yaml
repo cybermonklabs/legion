@@ -14,8 +14,8 @@ body: |-
   that breaks a rule fails with that rule's sentence first, and a reply to instructions names the
   rules it kept against them (`kept`, `record_facts` among them), which the applied edit records.
   The edit's `reason` holds the instructions. Migration `20261218003627_ask_rewrite_instructions`
-  adds the nullable `ask_rewrites.instructions`, which each new run resets; the release before
-  writes rows without naming it.
+  adds the nullable `ask_rewrites.instructions`, which each run of this release resets; the release
+  before writes rows without naming it, so a run it starts keeps the earlier run's instructions.
 time: 2026-12-18T08:47:00Z
 custom:
   Issue: INFRA-8756
