@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,8 +42,9 @@ const obligationSweepWait = time.Minute + 30*time.Second
 // stand in for the point's delivery.
 const bootOnlySweepPeriod = 24 * time.Hour
 
-// runnerAllowance is the runner's allowance r: each point is delivered within r of its due time.
-const runnerAllowance = 10 * time.Second
+// runnerAllowance is the runner's allowance r (the composed step's Limits.Runner, which the
+// production runner steps under): each point is delivered within r of its due time.
+var runnerAllowance = time.Duration(coredaemon.DefaultLimits().Runner) * time.Millisecond
 
 // obligationSweepRig is the walk of stepRecordsRig up to the planner's completion, with the
 // implementer's starts held and every outbox row the database writes recorded (recordOutboxWrites),

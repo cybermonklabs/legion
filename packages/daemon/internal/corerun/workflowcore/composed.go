@@ -55,7 +55,11 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project row before the runner locks its subject.
+// LockComposition takes the project row before the runner locks its subject. A project with no
+// row gets one whose table mints its effects, and so its points, above every point id the runner
+// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
+// runner's spent keys outlive the table (the way back of 20261217002204 drops the table alone), so
+// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	if err := intake.SerializeFacts(ctx, tx); err != nil {
 		return 0, fmt.Errorf("serialize the composed fact: %w", err)
@@ -64,9 +68,18 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
-		values ($1, $2, '{}'::jsonb) on conflict (core, project) do nothing`, Name, project); err != nil {
-		return 0, fmt.Errorf("create the project obligation table: %w", err)
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`, Name, project).Scan(&held); err != nil {
+		return 0, fmt.Errorf("read the project obligation table: %w", err)
+	}
+	if !held {
+		prefix := "point:" + project + ":"
+		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
+			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
+			from core_events where core = $1 and left(key, length($3)) = $3 and substr(key, length($3) + 1) ~ '^[0-9]+$'
+			on conflict (core, project) do nothing`, Name, project, prefix); err != nil {
+			return 0, fmt.Errorf("create the project obligation table: %w", err)
+		}
 	}
 	var now core.Time
 	if err := tx.QueryRow(ctx, `select now from core_obligation_tables where core = $1 and project = $2 for update`, Name, project).Scan(&now); err != nil {
