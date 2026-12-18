@@ -223,6 +223,7 @@ go_test(
         "reconcile_test.go",
         "reconcile_volume_test.go",
         "retry_held_loss_test.go",
+        "run_attempt_jobs_test.go",
         "run_jobs_plan_test.go",
         "session_titles_plan_test.go",
         "settings_cache_test.go",
