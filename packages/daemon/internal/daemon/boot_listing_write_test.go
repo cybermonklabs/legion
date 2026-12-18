@@ -630,7 +630,8 @@ func TestABootListingRecordsAnUnrecordedTodoChildByWhoSetItTodo(t *testing.T) {
 		{name: "another session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			// A complete log from its first event: a person's triage, then the todo.
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(1, "person", "triage", ""), writeEvent(2, tc.by, "todo", "")}, nil)
 			if _, err := w.pool.Exec(context.Background(), `delete from issues where key = $1`, writeChild); err != nil {
 				t.Fatalf("take %s's record away: %v", writeChild, err)
 			}
@@ -663,7 +664,7 @@ func TestTheIssueReconcileRecordsAChildThatWaitedOnItsParent(t *testing.T) {
 		{name: "another session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(1, "person", "triage", ""), writeEvent(2, tc.by, "todo", "")}, nil)
 			if _, err := w.pool.Exec(context.Background(), `delete from issues where key = $1`, writeChild); err != nil {
 				t.Fatalf("take %s's record away: %v", writeChild, err)
 			}
