@@ -16,19 +16,22 @@
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
  *  and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64,
- *  156.0.8078.4). Never CI or an issue pod: the load other work puts on those machines would read
- *  as the carry's. The Job hands its pod's node name in as `CARRY_TIMING_NODE`, from
- *  `spec.nodeName` through the downward API, since the spot class it runs in also makes e2-highmem
- *  nodes and no node selector that admission takes tells the two apart. On a node of another type,
- *  or with no name, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and exits 2.
+ *  156.0.8078.4), or the same Job on a c2d-highcpu node, where every gate is scaled by
+ *  `C2D_GATE_SCALE`. Never CI or an issue pod: the load other work puts on those machines would
+ *  read as the carry's. The Job hands its pod's node name in as `CARRY_TIMING_NODE`, from
+ *  `spec.nodeName` through the downward API, since the spot class it runs in also makes other
+ *  types of node and no node selector that admission takes tells them apart. On a node of another
+ *  type, or with no name, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and
+ *  exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, each run's time, the
- *  median and the slowest, in milliseconds, and its gate; the node's name and type; the browser
- *  and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on
- *  stderr each case whose median is over its gate (50 ms for each alignment, band and embedding
- *  case, 1,000 ms for each whole `planCarry`) or whose slowest run is over 1.5 times it, and 0
- *  otherwise. A page that throws, as it does for a case that did not run as the row needs, fails
- *  the run before the line. It writes nothing.
+ *  median and the slowest, in milliseconds, and its gates; the node's name and type; the gates it
+ *  used (`gates`: the node's scale, c2d-highcpu's scale and case ratios, and the scaled gates); the
+ *  browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
+ *  naming on stderr each case whose median is over its gate (50 ms for each alignment, band and
+ *  embedding case, 1,000 ms for each whole `planCarry`, each times the node's scale) or whose
+ *  slowest run is over 1.5 times it, and 0 otherwise. A page that throws, as it does for a case
+ *  that did not run as the row needs, fails the run before the line. It writes nothing.
  */
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -65,7 +68,42 @@ export const PLAN_GATE_MS = 1_000;
 const SLOWEST_PER_GATE = 1.5;
 
 /** The node type the gates are set for, as `nodeType` reads it. */
-export const NODE_TYPE = "e2-standard";
+export const BASE_NODE_TYPE = "e2-standard";
+/** The other node type the tool times on, with every gate scaled by `C2D_GATE_SCALE`. */
+export const C2D_NODE_TYPE = "c2d-highcpu";
+
+/** Each case's median on a c2d-highcpu node over its median on an e2-standard node, both measured
+ *  with c04d7c22's tool and page in one builds-linux Job of this class each: the gates were set
+ *  on e2-standard, which the spot class ranks last of its machine families and so seldom makes. */
+export const C2D_CASE_RATIOS: Readonly<Record<string, number>> = {
+  "full 999 by 999": 12.6 / 21.1,
+  "full 9 by 99999": 21.4 / 38.2,
+  "band 1000 by 1000": 14.7 / 25.3,
+  "band 600 by 1800": 10.1 / 17.1,
+  "embedding 999 by 999": 14.1 / 23.1,
+  "evidence 998 by 999": 47.6 / 80.6,
+  fallback: 386.2 / 796.6,
+  "fallback with 1000 authored letters": 465.5 / 883.6,
+};
+
+/** The one scale of every gate on c2d-highcpu, medians and slowest runs alike: the smallest case
+ *  ratio, so that no case's gate is wider than its own measured ratio makes it. */
+export const C2D_GATE_SCALE = Math.min(...Object.values(C2D_CASE_RATIOS));
+
+/** The gates on a node of `type`, as the line records them, or undefined where the tool does not
+ *  time. */
+export function nodeGates(type: string | undefined) {
+  const scale = type === BASE_NODE_TYPE ? 1 : type === C2D_NODE_TYPE ? C2D_GATE_SCALE : undefined;
+  if (scale === undefined) return undefined;
+  return {
+    alignment_gate_ms: ALIGNMENT_GATE_MS * scale,
+    c2d_case_ratios: C2D_CASE_RATIOS,
+    c2d_scale: C2D_GATE_SCALE,
+    plan_gate_ms: PLAN_GATE_MS * scale,
+    scale,
+    slowest_per_gate: SLOWEST_PER_GATE,
+  };
+}
 
 /** The machine type a GKE node's name holds, as far as the name keeps it: GKE names a node of a
  *  node pool it made itself `gk3-<cluster>-nap-<machine type>-<hash>-<suffix>`, the machine type
@@ -128,9 +166,10 @@ export function caseTiming(
 if (import.meta.main) {
   const nodeName = process.env.CARRY_TIMING_NODE ?? "";
   const node = { name: nodeName, type: nodeType(nodeName) ?? null };
-  if (node.type !== NODE_TYPE) {
+  const gates = nodeGates(node.type ?? undefined);
+  if (gates === undefined) {
     console.error(
-      `CARRY-TIMING not run: node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${NODE_TYPE}`
+      `CARRY-TIMING not run: node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`
     );
     process.exit(2);
   }
@@ -159,7 +198,7 @@ if (import.meta.main) {
         { alignment, m, n, runs: ALIGNMENT_RUNS }
       );
       const sizes = { entries: (m + 1) * (n + 1), target: n, unit: m };
-      cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, ALIGNMENT_GATE_MS, times));
+      cases.push(caseTiming(`${alignment} ${m} by ${n}`, sizes, gates.alignment_gate_ms, times));
     }
     const letters = EVIDENCE_LETTERS;
     const evidenceSizes = {
@@ -177,7 +216,7 @@ if (import.meta.main) {
       { letters, runs: ALIGNMENT_RUNS }
     );
     const embeddingName = `embedding ${letters} by ${letters}`;
-    cases.push(caseTiming(embeddingName, evidenceSizes, ALIGNMENT_GATE_MS, embedding));
+    cases.push(caseTiming(embeddingName, evidenceSizes, gates.alignment_gate_ms, embedding));
     const evidence = await page.evaluate(
       (input) => {
         const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -186,7 +225,7 @@ if (import.meta.main) {
       { letters, runs: PLAN_RUNS }
     );
     const evidenceName = `evidence ${letters - 1} by ${letters}`;
-    cases.push(caseTiming(evidenceName, evidenceSizes, PLAN_GATE_MS, evidence));
+    cases.push(caseTiming(evidenceName, evidenceSizes, gates.plan_gate_ms, evidence));
     for (const { authored, name } of FALLBACKS) {
       // One answer is the row: the page times every run inside the call and keeps nothing after.
       const { times, tokens } = await page.evaluate(
@@ -202,13 +241,13 @@ if (import.meta.main) {
         target: tokens[1],
         unit: tokens[0],
       };
-      cases.push(caseTiming(name, sizes, PLAN_GATE_MS, times));
+      cases.push(caseTiming(name, sizes, gates.plan_gate_ms, times));
     }
     const machine = await page.evaluate(() => ({
       hardwareConcurrency: navigator.hardwareConcurrency,
       userAgent: navigator.userAgent,
     }));
-    const line = { browser: `chromium ${browser.version()}`, ...machine, cases, node };
+    const line = { browser: `chromium ${browser.version()}`, ...machine, cases, gates, node };
     console.log(`CARRY-TIMING ${JSON.stringify(line)}`);
   } finally {
     await browser.close();

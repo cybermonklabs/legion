@@ -5,8 +5,12 @@ import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/te
 import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
+  BASE_NODE_TYPE,
+  C2D_CASE_RATIOS,
+  C2D_GATE_SCALE,
+  C2D_NODE_TYPE,
   caseTiming,
-  NODE_TYPE,
+  nodeGates,
   nodeType,
   PLAN_GATE_MS,
   PLAN_RUNS,
@@ -15,10 +19,16 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
-/** The names of an e2-standard-32 and an e2-highmem-16 node of the spot class, as two timing Jobs
- *  of builds-linux found them. */
+/** The names of an e2-standard-32, an e2-highmem-16, a c2d-highcpu and a c2d-highmem node of the
+ *  spot class, as timing Jobs of builds-linux found them. */
 const STANDARD_NODE = "gk3-theorem-us-centr-nap-e2-standard--cc3d006f-bdhv";
 const HIGHMEM_NODE = "gk3-theorem-us-centr-nap-e2-highmem-1-b2ec49ea-vhnr";
+const C2D_NODE = "gk3-theorem-us-centr-nap-c2d-highcpu--d2cd9152-wbzj";
+const C2D_HIGHMEM_NODE = "gk3-theorem-us-centr-nap-c2d-highmem--72a84cd3-z84v";
+
+/** The plain fallback's median on c2d-highcpu over its median on e2-standard, both at c04d7c22:
+ *  the smallest of the case ratios, so the scale of every gate there. */
+const FALLBACK_RATIO = 386.2 / 796.6;
 
 /** `count` runs that each take `ms`. */
 function runs(count: number, ms: number): number[] {
@@ -43,11 +53,51 @@ const KINDS = [
   [PLAN_GATE_MS, PLAN_RUNS, 1_000, 1_500],
 ] as const;
 
-test("a node of a node pool GKE made names its machine family and series, e2-standard the type the gates are set for, and any other name names none", () => {
-  expect(nodeType(STANDARD_NODE)).toBe(NODE_TYPE);
+test("a node of a node pool GKE made names its machine family and series, e2-standard and c2d-highcpu the types the tool times on, and any other name names none", () => {
+  expect(nodeType(STANDARD_NODE)).toBe(BASE_NODE_TYPE);
+  expect(nodeType(C2D_NODE)).toBe(C2D_NODE_TYPE);
   expect(nodeType(HIGHMEM_NODE)).toBe("e2-highmem");
   expect(nodeType("gke-theorem-us-central1-default-pool-1a2b3c4d-x7k2")).toBeUndefined();
   expect(nodeType("")).toBeUndefined();
+});
+
+test("on e2-standard the gates are Verification v38's, on c2d-highcpu each is scaled by the smallest case ratio, and any other type has no gates", () => {
+  expect(nodeGates(BASE_NODE_TYPE)).toEqual({
+    alignment_gate_ms: 50,
+    c2d_case_ratios: C2D_CASE_RATIOS,
+    c2d_scale: FALLBACK_RATIO,
+    plan_gate_ms: 1_000,
+    scale: 1,
+    slowest_per_gate: 1.5,
+  });
+  expect(nodeGates(C2D_NODE_TYPE)).toEqual({
+    alignment_gate_ms: 50 * FALLBACK_RATIO,
+    c2d_case_ratios: C2D_CASE_RATIOS,
+    c2d_scale: FALLBACK_RATIO,
+    plan_gate_ms: 1_000 * FALLBACK_RATIO,
+    scale: FALLBACK_RATIO,
+    slowest_per_gate: 1.5,
+  });
+  for (const type of ["e2-highmem", "c2d-highmem", "c2d-standar", undefined]) {
+    expect(nodeGates(type)).toBeUndefined();
+  }
+});
+
+test("c2d-highcpu has a ratio for each case the tool times, and the scale is the smallest of them", () => {
+  expect(Object.keys(C2D_CASE_RATIOS).sort()).toEqual(
+    [
+      "band 1000 by 1000",
+      "band 600 by 1800",
+      "embedding 999 by 999",
+      "evidence 998 by 999",
+      "fallback",
+      "fallback with 1000 authored letters",
+      "full 9 by 99999",
+      "full 999 by 999",
+    ].sort()
+  );
+  expect(C2D_GATE_SCALE).toBe(Math.min(...Object.values(C2D_CASE_RATIOS)));
+  expect(C2D_GATE_SCALE).toBe(FALLBACK_RATIO);
 });
 
 test(
@@ -55,6 +105,7 @@ test(
   async () => {
     for (const [node, type] of [
       [HIGHMEM_NODE, "e2-highmem"],
+      [C2D_HIGHMEM_NODE, "c2d-highmem"],
       [undefined, "unknown"],
     ] as const) {
       const { code, stderr, stdout } = await runBounded({
@@ -70,7 +121,7 @@ test(
       });
       expect({ code, stderr, stdout }).toEqual({
         code: 2,
-        stderr: `CARRY-TIMING not run: node "${node ?? ""}" is of type ${type}, not e2-standard\n`,
+        stderr: `CARRY-TIMING not run: node "${node ?? ""}" is of type ${type}, not e2-standard or c2d-highcpu\n`,
         stdout: "",
       });
     }

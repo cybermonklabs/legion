@@ -359,8 +359,8 @@ It times three whole `planCarry` cases 7 times each, every run building its docu
 that 999-letter item, which the planner aligns by its whole table (999,000 entries) before the embedding;
 the fallback on a 1,048,000-character item, the largest a server write makes, where the page typed `KEPT`;
 and the same fallback where the page typed 1,000 letters under the authorship mark, each of which the plan looks for among the update's spare characters.
-It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
-The Job's spot class also makes e2-highmem nodes, on which one timing Job read the same code about twice as slow, and GKE's admission on the build workers refuses the node selectors that would tell the two apart (`node.kubernetes.io/instance-type`, and `cloud.google.com/machine-family` beside a custom compute class, as the running-heavy-jobs skill's `references/admission.md` states; that label reads `e2` on both kinds of node).
+It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64), or in the same Job on a c2d-highcpu node with its gates scaled as below, never in CI or an issue pod, where the load of other work would read as the carry's.
+The Job's spot class also makes other types of node, such as e2-highmem, on which one timing Job read the same code about twice as slow, and GKE's admission on the build workers refuses the node selectors that would tell them apart (`node.kubernetes.io/instance-type`, and `cloud.google.com/machine-family` beside a custom compute class, as the running-heavy-jobs skill's `references/admission.md` states; that label reads `e2` on both e2 kinds of node).
 So the Job hands its pod's node name to the tool through the downward API, in its container's `env`:
 
 ```yaml
@@ -370,10 +370,15 @@ env:
 ```
 
 The tool reads the machine type from that name, which holds it for a node of a pool GKE made itself (`gk3-<cluster>-nap-e2-standard--<hash>-<suffix>`).
-On a node of another type, or with no name, it times nothing: it prints `CARRY-TIMING not run: node "<name>" is of type <type>, not e2-standard` on stderr and exits 2, and the Job's run is no c-limits result.
+On a node of a type other than e2-standard or c2d-highcpu, or with no name, it times nothing: it prints `CARRY-TIMING not run: node "<name>" is of type <type>, not e2-standard or c2d-highcpu` on stderr and exits 2, and the Job's run is no c-limits result.
 A cluster whose node pools have hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`, with no machine type in it) reads `unknown` for every node, so a Job that MultiKueue places there never times: submit it again until it lands on a node whose name holds its type.
-It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the node's name and type, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
-It exits 1 naming each case whose median is over its gate, 50 ms for each alignment, band and embedding case and 1,000 ms for each whole `planCarry`, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
+
+The spot class ranks e2 last of its machine families, so it seldom makes an e2-standard node, and on a c2d-highcpu node the tool scales every gate by one ratio, `C2D_GATE_SCALE`.
+Each case's ratio (`C2D_CASE_RATIOS`) is its median on c2d-highcpu over its median on e2-standard, both measured with c04d7c22's tool and page in one Job of this class each.
+The scale is the smallest of them, the plain fallback's 386.2 ms over 796.6 ms (about 0.485), so no case's gate there is wider than its own ratio would make it; it scales the medians' gates and the slowest runs' alike, since the slowest runs, mostly the first, are noisy.
+On e2-standard the scale is 1.
+It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest and their gates, the node's name and type, the gates it used (`gates`: the node's scale, `C2D_GATE_SCALE` and `C2D_CASE_RATIOS`, and the scaled gates), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+It exits 1 naming each case whose median is over its gate, 50 ms for each alignment, band and embedding case and 1,000 ms for each whole `planCarry`, each times the node's scale, or whose slowest run is over 1.5 times its gate, and 0 otherwise; it writes nothing.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
