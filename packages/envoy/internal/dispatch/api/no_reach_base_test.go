@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -58,8 +59,16 @@ import (
 // the checkout that holds the test's package (testcheckout), not in Bazel's runfiles tree
 // (repositoryRoot), which is in no repository. CI runs every API test basebuild adds in
 // //packages/envoy/internal/dispatch/api:api_basebuild_test, with BASELINE_SHA set to the commit
-// the change lands onto.
+// the change lands onto. With the no-base fact CI_COMPARISON_KIND=none, which a run outside
+// GitHub Actions carries in place of that commit, there is no fork point: the test skips, naming
+// it, as TestRegistryMoves does.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
+	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
+		if comparison != "none" {
+			t.Fatalf("CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND", comparison)
+		}
+		t.Skip("this run has no base (CI_COMPARISON_KIND=none): no fork point's API is compared, and BASELINE_SHA is not read")
+	}
 	t.Parallel()
 	root := gitOutput(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
