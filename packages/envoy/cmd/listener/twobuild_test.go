@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -78,8 +79,8 @@ const (
 // following a topic on it is served by a pod of either build, whichever build holds the term. A
 // pod of this build names such a topic in a warning only while a read of the subjects that
 // started after the registration asked leaves it uncaptured (bus.SubjectsAsk.Uncaptured); a pod
-// built before this release that has not read the subjects since leaves the topic out of a
-// registration and names it in the answer's warning.
+// of the other build that has not read the subjects since leaves the topic out of a registration
+// and names it in the answer's warning.
 func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
@@ -351,25 +352,25 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 
 	newB := mpStartPod(t, plain, uri, "pod-new")
 	var code int
-	var health map[string]any
+	var health listenerwire.Health
 	waiting := false
 	mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
 		code, health = newB.health()
-		waiting = code == http.StatusOK && health["role"] == "standby" && health["receive"] == receiveAwaitingBinding.String()
-		return waiting || (code == http.StatusOK && health["role"] == "active")
+		waiting = code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+		return waiting || (code == http.StatusOK && health.Role == listenerwire.RoleActive)
 	})
 	t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
-		newB.instance, oldA.instance, code, health["status"], health["role"], health["receive"])
+		newB.instance, oldA.instance, code, health.Status, health.Role, health.Receive)
 	if !waiting {
 		t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
-			newB.instance, code, health["status"], health["role"], health["receive"], oldA.instance, receiveAwaitingBinding.String())
+			newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receiveAwaitingBinding.String())
 	}
 	time.Sleep(5 * time.Second)
 
 	stopped := tbTerminate(t, publisher, serving, oldA)
 	// The old build keeps its binding until its main client's drain, the last part of its stop,
 	// which ends within its stop budget (stopBudget) of the SIGTERM; this build's wait reads
-	// the durable every durableBindPoll. tbTerminate waited for the old pod's hand-back lines or
+	// the durable every durablePoll. tbTerminate waited for the old pod's hand-back lines or
 	// its exit first, so the 60 s are counted from the SIGTERM.
 	left := 60*time.Second - time.Since(stopped.signalled)
 	if left <= 0 {
@@ -469,7 +470,7 @@ type tbRoll struct {
 	aStarted time.Time
 }
 
-// tbStartRoll starts the plain pod A, behind an mpLaneRelay so a row can hold one of its
+// tbStartRoll starts the plain pod A, behind a relay that can hold one of its
 // connections, and waits for it to be active, reads back from the stream, as a client of the
 // row's own, that A's start left it without tbNewerSubject, then starts the envoy_twobuild pod B,
 // waits for it to be the standby, and reads back that B's start added the subject. A's client read
@@ -486,7 +487,7 @@ func tbStartRoll(t *testing.T) *tbRoll {
 	roll.serving = mpStartNATSSessions(t, roll.uri)
 	mpJournalOf(t).readsFrom(roll.uri)
 	roll.aStarted = time.Now()
-	roll.plainA = mpStartPodBehindLanes(t, plain, roll.uri, "pod-a")
+	roll.plainA = mpStartPod(t, plain, roll.uri, "pod-a")
 	mpWaitActive(t, roll.plainA, 30*time.Second)
 	reader := tbStreamReader(t, roll.uri)
 	defer reader.Close()
@@ -593,7 +594,7 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 	}
 	roll := tbStartRoll(t)
 	publisher := mpConnectPublisher(t, roll.uri)
-	release := roll.plainA.lanes.cut(mpReceiveConnection(roll.plainA.instance))
+	release := roll.plainA.relay.cutConnection(mpReceiveConnection(roll.plainA.instance))
 	topics, warnings := tbRegisterOn(t, roll.newerB, roll.serving, sessionID, topic)
 	release()
 	if !slices.Contains(topics, topic) || len(warnings) > 0 {
@@ -839,10 +840,10 @@ func tbRequireStreamSubject(t *testing.T, reader *bus.Client, subject string) {
 // pod answers with no warning, and fails the test when it still warns past within. A pod of this
 // build stores the topic and names it in the answer's warning while a read of the subjects that
 // started after the registration asked leaves it uncaptured (bus.SubjectsAsk.Uncaptured), and a
-// pod built before this release leaves it out of the registration with a warning while the
-// subjects it read before the subject capturing topic was added say so. So the first answer
-// without one is the pod's read of that subject: at that registration itself for a pod of this
-// build, at its next periodic read for one built before it.
+// pod of the other build leaves it out of the registration with a warning while the subjects it
+// read before the subject capturing topic was added say so. So the first answer without one is
+// the pod's read of that subject: at that registration itself for a pod of this build, at its next
+// periodic read for one of the other.
 func tbAwaitCaptured(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic string, within time.Duration) {
 	t.Helper()
 	for deadline := time.Now().Add(within); ; time.Sleep(time.Second) {

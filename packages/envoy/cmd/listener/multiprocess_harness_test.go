@@ -34,7 +34,6 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -73,15 +73,14 @@ const (
 // come within.
 var mpHTTP = &http.Client{Timeout: 10 * time.Second}
 
-// mpPod is one listener process of the machine, behind its own relay to NATS: a listenerRelay,
-// which fails the whole link (mpStartPod), or an mpLaneRelay, which fails one of the pod's
-// connections and leaves the others (mpStartPodBehindLanes); the other is nil.
+// mpPod is one listener process of the machine, behind its own relay to NATS (listenerRelay), which
+// fails the whole link or one of the pod's connections by its client name and leaves the others
+// (listenerRelay.cutConnection).
 type mpPod struct {
 	*cmdtest.Process
 	instance string
 	port     int
 	relay    *listenerRelay
-	lanes    *mpLaneRelay
 }
 
 // mpStartPod starts binary as instance of mpMachine, on a loopback port the kernel chose and the
@@ -95,49 +94,6 @@ func mpStartPod(t *testing.T, binary, natsURL, instance string, env ...string) *
 	pod := mpStartPodAt(t, binary, natsURL, relay.relayed, instance, env...)
 	pod.relay = relay
 	return pod
-}
-
-// mpStartPodBehindLanes starts instance as mpStartPod does, behind an mpLaneRelay rather than a
-// listenerRelay: a row that fails one of the pod's NATS connections alone - its receive
-// connection while its lease connection renews on - cuts it by name there.
-func mpStartPodBehindLanes(t *testing.T, binary, natsURL, instance string, env ...string) *mpPod {
-	t.Helper()
-	lanes := startMPLaneRelay(t, mpServerURL(t, natsURL))
-	pod := mpStartPodAt(t, binary, natsURL, lanes.relayed, instance, env...)
-	pod.lanes = lanes
-	return pod
-}
-
-// cut drops every link and refuses each new one for d, after which the listener's reconnect, which
-// nats.go retries about once a second, lands on the same server again.
-func (r *listenerRelay) cut(d time.Duration) {
-	r.mu.Lock()
-	r.refuseUntil = time.Now().Add(d)
-	r.mu.Unlock()
-	r.drop()
-}
-
-// countRequests counts each request the listener sends from now on, over every link, that names
-// one of keys, KV key subjects `$KV.<bucket>.<key>` (listenerRelayRequestKey), until the returned
-// func is called, which stops the count and returns what it counted in the order the relay
-// forwarded it. A request is counted once its last byte has passed and before the server has it,
-// so a request the listener sends only on another's answer is counted after that one, whichever
-// connection each went out on.
-func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRelayRequest) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.counted = make(map[string]bool, len(keys))
-	for _, key := range keys {
-		r.counted[key] = true
-	}
-	r.requests = nil
-	return func() []listenerRelayRequest {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		counted := r.requests
-		r.counted, r.requests = nil, nil
-		return counted
-	}
 }
 
 // mpServerURL is natsURL without the admin user every row's own clients connect as: what a relay
@@ -185,223 +141,14 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 // mpReceiveConnection is the client name of a pod's main NATS connection, the one the machine's
 // durable is received on (`bus.Dial`, cmd/listener/main.go): every connection a pod opens names
 // itself in its CONNECT frame, and the delivery lease's own connection, `envoy-listener-lease
-// <instance>`, is a second socket to the same server under a name of its own. An mpLaneRelay
-// tells them apart by that name.
+// <instance>`, is a second socket to the same server under a name of its own. The pod's relay
+// tells them apart by that name (listenerRelay.cutConnection).
 func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
 
 // mpSessionConsumerConnection is the client name of the connection a pod's session relays pull
 // and acknowledge their session consumers on (`bus.SessionConsumers`, which names it for every
-// pod alike; an mpLaneRelay stands in front of one pod, so the name is that pod's there).
+// pod alike; each pod has a relay of its own, so the name is that pod's there).
 const mpSessionConsumerConnection = "envoy-session-consumers"
-
-// mpConnectName reads the client name out of a CONNECT frame's JSON.
-var mpConnectName = regexp.MustCompile(`"name":"([^"]*)"`)
-
-// mpLaneRelay stands between one pod and its NATS server and tells the pod's connections apart
-// by the client name in each CONNECT frame (mpReceiveConnection), so a row can fail one of them
-// and leave the rest: a holder whose receive connection is lost while its lease connection
-// renews on is the fault cut answers. Every connection is forwarded until cut names it.
-type mpLaneRelay struct {
-	listener net.Listener
-	target   string
-	relayed  string
-	done     chan struct{}
-	closing  sync.Once
-
-	mu sync.Mutex
-	// cuts holds one open gate per client name that is cut: every copy of such a connection waits
-	// for it to close, which healing does.
-	cuts  map[string]chan struct{}
-	links []*mpLaneLink
-}
-
-// mpLaneLink is one connection through the relay: the pod's socket, the server's, and the client
-// name the pod's CONNECT frame carried, which is empty until the relay has read it.
-type mpLaneLink struct {
-	client, server net.Conn
-
-	mu   sync.Mutex
-	name string
-	seen []byte
-}
-
-func startMPLaneRelay(t *testing.T, uri string) *mpLaneRelay {
-	t.Helper()
-	server, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse NATS URL %q: %v", uri, err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the lane relay: %v", err)
-	}
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	relay := &mpLaneRelay{
-		listener: listener,
-		target:   server.Host,
-		relayed:  relayed.String(),
-		done:     make(chan struct{}),
-		cuts:     map[string]chan struct{}{},
-	}
-	t.Cleanup(relay.close)
-	go relay.serve()
-	return relay
-}
-
-// cut takes the pod's connection named name down and keeps it down: the relay stops moving its
-// bytes in either direction, every socket left open as a lost node leaves them, and closes each
-// connection the pod opens under that name from its CONNECT frame on, as a refused dial does, so
-// nats.go's reconnects never land. The pod's other connections are untouched. The returned func
-// heals it, however often it is called.
-func (r *mpLaneRelay) cut(name string) (heal func()) {
-	r.mu.Lock()
-	gate, cutting := r.cuts[name]
-	if !cutting {
-		gate = make(chan struct{})
-		r.cuts[name] = gate
-	}
-	r.mu.Unlock()
-	return sync.OnceFunc(func() {
-		r.mu.Lock()
-		owned := r.cuts[name] == gate
-		if owned {
-			delete(r.cuts, name)
-		}
-		r.mu.Unlock()
-		if owned {
-			close(gate)
-		}
-	})
-}
-
-func (r *mpLaneRelay) serve() {
-	for {
-		client, err := r.listener.Accept()
-		if err != nil {
-			return
-		}
-		go r.relay(client)
-	}
-}
-
-// relay copies what the pod sends to the server, and starts the copy of what the server sends
-// back. It reads the client name out of the CONNECT frame as it passes, and closes a connection
-// opened under a name that is cut.
-func (r *mpLaneRelay) relay(client net.Conn) {
-	server, err := net.Dial("tcp", r.target)
-	if err != nil {
-		_ = client.Close()
-		return
-	}
-	link := &mpLaneLink{client: client, server: server}
-	r.mu.Lock()
-	r.links = append(r.links, link)
-	r.mu.Unlock()
-	defer func() { _ = server.Close() }()
-	go r.toClient(link)
-	buffer := make([]byte, 32*1024)
-	for {
-		// Waiting before the read as well as before the write leaves a cut connection's sockets
-		// as a lost node leaves them: the relay never reads the pod's close, so the server keeps
-		// the connection, and with it the durable's push binding.
-		r.pass(link)
-		n, err := client.Read(buffer)
-		if n > 0 {
-			if name, learned := link.named(buffer[:n]); learned && r.gate(name) != nil {
-				return
-			}
-			r.pass(link)
-			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// toClient copies what the server sends to the pod, and nothing while the connection is cut.
-func (r *mpLaneRelay) toClient(link *mpLaneLink) {
-	defer func() { _ = link.client.Close() }()
-	buffer := make([]byte, 32*1024)
-	for {
-		r.pass(link)
-		n, err := link.server.Read(buffer)
-		if n > 0 {
-			r.pass(link)
-			if _, writeErr := link.client.Write(buffer[:n]); writeErr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// pass waits while the link's connection is cut, and returns at once while it is not, once it is
-// healed, or once the relay is closed.
-func (r *mpLaneRelay) pass(link *mpLaneLink) {
-	gate := r.gate(link.lane())
-	if gate == nil {
-		return
-	}
-	select {
-	case <-gate:
-	case <-r.done:
-	}
-}
-
-// gate is the open gate of a cut connection name, nil while connections under that name pass.
-func (r *mpLaneRelay) gate(name string) chan struct{} {
-	if name == "" {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.cuts[name]
-}
-
-// named records what the pod has sent until its CONNECT frame names the client, and reports that
-// name and whether this read is the one that completed it.
-func (l *mpLaneLink) named(data []byte) (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.name != "" {
-		return l.name, false
-	}
-	l.seen = append(l.seen, data...)
-	match := mpConnectName.FindSubmatch(l.seen)
-	if match == nil {
-		return "", false
-	}
-	l.name, l.seen = string(match[1]), nil
-	return l.name, true
-}
-
-// lane is the client name of the link's connection, empty until its CONNECT frame was read.
-func (l *mpLaneLink) lane() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.name
-}
-
-func (r *mpLaneRelay) close() {
-	r.closing.Do(func() {
-		close(r.done)
-		_ = r.listener.Close()
-	})
-	r.mu.Lock()
-	links := r.links
-	r.links = nil
-	r.mu.Unlock()
-	for _, link := range links {
-		_ = link.client.Close()
-		_ = link.server.Close()
-	}
-}
 
 // mpSeeds maps the URL each row's own clients reach its NATS server at (mpStartNATS) to the seed
 // of the nkey user every pod of the row connects as.
@@ -511,13 +258,13 @@ func (p *mpPod) call(method, path, body string) mpAnswer {
 	return mpAnswer{status: response.StatusCode, header: response.Header, body: string(data), err: err, took: time.Since(start)}
 }
 
-// health reads /healthz: its status and its JSON body, status 0 when the pod did not answer.
-func (p *mpPod) health() (int, map[string]any) {
+// health reads /healthz: its status and its body, status 0 when the pod did not answer.
+func (p *mpPod) health() (int, listenerwire.Health) {
 	answer := p.call(http.MethodGet, "/healthz", "")
 	if answer.err != nil {
-		return 0, nil
+		return 0, listenerwire.Health{}
 	}
-	var body map[string]any
+	var body listenerwire.Health
 	_ = json.Unmarshal([]byte(answer.body), &body)
 	return answer.status, body
 }
@@ -527,7 +274,7 @@ func (p *mpPod) health() (int, map[string]any) {
 // durable, so it counts as active.
 func (p *mpPod) active() bool {
 	status, body := p.health()
-	return status == http.StatusOK && body["status"] == "healthy" && (body["role"] == "active" || body["role"] == nil)
+	return status == http.StatusOK && body.Status == listenerwire.HealthHealthy && (body.Role == listenerwire.RoleActive || body.Role == "")
 }
 
 // standby reports whether the pod is a ready standby: 200 with role standby and nothing it waits
@@ -539,10 +286,10 @@ func (p *mpPod) standby() bool {
 	if status != http.StatusOK {
 		return false
 	}
-	if body["role"] == "standby" {
-		return body["receive"] == nil
+	if body.Role == listenerwire.RoleStandby {
+		return body.Receive == ""
 	}
-	return body["role"] == nil && body["status"] == "starting" && p.call(http.MethodGet, "/v1/sessions", "").status == http.StatusOK
+	return body.Role == "" && body.Status == listenerwire.HealthStarting && p.call(http.MethodGet, "/v1/sessions", "").status == http.StatusOK
 }
 
 func mpWaitActive(t *testing.T, p *mpPod, within time.Duration) {

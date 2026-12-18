@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +32,11 @@ import (
 // for a while, an outage the listener reconnects in place after; sever closes them and refuses
 // every new one for the rest of the test, which is how a bus that has gone away under the listener
 // looks; freeze stops moving bytes in either direction with every socket left open, as a lost node
-// or network leaves the server's side of the connection; delay holds every byte from the server for
-// a time before the listener reads it, a slow link. New connections forward normally. The relay
-// reads the requests the listener sends, so a multiprocess row can count those that name given KV
-// keys, over every link (countRequests, multiprocess_harness_test.go).
+// or network leaves the server's side of the connection; cutConnection does the same to the
+// connections that carry one client name alone and leaves the others; delay holds every byte from
+// the server for a time before the listener reads it, a slow link. New connections forward
+// normally. The relay reads the requests the listener sends, so a row can count those that name
+// given KV keys, over every link (countRequests).
 type listenerRelay struct {
 	listener net.Listener
 	target   string
@@ -62,6 +64,9 @@ type listenerRelay struct {
 	// gate is nil while the relay moves bytes and open while it is frozen: every copy waits for it
 	// to close, which thawing does.
 	gate chan struct{}
+	// cuts holds one open gate per client name cutConnection cut: every copy of a connection under
+	// that name waits for it to close, which healing does.
+	cuts map[string]chan struct{}
 	// latency is how long each byte from the server waits before the listener may read it.
 	latency time.Duration
 	// counted is the keys countRequests counts the requests to, nil while it counts none, and
@@ -78,6 +83,11 @@ type listenerRelayLink struct {
 	seen           []byte
 	// frames reads what the listener sends on this link, frame by frame, for countRequests.
 	frames listenerRelayFrames
+	// name is the client name the link's CONNECT frame carries, empty until the relay has read it,
+	// and connect what the listener has sent until then.
+	nameMu  sync.Mutex
+	name    string
+	connect []byte
 }
 
 func startListenerRelay(t *testing.T, uri string) *listenerRelay {
@@ -138,15 +148,25 @@ func (r *listenerRelay) relay(client net.Conn) {
 	r.mu.Lock()
 	link.server = server
 	r.mu.Unlock()
-	go r.toClient(client, server)
+	go r.toClient(link, client, server)
 	defer func() { _ = server.Close() }()
 
 	buffer := make([]byte, 32*1024)
 	for {
-		r.pass()
+		// Waiting before the read as well as before the write leaves a frozen or cut connection's
+		// sockets as a lost node leaves them: the relay never reads the listener's close, so the
+		// server keeps the connection, and with it the durable's push binding.
+		r.pass(link)
 		n, err := client.Read(buffer)
+		if n > 0 {
+			// A connection opened under a name that is cut is closed at its CONNECT frame, as a
+			// refused dial is, so nats.go's reconnects never land.
+			if name, learned := link.named(buffer[:n]); learned && r.cutGate(name) != nil {
+				return
+			}
+		}
 		if n > 0 && !r.shouldSwallow(link, buffer[:n]) {
-			r.pass()
+			r.pass(link)
 			r.sent(link, buffer[:n])
 			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
 				return
@@ -159,9 +179,10 @@ func (r *listenerRelay) relay(client net.Conn) {
 }
 
 // toClient copies what the server sends to the listener, each read held for the relay's latency
-// as it was when the read came, in order, and none while the relay is frozen. When the server's
-// side ends, what was read is still written, then the listener's side is closed.
-func (r *listenerRelay) toClient(client, server net.Conn) {
+// as it was when the read came, in order, and none while the relay is frozen or the link's
+// connection is cut. When the server's side ends, what was read is still written, then the
+// listener's side is closed.
+func (r *listenerRelay) toClient(link *listenerRelayLink, client, server net.Conn) {
 	type chunk struct {
 		data []byte
 		due  time.Time
@@ -180,7 +201,7 @@ func (r *listenerRelay) toClient(client, server net.Conn) {
 				case <-r.done:
 				}
 			}
-			r.pass()
+			r.pass(link)
 			if _, err := client.Write(c.data); err != nil {
 				// Keep draining, so the read below never blocks on a full channel.
 				failed = true
@@ -190,7 +211,7 @@ func (r *listenerRelay) toClient(client, server net.Conn) {
 	defer close(chunks)
 	buffer := make([]byte, 32*1024)
 	for {
-		r.pass()
+		r.pass(link)
 		n, err := server.Read(buffer)
 		if n > 0 {
 			r.mu.Lock()
@@ -332,19 +353,126 @@ func (r *listenerRelay) delay(d time.Duration) {
 	r.latency = d
 }
 
-// pass waits while the relay is frozen, and returns at once once it is thawed or closed.
-func (r *listenerRelay) pass() {
+// cut drops every link and refuses each new one for d, after which the listener's reconnect, which
+// nats.go retries about once a second, lands on the same server again.
+func (r *listenerRelay) cut(d time.Duration) {
 	r.mu.Lock()
-	gate := r.gate
+	r.refuseUntil = time.Now().Add(d)
 	r.mu.Unlock()
-	if gate == nil {
-		return
+	r.drop()
+}
+
+// cutConnection takes the listener's connection named name down and keeps it down: the relay
+// stops moving its bytes in either direction, every socket left open as a lost node leaves them,
+// and closes each connection the listener opens under that name from its CONNECT frame on, as a
+// refused dial does, so nats.go's reconnects never land. The listener's other connections are
+// untouched: a holder whose receive connection is lost while its lease connection renews on is the
+// fault it answers. The returned func heals it, however often it is called.
+func (r *listenerRelay) cutConnection(name string) (heal func()) {
+	r.mu.Lock()
+	if r.cuts == nil {
+		r.cuts = map[string]chan struct{}{}
 	}
-	select {
-	case <-gate:
-	case <-r.done:
+	gate, cutting := r.cuts[name]
+	if !cutting {
+		gate = make(chan struct{})
+		r.cuts[name] = gate
+	}
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		owned := r.cuts[name] == gate
+		if owned {
+			delete(r.cuts, name)
+		}
+		r.mu.Unlock()
+		if owned {
+			close(gate)
+		}
+	})
+}
+
+// countRequests counts each request the listener sends from now on, over every link, that names
+// one of keys, KV key subjects `$KV.<bucket>.<key>` (listenerRelayRequestKey), until the returned
+// func is called, which stops the count and returns what it counted in the order the relay
+// forwarded it. A request is counted once its last byte has passed and before the server has it,
+// so a request the listener sends only on another's answer is counted after that one, whichever
+// connection each went out on.
+func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRelayRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counted = make(map[string]bool, len(keys))
+	for _, key := range keys {
+		r.counted[key] = true
+	}
+	r.requests = nil
+	return func() []listenerRelayRequest {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		counted := r.requests
+		r.counted, r.requests = nil, nil
+		return counted
 	}
 }
+
+// pass waits while the relay is frozen or link's connection is cut, and returns at once once it is
+// thawed and healed, or the relay is closed.
+func (r *listenerRelay) pass(link *listenerRelayLink) {
+	for _, gate := range []chan struct{}{r.frozen(), r.cutGate(link.connection())} {
+		if gate == nil {
+			continue
+		}
+		select {
+		case <-gate:
+		case <-r.done:
+			return
+		}
+	}
+}
+
+// frozen is the open gate of a freeze, nil while the relay moves bytes.
+func (r *listenerRelay) frozen() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gate
+}
+
+// cutGate is the open gate of a cut connection name, nil while connections under that name pass.
+func (r *listenerRelay) cutGate(name string) chan struct{} {
+	if name == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cuts[name]
+}
+
+// named records what the listener has sent on l until its CONNECT frame names the client, and
+// reports that name and whether this read is the one that completed it.
+func (l *listenerRelayLink) named(data []byte) (string, bool) {
+	l.nameMu.Lock()
+	defer l.nameMu.Unlock()
+	if l.name != "" {
+		return l.name, false
+	}
+	l.connect = append(l.connect, data...)
+	match := listenerRelayConnectName.FindSubmatch(l.connect)
+	if match == nil {
+		return "", false
+	}
+	l.name, l.connect = string(match[1]), nil
+	return l.name, true
+}
+
+// connection is the client name of l's connection, empty until its CONNECT frame was read.
+func (l *listenerRelayLink) connection() string {
+	l.nameMu.Lock()
+	defer l.nameMu.Unlock()
+	return l.name
+}
+
+// listenerRelayConnectName reads the client name out of a CONNECT frame's JSON.
+var listenerRelayConnectName = regexp.MustCompile(`"name":"([^"]*)"`)
 
 // sever drops every live link as drop does and refuses every connection accepted after it, so the
 // client's reconnect (MaxReconnect -1, internal/bus's options) never completes and the bus stays

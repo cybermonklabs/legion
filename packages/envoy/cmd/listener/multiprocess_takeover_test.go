@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A short drop: the active pod's link is cut for 2 s, under the lease's 5 s. It reconnects and
@@ -46,7 +47,7 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 		for {
 			if !b.standby() {
 				_, body := b.health()
-				notStandby = append(notStandby, fmt.Sprint(body))
+				notStandby = append(notStandby, fmt.Sprintf("%+v", body))
 			}
 			select {
 			case <-done:
@@ -368,7 +369,7 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 	// (10 s) of its publish.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
+	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
 	b := mpStartPod(t, binary, uri, "pod-b")
 	mpWaitStandby(t, b, 30*time.Second)
@@ -383,7 +384,7 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 
 	stop := publisher.every(100*time.Millisecond, sessions...)
 	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 20 })
-	heal := a.lanes.cut(mpReceiveConnection(a.instance))
+	heal := a.relay.cutConnection(mpReceiveConnection(a.instance))
 	t.Cleanup(heal)
 	cut := time.Now()
 	mpEventually(t, 15*time.Second, a.instance+"'s client to notice the cut", func() bool {
@@ -409,7 +410,7 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 	}
 	if !a.active() {
 		_, body := a.health()
-		t.Fatalf("%s is not the active pod after a cut it reconnected inside the bound from: %v", a.instance, body)
+		t.Fatalf("%s is not the active pod after a cut it reconnected inside the bound from: %+v", a.instance, body)
 	}
 	if took := strings.Count(a.Output.String(), `"msg":"listener lease acquired"`); took != acquisitions {
 		t.Fatalf("%s acquired the lease %d times across the cut, want the term it held throughout", a.instance, took-acquisitions)
@@ -491,11 +492,11 @@ func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
 		}
 		if !b.standby() {
 			status, body := b.health()
-			t.Fatalf("%s %s into its standby is not a standby: /healthz %d %v", b.instance, time.Since(started).Round(time.Second), status, body)
+			t.Fatalf("%s %s into its standby is not a standby: /healthz %d %+v", b.instance, time.Since(started).Round(time.Second), status, body)
 		}
 	}
-	if status, body := b.health(); status != http.StatusOK || body["role"] != "standby" {
-		t.Fatalf("%s's /healthz after %s as a standby: %d %v, want 200 role standby", b.instance, time.Since(started).Round(time.Second), status, body)
+	if status, body := b.health(); status != http.StatusOK || body.Role != listenerwire.RoleStandby {
+		t.Fatalf("%s's /healthz after %s as a standby: %d %+v, want 200 role standby", b.instance, time.Since(started).Round(time.Second), status, body)
 	}
 
 	signalled := a.Terminate(t)
@@ -524,8 +525,8 @@ func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 			t.Fatalf("%s exited while NATS was down", a.instance)
 		default:
 		}
-		if status, body := a.health(); status != http.StatusServiceUnavailable || body["status"] != "starting" {
-			t.Fatalf("%s's /healthz while NATS is down: %d %v, want 503 starting", a.instance, status, body)
+		if status, body := a.health(); status != http.StatusServiceUnavailable || body.Status != listenerwire.HealthStarting {
+			t.Fatalf("%s's /healthz while NATS is down: %d %+v, want 503 starting", a.instance, status, body)
 		}
 	}
 
@@ -533,13 +534,13 @@ func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 	upAt := time.Now()
 	mpEventually(t, 10*time.Second, a.instance+" to be 200 active once NATS is up", func() bool {
 		status, body := a.health()
-		return status == http.StatusOK && body["role"] == "active"
+		return status == http.StatusOK && body.Role == listenerwire.RoleActive
 	})
 	t.Logf("%s was active %s after NATS came up", a.instance, time.Since(upAt).Round(time.Millisecond))
 	b := mpStartPod(t, binary, uri, "pod-b")
 	mpEventually(t, 30*time.Second, b.instance+" to be 200 standby", func() bool {
 		status, body := b.health()
-		return status == http.StatusOK && body["role"] == "standby"
+		return status == http.StatusOK && body.Role == listenerwire.RoleStandby
 	})
 }
 
