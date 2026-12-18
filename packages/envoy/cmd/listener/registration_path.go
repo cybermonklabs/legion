@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -38,41 +39,50 @@ func (m *sessionDelivery) bindingHeld() bool {
 
 // registerUnchanged decides and writes under the same session lock as a full registration.
 // Every return releases it, before renewals, the final principal fence or a full-path fallback.
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, error) {
+// It waits for that lock within the consumer call's budget, as the full path's consumer call does
+// (consumerFor): a lock another call holds for the whole of it refuses the registration as that
+// call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
+// with no end and hold the registration past its budget and its client's attempt.
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
-	unlock := m.locks.lock(body.SessionID)
+	lockCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
+	unlock, err := m.locks.lockWithin(lockCtx, body.SessionID)
+	cancel()
+	if err != nil {
+		return registeredSession{}, m.lockRefused(body.SessionID, err), nil
+	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
 	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	entry, state := d.sessions.Lookup(body.SessionID)
 	if state != session.Live || entry.MachineID != machineID {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	row, revision, found := d.registry.CachedWithRevision(body.SessionID)
 	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
 	if err != nil {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	plan, dropped, err := hold.holdPlan(ctx, plan)
 	if err != nil {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
 		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	registered := kept.registered
 	registered.row, registered.plan = row, plan
@@ -89,14 +99,14 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if lost || err != nil {
 		m.registrations.mark(body.SessionID)
 		if err != nil {
-			return registered, &sessionEntryWriteError{cause: err}
+			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
-		return registeredSession{}, nil
+		return registeredSession{}, nil, nil
 	}
 	// The renewal stamps the claims at the time this write stamped, not the kept registration's.
 	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)
-	return registered, nil
+	return registered, nil, nil
 }
 
 // heldUncaptured uses the response's private-topic and left-out rules, with only the deployed

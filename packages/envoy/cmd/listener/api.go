@@ -4615,9 +4615,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// The unchanged path is tried first. A registration it does not take, and one whose
 		// record the known-session bucket's leader no longer holds at the admission's revision
 		// once it has written its entry, takes the full path below in the same request, once, on
-		// the route's own budget and admission.
-		registered, err := d.registerUnchanged(ctx, machineID, body, requested, projects, principal, admission, hold)
+		// the route's own budget and admission. A session lock it could not take within the
+		// consumer call's budget refuses the registration as the full path's would.
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, principal, admission, hold)
 		unchanged = registered.unchanged
+		if refusal != nil {
+			logger.Warn("listener refused a registration it can give no session consumer",
+				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
+			writeJSON(w, refusal.status, refusal)
+			return
+		}
 		if err != nil {
 			answerFailure(err)
 			return
@@ -4648,7 +4655,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",

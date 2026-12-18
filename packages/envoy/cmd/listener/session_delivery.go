@@ -1085,13 +1085,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	// nothing was filtered and the registration settles nothing.
 	unlock, err := m.locks.lockWithin(ctx, body.SessionID)
 	if err != nil {
-		m.logger.Warn("session consumer call not made: the session's lock was not free within the consumer call's budget; the registration is refused",
-			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
-		return sessionDeliveryOutcome{}, &deliveryRefusal{
-			status: http.StatusServiceUnavailable,
-			Error:  "the session consumer of " + body.SessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
-			Reason: deliveryReasonConsumerError,
-		}, noUnlock
+		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
 	ensure := m.consumers.Ensure
 	if wasStopped {
@@ -1131,6 +1125,20 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 	}, nil, unlock
+}
+
+// lockRefused logs and answers the refusal of sessionID's registration whose wait for the
+// session's lock ended with err, the consumer call's budget spent while another call held the
+// lock: 503 consumer_error, sent before any consumer call. Both paths of a registration wait for
+// the lock within that budget and refuse so (consumerFor, listenerDeps.registerUnchanged).
+func (m *sessionDelivery) lockRefused(sessionID string, err error) *deliveryRefusal {
+	m.logger.Warn("session consumer call not made: the session's lock was not free within the consumer call's budget; the registration is refused",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	return &deliveryRefusal{
+		status: http.StatusServiceUnavailable,
+		Error:  "the session consumer of " + sessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
+		Reason: deliveryReasonConsumerError,
+	}
 }
 
 // noGrantRefusal is the refusal of sessionID's registration for want of the grant that manages
