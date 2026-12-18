@@ -1155,6 +1155,12 @@ func (w *hiddenRowsWorld) deleteReadablePosts(t *testing.T) {
 func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 	walk := &hiddenRowsWalk{state: state, fixture: newHiddenRowsWorld(t, "fixture"), twin: newHiddenRowsWorld(t, "twin"), reads: hiddenRowsReads(state)}
 	walk.read(t, "before the steps", walk.reads, true)
+	for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+		b := w.base
+		requireSearchesHold(t, w, "before the steps",
+			[]string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message},
+			[]string{"issue " + b.issue, "ask " + b.ask, "message " + b.message})
+	}
 	if state == hiddenRowsMainState && !stopped {
 		walk.pastReads = hiddenRowsPastReads(func(w *hiddenRowsWorld) asof.Cut { return w.cut })
 	}
@@ -1207,15 +1213,17 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 // on either side. Present search on /api/v1/search, /api/v1/search/results and /api/v2 answers
 // the twin's counts, and the twin's hits as a set where no kind reaches its depth; the meaning
 // list of every meaning statement the head chooses (no project, one, two, status, author,
-// updated_since) is the twin's, item for item, in order and rank; the related-item check's
-// related items are the twin's as a set and its other-project offers the twin's exactly; the
-// answerer's search answers the twin's hits; both pickers choose the twin's terms with the twin's
-// idf; the gate answers the twin's verdicts, through the gate and through the refused create's
-// route; and every keyed write's replay is the twin's byte for byte. carol, who may read HOME and
-// PRIV, searches HOME alone while PRIV's rows change, and her searches of HOME, her picks and her
-// gate's verdicts are the twin's. A search at a cut taken after the first step answers the twin's
-// at every later step. After the delete step both sides rewrite search_items, and the reversal
-// pair's keyword order is then the twin's.
+// updated_since) is the twin's, item for item, in order and rank. The present has meaning arms
+// for issues, asks and messages alone, so a document or a comment is held through the keyword and
+// full searches, whose hits of each kind the walk checks before its steps (requireSearchesHold);
+// the related-item check's related items are the twin's as a set and its other-project offers the
+// twin's exactly; the answerer's search answers the twin's hits; both pickers choose the twin's
+// terms with the twin's idf; the gate answers the twin's verdicts, through the gate and through
+// the refused create's route; and every keyed write's replay is the twin's byte for byte. carol,
+// who may read HOME and PRIV, searches HOME alone while PRIV's rows change, and her searches of
+// HOME, her picks and her gate's verdicts are the twin's. A search at a cut taken after the first
+// step answers the twin's at every later step. After the delete step both sides rewrite
+// search_items, and the reversal pair's keyword order is then the twin's.
 //
 // The walk runs once with the search items worker taking each step, read before it takes it and
 // after, and once with the worker stopped.
@@ -1242,8 +1250,8 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
 		added := w.added
 		every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message,
 			added.fileComment, added.fileAsk}, added.tidewaterOnly...)
-		windowed := []string{added.issue, added.document, added.comment, added.ask, added.message, added.fileAsk}
-		requireHiddenRowsAppear(t, w, every, windowed)
+		requireSearchesHold(t, w, "once the rows are readable", every,
+			[]string{added.issue, added.ask, added.openAsk, added.message, added.fileAsk})
 		answered := w.relatedAnswer(t, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
 		if !slices.Contains(answered.named, added.ask) {
 			t.Errorf("the related-item check offers %s once PRIV is public, want PRIV's answered question %s among them", w.labelled(answered.named), added.ask)
@@ -1255,27 +1263,33 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
 	})
 }
 
-// requireHiddenRowsAppear fails t unless every keyword search of the walk answers each of every,
-// and every meaning list each of windowed: the control that the walk's searches can see the rows
-// it holds them to leave out.
-func requireHiddenRowsAppear(t *testing.T, w *hiddenRowsWorld, every, windowed []string) {
+// requireSearchesHold fails t unless each keywords_only and full search of the query on every
+// route answers each of matched, and each meaning list each of near, in state. The present runs
+// no document or comment meaning arm: it reads a document's or a comment's own windows only for
+// the candidates its keyword arms keep (searchMeaningUnindexedKinds, searchOwnWindowLegs), so a
+// meaning list of words no row holds answers no document and no comment, and those two kinds are
+// held through the keyword and full searches. Before the steps it is the walk's proof that each
+// kind's no-leak assertion reads hits of that kind; on a control copy, that the searches see the
+// rows the walk holds them to leave out.
+func requireSearchesHold(t *testing.T, w *hiddenRowsWorld, state string, matched, near []string) {
 	t.Helper()
 	query := url.QueryEscape(hiddenRowsQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		for target, want := range map[string][]string{
-			path + "?q=" + query + "&keywords_only=true" + limit: every,
-			path + "?q=" + meaning + limit:                       windowed,
+		for _, search := range []struct {
+			target string
+			shape  hiddenRowsSearchShape
+			want   []string
+		}{
+			{path + "?q=" + query + "&keywords_only=true" + limit, hiddenRowsKeywords, matched},
+			{path + "?q=" + query + limit, hiddenRowsFused, matched},
+			{path + "?q=" + meaning + limit, hiddenRowsMeaningList, near},
 		} {
-			shape := hiddenRowsKeywords
-			if strings.Contains(target, meaning) {
-				shape = hiddenRowsMeaningList
-			}
-			answer := w.searchAnswer(t, target, hiddenRowsReader, shape)
-			for _, item := range want {
+			answer := w.searchAnswer(t, search.target, hiddenRowsReader, search.shape)
+			for _, item := range search.want {
 				if !slices.Contains(answer.named, item) {
-					t.Errorf("%s answers %s once the rows are readable, want %s among them", target, w.labelled(answer.named), w.label(item))
+					t.Errorf("%s: %s answers %s %s, want %s among them", w.side, search.target, w.labelled(answer.named), state, w.label(item))
 				}
 			}
 		}
@@ -1329,8 +1343,7 @@ func TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult(t *testi
 			w.writeVisibility(t, graphstore.KindArtifact, w.refKey(t, near.spec), graphstore.VisibilityProject)
 		}
 		every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.openAsk, added.message}, added.tidewaterOnly...)
-		windowed := []string{added.issue, added.document, added.comment, added.message}
-		requireHiddenRowsAppear(t, w, every, windowed)
+		requireSearchesHold(t, w, "once alice's rows are readable", every, []string{added.issue, added.openAsk, added.message})
 		answered := w.relatedAnswer(t, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
 		if !slices.Contains(answered.named, added.issue) {
 			t.Errorf("the related-item check offers %s once alice's rows are readable, want her issue %s among them", w.labelled(answered.named), added.issue)
