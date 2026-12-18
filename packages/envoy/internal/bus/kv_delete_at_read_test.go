@@ -432,6 +432,12 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			if noStream != nil {
 				unsent = 1
 			}
+			// The server hands a publish to the stream and to the observer's subscription apart,
+			// so the stream's answer, and the answer to the observer's flush, can come before the
+			// publish reaches the observer. Wait for the deletes the row sent before counting them.
+			testwait.Eventually(t, "the observer to see the deletes that reached the server", func() bool {
+				return received.Load() >= row.want-unsent
+			})
 			if got := received.Load(); got != row.want-unsent {
 				t.Errorf("server received %d deletes, want %d", got, row.want-unsent)
 			}

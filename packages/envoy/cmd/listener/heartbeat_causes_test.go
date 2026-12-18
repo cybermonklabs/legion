@@ -330,13 +330,19 @@ func anotherTaskRepairError(t *testing.T) {
 
 // anotherTaskRepairUnanswered is anotherTaskRepairError with B's session-consumer connection going
 // through a relay that drops the create of the session's consumer B's repair sends, so its answer
-// never comes and the repair ends at the delete's own budget.
+// never comes and the repair ends at the delete's own budget. The rig holds B's delivery bounds on
+// a fake that nothing moves (holdRouteBounds), so the row gives B a fake of its own, whose Now
+// reads the wall clock as the rig's does, and moves it past the budget once the relay has dropped
+// the create. The racing registrations before the repair spend none of the budget, however long a
+// loaded runner takes over them.
 func anotherTaskRepairUnanswered(t *testing.T) {
 	c := newHeartbeatCase(t, causeRigConfig{})
 	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
 	relay := testnats.StartUnansweredRelayOn(t, c.url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
 	c.keep(t, s)
 	b := newRewriteRigWith(t, c.url, false, false, causeRigConfig{deliveryURL: relay.URL()})
+	budget := clocktest.New(time.Unix(0, 0))
+	b.deps.consumers.clock = clocktest.WithNow(budget, time.Now)
 	testwait.Eventually(t, "the second listener's copies to hold the entry and the interest row of "+s.id, func() bool {
 		_, err := b.harness.sessions.Get(s.id)
 		_, cached := b.harness.registry.Cached(s.id)
@@ -344,10 +350,24 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	})
 	r := &anotherTaskRow{causeCase: c, b: b, s: s, store: openSessionStore(t, c.url)}
 	r.holdBetweenPulls(t, r.s)
+	var deleted atomic.Bool
 	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
 		r.opened(t)
 		relay.Arm(1)
+		// The repair sends its create once this hook returns, and the hook runs inside the
+		// delete on the test's goroutine, so the wait for the drop and the move run on a
+		// goroutine of their own. A delete that ends with no create sent stops the wait.
+		go func() {
+			sent := func() bool { return relay.Sent() > 0 }
+			_ = testwait.InHelper("anotherTaskRepairUnanswered", "the second listener's repair to send the create the relay drops", func() bool {
+				return sent() || deleted.Load()
+			})
+			if sent() && !deleted.Load() {
+				budget.Advance(sessionConsumerCallTimeout)
+			}
+		}()
 	}, nil)
+	deleted.Store(true)
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
