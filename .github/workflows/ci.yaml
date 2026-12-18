@@ -201,8 +201,6 @@ jobs:
       # why: .github/ci-notes/ci-job-targets.md#a-jj-pin-change-proves-its-archives-provenance
       - name: Verify the attestation of each archive a changed jj pin names
         timeout-minutes: 6
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/scripts/jj-pin-attestation.sh "$(cat "$RUNNER_TEMP/ci-targets/base.txt")"
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'

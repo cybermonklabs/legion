@@ -11,19 +11,22 @@
 # must name `signer_workflow`, the path of that workflow in <owner>/<repo>, and `source_ref`, the
 # ref its runs publish from; a changed row that names either not at all, or in another shape, fails
 # before any read. Then it fetches the row's archive from the row's `primary`, the release download
-# address, held to the row's `primary_digest` (ci_tools_fetch_primary), and runs
-#   gh attestation verify <archive> --repo <owner>/<repo> \
+# address, held to the row's `primary_digest` (ci_tools_fetch_primary), and verifies it against the
+# attestations committed beside the pin, .github/ci-tools-attestations/sha256-<archive's sha256>.jsonl
+# (GitHub's attestations of that archive, one bundle a line, as the error below says how to make):
+#   gh attestation verify <archive> --bundle <that file> --repo <owner>/<repo> \
 #     --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> \
 #     --source-ref <source_ref> --deny-self-hosted-runners
 # --cert-identity compares the certificate's whole SubjectAlternativeName, the workflow and the ref
 # its run was on, where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with
 # the one named (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb), and
-# --source-ref is the ref the run was started on. A read that fails is followed by one more,
-# `--repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`,
+# --source-ref is the ref the run was started on. A bundle is signed data: a changed one, or one of
+# another archive, does not verify. A verification that fails is followed by one more of the same
+# bundle, `--repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`,
 # which says why, so each failure names its cause, naming the row:
-#   - a release with no attestation of that archive: GitHub's attestations API answers 404 for the
-#     archive's digest, and the message names the release and says it has none, for a person to
-#     decide that release;
+#   - an archive with no bundle committed: the message names the release and the command that
+#     writes the bundle from GitHub's attestations API, and says that where GitHub holds none, a
+#     person decides that release;
 #   - an attestation that a run on another ref made: gh's own words name the ref it was made on;
 #   - an attestation that another workflow made: the message names the identity the attestation
 #     carries beside the one the row holds it to;
@@ -42,7 +45,9 @@
 # commit, and where the base's manifest differs from HEAD's, reading it fetches it from origin.
 # That read prints git's and the server's text inside a stop-commands block (guarded), so a line
 # the server sent is text to the runner and never a workflow command.
-# gh reads GH_TOKEN, the job's token, and a read that token is refused fails the step.
+# The step holds no token: gh verifies a bundle the commit carries, reading no GitHub API, so the
+# targets job keeps no GH_TOKEN (ci.yaml's gate alone holds the run's token). It reads Sigstore's
+# trusted root over the network, which no GitHub rate limit governs.
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
 #
@@ -58,6 +63,7 @@ cd "$(dirname "$0")/../.."
 . .github/scripts/ci-tools.sh
 
 manifest=.github/ci-tools.yaml
+bundles=.github/ci-tools-attestations
 rows=(jj jj-aarch64)
 
 # guarded <command…>: the command, with what it writes to standard error inside a stop-commands
@@ -159,11 +165,6 @@ for row in "${changed[@]}"; do
 done
 [ "$missing" -eq 0 ] || exit 1
 
-# A 404 for the archive's digest from GitHub's attestations API: the release carries no attestation.
-no_attestation() {
-  grep -q 'HTTP 404: .*/attestations/sha256:' <<<"$1"
-}
-
 failed=0
 for row in "${changed[@]}"; do
   repo=$(github_repo "$row")
@@ -183,38 +184,41 @@ for row in "${changed[@]}"; do
     continue
   fi
   read -r sha256 _ < <(sha256sum -- "$archive")
+  bundle="$bundles/sha256-$sha256.jsonl"
+  if [ ! -s "$bundle" ]; then
+    echo "::error::jj-pin-attestation: $row: no attestation of $asset (sha256 $sha256), the archive of the release v$version of $repo, is committed: commit GitHub's attestations of it as $bundle with: gh api repos/$repo/attestations/sha256:$sha256 --jq '.attestations[].bundle | tojson' > $bundle. Where GitHub holds none, the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release" >&2
+    failed=1
+    continue
+  fi
   verify_status=0
-  answer=$(gh attestation verify "$archive" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
+  answer=$(gh attestation verify "$archive" --bundle "$bundle" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
-    echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo, made by $identity on $ref"
+    echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle verifies for $repo, made by $identity on $ref"
     continue
   fi
   failed=1
-  if no_attestation "$answer"; then
-    echo "::error::jj-pin-attestation: $row: the release v$version of $repo has no attestation: GitHub holds none for its archive $asset (sha256 $sha256), so nothing proves which build made it, and a person decides whether CI takes this release" >&2
-    continue
-  fi
   # gh answers an attestation another workflow made in the words it answers one that does not
-  # verify, so a second read, held to the repository and the ref alone, tells them apart.
+  # verify, so a second read of the same bundle, held to the repository and the ref alone, tells
+  # them apart.
   second_status=0
-  found=$(gh attestation verify "$archive" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
+  found=$(gh attestation verify "$archive" --bundle "$bundle" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
   second=$(cat "$scratch/second.err")
   made_by=''
   if [ "$second_status" -eq 0 ]; then
     made_by=$(jq -r '[.[].verificationResult.signature.certificate.subjectAlternativeName] | unique | join(", ")' <<<"$found" | first_line || true)
   fi
   # An attestation of the identity the row holds it to that the second read finds is one the first
-  # read failed for another reason (a refused or failed request): gh's first answer says which.
+  # read failed for another reason: gh's first answer says which.
   if [ "$second_status" -eq 0 ] && [[ $made_by != *"$identity"* ]]; then
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) verifies for $repo on $ref, but another workflow made it: its identity is ${made_by:-one gh does not name}, and this row holds it to $identity" >&2
   elif grep -q 'expected SourceRepositoryRef' <<<"$second"; then
-    # gh's lines can carry the server's text, and a carriage return in one quoted below would end
+    # gh's lines can carry the bundle's text, and a carriage return in one quoted below would end
     # the ::error:: line and start another the runner reads as a command, so none is kept.
     mismatch=$(grep -m 1 'expected SourceRepositoryRef' <<<"$second" | first_line)
     echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) was made by a run on another ref than $ref, which this row holds it to: $mismatch" >&2
   else
     last=$(grep -v '^[[:space:]]*$' <<<"$answer" | tail -n 1 | first_line || true)
-    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) does not verify for $repo: gh attestation verify exited $verify_status: ${last:-and printed nothing}" >&2
+    echo "::error::jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle does not verify for $repo: gh attestation verify exited $verify_status: ${last:-and printed nothing}" >&2
   fi
 done
 exit "$failed"

@@ -1,7 +1,8 @@
 # What `gh attestation verify` answered, for jj-pin-attestation.test.sh
 
 These files hold the shapes of `gh attestation verify` that `.github/scripts/jj-pin-attestation.sh` reads, which the stand-in gh of the harness `.github/scripts/jj-pin-attestation.test.sh` answers with.
-The script makes one read, `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref> --deny-self-hosted-runners`, and where that read fails with an attestation present, a second, `gh attestation verify <archive> --repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`, which says why. The captures below were made without `--deny-self-hosted-runners`, which refuses none of them: every captured attestation was made on a GitHub-hosted runner.
+The script verifies offline, against the bundle committed for the archive: one read, `gh attestation verify <archive> --bundle <bundle> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref> --deny-self-hosted-runners`, and where that read fails, a second of the same bundle, `gh attestation verify <archive> --bundle <bundle> --repo <owner>/<repo> --source-ref <source_ref> --deny-self-hosted-runners --format json`, which says why. An archive with no bundle committed is refused before gh is asked, so no shape below is that one. The captures below were made without `--deny-self-hosted-runners`, which refuses none of them: every captured attestation was made on a GitHub-hosted runner.
+Most captures were made before the script passed `--bundle`, reading the attestations from GitHub's API. OldFlakePRs checked on 2026-12-18, with gh 2.106.0 and the bundle of sjawhar/jj's archive `jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz` (sha256 2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f), with no token in an empty environment, that `--bundle` answers each shape in the same words: its own workflow and ref exited 0 and printed nothing; another workflow exited 1 with `Error: verifying with issuer "sigstore.dev"`; another ref exited 1 with `Error: expected SourceRepositoryRef to be refs/heads/main, got refs/heads/sami`; and the archive held to the other archive's bundle exited 1 with `Error: verifying with issuer "sigstore.dev"`.
 The implementer of INFRA-8091 captured them on 2026-12-07 with gh 2.98.0 (`/usr/local/bin/gh`, the real gh), from a shell whose standard output and standard error were files, as a step's are.
 Each shape is three files: `<shape>.out` is what gh printed on standard output, `<shape>.err` what it printed on standard error, and `<shape>.status` its exit status.
 Where a shape lists more than one command below, each of them printed exactly these bytes (`cmp` of the captures).
@@ -66,12 +67,3 @@ gh attestation verify gh_2.98.0_linux_amd64.tar.gz --repo cli/cli --source-ref r
 ```
 
 alter-bundle.py is a scratch script of INFRA-8091, kept with its evidence and not in this repository: it moves the 20th character of the `dsseEnvelope.signatures[0].sig` of each bundle whose payload's `predicateType` is `https://slsa.dev/provenance/v1`, and checks that one byte of the decoded signature moved.
-
-## no-attestation
-
-The sjawhar/jj archive, held to the workflow and the ref the jj rows name: that release carries no attestation, so GitHub's attestations API answered 404 for the archive's digest and gh exited 1, in both reads' forms.
-
-```sh
-gh attestation verify jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz --repo sjawhar/jj --cert-identity https://github.com/sjawhar/jj/.github/workflows/sami-build.yml@refs/heads/sami --source-ref refs/heads/sami
-gh attestation verify jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz --repo sjawhar/jj --source-ref refs/heads/sami --format json
-```

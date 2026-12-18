@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `jj-pin-attestation.sh`, the step of ci.yaml's targets job that proves a changed jj pin's
 # archive with its attestation: a pin that did not change from the base reads nothing, and a
-# changed one is fetched by its release download address, held to its row and verified with
-# `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity
+# changed one is fetched by its release download address, held to its row and verified offline
+# against the bundle committed beside the pin with `gh attestation verify <archive> --bundle
+# .github/ci-tools-attestations/sha256-<its sha256>.jsonl --repo <owner>/<repo> --cert-identity
 # https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>
 # --deny-self-hosted-runners`, the workflow and the ref its row names.
 #
@@ -15,9 +16,12 @@
 # release archives are small tarballs this file builds, served over file://
 # through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl first on PATH records each
 # address it is handed before it runs the real curl.
-# A stand-in `gh` first on PATH answers `gh attestation verify` as gh 2.98.0 answers it for the
-# attestation the case gives the archives, with the captured shape that answer is, kept in
-# testdata/jj-pin-attestation (its README gives the command that captured each one):
+# A stand-in `gh` first on PATH answers `gh attestation verify --bundle` as gh 2.98.0 answers it for
+# the attestation the case gives the archives, with the captured shape that answer is, kept in
+# testdata/jj-pin-attestation (its README gives the command that captured each one). Each case
+# whose head moves the pin commits a bundle for each of its archives, named by the archive's
+# sha256, as a change that moves a pin does; the stand-in reads no bundle's content, but refuses a
+# call whose bundle is not that file:
 #   - `genuine`: the attestation of cli/cli's release archive, whose identity and source ref are
 #     those verified-json.out holds. gh compares the identity first, while it verifies the bundle:
 #     a --cert-identity that is not that identity whole, or a --signer-workflow that is not a
@@ -26,7 +30,7 @@
 #     refs/heads/other, the one other ref captured. Otherwise it verifies: verified, or
 #     verified-json for --format json;
 #   - `altered`: that attestation with its signature one byte changed, answered does-not-verify;
-#   - `none`: no attestation, answered no-attestation.
+#   - `none`: no bundle committed, so gh is asked nothing.
 # It records each call it gets, with the sha256 of the archive the call names, so a case reads which
 # archive was verified, how, and for which repository.
 #
@@ -44,8 +48,9 @@
 #   5. a changed pin whose row names no signer workflow or no source ref fails before any read;
 #   6. gh's words that carry a carriage return, a planted `\r::warning::` in its last line, stay
 #      on the refusal's own line, each carriage return written as a space;
-#   7. a changed pin whose release has no attestation fails and names the release: both rows move to
-#      sjawhar/jj's release v0.46.0-sami.20261128-120945, whose archives carry none.
+#   7. a changed pin whose archive has no bundle committed fails before gh is asked and names the
+#      release and the command that writes the bundle: both rows move to sjawhar/jj's release
+#      v0.46.0-sami.20261128-120945, and the head commits no bundle.
 # Every case runs under `timeout`, so a script that waits for ever fails its case.
 #
 # NO CASE REACHES THE NETWORK: every case is the fixture origin, the captured files, the stand-in
@@ -83,10 +88,11 @@ mkdir -p "$work/bin" "$work/stage" "$work/origin"
 {
   printf '#!/usr/bin/env bash\nwork=%q\nfixtures=%q\n' "$work" "$fixtures"
   cat <<'GH'
-# The stand-in gh: <work>/stage/attestation is genuine, altered, none or planted, and each call is
+# The stand-in gh: <work>/stage/attestation is genuine, altered or planted, and each call is
 # answered as gh 2.98.0 answers it for that attestation and these flags (the harness's header says
 # how); planted answers what a case wrote to <work>/stage/planted.{out,err,status}, an answer no
-# capture holds.
+# capture holds. It refuses a call with no --bundle, or one whose bundle is not the committed
+# .github/ci-tools-attestations/sha256-<the archive's sha256>.jsonl, run from the checkout.
 set -euo pipefail
 refuse() {
   printf 'unexpected: %s\n' "$*" >> "$work/gh-calls"
@@ -100,11 +106,12 @@ digest=none
 [ ! -f "$file" ] || read -r digest _ < <(sha256sum -- "$file")
 printf '%s | %s\n' "${call[*]}" "$digest" >> "$work/gh-calls"
 shift 3
-repo='' identity='' signer='' ref='' json=''
+repo='' identity='' signer='' ref='' json='' bundle=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     # Every captured attestation was made on a GitHub-hosted runner, so the flag refuses none.
     --deny-self-hosted-runners) shift; continue ;;
+    --bundle) bundle=$2 ;;
     --repo) repo=$2 ;;
     --cert-identity) identity=$2 ;;
     --signer-workflow) signer=$2 ;;
@@ -114,13 +121,15 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
+# gh verifies the bundle it is handed and reads no API: a call with none, or with one that is not
+# the committed bundle of the archive it names, is no call the step makes.
+[ "$bundle" = ".github/ci-tools-attestations/sha256-$digest.jsonl" ] && [ -s "$bundle" ] || refuse "${call[@]}"
 answer() {
   cat "$fixtures/$1.out"
   cat "$fixtures/$1.err" >&2
   exit "$(cat "$fixtures/$1.status")"
 }
 case $(cat "$work/stage/attestation") in
-  none) answer no-attestation ;;
   altered) answer does-not-verify ;;
   planted)
     cat "$work/stage/planted.out"
@@ -211,10 +220,10 @@ ROW
 }
 
 # run_case <name> <attestation> <base rows: repo version shape workflow ref> <head rows: repo
-# version shape workflow ref>: the origin's base and head commits, the checkout of the head with
-# their whole history and no blobs, and one run of the script there with the base's sha, the
-# stand-in gh answering for the attestation given. Sets `out`, `status`, `gh_calls` and
-# `curl_calls`.
+# version shape workflow ref>: the origin's base and head commits, the head with a bundle committed
+# for each of its archives unless the attestation is `none`, the checkout of the head with their
+# whole history and no blobs, and one run of the script there with the base's sha, the stand-in gh
+# answering for the attestation given. Sets `out`, `status`, `gh_calls` and `curl_calls`.
 run_case() {
   local name=$1 attestation=$2 origin checkout base
   shift 2
@@ -231,7 +240,18 @@ run_case() {
   git_fixture -C "$work/$name/author" commit -q -m base
   base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
-  git_fixture -C "$work/$name/author" commit -q -am head
+  # A change that moves the pin commits a bundle for each new archive, named by its sha256; the
+  # stand-in gh reads no bundle's content. A case whose attestation is `none` commits none.
+  if [ "$attestation" != none ]; then
+    local arch digest
+    mkdir -p "$work/$name/author/.github/ci-tools-attestations"
+    for arch in x86_64 aarch64; do
+      digest=$(archive_of "$6" "$7" "$arch")
+      printf '{"stand-in bundle of":"sha256:%s"}\n' "$digest" > "$work/$name/author/.github/ci-tools-attestations/sha256-$digest.jsonl"
+    done
+  fi
+  git_fixture -C "$work/$name/author" add -A .github
+  git_fixture -C "$work/$name/author" commit -q -m head
   git_fixture -C "$work/$name/author" push -q "$origin" HEAD:refs/heads/main
   git_fixture clone -q --filter=blob:none --branch main "file://$origin" "$checkout"
   # A clone the origin did not filter holds the base's manifest, and no case would read it from
@@ -294,24 +314,24 @@ check "exits 0" "$(is "$status" 0)"
 check "fetches each new archive by its release download address" \
   "$(is "$curl_calls" "file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz
 file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz")"
-check "and asks gh once for each archive its row's primary_digest holds, for the repository, the whole identity and the ref the row names" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
-attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
+check "and asks gh once for each archive its row's primary_digest holds, against the bundle committed for it, for the repository, the whole identity and the ref the row names" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
+attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$arm.jsonl --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
 check "and says each attestation verifies, made by that workflow on that ref" \
-  "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
+  "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
 echo "case: a changed pin whose attestation does not verify fails and says it does not verify"
 # Its control: an overlay that passes every pin fails it.
 run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
-check "after it asked gh to verify each archive, held to the row's identity and ref and then to the ref alone" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
-2 attestation verify <archive> --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
+check "after it asked gh to verify each archive against its bundle, held to the row's identity and ref and then to the ref alone" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s|--bundle [^ ]*|--bundle <bundle>|; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --bundle <bundle> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
+2 attestation verify <archive> --bundle <bundle> --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
 check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
-  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
 check "and names no other cause" \
-  "$(is "$(contains "$out" 'has no attestation\|another workflow\|another ref')" false)"
+  "$(is "$(contains "$out" 'is committed:\|another workflow\|another ref')" false)"
 
 echo "case: a changed pin whose attestation another workflow or a run on another ref made fails and names what does not match"
 # Another workflow, a prefix of the attestation's own: its control replaces --cert-identity with
@@ -360,17 +380,18 @@ check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" 
 check "and quotes gh's line on the refusal's own line" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of .* does not verify for cli/cli: gh attestation verify exited 1: Error: verifying ::warning::planted$")"
 
-echo "case: a changed pin whose release has no attestation fails and names the release"
-# Its control: an overlay that passes every pin fails it.
+echo "case: a changed pin whose archive has no bundle committed fails before gh is asked and names the release"
+# Its control: an overlay that verifies without a bundle when none is committed fails it.
 run_case no-attestation none "${old[@]}" sjawhar/jj 0.46.0-sami.20261128-120945 address "${jj_from[@]}"
 jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64)
 check "exits 1" "$(is "$status" 1)"
-check "after it asked gh once for each archive, held to the release workflow and its ref" \
-  "$(is "$(grep -c -- '^attestation verify .* --repo sjawhar/jj --cert-identity https://github.com/sjawhar/jj/.github/workflows/sami-build.yml@refs/heads/sami --source-ref refs/heads/sami --deny-self-hosted-runners | ' <<<"$gh_calls")" 2)"
-check "and no more" "$(is "$(wc -l <<<"$gh_calls")" 2)"
-check "names the release and says it has no attestation" \
-  "$(contains "$out" "^::error::jj-pin-attestation: jj: the release v0.46.0-sami.20261128-120945 of sjawhar/jj has no attestation: GitHub holds none for its archive jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), so nothing proves which build made it, and a person decides whether CI takes this release$")"
+check "after it fetched each archive, held to its row" "$(is "$(wc -l <<<"$curl_calls")" 2)"
+check "and asked gh nothing" "$(is "$gh_calls" "")"
+check "names the archive, the release and the bundle the change must commit" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: no attestation of jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), the archive of the release v0.46.0-sami.20261128-120945 of sjawhar/jj, is committed: commit GitHub's attestations of it as .github/ci-tools-attestations/sha256-$jj_x86.jsonl with: gh api repos/sjawhar/jj/attestations/sha256:$jj_x86 --jq ")"
+check "and says a person decides a release with none" \
+  "$(contains "$out" "Where GitHub holds none, the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release$")"
 check "and names no other cause" \
   "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
 
-summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, and on a release with none, quoting gh's words on its own line"
+summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, and on an archive with no bundle committed, quoting gh's words on its own line"
