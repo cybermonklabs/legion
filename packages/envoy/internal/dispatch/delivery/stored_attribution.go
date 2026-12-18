@@ -68,8 +68,9 @@ import (
 // locks the owners of the moves' events (events.Broker.LockOwners), then the delivery rows it
 // writes, which it reads once more, appends the events, moves the head rows, and writes the
 // delivery rows in its last statement, whose change trigger takes the change log's lock
-// (lockChangesStatement). A head write takes the advisory lock, its head row, the owners and then
-// its delivery row in that order too, and RecordDeployedEvents its owner and then its delivery row.
+// (advisorystore.DeliveryChangeLog). A head write takes the advisory lock, its head row, the
+// owners and then its delivery row in that order too, and RecordDeployedEvents its owner and then
+// its delivery row.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

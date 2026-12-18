@@ -79,8 +79,9 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML workflow_conditions.py reads, in the sandbox: no case reaches
-    # the network, so the result is reused until an input changes.
+    # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
+    # imports, in the sandbox: no case reaches the network, so the result is reused until an input
+    # changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -139,7 +140,6 @@ def release_targets():
         data = [
             "check-changelog-fragments.py",
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
             "test-lib.sh",
         ],
         tools = ["pyyaml"],
@@ -161,8 +161,9 @@ def release_targets():
 
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
     # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
-    harness_test(
+    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
+    # the declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
         data = [
@@ -174,6 +175,7 @@ def release_targets():
             "test-lib.sh",
         ],
         tags = ["no-sandbox"],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
@@ -288,6 +290,8 @@ def release_targets():
             # package.
             "//packages/envoy/infra/internal/natschart:all_files",
             "//scripts:go-third-party-notices.sh",
+            # go-third-party-notices.sh builds go-licenses from it.
+            "//tools:pinned_go_licenses",
         ] + [
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
@@ -303,7 +307,8 @@ def release_targets():
     # links". The host go lists legion's packages for each release target, fetching the modules the
     # job's module cache lacks, and git lists the files release.yaml's version paths cover:
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
-    harness_test(
+    # It reads release.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths",
         timeout = "long",
         src = "check-legion-release-paths.sh",
@@ -317,4 +322,5 @@ def release_targets():
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["pyyaml"],
     )

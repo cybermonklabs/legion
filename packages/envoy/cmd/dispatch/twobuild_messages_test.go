@@ -307,7 +307,9 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(delivery))
+	// Under the test's give-up, not nats.go's 5 s MaxWait, which a loaded machine's acknowledgement
+	// can pass (connectEventPublisher).
+	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(delivery), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("publish %s: %v", envelope.Topic, err)
 	}
@@ -749,9 +751,13 @@ func pullRequestNumbers(first, count int) []int {
 
 // Messages and subscription settings pass between the two builds with none skipped, and no
 // message handled twice but where at-least-once delivery makes it so. Issues created on either
-// build produce outbox events whose ids are exactly the ids the stream holds. GitHub-shaped
-// messages are each handled, the set of their delivery ids the set handled, across a graceful
-// stop of the build that holds the intake: this tree first, then the previous build.
+// build produce outbox events whose ids are exactly the ids the stream holds, the events the
+// database held once both builds of the row had started left out: the lane's earlier builds wrote
+// some, the earlier one's seeded rows among them, and published them on a NATS server of their own
+// (laneDatabase), and the row's builds wrote others as they started, such as the delivery-rank
+// cutover's project.updated. GitHub-shaped messages are each handled, the set of their delivery ids
+// the set handled, across a graceful stop of the build that holds the intake: this tree first,
+// then the previous build.
 //
 // Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so when
 // a holder's process exits it may not have had every message it was delivered acknowledged, and a
@@ -817,6 +823,15 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 
 	head := streamHead(t, js)
+	// The events the database holds once both builds run are not the row's: the lane's earlier
+	// rows', and what a build wrote as it started, such as the delivery-rank cutover's
+	// project.updated of each project when the fleet first agrees on this tree
+	// (api.DeliveryRankCutover). Read after the stream's head, an event written before this read
+	// is left out of both sides below, and one written after it is published past the head.
+	lane := map[string]bool{}
+	for _, id := range queryRows(t, builds, "read the events the database holds before the row writes any", `select id::text from events`) {
+		lane[id] = true
+	}
 	settingsCursor := builds.previous().Output.Len()
 	baseline := readBusSettings(t, js)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
@@ -831,9 +846,10 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 		waitForEveryEventPublished(t, builds.database)
 		events := publishedEventIDs(t, builds)
+		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
 		streamed := map[string]bool{}
 		for _, item := range readStreamFrom(t, js, head) {
-			if item.Source == "dispatch" {
+			if item.Source == "dispatch" && !lane[item.SourceEventID] {
 				streamed[item.SourceEventID] = true
 			}
 		}

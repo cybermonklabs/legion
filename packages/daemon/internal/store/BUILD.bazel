@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "agent_conversations.go",
+        "answer_questions.go",
+        "answer_tool_calls.go",
         "capabilities.go",
         "claim_agent.go",
         "claim_indexes.go",
@@ -14,6 +17,7 @@ go_library(
         "controller_notices.go",
         "design_news_told.go",
         "fleet_alerts.go",
+        "gateway_class.go",
         "idle.go",
         "inflight.go",
         "issue_pod_disks.go",
@@ -114,6 +118,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",

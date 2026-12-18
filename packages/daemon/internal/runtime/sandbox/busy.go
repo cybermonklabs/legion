@@ -2,13 +2,10 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,46 +14,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 
-	"github.com/sjawhar/envoy/httpoutage"
-
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
-
-// serverBusy is whether err is the API server's answer that it is overloaded or failed, rather
-// than its refusal of the request. It is the one place the runtime tells the two apart. client-go
-// hands back a status for every answer that is not a success, so an error that carries none got no
-// answer — the client's own timeout, a connection that never reached the server — and is not busy.
-// A status is judged by its reason: TooManyRequests, which API Priority and Fairness answers once
-// client-go's own Retry-After retries ran out, InternalError, such as the 500 etcd's throttle
-// reaches a client as (`rpc error: code = ResourceExhausted desc = etcdserver: throttle: too many
-// requests`), ServerTimeout, Timeout and ServiceUnavailable are busy, and every other reason refuses
-// the request; only a status that names no reason is judged by its code, busy when it is an outage
-// (httpoutage.Is: a 408, a 429, or 500 and up). client-go names no reason for a 408 whose body
-// is no Kubernetes status (apierrors.NewGenericServerResponse has no case for it), and the API
-// server answers none of its own, so a 408 is a proxy in front of the server that did not take the
-// request in time. A status whose message says an admission webhook denied the request is a refusal
-// whatever its reason or code.
-func serverBusy(err error) bool {
-	if err == nil {
-		return false
-	}
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return false
-	}
-	s := status.Status()
-	if strings.Contains(s.Message, "denied the request") {
-		return false
-	}
-	switch s.Reason {
-	case metav1.StatusReasonTooManyRequests, metav1.StatusReasonInternalError, metav1.StatusReasonServerTimeout,
-		metav1.StatusReasonTimeout, metav1.StatusReasonServiceUnavailable:
-		return true
-	case metav1.StatusReasonUnknown:
-		return httpoutage.Is(int(s.Code))
-	}
-	return false
-}
 
 // launchKey marks a context as a launch's (launching).
 type launchKey struct{}
@@ -78,7 +38,7 @@ func isLaunch(ctx context.Context) bool {
 
 // resend sends one request and, when it is a launch's (launching), sends it again after a jittered
 // backoff (backoff.Wait from Options.BusyBackoff) for as long as the API server answers it
-// overloaded (serverBusy) and the launch's own deadline for it allows: the boot timeout from its
+// overloaded (fault.KubeResend) and the launch's own deadline for it allows: the boot timeout from its
 // first send, or ctx's deadline when that comes first — a request a launch's wait makes (await) has
 // that wait's budget as ctx's deadline, and a start that of its start step. What reaches the launch
 // is the server's answer to the request, or, once the deadline leaves no room for another wait or
@@ -87,7 +47,7 @@ func isLaunch(ctx context.Context) bool {
 // supervision charges a launch that failed. what names the request in the log.
 func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T, error)) (T, error) {
 	answer, err := send()
-	if !serverBusy(err) || !isLaunch(ctx) {
+	if !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() || !isLaunch(ctx) {
 		return answer, err
 	}
 	start := time.Now()
@@ -109,7 +69,7 @@ func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T,
 			return answer, fmt.Errorf("%w (the API server answered %s overloaded %d times in %s, %s)",
 				err, what, overloaded, time.Since(start).Round(time.Millisecond), stopped)
 		}
-		if answer, err = send(); !serverBusy(err) {
+		if answer, err = send(); !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
 			r.log.Info("sandbox runtime: the API server answered a launch's request it had answered overloaded",
 				"request", what, "overloaded", overloaded, "after", time.Since(start).Round(time.Millisecond), "error", err)
 			return answer, err

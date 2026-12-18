@@ -127,16 +127,14 @@ func TestSessionTitlesBootScale(t *testing.T) {
 // runSessionTitlesBootScale is one run of TestSessionTitlesBootScale, over sessions sessions.
 func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load int64, sessions int) {
 	ctx := context.Background()
-	name := "dispatch_titles_scale_" + randomDatabaseSuffix(t)
-	adminExec(t, admin, "create database "+name+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
 	// JIT off, as on production's Cloud SQL, so the boot this measures runs its statements as
-	// production's does (testdb.WithoutJIT; docs/testing.md, "A database a Go test creates").
-	adminExec(t, admin, testdb.WithoutJIT(name))
-	database, err := Open(ctx, databaseOn(admin, name))
+	// production's does: testdb.DatabaseOn turns it off on the database it makes (testdb.WithoutJIT;
+	// docs/testing.md, "A database a Go test creates"), and drops that database when the run ends.
+	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
 	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
+		t.Fatalf("open the run's database: %v", err)
 	}
+	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
 	})

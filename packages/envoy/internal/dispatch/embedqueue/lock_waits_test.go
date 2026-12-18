@@ -61,7 +61,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 				t.Fatalf("the counts transaction answered %v before it queued behind the held counts lock", err)
 			}
 			if !tc.endsAtItsBound {
-				time.Sleep(storetest.LockWaitPastTheDefault)
+				storetest.HoldPastTheDefault(t)
 				if err := holder.Commit(ctx); err != nil {
 					t.Fatalf("let the counts lock go: %v", err)
 				}

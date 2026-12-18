@@ -1,9 +1,9 @@
 -- content_sha256 pins the stored UTF-8 version bytes; content_sha256_source says
 -- whether they were hashed at insert or at a later backfill. Both are nullable so
 -- the previous release can roll beside this one: its inserts are pinned by the
--- trigger, as 'insert', in the approving transaction. No rows are rewritten here:
--- a census counting a backfill would refuse the deploy. docs.FillReviewContentHashes
--- fills old rows at boot, marked 'backfill'. This migration's census answers 0.
+-- trigger, as 'insert', in the approving transaction. No row is rewritten here.
+-- docs.FillReviewContentHashes fills old rows at boot, marked 'backfill'.
+-- replaces: 20261105084017_artifact_review_content_sha256.up.sql sha256:c65b5b01a3267994fcaa338d98f443f29968134b75d4b5d67610f81e8de12594
 create function artifact_version_text_sha256(artifact uuid, version integer)
 returns text language sql stable parallel safe as $$
     select encode(sha256(convert_to(v.markdown, 'UTF8')), 'hex')

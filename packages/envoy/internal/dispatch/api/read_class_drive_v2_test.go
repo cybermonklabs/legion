@@ -82,6 +82,7 @@ func init() {
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/schema-rechecks", "/artifacts/_test/schema-rechecks", "/_test/artifacts/schema-rechecks")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
@@ -120,12 +121,17 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
-	// Rows served at both versions by one declaration take the same drive at each mount.
+	// Rows served at both versions by one declaration take the same drive at each mount. The CI
+	// verification stamp's head is of driveRepo, the drive issue's repository by its project's
+	// default, and the drive's CI reader stamps every head (stampedCIStamps); the read resolves
+	// that repository through the walk of the issue's chain (refs.IssueRepoTerms).
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
+		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
@@ -166,8 +172,8 @@ func init() {
 		}
 	}
 	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
-	// whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists alone, and every credential of both
-	// pairs acts for P, so each is refused before the handler reads anything.
+	// whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names alone, and every
+	// credential of both pairs acts for P, so each is refused before the handler reads anything.
 	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",

@@ -71,6 +71,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
@@ -104,6 +105,5 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

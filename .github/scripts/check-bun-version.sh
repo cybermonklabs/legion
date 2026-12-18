@@ -53,7 +53,9 @@
 #      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
 #      or whose row copies another Bun release (a row is a copy of an upstream image or a build
 #      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
+#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
+#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -235,6 +237,11 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_bun_version holds only the files these three lists
+# keep, and the files this gate opens by path (PIN_FILE, CI_IMAGES, MISE_PATHS, MODULE.bazel), as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this gate
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 workflows = [
     path
@@ -587,7 +594,8 @@ for dockerfile in dockerfiles:
             if row is None:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
-                    f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
+                    f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
+                    f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
                     f"its rows, which image-publish.yaml's ci-images job copies"
                 )
                 continue
@@ -601,8 +609,9 @@ for dockerfile in dockerfiles:
             ):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
-                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "
-                    f"edit that row of {CI_IMAGES} to oven/bun:{pinned} and name its digest here"
+                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — add a row for "
+                    f"oven/bun:{pinned} to {CI_IMAGES} and name its digest here, and keep the row "
+                    f"this FROM names: a kept row may go once no pin or FROM names it"
                 )
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(

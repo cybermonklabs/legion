@@ -764,6 +764,10 @@ func projectRows() []planRow {
 				return err
 			})
 		}),
+		one("internal/store Store.LongClaimIssues 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", 63)
+			return err
+		}),
 	}
 }
 
@@ -823,6 +827,23 @@ func writeRows() []planRow {
 				return err
 			})
 		}),
+		{
+			// The claim holds a standing mark earlier than the one asked for, so the update writes
+			// nothing and the mark that stands is read in a statement of its own.
+			keys:   []string{"internal/store MarkClaimMessageTx 1", "internal/store MarkClaimMessageTx 2"},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
+			call: func(ctx context.Context, f *planFixture) error {
+				if _, err := f.st.pool.Exec(ctx, `update claims set message_mark_at = $2, last_turn_start = null where token = $1`,
+					string(planToken), at.Add(-time.Minute)); err != nil {
+					return err
+				}
+				f.meter.Reset()
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := MarkClaimMessageTx(ctx, tx, planToken, at)
+					return err
+				})
+			},
+		},
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
 			return err
@@ -846,6 +867,22 @@ func writeRows() []planRow {
 				return err
 			})
 		}),
+		{
+			// The claim holds a newer row's mark, so the update writes nothing and the mark the claim
+			// holds is read in a statement of its own.
+			keys:   []string{"internal/store markClaimSignOffTx 1", "internal/store markClaimSignOffTx 2"},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
+			call: func(ctx context.Context, f *planFixture) error {
+				if _, err := f.st.pool.Exec(ctx, `update claims set sign_off_mark_row = 200 where token = $1`, string(planToken)); err != nil {
+					return err
+				}
+				f.meter.Reset()
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := markClaimSignOffTx(ctx, tx, planToken, 100, at, 1)
+					return err
+				})
+			},
+		},
 		one("internal/store upsertClaim 1", pgplan.Bound{Allowance: 1}, upsert(existing)),
 		one("internal/store upsertClaim 1", pgplan.Bound{}, upsert(fresh)),
 	}

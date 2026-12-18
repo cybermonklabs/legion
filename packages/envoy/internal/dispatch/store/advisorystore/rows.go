@@ -84,6 +84,15 @@ type SQLMode struct {
 	KeyCapturedAt string // empty for a key captured at the registry's original base
 }
 
+// StatementCapture names the commit at which the key of a row's statements of one mode and scope
+// was captured, where a statement of that mode and scope joined the row after its keys were
+// captured (KeyCapturedAt).
+type StatementCapture struct {
+	Mode          Mode
+	Scope         Scope
+	KeyCapturedAt string
+}
+
 // Row describes a distinct key family: one advisory lock that Dispatch takes, and every key of
 // it. Name is the lock's class in the lock order (Order) and its timers' label; Key is its key
 // form; Modes are the modes it is taken in (exclusive, shared or tried); Scopes are the scopes it
@@ -91,7 +100,8 @@ type SQLMode struct {
 // says what it guards, and Why, for a lock of the whole deployment, why one lock serves it. A row
 // whose key hashes a value of each entity says in ChanceMeeting that two such keys can meet by
 // chance (TestEveryRowStatesWhatItGuards holds each of these). KeyCapturedAt names the commit at
-// which its keys were captured (testdata/keys_at_base.txt).
+// which its keys were captured (testdata/keys_at_base.txt), and StatementCaptures the commit of
+// each mode and scope whose statement joined the row later.
 //
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so outside the registry a lock is taken only through a take
@@ -100,19 +110,20 @@ type SQLMode struct {
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
 type Row struct {
-	Name          string
-	Key           Key
-	Modes         Mode
-	Scopes        Scope
-	Extent        Extent
-	Guards        string
-	Why           string
-	ChanceMeeting string
-	ReachedBy     string
-	KeyCapturedAt string // empty for keys captured at the registry's original base
-	Statements    []Statement
-	SQLModes      []SQLMode
-	unlockSQL     string
+	Name              string
+	Key               Key
+	Modes             Mode
+	Scopes            Scope
+	Extent            Extent
+	Guards            string
+	Why               string
+	ChanceMeeting     string
+	ReachedBy         string
+	KeyCapturedAt     string // empty for keys captured at the registry's original base
+	Statements        []Statement
+	StatementCaptures []StatementCapture
+	SQLModes          []SQLMode
+	unlockSQL         string
 }
 
 const (
@@ -125,6 +136,7 @@ const (
 	ProjectCopiesNamespace         int32 = 0x434F5059
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
+	HNSWFreezeWorkNamespace        int32 = 0x46525A45
 	DecisionStepKey                int64 = 0x4444454349534E53
 	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
@@ -132,9 +144,11 @@ const (
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
 	ObservationsLockKey            int32 = 6901
 	SearchIndexLockKey             int64 = 0x5352434849445842
+	IndexRetirementKey             int64 = 0x5245544952454958
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	MigrationKey                   int64 = 8150001
+	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	SessionOwnerName                     = "dispatch-session-owner"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
@@ -162,7 +176,21 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
-	issueRankSQL             = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	// issueRanksTry tries the distinct issue rank keys of the projects $1 once each, in ascending
+	// numeric key order, and stops at the first it is not granted, which is its one row: the least
+	// project name that gives it and the key. No row means every key was granted.
+	issueRanksTry = `with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k from tries where not granted`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
@@ -192,12 +220,16 @@ const (
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
+	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
+	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
+	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
+	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
 	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
 	// relation pr(number) that the statement around it binds.
 	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -220,6 +252,10 @@ const (
 	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
+	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
+	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
+	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
+	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
 )
 
 // The two storetest template locks take their class as $1, so a scheme of storetest's own rows
@@ -306,10 +342,15 @@ var (
 		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
 	}
+	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
+	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// were captured.
 	IssueRank = Row{
-		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Rank allocation and moves within one project's issue board.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}},
+		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
+		Statements:        []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "9f63309e"}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -444,6 +485,13 @@ var (
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
+	ClickHouseMigration = Row{
+		Name: "clickhouse-migration", Key: single(literal(ClickHouseMigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Application and recording of Dispatch's ClickHouse migrations.",
+		Why:           "Two replicas that boot at once must not apply ClickHouse's migrations together, and a key apart from Migration's keeps a ClickHouse that is slow or down from holding the Postgres migrations behind it.",
+		KeyCapturedAt: "055ea888",
+		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
+	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
 	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
 	// the registry times the Go take alone.
@@ -473,6 +521,13 @@ var (
 		Why:           "Every process builds the same collection of indexes; a second build must neither race a build nor drop the INVALID index it is still building, even after its caller stops.",
 		KeyCapturedAt: "6881c83adf4f3c77fe5773b62c60240f3eed3a33",
 		Statements:    []Statement{{Tried, Session, searchIndexBuildSQL}}, unlockSQL: searchIndexBuildUnlock,
+	}
+	IndexRetirement = Row{
+		Name: "index-retirement", Key: single(literal(IndexRetirementKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The drops of the indexes a release retires, and of the leftovers of their concurrent rebuilds.",
+		Why:           "Every process retires the same indexes; two processes of a roll must never drop one index at once, so a process that finds the key held drops nothing.",
+		KeyCapturedAt: "c610ad92",
+		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -539,6 +594,22 @@ var (
 		KeyCapturedAt: "5284aea0",
 		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
 	}
+	CIMergedHead = Row{
+		Name: "ci-merged-head", Key: single(hashInput("ci-merged-head:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The CI runs ci_merged_head_runs keeps of one repository's merged head: a write reads the head's kept runs and folds the listener's record into them, so two writers of one head, the merge and a settlement or either and a backfill, fold one after the other.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "a3763285",
+		Statements:    []Statement{{Exclusive, Transaction, ciMergedHeadSQL}},
+	}
+	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
+	// every pass off until both of its processes have booted.
+	HNSWFreezeWork = Row{
+		Name: "hnsw-freeze-work", Key: pair(literal(int64(HNSWFreezeWorkNamespace)), literal(0)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The VACUUMs of one HNSW freeze pass: the backend that runs them holds it, outside a transaction, for the whole pass.",
+		Why:           "A pass reads and freezes every HNSW heap of the database. A process that dies can leave its VACUUM backend working after its duty lease's backend has gone, and the key, held by the VACUUM backend itself, keeps the next pass off until that work ends.",
+		KeyCapturedAt: "23442222",
+		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -552,6 +623,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

@@ -600,7 +600,6 @@ function DeliveryControls({
             </>
           ),
           count: chosen.length,
-          label: "Filter",
           onOpenChange: setPanelOpen,
           open: panelOpen,
           stacked: true,
@@ -852,7 +851,7 @@ export function DeliveryPage(): ReactNode {
       </header>
 
       {notConfigured ? (
-        <section aria-labelledby="delivery-setup-heading" className="max-w-4xl">
+        <section aria-labelledby="delivery-setup-heading">
           <h2
             className={`text-base font-semibold ${textPrimaryOnCanvas}`}
             id="delivery-setup-heading"

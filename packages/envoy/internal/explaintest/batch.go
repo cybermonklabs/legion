@@ -75,8 +75,10 @@ func BatchedBy(t testing.TB, send func(pgx.Tx) error) []Statement {
 }
 
 // RecordedTx is a transaction that keeps every statement sent through it by Query, QueryRow or
-// Exec, with the arguments it bound, and runs each on the transaction it wraps: a reader or a
-// writer handed it answers as it would, and the test reads the plan of the statement it sent.
+// Exec, or queued on a batch it sends, with the arguments it bound, and runs each on the
+// transaction it wraps: a reader or a writer handed it answers as it would, and the test reads the
+// plan of the statement it sent. A batch's statements are kept in the order the batch holds them,
+// the statement_timeout a reader sets and gives back around a statement among them.
 type RecordedTx struct {
 	pgx.Tx
 	Sent []Statement
@@ -95,6 +97,13 @@ func (r *RecordedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 func (r *RecordedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	r.Sent = append(r.Sent, Statement{SQL: sql, Args: args})
 	return r.Tx.Exec(ctx, sql, args...)
+}
+
+func (r *RecordedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, query := range batch.QueuedQueries {
+		r.Sent = append(r.Sent, Statement{SQL: query.SQL, Args: query.Arguments})
+	}
+	return r.Tx.SendBatch(ctx, batch)
 }
 
 // Holding is the one statement of r.Sent whose text holds marker, which names the statement

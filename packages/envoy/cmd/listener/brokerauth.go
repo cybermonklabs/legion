@@ -33,6 +33,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -293,10 +294,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: b.config.BrokerURL,
-		Account:   b.config.account(),
-		Origins:   b.config.origins(),
-		Replay:    spentProofs{kv: kv},
+		BrokerURL:        b.config.BrokerURL,
+		Account:          b.config.account(),
+		Origins:          b.config.origins(),
+		Replay:           spentProofs{kv: kv},
+		ServesDelegation: true,
 		// The listener trusts a forwarding header for this only from a forwarding proxy
 		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
 		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes
@@ -392,7 +394,7 @@ func listenerSourceAddress(r *http.Request) string {
 // 'iat' plus ciphertoken.ProofLifespan plus that skew, so a proof recorded now can be presented
 // again for at most two skews and a lifespan from this moment, whatever its 'iat'. The extra
 // minute covers the skew between the listener that recorded it and the one that reads it, as the
-// margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin).
+// margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin).
 //
 // It is the bucket's TTL rather than a per-key one because every key means the same thing and
 // lives the same span: nothing reads a record back, so a key whose window has passed says
@@ -406,6 +408,28 @@ const spentProofRetention = 2*ciphertoken.ProofClockSkew + ciphertoken.ProofLife
 // memory would make a replica's first sight of a proof its first.
 type spentProofs struct {
 	kv bus.KeyValue
+	// clock times the bound of each create (spentProofCreateBound). It is nil in production, where
+	// the create is timed on the wall clock; a test hands a clocktest.Fake.
+	clock clock.Timeouts
+}
+
+// spentProofCreateBound is how long one presentation waits for its proof's create, from when the
+// check reaches it: the route budget this listener runs with (listenerSendRequestBudget, 3.5 s
+// in production). The check runs before any route budget starts, on a request that would
+// otherwise carry no deadline at all, and the bucket handle bounds a call with none by the client's
+// request wait (10 s), past the 5 s the client gives each attempt (contracts.ListenerCallTimeout).
+// With this bound the create gives the 503 a check that could not run gets (refuseBrokerToken's
+// check_failed, Retry-After: 1), which the client sends again with a fresh proof, inside its
+// attempt wherever the broker's introspection, which the check makes first under a 5 s bound of
+// its own (ciphertoken's HTTP client), answered in the 1.5 s the attempt has left: rather than a
+// request the client gave up on and retries while the listener still waits for the bucket.
+func spentProofCreateBound() time.Duration { return listenerSendRequestBudget }
+
+func (s spentProofs) clk() clock.Timeouts {
+	if s.clock == nil {
+		return clock.Real()
+	}
+	return s.clock
 }
 
 // CheckAndSetDPoPProofUsed records a proof as spent and reports whether it already was, which the
@@ -440,14 +464,17 @@ type spentProofs struct {
 func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
-	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
+	// The create is bounded by spentProofCreateBound, timed from here, within ctx, the request's.
+	ctx, cancel := clock.WithShownTimeout(s.clk(), ctx, spentProofCreateBound())
+	defer cancel()
+	// BoundedOn ends the wait with that bound, or with the connection the create went out on, as
 	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
-	// a connection nats.go is reconnecting. The create is sent under the request's context
-	// (bus.KeyValue.CreateWithin), so none of it is sent once the request has ended, while the lag
-	// of a deadline's timer stays under 100 ms: a create that landed after the request answered
-	// would read the proof as spent when its client presents it again after a 503. A create
-	// already on the wire may still land, which is the right way round for a record whose whole
-	// purpose is to be there.
+	// a connection nats.go is reconnecting. The create is sent under that context
+	// (bus.KeyValue.CreateWithin), so none of it is sent once the request or the bound has ended,
+	// while the lag of a deadline's timer stays under 100 ms: a create that landed after the request
+	// answered would read the proof as spent when its client presents it again after a 503. A
+	// create already on the wire may still land, which is the right way round for a record whose
+	// whole purpose is to be there.
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.CreateWithin(ctx, key, nil)
 	})

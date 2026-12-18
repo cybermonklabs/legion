@@ -42,9 +42,9 @@ export function rowControls(within: Locator | Page): Locator {
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
   await setExpanded("the row's filter trigger", trigger, "open");
-  // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
-  // the project List, the Board and a priority's own page.
-  const panel = page.getByRole("dialog", { name: /^Filters?$/ });
+  // `Filter` on every row's trigger: the Inbox, the Agents page, the Delivery page, the search
+  // bar, the project List, the Board and a priority's own page.
+  const panel = page.getByRole("dialog", { name: /^Filter$/ });
   await expect(panel).toHaveCount(1);
   return panel;
 }
@@ -172,20 +172,6 @@ export async function chooseDisplay(
   label = "View"
 ): Promise<void> {
   await displayChoice(await openDisplayMenu(page, label), section, value).click();
-}
-
-/** Picks one choice of the Inbox's **View** menu's **Show** section from the trigger inside
- *  `within` - the page, or the Inbox drawer - and shuts the menu again, and **More** where the
- *  menu stood among its items. */
-export async function chooseShow(
-  page: Page,
-  label: string,
-  within: Locator | Page = page
-): Promise<void> {
-  const menu = await openDisplayMenu(page, "View", within);
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  // The pick leaves the menu open on its trigger, which is pressed again to shut it.
-  await shutDisplayMenu(page, within);
 }
 
 /** A Board strip picker or the List table's header filter, by the name it carries. */

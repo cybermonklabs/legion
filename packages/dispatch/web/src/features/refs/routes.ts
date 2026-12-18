@@ -103,11 +103,18 @@ export type InboxSort = (typeof INBOX_SORTS)[number];
 export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
-/** Which of the reader's two lists is shown, the View menu's **Show**: their Inbox - every
- *  undismissed row, read or not - or what they have dismissed out of it. `inbox` is the default
- *  and is left out of the address, where the other is `?show=dismissed`. */
-export const INBOX_SHOWS = ["inbox", "dismissed"] as const;
+/** Which of the reader's two lists is shown: their Inbox - every undismissed row, read or not -
+ *  or Done, the threads they dismissed out of it and the asks they answered or replied to, which
+ *  the Done control in the Inbox's head opens. `inbox` is the default and is left out of the
+ *  address, where the other is `?show=done`. */
+export const INBOX_SHOWS = ["inbox", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
+
+/** Done's one narrowing of its own, **Answered by** (`?answered_by=`): the answered asks whose
+ *  answer an agent made through a personal token of the reader's that holds `approve` (`agent`),
+ *  and every other answered ask (`you`). Either keeps answered asks alone. */
+export const INBOX_ANSWERED_BY = ["agent", "you"] as const;
+export type InboxAnsweredBy = (typeof INBOX_ANSWERED_BY)[number];
 
 /** The value every filter uses for a row the field says nothing about: an issue with no
  *  priority, a thread with no urgency, a row belonging to no project. */

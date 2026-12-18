@@ -4,8 +4,9 @@
  *  way - the new issue page and the project's board - and the project page and its Architecture
  *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
  *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load, and the mark that lets its widest two widths resize the page it
- *  read at 1280 px rather than load it again (`reuseWide`).
+ *  width after the plain load, the mark that lets its widths above 1280 px resize the page it
+ *  read at 1280 px rather than load it again (`reuseWide`), and the mark that holds its column to
+ *  the width beside navigation (`fillsWidth`).
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
@@ -35,6 +36,9 @@ export interface LayoutSeed extends ReviewSeed {
   readonly agentSession: string;
   /** The picture uploaded to that session's conversation. */
   readonly agentArtifactSlug: string;
+  /** The answered ask whose three options run to 160 characters, which Done's `answered-opened`
+   *  state opens: its ask, which is its row's id in Done. */
+  readonly doneAnswered: string;
   /** The open approval request over a spec and its Verification document that the Inbox's
    *  `approval-opened` state opens: its ask, which is its Inbox row's id. */
   readonly inboxApproval: string;
@@ -127,11 +131,19 @@ export async function openCappedGroups(
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
  *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
- *  what it opened is drawn. */
+ *  what it opened is drawn.
+ *
+ *  A state may continue the state just before it in its route's list (`after`): `checkLayout`
+ *  (`e2e/layout-check.ts`) then runs its `act` on the page the earlier state's reading has just
+ *  read, in place of a fresh load. A route's first state acts on the page its plain reading has
+ *  just read, and every other state acts on a page loaded fresh. */
 export interface LayoutState {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
   readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
+  /** The name of the state just before this one in its route's list, whose reading left the page
+   *  this state's `act` runs on. `checkLayout` refuses a state whose `after` names any other. */
+  readonly after?: string;
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
@@ -159,7 +171,7 @@ export interface LayoutRoute {
    *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
-  /** Read at 1440 and 1920 px by resizing the page read at 1280 px, not by loading it again
+  /** Read at 1440 px and above by resizing the page read at 1280 px, not by loading it again
    *  (`RESIZED_WIDTHS` in `e2e/layout-check.ts`). Set only on a route whose page, from 1280 px
    *  up, follows a change of width - in CSS, or in code that listens for the resize - and holds
    *  nothing a resize keeps from the width before: no state, no width read once as it loads, no
@@ -167,6 +179,9 @@ export interface LayoutRoute {
    *  fresh at every width, which is what a new route does until its page is checked; a route with
    *  states never carries it (`checkLayout` refuses that). */
   readonly reuseWide?: true;
+  /** Held to the column rule in every reading (`capped-column` in `e2e/layout-measure.ts`), and
+   *  read at `WIDE_WIDTHS` as well. */
+  readonly fillsWidth?: true;
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -262,13 +277,13 @@ const sessionGroupsEdited: LayoutState = {
 
 /** That editor with every group's sessions opened by its "+N". */
 const sessionGroupsOpened: LayoutState = {
-  act: async (page, seed) => {
-    await sessionGroupsEdited.act(page, seed);
+  act: async (page) => {
     await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
       atLeast: 1,
       group: "group-sessions",
     });
   },
+  after: sessionGroupsEdited.name,
   name: "session-groups-opened",
   requiredGroups: ["group-sessions"],
 };
@@ -333,12 +348,27 @@ const inboxApprovalOpened: LayoutState = {
   name: "approval-opened",
 };
 
+/** The stress layer's answered ask whose three options run to 160 characters, opened in Done by
+ *  its own row: the reading column, or below the wide layout the reading view, draws the ask's
+ *  card and the record of the reader's answer, whose chosen option is a pill of those 160
+ *  characters in a list of R3 (`DonePane.tsx`). The page is read once that record is drawn. */
+const doneAnsweredOpened: LayoutState = {
+  act: async (page, seed) => {
+    await openInboxRow(page, seed.doneAnswered);
+    await page
+      .locator(`[data-done-record] li[data-answer-row="${seed.doneAnswered}"]`)
+      .first()
+      .waitFor();
+  },
+  name: "answered-opened",
+  requiredGroups: ["options"],
+};
+
 /** That row opened and left again by the reading view's own Inbox control, which brings the
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
  *  it up the list never left, so this reads the opened row beside it. */
 const inboxBackToList: LayoutState = {
-  act: async (page, seed) => {
-    await inboxItemOpened.act(page, seed);
+  act: async (page) => {
     if (hasReadingPane(page)) return;
     await page
       .getByTestId("inbox-reading-view")
@@ -347,6 +377,7 @@ const inboxBackToList: LayoutState = {
     await page.getByTestId("inbox-reading-view").waitFor({ state: "detached" });
     await page.getByTestId("inbox-list").waitFor();
   },
+  after: inboxItemOpened.name,
   name: "back-to-list",
 };
 
@@ -385,9 +416,9 @@ const issueDetailsOpen: LayoutState = {
  *  entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
   act: async (page) => {
-    await openIssueHeaderDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
   },
+  after: issueDetailsOpen.name,
   name: "groups-expanded",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };
@@ -437,9 +468,10 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
   };
 }
 
-/** What a reviewed route adds here: its states, the groups it must mark, its floor, and whether
- *  its widest widths resize the page (`reuseWide`). A route that is not marked, here or in
- *  `layoutRoutes` below, loads fresh at every width, each for its reason:
+/** What a reviewed route adds here: its states, the groups it must mark, its floor, whether its
+ *  widest widths resize the page (`reuseWide`), and whether its column fills the width
+ *  (`fillsWidth`). A route that is not marked `reuseWide`, here or in `layoutRoutes` below, loads
+ *  fresh at every width, each for its reason:
  *  - every route with states: a state leaves the page changed - a drawer or a dialog open, rows
  *    selected or searched, a capped list opened - where the next width would resize it, so
  *    `checkLayout` refuses the mark on such a route. Among them are `agents`, `project-issues`,
@@ -457,20 +489,26 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
  *    and a scroll it did not make after that is read as the reader's own, which draws "Jump to
  *    latest". */
 const additions: Readonly<
-  Record<string, Pick<LayoutRoute, "minElements" | "requiredGroups" | "reuseWide" | "states">>
+  Record<
+    string,
+    Pick<LayoutRoute, "fillsWidth" | "minElements" | "requiredGroups" | "reuseWide" | "states">
+  >
 > = {
   "agent-workspace": { minElements: shortPage(7) },
   agents: {
     requiredGroups: ["roles"],
     states: [peekDrawer, allAgentsSelected, groupsExpanded],
   },
-  answers: { minElements: shortPage(32), reuseWide: true },
   broadcast: { minElements: shortPage(48), reuseWide: true },
   broadcasts: { minElements: shortPage(14), reuseWide: true },
-  "credentials-machine": { minElements: shortPage(24), reuseWide: true },
+  "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
-  delivery: { states: [sessionGroupsEdited, sessionGroupsOpened] },
+  delivery: { fillsWidth: true, states: [sessionGroupsEdited, sessionGroupsOpened] },
+  // Done's answered ask opened, whose record draws the chosen option of 160 characters. Its own
+  // region drew 111 elements at 360 px on the stress seed, and 108 at 900 px, close to
+  // MIN_ELEMENTS (measured: builds Job infra-8121-done-e2e-measure-done-floor-979vk).
+  done: { minElements: shortPage(111), states: [doneAnsweredOpened] },
   // Each child's links are a capped group of their own, in every state: a state's groups replace
   // the route's.
   "issue-children": {
@@ -487,7 +525,7 @@ const additions: Readonly<
   machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
-  pipeline: { reuseWide: true },
+  pipeline: { fillsWidth: true, reuseWide: true },
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
@@ -495,7 +533,7 @@ const additions: Readonly<
   "project-documents": { minElements: shortPage(40), reuseWide: true },
   // The Labels cell of the stress issue's row, which the searched table draws.
   "project-issues": { states: [twoRowsSelected, stressRowSearched] },
-  settings: { reuseWide: true },
+  settings: { fillsWidth: true, reuseWide: true },
 };
 
 const reviewed: readonly LayoutRoute[] = reviewRoutes
@@ -517,8 +555,12 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
  *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
  *  lists to the table. */
 export const layoutUnread: Readonly<Record<string, string>> = {
+  "answers-redirect":
+    "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
   credentials:
     "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
+  "replies-redirect":
+    "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
   "unsent-edits":
     "It lists only the edits this browser saved and could not send, which a layout browser starts with none of, so it would read the empty state alone; e2e/kept-edits.e2e.ts reads the page with rows in it.",
   "unsent-edits-document":
@@ -538,8 +580,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     ready: (page) => [
       page.getByTestId("issue-column"),
       // The stress issue's whole title, and its labels: one of them drawn, or - where the page
-      // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
-      // thirteen.
+      // folds every one of them by width, as at 360 px - its count of all thirteen.
       page
         .locator("[data-issue-page]")
         .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),

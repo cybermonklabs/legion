@@ -307,6 +307,10 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the
@@ -344,6 +348,20 @@
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.
 //
+// envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
+// request a route's line is written for (accesslog.Observer): from the route taking the request to
+// the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event
+// stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
+// or other for any other; route is the mounted pattern the request's line names, or unmatched or
+// refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
+// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
+// the request as its handler left it, so they reach a reply, and a response that streams keeps the
+// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
+// and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
+// The probes, /metrics and the web app's pages and files write no request line, so they and a
+// scrape are not timed.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //
@@ -377,7 +395,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261211205958_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261220164500_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -527,20 +545,28 @@
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     project's rank allocation, a root's spec terms, a person's marks, the row of the message a
-//     delivery is accepted on (lockDeliveredMessage), the rows of the messages a stop withdraws
-//     (lockWithdrawnMessages), the row of the parent a reply names a block of
-//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply marks
-//     read (queueOwnAgentReplyRootLock). Also the Inbox's rows, under its own 10 s: the Agent
-//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
-//     and the caller's threads (lockInboxThreads).
+//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
+//     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
+//     the row of the parent a reply names a block of (queueReplyParentMessageLock) and the root of
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock). Also the
+//     Inbox's rows, under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the
+//     caller's dismissals of them (lockInboxAgentThreads) and the caller's threads
+//     (lockInboxThreads).
+//   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
+//     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of store.RecordReachedProjects.
-//   - In delivery: a program's deploys, the session groups and the change log's lock. In
-//     prioritystore: the priority order's rank allocation.
-//   - In store: the search items lock of the worker and the fill (lockSearchItems); and the lock
-//     that the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers).
+//     locks of accessrule.RecordReachedProjects.
+//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
+//     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
+//     (lockStoredPullRequests), and a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
+//     staging start (Store.StartStaging) and the link reads of a staging half's pull requests
+//     (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
+//   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
+//     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
+//     snippet cache's publication (GitHubSnippets.Publish); and a pending GitHub link's row,
+//     which a completion holds to its commit (lockPendingLink).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -568,9 +594,11 @@
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
 // shutdown settlement's room lock is a waiting registry take: it lifts the role's default
-// statement_timeout, while its own 100 ms lock_timeout remains effective. The write phase's owner
-// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
-// once where the read phase holds it.
+// statement_timeout, while its own 100 ms lock_timeout remains effective. The meaning vectors
+// partition attach's table lock waits through store.ExecLockWait, and its own 500 ms lock_timeout
+// ends that wait (attachMeaningVectorPartitionInTx). The write phase's owner lock
+// (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at once
+// where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
@@ -579,35 +607,42 @@
 // TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
-// TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers, in
-// internal/dispatch/api/lock_wait_guard_test.go, holds the server's source to this section.
-// A statement that it reads as taking a lock that waits must reach Postgres through one of the
-// helpers above, which it checks at the calls that carry the lock, or stand on its named list of
-// exemptions under an entry that names that statement with its reason, such as the reasons this
-// section gives. A new lock that does neither fails the test, in an exempt function as anywhere else.
-// It reads no file of the registry, whose take paths lift the default themselves, and holds each
-// take a caller embeds in a statement of its own to the same two lists at the caller, whatever its
-// statement shows.
+// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
+// runs, holds the server's source to this section. A statement that it reads as taking a lock that
+// waits must reach Postgres through one of the helpers above, which it checks at the calls that
+// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
+// that names that statement with its reason, such as the reasons this section gives. A new lock
+// that does neither fails the vet, in an exempt function as anywhere else. It reads no file of the
+// registry, whose take paths lift the default themselves, and holds each take a caller embeds in a
+// statement of its own to the same two lists at the caller, whatever its statement shows. Each
+// package that holds a helper site (lockwaits.HelperSites) declares, in a test file of its own, a
+// test whose name ends in PastTheRolesDefault.
 //
-// The test reads a lock spelled in a literal, in a chain of literals and constants, in a
-// fmt.Sprintf, or in a chain that concatenates a local that its function declares once and sets
-// only from literals or constants, once for each value the local can take. It also reads a
-// statement whose only work is to call a function of the server's migrations whose body does
-// nothing but take a lock that waits, such as public.priority_members_lock(). It misses these forms:
+// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
+// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
+// its function declares once and sets only from literals or constants, once for each value the
+// local can take. It also reads a statement whose only work is to call a function of the server's
+// migrations whose body does nothing but take a lock that waits, such as
+// public.priority_members_lock(): go vet gives it no SQL file, so it reads those functions from
+// lockwaits.LockFunctions, which TestTheLockFunctionsAreTheLockWaitsAnalyzersList
+// (internal/dispatch/api/lock_wait_functions_test.go) holds to the migrations. It misses these
+// forms:
 //
 //   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
 //     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
 //   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
 //     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the scan cannot fold (one set from a call, a parameter,
-//     a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
+//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
+//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
 //     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
 //     literals, because its text is known only at run time.
 //   - An advisory or row lock written without select or perform (such as
 //     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the Go scan requires select or perform beside those clauses, matches only literal
+//     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
+//   - A lock in a file whose build constraints leave it out of every linux tag set code_rules_vet
+//     vets: go vet gives the analyzer no such file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.
@@ -640,7 +675,7 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds none of these forms; review, not this test, holds a new one to the rule.
+// holds none of these forms; review, not this analyzer, holds a new one to the rule.
 //
 // # Caller share of database time
 //

@@ -24,6 +24,8 @@ const (
 	waitRoleDefault = 200 * time.Millisecond
 	// waitPastTheDefault is how long a holder keeps its lock once the waiter queued behind it.
 	waitPastTheDefault = 500 * time.Millisecond
+	// waitSpanWhy is why a holder keeps its lock past a session's default with a span (testwait.Span).
+	waitSpanWhy = "no state shows whether the session's default statement_timeout will cut a take that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
 // slowPool is a pool on pool's database whose every session starts at a statement_timeout of
@@ -166,7 +168,7 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 			waited := make(chan error, 1)
 			go func() { waited <- row.wait(ctx, waiter) }()
 			awaitQueuedBehind(t, holder, pid, waited)
-			time.Sleep(waitPastTheDefault)
+			testwait.Span(t, waitPastTheDefault, waitSpanWhy)
 			must(t, holder.Commit(ctx))
 			if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
 				t.Fatalf("the wait answered %v after waiting %s past the default of %s, want nil: a take that waits lifts the default", err, waitPastTheDefault, waitRoleDefault)
@@ -406,7 +408,7 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 		waited := make(chan error, 1)
 		go func() { waited <- wait(ctx, tx) }()
 		awaitQueuedBehind(t, holder, pid, waited)
-		time.Sleep(waitPastBoth)
+		testwait.Span(t, waitPastBoth, waitSpanWhy)
 		must(t, holder.Commit(ctx))
 		if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
 			t.Fatalf("the wait answered %v after waiting %s past its connection's default of %s, want nil: a take that waits lifts the default its connection opened with", err, waitPastBoth, opened)
