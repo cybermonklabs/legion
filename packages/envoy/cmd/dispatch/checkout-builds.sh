@@ -86,14 +86,15 @@ build() {
   fi
 }
 
-build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
+# CONTROL: the stamp differs from COMMIT, the commit the test reads (rotated by one digit).
+build -ldflags "-X main.buildCommit=${commit:1}${commit:0:1}" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
 
 # The overlay's manifest is encoded as raisedManifest's json.Marshal of a map encodes it: keys
 # sorted (-S), compact (-c), no final newline (-j). The key order of a type's attributes is the
 # order the server writes them in a typed block, so a manifest in the file's own order would be
 # another build.
-"$jq" -S -c -j '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
-  attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
+# CONTROL: the overlay stands the manifest for itself, not raised and declaring no newer.
+"$jq" -S -c -j '.' "$ws/$schema" >"$output/newer-blocks.json"
 printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
 build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
