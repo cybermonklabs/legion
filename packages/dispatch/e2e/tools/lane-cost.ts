@@ -1182,6 +1182,7 @@ function seedMeasures(
       const seedPhaseMs = attempt.nav === undefined ? 0 : attempt.nav.startMs - attempt.hooksEndMs;
       const firstPage =
         attempt.nav === undefined ? "" : attempt.nav.address.replace(ADDRESS_ID, ":id");
+      // A target's stack comes from its label in the population index, never from a page's state.
       if (stackOf(attempt.record.label) === "stub") {
         const served = { count: 0, dbMs: 0, ms: 0, nodeCount: 0, nodeMs: 0 };
         return { attempt, firstPage, seed: new Map(), seedPhaseMs, served, stub: true };
