@@ -48,9 +48,11 @@ func TestLean_noticeRun_get_put(t *testing.T) { wire.Check(t, "Notice.noticeRun_
 var conflictRows = leanlink.NewTheorems(project, "Cores.Notice.ConflictRows",
 	"Notice.ConflictRows.live_reached", "Notice.ConflictRows.not_delivered_publishes_again",
 	"Notice.ConflictRows.holder_refusal_to_controller", "Notice.ConflictRows.denied_to_controller",
-	"Notice.ConflictRows.no_session_to_controller", "Notice.ConflictRows.released_delivers_and_starts",
-	"Notice.ConflictRows.paused_to_controller", "Notice.ConflictRows.paused_with_controller_to_outage",
-	"Notice.ConflictRows.pause_order")
+	"Notice.ConflictRows.no_subscriber_kept_then_controller", "Notice.ConflictRows.no_claim_to_controller",
+	"Notice.ConflictRows.released_delivers_and_starts", "Notice.ConflictRows.paused_to_controller",
+	"Notice.ConflictRows.paused_with_controller_to_outage",
+	"Notice.ConflictRows.paused_controller_first_never_published",
+	"Notice.ConflictRows.paused_owner_first_publishes")
 
 func TestLean_ConflictRows_live_reached(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.live_reached")
@@ -68,8 +70,12 @@ func TestLean_ConflictRows_denied_to_controller(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.denied_to_controller")
 }
 
-func TestLean_ConflictRows_no_session_to_controller(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.no_session_to_controller")
+func TestLean_ConflictRows_no_subscriber_kept_then_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.no_subscriber_kept_then_controller")
+}
+
+func TestLean_ConflictRows_no_claim_to_controller(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.no_claim_to_controller")
 }
 
 func TestLean_ConflictRows_released_delivers_and_starts(t *testing.T) {
@@ -84,8 +90,12 @@ func TestLean_ConflictRows_paused_with_controller_to_outage(t *testing.T) {
 	conflictRows.Check(t, "Notice.ConflictRows.paused_with_controller_to_outage")
 }
 
-func TestLean_ConflictRows_pause_order(t *testing.T) {
-	conflictRows.Check(t, "Notice.ConflictRows.pause_order")
+func TestLean_ConflictRows_paused_controller_first_never_published(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_controller_first_never_published")
+}
+
+func TestLean_ConflictRows_paused_owner_first_publishes(t *testing.T) {
+	conflictRows.Check(t, "Notice.ConflictRows.paused_owner_first_publishes")
 }
 
 // fault is a planted fault's module: refutes proves the plant breaks a statement, and control that
