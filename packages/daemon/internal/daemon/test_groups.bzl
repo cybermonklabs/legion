@@ -1602,6 +1602,7 @@ GROUPS = [
         "TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork",
         "TestIdleReleaseAndWake",
         "TestKeyedAgentsWorkAcrossTheTasksOfOnePlan",
+        "TestPlantRetroReturnMainShapeReadsTheColumnBeforeTheRetirement",
         "TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline",
         "TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain",
         "TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath",
