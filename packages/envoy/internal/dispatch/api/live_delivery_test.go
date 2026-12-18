@@ -176,10 +176,11 @@ func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...mod
 	rig.served.deps.Events.Publish(appended...)
 }
 
-// subscribed is a socket of alice's subscribed to the event feed from where the relay stands.
+// subscribed is a socket of alice's page, which names its build as a signed-in page must,
+// subscribed to the event feed from where the relay stands.
 func (rig deliveryRig) subscribed(t *testing.T) *socketClient {
 	t.Helper()
-	client := rig.open(t, gws.DefaultDialer, asUser("alice")).read()
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice")).read()
 	subscribeEvents(t, client, "feed", nil)
 	return client
 }
@@ -327,7 +328,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		tx := rig.begin(t)
 		event := rig.appendIn(t, tx, rig.message("before the subscription"))
 		rig.commitAndPublish(t, tx, event)
-		client := rig.open(t, gws.DefaultDialer, asUser("alice")).read()
+		client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice")).read()
 		since := event.ID - 1
 		subscribeEvents(t, client, "feed", &since)
 		if frame := eventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
