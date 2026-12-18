@@ -120,6 +120,7 @@ go_test(
         "role_expiry_test.go",
         "role_forward_late_test.go",
         "role_forward_notices_test.go",
+        "role_forward_wire_test.go",
         "role_keep_test.go",
         "role_test.go",
         "role_undelivered_notes_test.go",

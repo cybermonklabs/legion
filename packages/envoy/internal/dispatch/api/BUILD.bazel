@@ -1958,6 +1958,7 @@ go_test(
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
         "unheld_role_keep_test.go",
+        "unheld_role_reach_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
