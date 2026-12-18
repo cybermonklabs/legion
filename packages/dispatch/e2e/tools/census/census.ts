@@ -22,11 +22,12 @@ import {
   baselineRelPath,
   baselinesRelDir,
   compareRule,
+  itemsAbove,
   readOptionalDiskFile,
   updateRuleBaseline,
   writeBaselineFile,
 } from "./items";
-import type { Population, Rule } from "./rule";
+import type { CensusFile, Population, Rule } from "./rule";
 import { rule as specChoices } from "./rules/spec-choices";
 
 /** The rules the census runs, each a module of `rules/`. */
@@ -84,33 +85,59 @@ function populationsNeededBy(rules: readonly Rule[]): Set<Population> {
  *  a read that found no file and a tree with no item print the same count of items. */
 function printAndCheckPopulations(
   populations: PopulationFiles,
-  needed: ReadonlySet<Population>
+  needed: ReadonlySet<Population>,
+  source = ""
 ): boolean {
-  console.log("populations:");
+  console.log(`${source}populations:`);
   let known = true;
   for (const pop of allPopulations) {
     if (!needed.has(pop)) continue;
     const count = populations.get(pop)?.length ?? 0;
     console.log(`  ${pop}: ${count}`);
     if (count === 0) {
-      console.error(`UNKNOWN: population ${pop} has 0 files`);
+      console.error(`UNKNOWN: ${source}population ${pop} has 0 files`);
       known = false;
     }
   }
   return known;
 }
 
+/** A rule's listing over the files it reads, printed under its summary, and whether the rule read
+ *  anything: a rule that has a listing and returned none read no file, which the census says
+ *  rather than printing a clean count. A rule with no listing reads its population's count. */
+function printAndCheckListing(rule: Rule, files: readonly CensusFile[], where = ""): boolean {
+  const listing = rule.listing?.(files);
+  if (listing === undefined) return true;
+  for (const reading of listing) console.log(`  ${reading.file}: ${reading.reading}`);
+  if (listing.length > 0) return true;
+  console.error(`UNKNOWN: ${rule.id} read no file ${where}, so its listing says nothing`);
+  return false;
+}
+
+/** `--update`: each rule's baseline loses the lines the checked tree no longer holds, and gains
+ *  none. It makes no comparison with a base, so a person runs it with no network; the check the
+ *  command makes without `--update` is what holds a baseline to its base. An item the pruned
+ *  baseline does not hold is still a new item, and this fails on it rather than reporting a clean
+ *  update. */
 function runUpdate(repoRoot: string, rules: readonly Rule[]): number {
   const needed = populationsNeededBy(rules);
   const working = readWorkingTreePopulations(repoRoot, needed);
   if (!printAndCheckPopulations(working, needed)) return 1;
+  let newItems = 0;
   for (const rule of rules) {
+    const files = filesForRule(working, rule.reads);
+    console.log(`${rule.id}: ${rule.summary}`);
+    if (!printAndCheckListing(rule, files)) return 1;
+    const items = rule.find(files);
     const rel = baselineRelPath(rule.id);
-    const items = rule.find(filesForRule(working, rule.reads));
     const next = updateRuleBaseline(rule, items, readOptionalDiskFile(repoRoot, rel));
     writeBaselineFile(repoRoot, rel, next);
+    for (const item of itemsAbove(items, next)) {
+      console.error(`  error: ${rule.id}: new item: ${item.file}: ${item.content}`);
+      newItems += 1;
+    }
   }
-  return 0;
+  return newItems > 0 ? 1 : 0;
 }
 
 function runCheck(
@@ -133,11 +160,22 @@ function runCheck(
     head.sha === undefined ? undefined : readFilesAtRevision(repoRoot, head.sha, baselinesRelDir);
 
   // The base's tree is read only where a rule's baseline is absent from the base and present at
-  // the head: then the head's lines are held to the items the base already had.
+  // the head: then the landed lines are held to the items the base already had. A base whose
+  // population or listing is empty says UNKNOWN, since a line would then land against nothing.
   let basePopulations: PopulationFiles | undefined;
   const itemsAtBase = (rule: Rule) => () => {
-    basePopulations ??= readRevisionPopulations(repoRoot, base.sha, needed);
-    return rule.find(filesForRule(basePopulations, rule.reads));
+    const where = `at base ${base.sha}`;
+    if (basePopulations === undefined) {
+      basePopulations = readRevisionPopulations(repoRoot, base.sha, needed);
+      if (!printAndCheckPopulations(basePopulations, needed, `${where}, `)) {
+        throw new Error(`UNKNOWN: the census read no file of the population ${where}`);
+      }
+    }
+    const files = filesForRule(basePopulations, rule.reads);
+    if (!printAndCheckListing(rule, files, where)) {
+      throw new Error(`UNKNOWN: ${rule.id} read no file ${where}`);
+    }
+    return rule.find(files);
   };
 
   let errorCount = 0;
@@ -145,15 +183,8 @@ function runCheck(
   for (const rule of rules) {
     const files = filesForRule(working, rule.reads);
     const items = rule.find(files);
-    const listing = rule.listing?.(files);
     console.log(`${rule.id}: ${rule.summary} (${items.length} items)`);
-    if (listing !== undefined) {
-      for (const line of listing) console.log(`  ${line}`);
-      if (listing.length === 0) {
-        console.error(`UNKNOWN: ${rule.id} read no file, so its listing says nothing`);
-        unknown = true;
-      }
-    }
+    if (!printAndCheckListing(rule, files)) unknown = true;
     for (const item of items) console.log(`  item: ${item.file}: ${item.content}`);
 
     const rel = baselineRelPath(rule.id);

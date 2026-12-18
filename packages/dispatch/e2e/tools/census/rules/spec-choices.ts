@@ -12,14 +12,9 @@
  */
 
 import { stackDeclaration } from "../../../stub/stack-declaration";
-import type { CensusFile, Item, Rule } from "../rule";
+import type { CensusFile, Item, Reading, Rule } from "../rule";
 
 const specName = /\.e2e\.ts$/;
-
-/** The spec's path below `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
-function specPath(file: CensusFile): string {
-  return file.path.replace(/^packages\/dispatch\//, "");
-}
 
 export const rule: Rule = {
   id: "spec-choices",
@@ -29,22 +24,22 @@ export const rule: Rule = {
     const items: Item[] = [];
     for (const file of files) {
       if (!specName.test(file.path)) continue;
-      const read = stackDeclaration(specPath(file), file.text);
+      const read = stackDeclaration(file.path, file.text);
       if ("fault" in read) items.push({ file: file.path, content: read.fault });
     }
     return items;
   },
-  listing(files: readonly CensusFile[]): readonly string[] {
-    const lines: string[] = [];
+  listing(files: readonly CensusFile[]): readonly Reading[] {
+    const readings: Reading[] = [];
     for (const file of files) {
       if (!specName.test(file.path)) continue;
-      const read = stackDeclaration(specPath(file), file.text);
-      lines.push(
-        "fault" in read
-          ? `${specPath(file)}: no choice: ${read.fault}`
-          : `${specPath(file)}: @stack ${read.choice} ${read.text}`
-      );
+      const read = stackDeclaration(file.path, file.text);
+      readings.push({
+        file: file.path,
+        reading:
+          "fault" in read ? `no choice: ${read.fault}` : `@stack ${read.choice} ${read.text}`,
+      });
     }
-    return lines;
+    return readings;
   },
 };

@@ -2,9 +2,10 @@
  *  this module holds the baseline format, the comparison and the update.
  *
  *  A baseline file (`e2e/census-baselines/<rule id>.txt`) holds one line for each item the rule
- *  may find: the item's file and its content, separated by a tab, in code-unit order. The census
- *  refuses an item of the checked tree that no line holds, and a line the head adds against the
- *  same file at the base, so a baseline only shrinks.
+ *  may find: the item's file and its content, separated by one tab, in code-unit order. An empty
+ *  file allows no item. The census refuses an item of the checked tree that no line holds, and a
+ *  line the checked tree's or the head's baseline adds against the same file at the base, so a
+ *  baseline only shrinks.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,13 +27,21 @@ export function baselineRelPath(ruleId: string): string {
   return `${baselinesRelDir}/${ruleId}.txt`;
 }
 
+/** A line of the baseline: the item's file and its content, separated by one tab. A tab or a line
+ *  break in either would write a line the reader cannot split back, so an item holding one is
+ *  refused by name rather than written. */
 function formatEntry(entry: Item): string {
+  if (entry.file === "" || /[\t\r\n]/.test(`${entry.file}${entry.content}`)) {
+    throw new Error(
+      `invalid census item for ${JSON.stringify(entry.file)}: a file and its content hold no tab and no line break, and the file is not empty`
+    );
+  }
   return `${entry.file}\t${entry.content}`;
 }
 
 function splitNonEmptyLines(text: string): string[] {
-  const trimmed = text.endsWith("\n") ? text.slice(0, -1) : text;
-  return trimmed === "" ? [] : trimmed.split("\n");
+  if (text === "") return [];
+  return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
 }
 
 /** Each line of a baseline file as its item; throws, naming where the line stands, on a line that
@@ -87,10 +96,18 @@ function splitLine(line: string): Item {
   return { file: line.slice(0, tab), content: line.slice(tab + 1) };
 }
 
-/** The one comparison every rule takes: the checked tree's items against the tree's baseline, and
- *  the head's baseline against the base's. Where the base holds no baseline of the rule, the
- *  head's lines are compared with the rule's items over the base's tree, so a line for an item the
- *  base already holds lands and a line for an item the change adds does not. */
+/** The one comparison every rule takes.
+ *
+ *  First the checked tree's items against the checked tree's baseline: an item no line holds is a
+ *  new item, and a line no item matches is stale.
+ *
+ *  Then the baseline the change lands, which is the head's where `--head` or a `pull_request` run
+ *  names a commit and the checked tree's otherwise, each line counted at the larger of the two, so
+ *  a line that only the checked tree holds is read as landed too. Where the base holds the rule's
+ *  baseline, a line the landed baseline holds more often than the base's is an added entry. Where
+ *  the base holds none, each line is held to the rule's items over the base's tree instead: a line
+ *  for an item the base already held lands, and a line for one the base did not hold, which is a
+ *  line for an item this change added or a line that allows nothing, does not. */
 export function compareRule(options: {
   readonly rule: Rule;
   readonly treeItems: readonly Item[];
@@ -125,32 +142,31 @@ export function compareRule(options: {
     }
   }
 
-  const headBaseline = countBy(
+  const landed = countBy(
     headBaselineText === undefined ? [] : parseBaseline(headBaselineText, `head:${treeSource}`),
     formatEntry
   );
-  if (headBaseline.size === 0) return { warnings, errors };
+  for (const [key, count] of treeBaseline) {
+    landed.set(key, Math.max(count, landed.get(key) ?? 0));
+  }
+  if (landed.size === 0) return { warnings, errors };
 
   if (baseBaselineText !== undefined) {
     const baseBaseline = countBy(
       parseBaseline(baseBaselineText, `base:${treeSource}`),
       formatEntry
     );
-    for (const key of [...headBaseline.keys()].sort(compareCodeUnit)) {
-      const added = (headBaseline.get(key) ?? 0) - (baseBaseline.get(key) ?? 0);
+    for (const key of [...landed.keys()].sort(compareCodeUnit)) {
+      const added = (landed.get(key) ?? 0) - (baseBaseline.get(key) ?? 0);
       for (let i = 0; i < added; i += 1) errors.push(`${rule.id}: added entry: ${key}`);
     }
     return { warnings, errors };
   }
 
-  // The base holds no baseline of this rule, so the head's lines are held to the base's items: a
-  // line the checked tree holds above the base is an entry the change added.
   const baseItems = countBy(itemsAtBase(), formatEntry);
-  for (const key of [...headBaseline.keys()].sort(compareCodeUnit)) {
-    const wanted = headBaseline.get(key) ?? 0;
-    const atTree = treeMultiset.get(key) ?? 0;
-    const atBase = baseItems.get(key) ?? 0;
-    for (let i = 0; i < Math.min(wanted, atTree) - atBase; i += 1) {
+  for (const key of [...landed.keys()].sort(compareCodeUnit)) {
+    const added = (landed.get(key) ?? 0) - (baseItems.get(key) ?? 0);
+    for (let i = 0; i < added; i += 1) {
       errors.push(`${rule.id}: added entry: ${key} (not at base)`);
     }
   }
@@ -175,4 +191,18 @@ export function updateRuleBaseline(
     next.push(key);
   }
   return next;
+}
+
+/** The items of the checked tree that `lines`, the baseline `updateRuleBaseline` wrote, does not
+ *  hold: what `--update` cannot take away, since a baseline gains no line. */
+export function itemsAbove(treeItems: readonly Item[], lines: readonly string[]): Item[] {
+  const allowed = countBy(lines, (line) => line);
+  const above: Item[] = [];
+  for (const item of treeItems) {
+    const key = formatEntry(item);
+    const left = allowed.get(key) ?? 0;
+    if (left > 0) allowed.set(key, left - 1);
+    else above.push(item);
+  }
+  return above;
 }

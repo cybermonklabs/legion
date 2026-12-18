@@ -23,9 +23,17 @@ function itemsOf(path: string, text: string): string[] {
   return specChoices.find([{ path, text }]).map((item) => `${item.file}: ${item.content}`);
 }
 
+/** The rule's listing over files, each reading as `<file>: <reading>`. The rule has a listing;
+ *  a rule whose items are its whole reading has none, which the census prints nothing for. */
+function readingsOf(files: readonly { path: string; text: string }[]): string[] {
+  const listing = specChoices.listing;
+  if (listing === undefined) throw new Error("spec-choices has no listing");
+  return listing(files).map((reading) => `${reading.file}: ${reading.reading}`);
+}
+
 /** The rule's listing over one planted file. */
-function listingOf(path: string, text: string): readonly string[] {
-  return specChoices.listing?.([{ path, text }]) ?? [];
+function listingOf(path: string, text: string): string[] {
+  return readingsOf([{ path, text }]);
 }
 
 const realHeader = `/** A planted spec.\n *  @stack real the server decides which issues the row reads */\n`;
@@ -35,14 +43,14 @@ const body = "export const planted = true;\n";
 test("a real-stack spec with its behaviour is no item, and its listing names the behaviour", () => {
   expect(itemsOf(realSpec, `${realHeader}${body}`)).toEqual([]);
   expect(listingOf(realSpec, `${realHeader}${body}`)).toEqual([
-    "e2e/planted.e2e.ts: @stack real the server decides which issues the row reads",
+    `${realSpec}: @stack real the server decides which issues the row reads`,
   ]);
 });
 
 test("a stubbed spec with its reason is no item, and its listing names the choice", () => {
   expect(itemsOf(stubSpec, `${stubHeader}${body}`)).toEqual([]);
   expect(listingOf(stubSpec, `${stubHeader}${body}`)).toEqual([
-    "e2e/planted.stub.e2e.ts: @stack stub a recording answers every read of the row",
+    `${stubSpec}: @stack stub a recording answers every read of the row`,
   ]);
 });
 
@@ -51,7 +59,7 @@ test("a spec with no declaration is an item that says to add one, and its listin
     `${realSpec}: Start the file with a /** JSDoc comment at the first byte.`,
   ]);
   expect(listingOf(realSpec, body)).toEqual([
-    "e2e/planted.e2e.ts: no choice: Start the file with a /** JSDoc comment at the first byte.",
+    `${realSpec}: no choice: Start the file with a /** JSDoc comment at the first byte.`,
   ]);
 });
 
@@ -103,14 +111,15 @@ test(
     const tracked = listed.stdout.split("\n").filter((line) => line !== "");
     expect(tracked.length).toBeGreaterThan(0);
 
-    const files = tracked.map((path) => ({
-      path: `packages/dispatch/${path}`,
-      text: Bun.file(`${dispatchPackage}${path}`).text(),
-    }));
     const read = await Promise.all(
-      files.map(async (file) => ({ path: file.path, text: await file.text }))
+      tracked.map(async (path) => ({
+        path: `packages/dispatch/${path}`,
+        text: await Bun.file(`${dispatchPackage}${path}`).text(),
+      }))
     );
-    expect((specChoices.listing?.(read) ?? []).map((line) => line.split(":")[0])).toEqual(tracked);
+    expect(readingsOf(read).map((reading) => reading.split(":")[0])).toEqual(
+      tracked.map((path) => `packages/dispatch/${path}`)
+    );
     expect(specChoices.find(read)).toEqual([]);
   },
   rowLimit("short")

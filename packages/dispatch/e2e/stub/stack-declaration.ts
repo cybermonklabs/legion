@@ -20,15 +20,15 @@ import { fileURLToPath } from "node:url";
 import { stubProjectNames, stubSpecs } from "../configurations";
 import { sourceFiles } from "../source-files";
 
-export type StackChoice = "real" | "stub";
-export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
+type StackChoice = "real" | "stub";
+type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
 /** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. The
  *  census's `spec-choices` rule reads each spec file with this, as `stackDeclarations` does. */
 export function stackDeclaration(
   file: string,
   source: string
-): StackDeclaration | { fault: string } {
+): StackDeclaration | { readonly fault: string } {
   const header = /^\/\*\*([\s\S]*?)\*\//.exec(source);
   if (header === null) {
     return { fault: "Start the file with a /** JSDoc comment at the first byte." };

@@ -15,6 +15,10 @@ export type CensusFile = { readonly path: string; readonly text: string };
 /** One item of one rule: the file it stands in (as CensusFile.path) and its content, one line. */
 export type Item = { readonly file: string; readonly content: string };
 
+/** What a rule read in one file it applies to: the file (as CensusFile.path) and the reading, one
+ *  line. */
+export type Reading = { readonly file: string; readonly reading: string };
+
 /** The populations of files the census reads. `files.ts` decides membership; a rule only names
  *  which populations it reads and may skip further paths itself. */
 export type Population = "e2e";
@@ -27,10 +31,12 @@ export type Rule = {
   /** The populations whose files the census hands `find`, each file once even when it is in two. */
   readonly reads: readonly Population[];
   /** Every item the files hold, in file order; the same content twice in one file is two items. */
-  find(files: readonly CensusFile[]): readonly Item[];
-  /** What the rule reads in each file it applies to, one line each, which the census prints under
-   *  the rule's summary before its items: `spec-choices` prints each spec file's choice. */
-  listing?(files: readonly CensusFile[]): readonly string[];
+  readonly find: (files: readonly CensusFile[]) => readonly Item[];
+  /** One reading for each file the rule applies to, in file order, which the census prints under
+   *  the rule's summary before its items: `spec-choices` reads each spec file's choice. A rule
+   *  that has a listing and returns none read no file, and the census reports it UNKNOWN rather
+   *  than clean. A rule whose items are its whole reading has none. */
+  readonly listing?: (files: readonly CensusFile[]) => readonly Reading[];
 };
 
 /** Orders two strings by their UTF-16 code units, as `<` does, whatever the locale: the order of

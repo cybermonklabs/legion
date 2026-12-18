@@ -2,7 +2,7 @@
  *  rule reads, so this module builds those populations from git.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,14 +35,18 @@ function classifyPaths(
   return populations;
 }
 
-/** Whether a path stands on disk as a file: a path missing on disk, or a broken symlink, does
- *  not. */
+/** Whether a path git listed stands on disk as a file the census reads. A path that is not there
+ *  was deleted from the working tree, and is no file of the population. A path that is there and
+ *  is not a regular file (a symlink, a dangling symlink, a directory) is UNKNOWN by name, since
+ *  dropping it would take a file git lists out of the population with no word. A path the census
+ *  cannot stat throws for the same reason. */
 function isFileOnDisk(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined) return false;
+  if (!stat.isFile()) {
+    throw new Error(`UNKNOWN: ${path} is a path git lists and is no regular file`);
   }
+  return true;
 }
 
 /** The text of each path of `classified`, read from `rootDir`, each file read once even where two
@@ -76,17 +80,13 @@ export function readWorkingTreePopulations(
   repoRoot: string,
   needed: ReadonlySet<Population>
 ): PopulationFiles {
-  const presentRoots = packageRoots.filter((dir) => existsSync(join(repoRoot, dir)));
-  const listed =
-    presentRoots.length === 0
-      ? []
-      : mustGit(
-          repoRoot,
-          ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...presentRoots],
-          "list working-tree files"
-        )
-          .split("\0")
-          .filter((entry) => entry.length > 0);
+  const listed = mustGit(
+    repoRoot,
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...packageRoots],
+    "list working-tree files"
+  )
+    .split("\0")
+    .filter((entry) => entry.length > 0);
   return hydrate(classifyPaths(listed, needed), repoRoot, (path) =>
     isFileOnDisk(join(repoRoot, path))
   );

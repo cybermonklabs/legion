@@ -16,11 +16,13 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
+import { compareRule, updateRuleBaseline } from "../tools/census/items";
+import { rule as specChoices } from "../tools/census/rules/spec-choices";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const censusScript = fileURLToPath(new URL("../tools/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-command");
-const git = hostTool("git") as string;
+const git = hostTool("git") ?? "git";
 const withoutGit = skipWithout("git");
 const bun = process.execPath;
 
@@ -107,11 +109,23 @@ function baselineLines(repo: Repo): string[] {
 }
 
 test.skipIf(withoutGit)(
-  "a tree whose specs all declare a choice passes, printing each spec's choice",
+  "a tree whose specs all declare a choice passes, printing every spec's choice",
   async () => {
-    const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    const stubSpec = "packages/dispatch/e2e/second.stub.e2e.ts";
+    const stubText =
+      "/** A spec of the scratch tree.\n *  @stack stub a recording answers every read */\nexport const stub = true;\n";
+    const { repo, base } = await committed({
+      [cleanSpec]: cleanText,
+      [stubSpec]: stubText,
+      "packages/dispatch/e2e/support.ts": "export const support = true;\n",
+      [baselineFile]: "",
+    });
     const { code, out } = await census(repo, ["--base", base]);
-    expect(out).toContain("e2e/clean.e2e.ts: @stack real the server decides what the row reads");
+    // Every spec the tree holds is printed once, and the file that is no spec is not.
+    expect(out).toContain(`${cleanSpec}: @stack real the server decides what the row reads`);
+    expect(out).toContain(`${stubSpec}: @stack stub a recording answers every read`);
+    expect(out.split("\n").filter((line) => line.includes(".e2e.ts: @stack"))).toHaveLength(2);
+    expect(out).not.toContain("support.ts: @stack");
     expect(code, out).toBe(0);
   },
   rowLimit("short", "short", "short", "short", "short")
@@ -185,7 +199,7 @@ test.skipIf(withoutGit)(
     expect(check.out).toContain(`spec-choices: stale: ${noDeclarationItem.replace(": ", "\t")}`);
     expect(check.code, check.out).toBe(0);
 
-    const update = await census(repo, ["--update"]);
+    const update = await census(repo, ["--update", "--base", base]);
     expect(update.code, update.out).toBe(0);
     expect(baselineLines(repo)).toEqual([]);
   },
@@ -245,3 +259,122 @@ test.skipIf(withoutGit)(
   },
   rowLimit("short", "short", "short", "short", "short", "short")
 );
+
+test("a first baseline cannot add stale entries or more copies than the base holds", () => {
+  const item = { file: plantedSpec, content: "old fault" };
+  const line = `${plantedSpec}\told fault\n`;
+  for (const [text, treeItems, baseItems] of [
+    [line, [], []],
+    [line + line, [item], [item]],
+  ] as const) {
+    const comparison = compareRule({
+      rule: specChoices,
+      treeItems,
+      treeBaselineText: text,
+      headBaselineText: text,
+      baseBaselineText: undefined,
+      itemsAtBase: () => baseItems,
+    });
+    expect(comparison.errors.some((error) => error.includes("added entry:"))).toBe(true);
+  }
+});
+
+test("an empty baseline is valid, but blank lines and lines with two tabs are not", () => {
+  expect(updateRuleBaseline(specChoices, [], "")).toEqual([]);
+  expect(() => updateRuleBaseline(specChoices, [], "\n")).toThrow("separated by one tab");
+  expect(() => updateRuleBaseline(specChoices, [], `${plantedSpec}\tfault\textra\n`)).toThrow(
+    "separated by one tab"
+  );
+});
+
+test.skipIf(withoutGit)(
+  "a head with no baseline directory does not permit the working baseline to grow",
+  async () => {
+    const { repo, base } = await committed({ [cleanSpec]: cleanText });
+    writeFiles(repo.root, {
+      [plantedSpec]: noDeclaration,
+      [baselineFile]: `${noDeclarationItem.replace(": ", "\t")}\n`,
+    });
+    const checked = await census(repo, ["--base", base, "--head", base]);
+    expect(checked.out).toContain("added entry:");
+    expect(checked.code, checked.out).toBe(1);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "--update fails on a new item instead of reporting a clean update",
+  async () => {
+    const { repo } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    writeFiles(repo.root, { [plantedSpec]: noDeclaration });
+    const updated = await census(repo, ["--update"]);
+    expect(updated.out).toContain("new item:");
+    expect(updated.code, updated.out).toBe(1);
+    expect(baselineLines(repo)).toEqual([]);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "--update with no spec file reports UNKNOWN without removing baseline entries",
+  async () => {
+    const line = `${noDeclarationItem.replace(": ", "\t")}\n`;
+    const { repo } = await committed({
+      "packages/dispatch/e2e/support.ts": noDeclaration,
+      [baselineFile]: line,
+    });
+    const updated = await census(repo, ["--update"]);
+    expect(updated.out).toContain("UNKNOWN: spec-choices read no file");
+    expect(updated.code, updated.out).toBe(1);
+    expect(readFileSync(join(repo.root, baselineFile), "utf8")).toBe(line);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+for (const basePath of ["other.txt", "packages/dispatch/e2e/support.ts"]) {
+  test.skipIf(withoutGit)(
+    `a first baseline cannot use an unread ${basePath} base as a clean result`,
+    async () => {
+      const { repo, base } = await committed({ [basePath]: noDeclaration });
+      writeFiles(repo.root, {
+        [cleanSpec]: cleanText,
+        [baselineFile]: `${noDeclarationItem.replace(": ", "\t")}\n`,
+      });
+      const checked = await census(repo, ["--base", base]);
+      expect(checked.out).toContain("UNKNOWN:");
+      expect(checked.code, checked.out).toBe(1);
+    },
+    rowLimit("short", "short", "short", "short", "short")
+  );
+}
+
+test("a first baseline may preserve an item that the base already holds", () => {
+  const item = { file: plantedSpec, content: "old fault" };
+  const comparison = compareRule({
+    rule: specChoices,
+    treeItems: [item],
+    treeBaselineText: `${plantedSpec}\told fault\n`,
+    headBaselineText: `${plantedSpec}\told fault\n`,
+    baseBaselineText: undefined,
+    itemsAtBase: () => [item],
+  });
+  expect(comparison.errors).toEqual([]);
+});
+
+test("an item cannot insert a tab or a line break into the baseline format", () => {
+  for (const item of [
+    { file: `${plantedSpec}\tother.ts`, content: "fault" },
+    { file: plantedSpec, content: "fault\nother.ts\tother fault" },
+  ]) {
+    expect(() =>
+      compareRule({
+        rule: specChoices,
+        treeItems: [item],
+        treeBaselineText: "",
+        headBaselineText: "",
+        baseBaselineText: "",
+        itemsAtBase: () => [],
+      })
+    ).toThrow("invalid census item");
+  }
+});

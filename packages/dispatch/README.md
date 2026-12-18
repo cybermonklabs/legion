@@ -352,8 +352,10 @@ A person runs these tools by hand:
 
 `bun run census:tests`, from this package, runs each rule of the test census
 (`e2e/tools/census/census.ts`, one module for each rule under `e2e/tools/census/rules/`) over the
-working tree. Each rule prints what it read and the items it found, and a run that read no file
-prints UNKNOWN rather than a clean count.
+working tree. Each rule prints what it read and the items it found. A read that found no file
+prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
+own reading with no line, and the same two over the base's tree where a first baseline is held to
+it.
 
 The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
 its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
@@ -363,13 +365,19 @@ text, two tags, a choice that is neither, or a choice the file's name refuses, i
 command names the file and what to write.
 
 A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
-as the item's file and its content separated by a tab. `spec-choices` starts empty, and a baseline
-only shrinks: the command fails on an item the tree's baseline does not hold, and on a line the
-head's baseline adds against the same file at the base, which is `--base <rev>`, `CENSUS_BASE`, or
-the merge base of the head with `main`. Where the base holds no baseline of a rule, each line is
-held to the rule's items over the base's tree instead, so a line for an item that was already
-there lands and a line for one the change adds does not. `bun run census:tests --update` drops the
-lines the tree no longer holds; never add a line by hand.
+as the item's file and its content separated by one tab. An empty file allows no item, and a blank
+line or a second tab is refused by its line number. `spec-choices` starts empty, and a baseline
+only shrinks: the command fails on an item the tree's baseline does not hold, and on a line that
+baseline, or the head's where `--head` or a `pull_request` run names a commit, holds more often
+than the same file at the base. The base is `--base <rev>`, `CENSUS_BASE`, or the merge base of
+the head with `main`. Where the base holds no baseline of a rule, each line is held to the rule's
+items over the base's tree instead, so a line for an item the base already held lands, and a line
+for an item this change added, or a line that allows nothing, does not.
+
+`bun run census:tests --update` drops the lines the tree no longer holds and adds none. It makes
+no comparison with a base, so it needs no network, and it fails naming each item the pruned
+baseline does not hold; the run without `--update` is what holds a baseline to its base. It writes
+nothing for a rule that read no file. Never add a line by hand.
 
 ## Local instance
 
