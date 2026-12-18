@@ -218,7 +218,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		owner := issueOwner(r.PathValue("key"))
 		if r.PathValue("key") == "" {
 			var err error
-			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r)
+			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r, refusesDeleted)
 			if err != nil {
 				return err
 			}
@@ -240,7 +240,7 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		owner := issueOwner(r.PathValue("key"))
 		if r.PathValue("key") == "" {
 			var err error
-			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r)
+			_, owner, err = s.documentOwnerFromRequest(ctx, pool, r, refusesDeleted)
 			if err != nil {
 				return err
 			}
@@ -377,7 +377,7 @@ func (s *server) writingRulesIssueCreate(r *http.Request, input createIssueInput
 	if err != nil {
 		return err
 	}
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer); err != nil {
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project); err != nil {
 		return err
 	}
 	waits, err := resolveIssueWaits(input.waits)

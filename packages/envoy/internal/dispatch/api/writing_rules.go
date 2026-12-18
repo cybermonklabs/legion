@@ -190,7 +190,7 @@ func (s *server) writingRulesReaderVisible(r *http.Request, caller model.Actor, 
 	default:
 		return false, nil
 	}
-	viewer, err := s.viewerOf(r, caller)
+	viewer, err := s.viewerOf(r.Context(), caller)
 	if err != nil {
 		return false, err
 	}
