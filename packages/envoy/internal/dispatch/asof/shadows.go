@@ -406,8 +406,9 @@ var CutReadTables = map[string]string{
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
 	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
-		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
+		"the keyword table's fill has reached: through store.TextVersions.SQL(), or Of over a kind's newest versions in the capped read " +
+		"(api's searchAsOfCappedMatched), or, in a meaning arm at a cut, " +
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
-	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL() or Of, for the rows of search_text_versions it names.",
 }

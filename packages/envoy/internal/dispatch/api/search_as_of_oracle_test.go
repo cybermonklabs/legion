@@ -115,7 +115,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
 	// main's member meaning_projects stays, unread: only the removed arms read it.
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
 		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+		searchMeaningRankedPage(searchAsOfKeywordLegs(searchAsOfDocumentLegs(cut), ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
 func cutMainWindows(kind, cut, item string, scope meaningProjectScope, kept, check, limit string) string {

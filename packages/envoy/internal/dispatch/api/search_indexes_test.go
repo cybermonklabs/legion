@@ -67,15 +67,16 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 // requireAnswersFrom checks searches of all kinds, comments alone, and issues alone on both API
 // versions, with and without keywords_only, while the named indexes are built. Only keyword-only
 // answers are checked for the mark and hits: the meaning half can mark its answer differently.
-// Keyword-only answers carry the index-building mark until all indexes are built. They find the
+// Keyword-only answers carry the index-building mark until every index of search_items is built:
+// the search reads no other (store.MissingSearchIndexes). They find the
 // issue once its own bm25 index or the three name indexes are built, and the comment once its own
 // index is built. A kind-narrowed search excludes the other kind. A query of conditions alone
 // finds the issue once the btree index of each kind's newest items is built.
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
-	complete := len(built) == len(store.SearchIndexes())
+	complete := true
 	for _, index := range store.SearchIndexes() {
-		complete = complete && built[index.Name]
+		complete = complete && (index.Table != "search_items" || built[index.Name])
 	}
 	mark := contracts.SearchDegradedIndexesBuilding
 	if complete {
@@ -114,20 +115,20 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 }
 
 // requirePastSearches holds a search at the world's past time to answer 200 on every path that
-// takes one, with and without keywords_only, since a search at a past time reads no search index.
+// takes one, with and without keywords_only, since its exact statement reads no search index.
 func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	t.Helper()
 	for _, path := range searchIndexPastPaths {
 		for _, keywordsOnly := range []string{"true", "false"} {
 			target := withAsOf(t, path+"?"+w.query("orrery", keywordsOnly), w.cut)
 			if response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("%s: GET %s at a past time answered %d %s; want 200, since a search at a past time reads no search index", state, target, response.Code, response.Body)
+				t.Fatalf("%s: GET %s at a past time answered %d %s; want 200, since its exact statement reads no search index", state, target, response.Code, response.Body)
 			}
 		}
 	}
 }
 
-// dropSearchIndex drops the search index name from search_items.
+// dropSearchIndex drops the search index name from its table.
 func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "drop index "+name); err != nil {
@@ -135,7 +136,7 @@ func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// buildSearchIndex builds index on search_items with its own statement, its text configuration
+// buildSearchIndex builds index on its table with its own statement, its text configuration
 // marker replaced, as the store's builder replaces it, with the schema-qualified literal of the
 // configuration search_items_bm25_config() names.
 func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchIndex) {

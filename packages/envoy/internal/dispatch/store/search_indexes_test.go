@@ -119,15 +119,23 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the second build")
 }
 
-// MissingSearchIndexes answers which of searchIndexes are not valid on search_items, which a
-// search of the present reads around: every one on a database whose indexes are dropped, none once
-// BuildSearchIndexes has built them, and exactly the two the test drops after that, each by its own
-// bit, so the set says which indexes are missing and not just that one is. No set holds the name
-// of an index that is none of searchIndexes, such as search_items' primary key.
+// MissingSearchIndexes answers which of the searchIndexes on search_items are not valid there,
+// which a search of the present reads around: every one on a database whose indexes are dropped,
+// none once BuildSearchIndexes has built them, and exactly the two of them the test drops after
+// that, each by its own bit, so the set says which indexes are missing and not just that one is.
+// No set holds the name of an index that is none of searchIndexes, such as search_items' primary
+// key, nor of one of searchIndexes on another table, which no search of the present reads: the
+// first reading and the last find such an index missing too.
 func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)
 	ctx := context.Background()
+	var onSearchItems []string
+	for _, index := range searchIndexes {
+		if index.Table == "search_items" {
+			onSearchItems = append(onSearchItems, index.Name)
+		}
+	}
 	requireMissing := func(want []string, when string) {
 		t.Helper()
 		missing, err := store.MissingSearchIndexes(ctx)
@@ -147,18 +155,18 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
-	requireMissing(searchIndexNames(), "with every search index dropped")
+	requireMissing(onSearchItems, "with every search index dropped")
 	if _, err := store.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
 	requireMissing(nil, "once every search index is built")
-	dropped := []string{searchIndexes[1].Name, searchIndexes[len(searchIndexes)-1].Name}
-	for _, name := range dropped {
+	dropped := []string{onSearchItems[1], onSearchItems[len(onSearchItems)-1]}
+	for _, name := range append(slices.Clone(dropped), SearchDocumentsNewestIndex) {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
 		}
 	}
-	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped")
+	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped, and "+SearchDocumentsNewestIndex)
 }
 
 // A build cut short leaves an INVALID index of its name, which IF NOT EXISTS alone would skip over
@@ -558,7 +566,7 @@ func slowSearchIndex(t *testing.T, store *Store, failing bool) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowSearchIndexName, fmt.Sprintf(`create index concurrently if not exists search_index_test_slow
+	return SearchIndex{slowSearchIndexName, "search_items", fmt.Sprintf(`create index concurrently if not exists search_index_test_slow
     on search_items ((search_index_test_slow(id, %t)));`, failing)}
 }
 
@@ -836,7 +844,7 @@ func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow bm25 index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowBM25SearchIndexName, `create index concurrently if not exists search_index_test_slow_bm25
+	return SearchIndex{slowBM25SearchIndexName, "search_items", `create index concurrently if not exists search_index_test_slow_bm25
     on search_items using bm25 ((search_index_test_slow_text(id)))
     with (text_config = ` + searchBM25ConfigMarker + `);`}
 }

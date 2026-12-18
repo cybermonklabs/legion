@@ -45,6 +45,10 @@ type serverSearchState struct {
 	// route's own meaning statement answered, which the routed answer no longer shows once it is
 	// stamped, decorated and has fields left out.
 	searchScanned func(displaymodel.SearchResponse)
+	// asOfCappedIndexesBuilt holds that the capped read of a search at a past time can read its
+	// indexes newest first, once a search has read them valid (asOfCappedIndexesReady): nothing
+	// drops one at run time, so no later search reads the catalog again.
+	asOfCappedIndexesBuilt atomic.Bool
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

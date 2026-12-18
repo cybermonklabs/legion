@@ -129,7 +129,7 @@ with an average length of 300 the two differ by about 1.3% at 95 tokens and 6% a
 An answer that read around missing indexes carries `degraded: indexes_building` unless its meaning half already marked it `embedder_unavailable` or `meaning_timeout`; those marks keep precedence (`runSearch`).
 Reading a missing index's items some other way costs too much at production's size: on a copy of production's shape (701,617 items), the comments' newest items read through the btree index against a word none of them holds took 60.4 s, and the GIN index answered the first 2,000 matches of `dispatch` among 430,395 in 1.3 s.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
-Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes and is never refused `503 SEARCH_ITEMS_NOT_FILLED`.
+Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes and is never refused `503 SEARCH_ITEMS_NOT_FILLED`; its capped read reads three btrees of its own, which the same build builds last ([search at a cut](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut)).
 Each process reads the fill's record and the catalog on each search of the present until it reads them ready, and then no more, since nothing undoes the fill or drops an index at run time: a concurrent rebuild of an index ([The bm25 compaction](#the-bm25-compaction), below) swaps the rebuilt index in under the index's name, so the name stands valid throughout.
 
 **Keyword search of the present.**
@@ -342,7 +342,7 @@ It is the one thing the page a person searches from decides, so the bar can sear
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each available leg keeps its best `contracts.SearchKindDepth` (100) hits of each kind (20 in the capped read, above), and `reachable` counts the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
-A search at a past time counts every match of every kind in `total`, with no cap.
+A search at a past time counts every match of every kind in `total`, with no cap, unless its exact statement runs out and its capped read answers: then the visible rows among the capped read's matches, marked as a lower bound ([search at a cut](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut)).
 With its GIN index built (above), a search by meaning of the present counts in `total`, up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, which it reads through the GIN index on `search_items.search` (`search_items_search`), or, where it ranks by no word (`the -ferry`), those that meet its conditions, which it reads by a scan of `search_items`, since the index has no word to look up; either read stops one item past the cap (`searchBM25CountSQL`).
 A question with neither counts no item.
 A search answered by its keyword statement, by keywords alone or because its meaning half did not run or ran out, counts thus (`searchBM25KeywordTotals`).

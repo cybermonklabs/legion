@@ -148,6 +148,31 @@ Where the fill has reached a time, its message names that time, and so does the 
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
 While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
 
+**A search at a cut whose exact statement runs out answers a capped read, newest versions first.**
+A search by keywords at a cut, with `keywords_only` or by words alone, runs its exact statement (`searchAsOfQuery`, `searchAsOfKeywordQuery`) under the keyword half's 4.5 s (`exactReadBound`); where Postgres ends it at that bound while the caller still waits, the search runs the capped read in a transaction of its own, begun after the first ended, under 4.5 s again (`runCappedAtACut`), so each transaction ends within 5 s.
+The capped page shows whenever the exact statement misses its bound: cold, after a restart or a failover, for any word, and warm for a common word, every day: on a copy of the keyword table at production's size (`SEED1`'s versions copied until its commonest word, `brab`, matched 68,639 of them), that word's exact statement took 4.5 s by words alone and 5.1 s by keywords alone at the median warm, and 72 to 92 s cold.
+The capped read takes each arm's newest versions first (`readAsOfWindows`): for issues, comments, asks and messages the versions of the kind that started newest at or before the cut, of the project the search names or of every project, and for documents those made newest at or before the cut, in windows of 1,000 that grow four times at each step, until the arm holds 20 matches (`searchAsOfCappedDepth`), its window holds every version, or what is left of the bound is the page statement's 1 s (`searchAsOfPageReserve`).
+A window's statement reads the window through a bitmap of a newest-first btree, `search_text_versions_kind_started`, `search_text_versions_project_kind_started` or `document_search_created_at`, ANDed with the GIN index where the words are rare enough, with plain index scans and sequential scans off for that statement alone (`searchAsOfWindowSettings`): left alone, the planner read a common word's window of 16,000 versions on that copy with no index, testing the words on every version's vector, 42,638 TOAST blocks and 18 s cold; `work_mem` stays the server's, at whose 4 MB no window's bitmap went lossy.
+Each step rolls back to its savepoint after its read, so the page statement plans under the transaction's own settings (`TestTheCappedReadsWindowStepLeavesTheTransactionsSettingsAsItFoundThem`).
+The page statement (`searchAsOfCappedQuery`) then reads the matches found by key, ranks them among themselves as the exact statement ranks every match, and its `total` is the visible rows among them, always marked as a lower bound: `total_capped` is true, which `dispatch search` and the web show as `N+`.
+That mark is the only sign a page is capped: the answer carries no `degraded` marker.
+While one of the three btrees is missing or not valid, the page statement alone keeps each arm's first 20 matches in the order of the GIN indexes the exact statement reads, `search_text_versions_search` and `document_search_vector` (`asOfCappedIndexesReady`).
+The depth is 20 matches an arm because the page statement's reads of each match's owner, visibility and text grow with it: on that copy, with every cache emptied and reads at 0.70 ms, the whole capped read with no bound took 1.2 to 2.1 s at depth 20 over the twelve searches measured (the common, a middling and a rare word, by keywords alone and by words alone, in one project and in every project), and 2.4 to 5.3 s at depth 100; warm it took 107 to 158 ms.
+The capped page is the best-ranked of each arm's 20 newest matches at the cut, not an approximation of the exact statement's best-ranked page, which ranks every match.
+Of the exact statement's first ten, run to completion, the capped page's first ten held none at the median over those twelve searches, at depth 20 and at depth 100 alike, since the exact page draws its best from up to 214,055 matches:
+
+| Word (its matches by keywords alone, one project / every project) | Kept by keywords alone, one project / every project: depth 20, depth 100 | Kept by words alone, one project / every project: depth 20, depth 100 |
+| --- | --- | --- |
+| `brab` (80,727 / 214,055) | 0, 0 / 0, 0 | 0, 0 / 0, 0 |
+| `tyog` (3,420 / 8,671) | 0, 1 / 0, 1 | 0, 0 / 0, 0 |
+| `vierm` (447 / 1,025) | 3, 4 / 1, 4 | 1, 0 / 1, 1 |
+
+Reading the exact statement in slices does not keep a common word within the bound, so the capped page stays.
+On that copy, warm, the exact statement itself took 11 to 12 s for `brab` in every project, past its 4.5 s.
+Cut by time into 2 to 8 slices, each in a transaction of its own, run back to back, it took as long as whole: 4.9 to 5.7 s in one project and 7.9 to 9.5 s in every project.
+Run at once, only the one-project search fit 5.2 s (2.0 s at 4 slices), holding 4 of the shared pool's 63 connections (`sharedPoolSize`) for the whole read, and every project took 4.4 to 15 s; cold, one slice alone took 12 to 23 s at 8 slices.
+So whenever the exact statement misses its bound, cold for any word and warm for a common word, the answer is the capped page: the best-ranked of each arm's 20 newest matches at the cut, its total marked `N+`.
+
 **Windows count from the cut.**
 At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.
 It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, and answers no item for a `since` after the cut.
