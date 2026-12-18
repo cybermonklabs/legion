@@ -4,7 +4,7 @@
 # Runs c-one-record over Legion's event store with one more case of recorded owner events, and
 # checks it: `telemetry-rig.sh --events <dir>`. Each test of `runs` below runs with
 # TELEMETRY_RIG_EVENTS naming the case, which it delivers beside every case under
-# packages/envoy/internal/dispatch/telemetry/testdata/one-record. The test starts a NATS server
+# packages/envoy/internal/dispatch/telemetry/testdata/one-record. Each test starts a NATS server
 # with ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS and the reader's two durables and a ClickHouse server
 # capped at 1 GiB, each in a container, applies the store's migrations through Dispatch's runner,
 # and starts the reader, Redpanda Connect. A case is a directory: NN-<name>.json, one publish
@@ -24,8 +24,15 @@
 #
 # The senders. TestOneRecord sends through the direct sender (telemetrytest.Direct): it builds each
 # message with its route's own function (Dispatch's outbox envelope, the listener's message
-# envelope or GitHub envelopes, or a stored body) and publishes it with no Nats-Msg-Id. A test
-# that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of `runs`.
+# envelope or GitHub envelopes, or a stored body) and publishes it with no Nats-Msg-Id.
+# TestOneRecordThroughTheListener (cmd/listener) sends each case whose every publish takes a
+# listener route through the real listener on the store's NATS: a daemon's message through POST
+# /v1/messages/publish as the daemon's publisher sends it, and a GitHub delivery through the signed
+# webhook, each read back from the stream. It logs a case of another route as having no listener
+# route, and adds its own controls of the routes: the daemon's dedupe key stored twice, GitHub's
+# redelivery stored once, an idempotency_key stored once, and a topic no stream captures refused.
+# A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
+# `runs`.
 #
 # The controls, each a failure of the run. In each typed table a case reaches: its rows read with
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
@@ -53,6 +60,7 @@ set -euo pipefail
 # the cases through a real route is a row here, and telemetry-rig.test.sh records its output.
 runs=(
   "TestOneRecord ./internal/dispatch/telemetry/"
+  "TestOneRecordThroughTheListener ./cmd/listener/"
 )
 
 usage() {

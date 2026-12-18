@@ -2,9 +2,10 @@
 # packages/envoy/scripts/telemetry-rig.test.sh
 #
 # Drives telemetry-rig.sh over recorded `go test -v` outputs through a stub `go` on PATH, so it
-# starts no container. The stub answers each test the rig runs by its name. A run whose tests
-# passed is a pass and prints the tests' lines, counting each top-level test once and no subtest;
-# a run whose test failed is not, and prints the failed check; a run that reported a test not at
+# starts no container. The stub answers each test the rig runs by its name: TestOneRecord, the
+# direct sender's, and TestOneRecordThroughTheListener, the listener's. A run whose tests passed is
+# a pass and prints the tests' lines, counting each top-level test once and no subtest; a run
+# where either test failed is not, and prints the failed check; a run that reported a test not at
 # all, as a build failure does, says UNKNOWN; the case reaches go test as an absolute path in
 # TELEMETRY_RIG_EVENTS, with each test selected by name in its package; and a command line with no
 # case, or a case that is no directory, is refused before go runs.
@@ -99,14 +100,40 @@ passed='=== RUN   TestOneRecord
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	31.300s'
 
+# The listener's test as a run of it logs: a case of a listener route delivered twice, one of
+# another route named as having none, and its own controls of the routes.
+listener_passed='=== RUN   TestOneRecordThroughTheListener
+    event_store_route_test.go:109: ci-job: no listener route sends a publish of route [stored stored stored]; TestOneRecord sends it directly
+=== RUN   TestOneRecordThroughTheListener/daemon-state
+    event_store_route_test.go:113: daemon-state/01-three-events.json: listener-publish answered 200, duplicate false; the stream stored 1 on [notifications.legion.lg.state]
+    --- PASS: TestOneRecordThroughTheListener/daemon-state (13.16s)
+    event_store_route_test.go:127: control: the stream holds 1 messages under publish.bad44c5cb0e0bc15f474c67cb970374a
+--- PASS: TestOneRecordThroughTheListener (35.15s)
+PASS
+ok  	github.com/sjawhar/envoy/cmd/listener	35.222s'
+
 record
 record TestOneRecord "$passed" 0
+record TestOneRecordThroughTheListener "$listener_passed" 0
 run_rig --events case
-check_row "a run whose TestOneRecord passed" 0 "passed=1 failed=0"
+check_row "a run whose two tests passed" 0 "passed=2 failed=0"
 check_row "a passing run prints the test's lines" 0 "first way: the message on notifications.legion.lg.state is 3 copies"
+check_row "a passing run prints the listener test's lines" 0 "daemon-state/01-three-events.json: listener-publish answered 200, duplicate false"
 check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
 check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/go-events")" = "$WORK/case"
 check_fact "the rig runs TestOneRecord of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
+check_fact "the rig runs TestOneRecordThroughTheListener of the listener's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecordThroughTheListener\$ ./cmd/listener/" "$WORK/go-args"
+
+record
+record TestOneRecord "$passed" 0
+record TestOneRecordThroughTheListener '=== RUN   TestOneRecordThroughTheListener
+    event_store_route_test.go:127: control: under one idempotency_key the sends answered duplicate false then false and stored 1 then 1
+--- FAIL: TestOneRecordThroughTheListener (30.00s)
+FAIL
+FAIL	github.com/sjawhar/envoy/cmd/listener	30.100s' 1
+run_rig --events case
+check_row "a run whose listener test failed" 1 "passed=1 failed=1"
+check_row "a run whose listener test failed prints its failed check" 1 "control: under one idempotency_key the sends answered duplicate false then false"
 
 record
 record TestOneRecord '=== RUN   TestOneRecord
@@ -116,17 +143,20 @@ record TestOneRecord '=== RUN   TestOneRecord
 --- FAIL: TestOneRecord (30.00s)
 FAIL
 FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	30.100s' 1
+record TestOneRecordThroughTheListener "$listener_passed" 0
 run_rig --events case
-check_row "a run whose TestOneRecord failed" 1 "passed=0 failed=1"
+check_row "a run whose TestOneRecord failed" 1 "passed=1 failed=1"
 check_row "a failed run prints the failed check" 1 "daemon-state/rows answered after the stream delivered each message again:"
 
 record
 record TestOneRecord '# github.com/sjawhar/envoy/internal/dispatch/telemetry
 internal/dispatch/telemetry/migrate.go:1:1: syntax error' 1
+record TestOneRecordThroughTheListener "$listener_passed" 0
 run_rig --events case
 check_row "a run that reported no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 1)"
 
 record
+record TestOneRecordThroughTheListener "$listener_passed" 0
 run_rig --events case
 check_row "a run of a test that matches no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 0)"
 
