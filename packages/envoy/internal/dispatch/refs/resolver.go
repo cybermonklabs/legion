@@ -142,7 +142,8 @@ func writerOf(raw []byte) (model.Actor, error) {
 // message, a document, a block, an excerpt, the full rebuild (RebuildAll) and the
 // re-index of old text (ReindexOwed) all store the same edges for the same text. Each mention
 // keeps its byte offset, so a caller that places mentions in blocks passes the result through
-// unchanged.
+// unchanged. It answers what an index holds (text.Indexed): a bare key or a `#id` written in code
+// is shown rather than written, so no index holds it, while an address written there is held.
 //
 // A lookup that fails is not a mention that fails: the reader answers "nothing resolved" for
 // that kind, and the text is indexed as it is written, the way a mention of a target that does
@@ -156,9 +157,9 @@ func (r *Reader) Mentions(body string) []text.Located {
 		// that gives it a reason to fail must still not fail the write, so the text is indexed
 		// as the grammar alone reads it.
 		r.failed("resolve the references of a text", err)
-		return text.ExtractAt(body, r.origins)
+		located = text.ExtractAt(body, r.origins)
 	}
-	return located
+	return text.Indexed(located)
 }
 
 // Issues reports which of keys names an issue that exists, so a bare key is stored as a
