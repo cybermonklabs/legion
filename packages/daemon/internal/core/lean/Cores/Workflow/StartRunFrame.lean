@@ -79,7 +79,7 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {lingers : Bool} {mergerOwed : List String}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -559,7 +559,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
     unfold takenWith
     exact Rf.closeOwed ⟨List.Sublist.refl _, rfl⟩
   | keep _ _ _ ih => exact Rf.keepAttestations ih
-  | merger _ _ ih => exact Rf.mergerCompleted ih
+  | merger _ _ _ ih => exact Rf.mergerCompleted ih
   | plain f _ _ ih => exact rf_emit ih
   | rows _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Rf.moveOn ih

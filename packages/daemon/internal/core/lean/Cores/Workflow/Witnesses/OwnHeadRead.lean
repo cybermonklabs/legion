@@ -57,11 +57,14 @@ def lacking : List Input := [{ key := "head:c", head := "head-c" }]
 /-- The read of `head-c` that found `a` at `head-a`. -/
 def holding : List Input := [{ key := "a", head := "head-a" }, { key := "head:c", head := "head-c" }]
 
-/-- `c`: needs `a`, passed at `head-c`, with the record `inputs` and its pull request in state `pull` at `head-c`. -/
+/-- `c`: needs `a`, passed at `head-c`, with the record `inputs` and its pull request in state `pull` at `head-c`. Where
+that pull request merged (to main), `head-c` is on main (`passedHeadOnMain`, the fact "on main" reads since LEGION's
+decision of 2026-12-17 23:45Z). -/
 def cTask (inputs : List Input) (pull : String) : Task :=
   { (default : Task) with
     id := "c", line := [implStep], «at» := 1, state := TaskPassed, needs := ["a"],
-    passedHead := "head-c", joinedHead := "head-c", joinedInputs := inputs, pullState := pull, pullHead := "head-c" }
+    passedHead := "head-c", joinedHead := "head-c", joinedInputs := inputs, pullState := pull, pullHead := "head-c",
+    passedHeadOnMain := pull == PullRequestMerged }
 
 /-- `c`'s implementer's run at place 1, the run its read names. -/
 def cRun : Run :=

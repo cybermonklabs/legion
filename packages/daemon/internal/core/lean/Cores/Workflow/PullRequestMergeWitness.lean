@@ -32,12 +32,14 @@ theorem merged_event_enters_merge :
 /-- info: 'Workflow.PullRequestMergeWitness.merged_event_enters_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_event_enters_merge
 
+/-- The task's own pull request merged into another issue's branch, as the loader reads it both for the event's task
+(`pullRequest`) and on the task itself (its own row, which the merge reads since LEGION's rule of 2026-12-17 23:11Z). -/
 def mergedIntoBase : State :=
   { (default : State) with
     issue := "L-7", generation := 3
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true }
     tasks := [{ (default : Task) with
-      id := "a", «at» := 1, state := TaskRunning
+      id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullMergedIntoIssueBase := true
       line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
                { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }]
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }]

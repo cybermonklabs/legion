@@ -56,7 +56,7 @@ theorem kept_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Kept a x) (hy :
   · exact hx
   · exact hy
 
-theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool} {receipts : List MergerReceipt}
+theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : List String} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}

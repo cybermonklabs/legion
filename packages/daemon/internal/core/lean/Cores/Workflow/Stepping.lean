@@ -241,7 +241,7 @@ def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
 
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
   let «at» := stoodAt t
-  if r.role == Merger && «at» == Verifying && s.mergerOwed then
+  if r.role == Merger && («at» == Verifying || «at» == Done) && s.mergerOwed.contains t.id then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
     return false
@@ -301,9 +301,9 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
     if ok && (t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
       return t.id
   if r.ownClaim then
-    for t in s.tasks do
-      if t.line.any (fun step => step.phase == Merging) then
-        return t.id
+    let merging := s.tasks.filter fun t => t.line.any (fun step => step.phase == Merging)
+    if merging.length == 1 then
+      return (merging.getD 0 default).id
   return ""
 
 def subjectOf (issue task : String) (place : Int64) (role : String) (entry : Int64) : String :=

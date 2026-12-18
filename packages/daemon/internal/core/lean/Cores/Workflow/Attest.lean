@@ -41,18 +41,28 @@ def stepsPassed (t : Task) : Bool :=
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
-/-- Go's `onMainByOwnPullRequest`: `t`'s work is already on main, read only from its own pull request having merged to
-main, whoever merged it: merged (`PullState`), and not into another issue's branch (`PullMergedIntoIssueBase`, which the
-engine decides when it records the merge), which is no merge of the task's work. LEGION's decision of 2026-12-16
-16:46Z, refined at 16:49Z, read only the merge; the spec at v105 (2026-12-17 04:15Z, R7 and R24) adds the base. -/
+/-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
+not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
+is no merge of the task's work. Since LEGION's decision of 2026-12-17 23:45Z it is no longer what "on main" means
+(`onMain`): only a move into the task's merge reads it, as the merge already made that the move takes (`takeMerge`,
+LEGION's 23:11Z rule that the core decides each merge from that task's own pull request). -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
   t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
+/-- Go's `onMain`: `t`'s work is already on main: its last passed head is an ancestor of the head of the issue's base
+branch (`passedHeadOnMain`, the fact the loader reads with each task from the engine's ancestry read). LEGION's
+decision of 2026-12-17 23:45Z, refining its ruling of 22:48Z: "on main" is the work being on main (R7: "a task whose
+work is already on main does not return: it merged by itself, or a person merged it outside Legion's merge"); a
+merged own pull request is the common case, and work merged inside another task's merge is on main as well. The one
+"on main" predicate: `revocable`, `standsOnMain`, the merge's gate, `onMainFailure`, `returnsLacking` and
+`rejoinsUnread` read it. -/
+def onMain (t : Task) : Bool :=
+  t.passedHeadOnMain
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
-verifying or done) and its work is not on main by its own pull request (`onMainByOwnPullRequest`: a merge into another
-issue's branch leaves it revocable, spec v105). -/
+verifying or done) and its work is not on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMainByOwnPullRequest t
+  stepsPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -381,11 +391,11 @@ def failedOnceKept (s : State) (t : Task) (entry : Int64) (kept : List Attestati
   failedInputs { s with evidence := kept.foldl putAttestation s.evidence } t t.«at» entry
 
 /-- Go's `onMainFailure`: `t` implements nothing, its failure fails at least one input once `kept` is kept, and every
-input it fails is on main by its own pull request (`onMainByOwnPullRequest`). Such a failure is main's: no return can
+input it fails is on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z). Such a failure is main's: no return can
 take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording nothing. -/
 def onMainFailure (s : State) (t : Task) (entry : Int64) (kept : List Attestation) : Bool :=
   let failed := failedOnceKept s t entry kept
-  !implements t && !failed.isEmpty && failed.all fun id => onMainByOwnPullRequest (taskOf s.tasks id).1
+  !implements t && !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
@@ -538,13 +548,12 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
                 why := inputHeadWords input st.s.issue verdict head source id } }).2
   return st
 
-/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged to main (`onMainByOwnPullRequest`; a merge
-into another issue's branch is none, spec v105), whoever merged it. Its work is on main: no return can bring an input
-its head lacks (`revocable` is false), and it holds no task that needs it nor the merge's gate (`inputDone`), so the
-issue reaches verifying, whose checks raise a defect of main's. It is done only as any task is, through
-`finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
+/-- Go's `standsOnMain`: `t`'s steps passed and its work is on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z),
+whoever merged it. No return can bring an input its head lacks (`revocable` is false), and it holds no task that needs
+it nor the merge's gate (`inputDone`), so the issue reaches verifying, whose checks raise a defect of main's. It is
+done only as any task is, through `finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
 def standsOnMain (t : Task) : Bool :=
-  stepsPassed t && onMainByOwnPullRequest t
+  stepsPassed t && onMain t
 
 /-- Go's `inputDone`: `need` holds no task that needs it, nor the merge's gate: it is done or verifying, or stands as on
 main (`standsOnMain`). -/
@@ -728,22 +737,74 @@ def merges (t : Task) : Bool :=
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
+/-- Go's `mergeTaken`: `t` merges and its merge was taken: it is done or verifying (a merge ends its task, LEGION's
+rule of 2026-12-17 23:11Z, the spec's R22). -/
+def mergeTaken (t : Task) : Bool :=
+  merges t && isDone t
+
+/-- Go's `othersMerged`: every task of `tasks` that merges, but the one of id `id`, has merged (`isDone`). The take of
+`id`'s merge is then the issue's last, and only that take moves the issue to verifying: LEGION's rule of 2026-12-17
+23:11Z ("a merge ends its task, not the issue"; "the issue goes to verifying only when each merging task has merged"),
+the spec's R12 and R22. -/
+def othersMerged (tasks : List Task) (id : String) : Bool :=
+  tasks.all fun u => u.id == id || !merges u || isDone u
+
+/-- Go's `attestsInput`: a step of `w` attests the task of id `id` (`attestedInputs`). -/
+def attestsInput (s : State) (w : Task) (id : String) : Bool := Id.run do
+  let mut p : Int64 := 1
+  for _ in w.line do
+    if (attestedInputs s w p).contains id then
+      return true
+    p := p + 1
+  return false
+
+/-- Go's `lastStepPassed`: the merging task `n` passed its last step: its steps passed (passed, verifying or done); it
+stands past its steps, at its retro or its merge; or it waits for attestation at its merge's gate, the row of its last
+step completed and not failed. -/
+def lastStepPassed (s : State) (n : Task) : Bool :=
+  let (step, ok) := stepAt n n.«at»
+  let row := rowAt s.rows n.id n.«at» step.role
+  stepsPassed n || ok && !isStepPlace n n.«at» ||
+    n.wait == WaitAttestation && isStepPlace n n.«at» && !isStepPlace n (n.«at» + 1) && row.completed != 0 &&
+      row.verdict != VerdictFail && row.decision.state != DecisionChangesRequested
+
+/-- Go's `needReady`: the need `n` lets `w` start. LEGION's rule of 2026-12-17 23:11Z (item 2), the spec's R7: "Legion
+starts a task when each task that it needs passed its last step. Where a task that it needs merges by itself, a task
+that attests that task starts then too, and any other task starts when that merge is on main". A need that merges by
+itself (`merges`) and that `w` does not attest is ready once its work is on main (`onMain`, LEGION's decision of
+23:45Z); one that `w` attests, once it passed its last step (`lastStepPassed`); any other need as the engine's
+`needsDone` reads it today: done, or passed on a plan that attests. -/
+def needReady (s : State) (w n : Task) : Bool :=
+  if merges n && !attestsInput s w n.id then onMain n
+  else if merges n then lastStepPassed s n
+  else isDone n || s.attests && n.state == TaskPassed
+
+/-- Go's `startsReady`: `t` waits for its needs (it stands before its first step, running, waiting for nothing, with a
+line and at least one need) and each need is a task of the plan that lets it start (`needReady`). A task with no need
+starts at the plan's gate, which the engine opens; this rule is the start of a task that waits for its inputs. -/
+def startsReady (s : State) (t : Task) : Bool :=
+  t.«at» == 0 && t.state == TaskRunning && t.wait == "" && !t.line.isEmpty && !t.needs.isEmpty &&
+    t.needs.all fun id => (taskOf s.tasks id).2 && needReady s t (taskOf s.tasks id).1
+
 /-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
+so the read is asked wherever the gate is read, also where a task it reads is not done and keeps the gate shut. Model
 first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
-follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own coverage, or
-where its own pull request merged to main (`onMainByOwnPullRequest`): such a task stands as merged at its gate, also
-where the read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the
-issue to verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
+follows this copy. Where each task the merging task reads (`reads`: its needs, directly or through others, which hold
+its attested inputs) is done or stands as on main, the gate opens on the task's own coverage, or where its work is on
+main (`onMain`): such a task stands as merged at its gate, also where the read of its own head lacks an input or no
+read of it stands (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24). A task it does not read, another
+merging task among them, keeps the gate shut no longer: LEGION's decision of 2026-12-17 23:45Z for several merges
+(R7, R12), under which two merging tasks no longer wait for each other at their gates; "on main" is `onMain`, LEGION's
+decision of 23:45Z. -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
   st := queueAttestationRead st st.s t
   for u in st.s.tasks do
-    if u.id != t.id && !inputDone u then
+    if u.id != t.id && reads st.s.tasks t.id u.id && !inputDone u then
       return (false, st)
-  return ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and

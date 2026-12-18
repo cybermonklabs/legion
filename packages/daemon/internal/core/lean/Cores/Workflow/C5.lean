@@ -617,7 +617,7 @@ theorem ok_ite {s : State} {e : Event} {A : List Applied} {a b : Stepping} {c : 
   · exact hb
 
 theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String}
-    {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
+    {mergerOwed : List String} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
@@ -1104,7 +1104,7 @@ theorem Pending.okIn {st : Stepping} {task : String} {by_ : Core.Withdrawal} {F 
 /-- `Pending` of a stepping whose `Ok` fields are `x`'s and whose task list is `x`'s. -/
 theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String} {by_ : Core.Withdrawal}
     {x : Stepping} {tree : String}
-    {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
+    {mergerOwed : List String} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time}
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
@@ -2003,7 +2003,7 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
     { (default : Effect) with
       kind := EffectTakeMerge
       step := { (default : StepRecord) with task := t.id, place := t.«at», role := line.role, claim }
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+      merge := { repo := t.pullRepo, number := t.pullNumber } }
   let notice : Effect := { (default : Effect) with kind := EffectNotice, notice := ended }
   let tail := if ended.kind != "" then
       [{ notice with id := pre.s.lastEffect + 1 }, { merge with id := pre.s.lastEffect + 1 + 1 }]
@@ -2045,7 +2045,8 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
   · by_cases hn : ended.kind = "" <;>
       simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] using
         (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
-          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }))
+          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+            { t with state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone }))
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.pull]
 
 theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
@@ -2839,7 +2840,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   induction h with
   | base row h => subst h; exact ok_takenWith hT he
   | keep _ _ _ ih => exact Ok.keepAttestations ih
-  | merger _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
+  | merger _ _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
   | plain f hq _ ih => exact ok_emit ih hq
   | rows _ _ ih => exact ok_update ih ih.lines
   | lateReview _ _ _ _ _ ih => exact Ok.tellLateReview ih

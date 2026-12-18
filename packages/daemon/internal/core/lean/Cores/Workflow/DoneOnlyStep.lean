@@ -149,7 +149,7 @@ theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [closeOwed_eq]
     exact NoNew.same (NoNew.refl hN [] t) rfl rfl
   | keep _ _ _ ih => exact NoNew.keepAttestations ih
-  | merger _ _ ih =>
+  | merger _ _ _ ih =>
     unfold mergerCompleted
     dsimp only
     rw [emit_eq]

@@ -91,12 +91,14 @@ theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
   · rw [holdsStart_retro rfl hr] at hh
     simp at hh
 
-/-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
+/-- A held start's ready entry at a merge the task may take: the merge ends the task, verifying where every other
+merging task merged (LEGION's rule of 2026-12-17 23:11Z), and no occupant is put in. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = true) :
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks =
-        st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } ∧
+        st.s.tasks.set (taskIndex st.s.tasks t.id).1
+          { t with state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone } ∧
       (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
       (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
@@ -111,9 +113,8 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 /-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
 theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
-    (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-      st.s.pullRequest.mergedIntoIssueBase) = true) :
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
+    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
       (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
@@ -128,9 +129,8 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 `startedAgents` states. -/
 theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
-    (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-      st.s.pullRequest.mergedIntoIssueBase) = false) :
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
+    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = false) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
       (∃ n : Owed, (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n] ∧

@@ -72,14 +72,17 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
-(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
-main (`onMainByOwnPullRequest`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
-and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
-each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
+/-- doc.go lines 565-568: the merge's gate opens where each task `t` reads (`reads`: its needs, directly or through
+others, which hold its attested inputs) is done or stands as on main (`inputDone`), and `t`'s work is on main (`onMain`:
+`t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24) or `t`'s attestation
+is complete: its own head is current, its needs are done, its join is current, every attester of `t` and of each input
+they co-read covered its inputs, and its join holds the head at which each input was attested by an attester that does
+not read `t` (`AttestationComplete`). LEGION's decisions of 2026-12-17 23:45Z for several merges (R7, R12): the gate
+reads the tasks `t` reads, not every other task, so a merging task waits for no other merging task it does not read;
+and "on main" is the work on main (`onMain`), no longer the own pull request alone. -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMainByOwnPullRequest t = true ∨ AttestationComplete s t)
+  (∀ u ∈ s.tasks, u.id ≠ t.id → reads s.tasks t.id u.id = true → inputDone u = true) ∧
+    (onMain t = true ∨ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -363,20 +366,20 @@ theorem queue_state (st : Stepping) (s : State) (T : Task) :
   repeat' split
   all_goals first | exact Or.inl rfl | exact Or.inr rfl
 
-theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
+theorem others_loop (tid : String) (R : List Task) (F : Stepping) : ∀ L : List Task,
     (forIn L ((none : Option (Bool × Stepping)), ()) fun u (_ : Option (Bool × Stepping) × Unit) =>
-      if (u.id != tid && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
+      if (u.id != tid && reads R tid u.id && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
       else pure (ForInStep.yield (none, ())) : Id (Option (Bool × Stepping) × Unit)).run.fst =
-    if L.any (fun u => u.id != tid && !inputDone u) then some (false, F) else none
+    if L.any (fun u => u.id != tid && reads R tid u.id && !inputDone u) then some (false, F) else none
   | [] => rfl
   | u :: L => by
     rw [List.forIn_cons]
-    by_cases h : (u.id != tid && !inputDone u) = true
+    by_cases h : (u.id != tid && reads R tid u.id && !inputDone u) = true
     · simp only [h, ↓reduceIte, List.any_cons, Bool.true_or]
       rfl
-    · have h' : (u.id != tid && !inputDone u) = false := by simpa using h
+    · have h' : (u.id != tid && reads R tid u.id && !inputDone u) = false := by simpa using h
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
-      exact others_loop tid F L
+      exact others_loop tid R F L
 
 /-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
 done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
@@ -391,9 +394,11 @@ theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
   rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any
+      (fun u => u.id != t.id && reads (queueAttestationRead F F.s t).s.tasks t.id u.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
-  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any
+        (fun u => u.id != t.id && reads (queueAttestationRead F F.s t).s.tasks t.id u.id && !inputDone u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
 
@@ -406,27 +411,30 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   generalize F.s.tasks.getD ti default = t
   have hQt : (queueAttestationRead F F.s t).s.tasks = F.s.tasks := by
     rcases queue_state F F.s t with h | h <;> rw [h]
-  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any
+      (fun u => u.id != t.id && reads (queueAttestationRead F F.s t).s.tasks t.id u.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
     obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
-    rw [hQt] at hu
+    rw [hQt] at hu hc
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
     constructor
     · intro h; simp at h
     · rintro ⟨hall, -⟩
-      rw [hall u hu hc.1] at hc
+      rw [hall u hu hc.1.1 hc.1.2] at hc
       exact absurd hc.2 (by decide)
-  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any
+        (fun u => u.id != t.id && reads (queueAttestationRead F F.s t).s.tasks t.id u.id && !inputDone u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
-      intro u hu hne
+    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → reads F.s.tasks t.id u.id = true → inputDone u = true := by
+      intro u hu hne hr
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
+      rw [hQt] at this
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
-      exact this hne
-    have hconj : ∀ q : State, ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone q.tasks t &&
+      exact this ⟨hne, hr⟩
+    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent t && inputsDone q.tasks t &&
         joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMainByOwnPullRequest t = true ∨ AttestationComplete q t)) := by
+        (onMain t = true ∨ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete
       simp only [Bool.or_eq_true, Bool.and_eq_true]
@@ -438,8 +446,8 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
         · exact Or.inl h
         · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
     rw [hconj]
-    have hQ : (onMainByOwnPullRequest t = true ∨ AttestationComplete (queueAttestationRead F F.s t).s t) ↔
-        (onMainByOwnPullRequest t = true ∨ AttestationComplete F.s t) := by
+    have hQ : (onMain t = true ∨ AttestationComplete (queueAttestationRead F F.s t).s t) ↔
+        (onMain t = true ∨ AttestationComplete F.s t) := by
       rcases queue_state F F.s t with h | h
       · rw [h]
       · rw [h, complete_lastEffect]

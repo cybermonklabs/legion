@@ -213,9 +213,11 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
         why := retroHeldWords st.s.issue hold } }).2
   return st
 
+/-- Go's `childrenHold`. Whether the work merged reads the task's own pull request (merged, and not into another
+issue's branch), as every merge decision does since LEGION's rule of 2026-12-17 23:11Z, not the event task's. -/
 def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   let s := st.s
-  let merged := s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase
+  let merged := t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase && !merged &&
     s.childrenWait.start == "" && s.tasks.length <= 1
 
