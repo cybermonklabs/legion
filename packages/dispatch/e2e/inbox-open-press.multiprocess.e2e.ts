@@ -185,6 +185,9 @@ const MARK = "dispatch.inbox.open";
 const QUIET_MS = 1_500;
 /** How long past the bound the driver waits for the page's own mark of a press. */
 const MARK_GRACE_MS = 3_000;
+/** Scratch control of c-open.run.23, never merged: the own read of an issue comment's thread
+ *  (`OWN_READS` of the report), which the first sequence's first press has refused with 500. */
+const CONTROL_REFUSED_READ = /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/;
 
 /** What the page records from its first script on (`instrument`). */
 interface PageState {
@@ -788,11 +791,29 @@ async function press(
     await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
     await cdp.send("Profiler.start");
   }
+  if (where.kind === "issue-comment" && where.sequence === "first" && where.index === 1) {
+    await page.route(CONTROL_REFUSED_READ, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            body: JSON.stringify({ code: "INTERNAL", error: "c-open.run.23 control" }),
+            contentType: "application/json",
+            status: 500,
+          })
+        : route.fallback()
+    );
+  }
   const clickedAt = Date.now();
   if (input.kind === "pointer") {
     await page.locator(`[data-inbox-row="${row.row}"]`).locator("time").first().click();
   } else {
     for (const key of input.keys) await page.keyboard.press(key);
+  }
+  if (where.kind === "issue-comment" && where.sequence === "first" && where.index === 2) {
+    await page.waitForTimeout(30);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
   }
   // The press's own mark: the first the page made for an open that started at or after the
   // press's last input (a step the keys passed over may have marked an open of its own).
