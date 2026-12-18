@@ -1063,7 +1063,10 @@ func (b *bridge) pumpJournal() {
 	}()
 }
 
-// journaled takes the end of the batch in flight.
+// journaled takes the end of the batch in flight. Where it failed, every queued op learns so too, as
+// one recorded while the journal cannot record does (record): a frame's handover queued behind a
+// record the journal keeps trying would otherwise go unanswered, and unheld, for the whole outage,
+// since that record goes first at every retry.
 func (b *bridge) journaled(err error) {
 	ops := b.journalFlight
 	b.journalFlight = nil
@@ -1090,11 +1093,12 @@ func (b *bridge) journaled(err error) {
 		// again before any later record, so they are made durable with Flush, never appended again.
 		b.journalFlushing = true
 		b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(ops, err)...)
+		b.journalOps = b.notifyUnwritable(b.journalOps, err)
 		b.markFailedWrite()
 		b.journalRetry = b.cfg.clock().After(rereadDelay)
 		return
 	default:
-		b.journalOps = append(b.notifyUnwritable(ops, err), b.journalOps...)
+		b.journalOps = b.notifyUnwritable(append(ops, b.journalOps...), err)
 		b.markFailedWrite()
 		b.journalRetry = b.cfg.clock().After(rereadDelay)
 		return

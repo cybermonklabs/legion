@@ -406,3 +406,39 @@ func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {
 		})
 	}
 }
+
+// A frame whose handover record waits behind a batch in flight when that batch fails is answered
+// as a frame that comes while the journal cannot record is (holdUnrecorded): a marked agent's
+// message is refused frame_unrecorded at once, and not handed over while no record can be written.
+// The batch here is the sealed record of the turn before, which the turn's end does not wait for,
+// and which the journal keeps trying. A bridge that tells only the failed batch's records leaves
+// the handover queued behind that record, which goes first at every retry, so the frame waits with
+// no answer for as long as the journal cannot record.
+func TestAFrameQueuedBehindABatchThatFailsIsAnsweredUnrecorded(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	clock := &stopClock{}
+	r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+	journalStarts(t, files)
+	first := r.dialInbox()
+	first.writeLine(InboxDelivery{ID: "first", UUID: dispatchUUID, Content: sendScript})
+	sealed := heldSyncWith(t, files, "the sync of the first turn's sealed record", func() bool {
+		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool { return record.Kind == JournalSealed })
+	})
+	first.deliveryAnswer("first", "", "")
+	r.stepEnds()
+	const secondUUID = "a2222222-2222-4222-8222-222222222222"
+	second := r.dialInbox()
+	second.writeLine(InboxDelivery{ID: "second", UUID: secondUUID, Content: sendScript, TakeReceipts: true})
+	r.logged("Envoy delivery second starts a turn")
+	files.failSyncs(errors.New("the disk cannot sync"))
+	sealed.free()
+	r.logged("the journal cannot record")
+	clock.raise(rereadDelay)
+	if got, answered := second.answerWithin(10 * time.Second); !answered || got.ID != "second" || got.Code != codeFrameUnrecorded {
+		t.Fatalf("the frame queued behind the failed batch got %+v (answered %t), want %s; the bridge logged:\n%s", got, answered, codeFrameUnrecorded, r.log)
+	}
+	if n := r.writes(secondUUID); n != 0 {
+		t.Fatalf("the bridge handed over %d times a frame no record holds:\n%s", n, r.recorded())
+	}
+}

@@ -374,7 +374,9 @@ func TestAnEchoWithinTheReadGapTakesTheFrameAndEndsTheReads(t *testing.T) {
 // A Send its row took while its model answer stalled, whose echo comes while a stop of its turn is
 // pending, keeps that take for the stopped turn's repair, as the echo of a frame no row took does:
 // once the turn's result is read, the journal holds the recovery record of its row, naming the row
-// that row follows.
+// that row follows. A sync covers the row before the stop, so the echo, which proves nothing a
+// synced row does not, adds no take (provesRowTake); an echo that comes before the row's sync
+// adds one (TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails).
 func TestASendItsRowTookKeepsItsStoppedTurnsRecordAtAnEchoDuringAStop(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)
@@ -387,6 +389,7 @@ func TestASendItsRowTookKeepsItsStoppedTurnsRecordAtAnEchoDuringAStop(t *testing
 	appendRow(t, r, claudeUserRow(dispatchUUID, repairParent, writtenMessage(t, r, dispatchUUID)))
 	clock.raise(rereadDelay)
 	takenByRowWithin(t, r, dispatchUUID, "the Send's take on its row, one read gap after its start")
+	r.takenOnceSynced(inbox, "send")
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("interrupt")
