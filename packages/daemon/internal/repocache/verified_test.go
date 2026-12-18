@@ -296,6 +296,11 @@ func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
 			dropABlob(t, dir)
 			renamePacks(t, dir, old)
 		}},
+		{"a symbolic ref to a ref that is not there, which for-each-ref leaves out", func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "refs", "heads", "extra"), []byte("ref: refs/heads/absent\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := newRemote(t)

@@ -187,12 +187,25 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 			c.opts.Log("remove the history check at " + dir + ": " + oneLine(err))
 		}
 	}()
-	tips, err := workspace.CacheGit(ctx, c.opts.Run, gitDir, "for-each-ref", "--format=%(objectname)")
+	listed, err := workspace.CacheGit(ctx, c.opts.Run, gitDir, "for-each-ref", "--format=%(refname) %(objectname)")
 	if err != nil {
 		return verifiedHistory{}, "", err
 	}
-	snapshot.Tips = strings.Fields(tips.Stdout)
-	if recorded != nil && containsAll(snapshot.Packs, recorded.Packs) {
+	resolved := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(listed.Stdout), "\n") {
+		if name, tip, ok := strings.Cut(line, " "); ok {
+			resolved[name] = true
+			snapshot.Tips = append(snapshot.Tips, tip)
+		}
+	}
+	// for-each-ref leaves out a ref it cannot resolve (a symbolic ref to a ref that is not there), so
+	// a check from its tips alone would pass a ref git fsck refuses: such a history is checked whole.
+	names, err := refNames(gitDir)
+	if err != nil {
+		return verifiedHistory{}, "", err
+	}
+	unresolved := slices.ContainsFunc(names, func(name string) bool { return !resolved[name] })
+	if recorded != nil && !unresolved && containsAll(snapshot.Packs, recorded.Packs) {
 		// Each recorded tip is read from the volume: --end-of-options and its ^ keep any one of them
 		// from reading as an option.
 		args := slices.Concat([]string{"rev-list", "--objects", "--quiet", "--end-of-options"}, snapshot.Tips)
@@ -222,6 +235,38 @@ func containsAll(packs, of []string) bool {
 		}
 	}
 	return true
+}
+
+// refNames is the name of every ref the git directory gitDir holds: each regular file under refs and
+// each ref packed-refs names.
+func refNames(gitDir string) ([]string, error) {
+	var names []string
+	err := filepath.WalkDir(filepath.Join(gitDir, "refs"), func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		relative, err := filepath.Rel(gitDir, file)
+		if err == nil {
+			names = append(names, filepath.ToSlash(relative))
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(packed), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+			continue
+		}
+		if _, name, ok := strings.Cut(line, " "); ok {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // streamedRepository makes, in a directory of its own on the cache's volume beside the clone
