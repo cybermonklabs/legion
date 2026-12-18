@@ -257,4 +257,3 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 		r.require("nearbound-no-new-grace", ok && sameSchedulingTime(logged, bound), "near-bound readiness must not extend grace")
 	}
 }
-
