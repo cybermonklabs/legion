@@ -2974,7 +2974,7 @@ type supervision struct {
 	// the sweep that reads a replaced pod gone, or another pod in its place, ends the round as the
 	// replacement the round made (endRoundALaunchReplaced). The entry goes where the sweep ends the
 	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
-	// first sweep that finds no claim of the issue that has not retired (forgetLaunchRounds).
+	// first sweep that finds no live claim of the issue that runs (forgetLaunchRounds).
 	// Nothing of it is in the store: a restart forgets it, and the sweep then ends the round as the
 	// replacement from the record the launch wrote in the store (finishReplacements), whose end
 	// names the members by the same rule (lostClaims), where each machine built over its stored
@@ -3730,8 +3730,8 @@ func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Dura
 // claim as its machine last published it, which still shows the round until the machine has
 // decided this end, so either pass can find the round standing.
 //
-// A retired claim is posted nothing it needs: its round went with it (supervise's retire calls
-// clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
+// A queued claim is posted nothing it needs: its round went with the end of its session
+// (supervise's letGo calls clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
 // after this boot — a turn that was in flight when the daemon restarted — is refused as
 // supervise's podUpdateSignalled already refuses an answer for a round its claim is not in:
 // nothing is recorded, and the claim is neither failed nor retired for it.
@@ -4048,8 +4048,8 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
-// suspended or retired since boot as they are, not as the boot read them. It reads the live claims
-// alone (store.LiveClaims): the runtime is told of every claim that is not retired (knownClaims).
+// whose session ended since boot as they are, not as the boot read them. It reads the live claims
+// alone (store.LiveClaims): the runtime is told of every live claim (knownClaims).
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
@@ -4079,7 +4079,7 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 }
 
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
-// the claims the daemon has not retired, once it has idled past the grace, releases each hold a
+// the daemon's live claims, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
 // without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete

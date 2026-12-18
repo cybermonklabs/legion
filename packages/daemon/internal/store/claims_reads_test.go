@@ -317,53 +317,55 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
-// retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
-func retiredDisagreements(t *testing.T, st *Store) int {
+// queuedDisagreements is how many claims hold a queued that is not state = 'queued'.
+func queuedDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
 	var wrong int
-	if err := st.pool.QueryRow(context.Background(), "select count(*) from claims where retired is distinct from (state = 'retired')").Scan(&wrong); err != nil {
+	if err := st.pool.QueryRow(context.Background(), "select count(*) from claims where queued is distinct from (state = 'queued')").Scan(&wrong); err != nil {
 		t.Fatal(err)
 	}
 	return wrong
 }
 
-// claims.retired is state = 'retired' on every row: after the migration's backfill of a populated
-// table, after a retirement and after a retry.
-func TestRetiredIsTheStateRetired(t *testing.T) {
+// claims.queued is state = 'queued' on every row: after 20261218160511_claims_queued's backfill of
+// a populated table, its retired rows queued among them, after the end of a claim's session, and
+// after its next start.
+func TestQueuedIsTheStateQueued(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	_, st := beforeClaimsReads(t)
+	st := emptyStore(t)
+	migrateThrough(t, st, claimsQueuedVersion-1)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
 			(array['idle', 'working', 'queued', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
+	migrateThrough(t, st, claimsQueuedVersion)
+	if wrong := queuedDisagreements(t, st); wrong != 0 {
+		t.Fatalf("after the backfill %d claims hold a queued that is not their state's", wrong)
 	}
 	c := tmuxClaim("legion-legion-legion-500-implementer")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateQueued
+	c.State, c.Locator = supervise.StateQueued, nil
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retirement %d claims hold a retired that is not their state's", wrong)
+	var queued bool
+	if err := st.pool.QueryRow(ctx, "select queued from claims where token = $1", string(c.Token)).Scan(&queued); err != nil || !queued {
+		t.Fatalf("after the end of its session the claim's queued = %t (%v), want true", queued, err)
 	}
-	c.State = supervise.StateIdle
+	c.State = supervise.StateLaunching
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var retired bool
-	if err := st.pool.QueryRow(ctx, "select retired from claims where token = $1", string(c.Token)).Scan(&retired); err != nil || retired {
-		t.Fatalf("after a retry the claim's retired = %t (%v), want false", retired, err)
+	if err := st.pool.QueryRow(ctx, "select queued from claims where token = $1", string(c.Token)).Scan(&queued); err != nil || queued {
+		t.Fatalf("after its next start the claim's queued = %t (%v), want false", queued, err)
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retry %d claims hold a retired that is not their state's", wrong)
+	if wrong := queuedDisagreements(t, st); wrong != 0 {
+		t.Fatalf("after a start %d claims hold a queued that is not their state's", wrong)
 	}
 }
 

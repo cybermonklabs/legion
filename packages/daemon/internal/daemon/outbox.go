@@ -3761,7 +3761,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	return nil
 }
 
-// startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
+// startRetry is the retry a start row asks of a failed or queued claim (supervise.RequestRetry):
 // a new session where the row asks for one. A start a person's re-admission produced
 // (record.SuperviseRequest.Readmission) hands that re-admission on (readmissionOf), which starts
 // the hour of the claim's failed launches over once for each claim (supervise's takeReadmission):
@@ -6870,7 +6870,7 @@ func roleEntryTx(ctx context.Context, tx pgx.Tx, records record.Store, issue str
 // markSignOff writes the mark of a start row that carries the owner's sign-off
 // (record.SuperviseRequest.AfterSignOff) on claim token, held being the claim before the mark, and
 // is whether row is a pause's start that carries the merging work of the marked start it carries
-// on (signOffCarriedOn). The caller marks before its state switch, in every state, a retired claim
+// on (signOffCarriedOn). The caller marks before its state switch, in every state, a queued claim
 // among them: a free token launches within the decision that brings the claim back, so a later mark
 // would miss the launch's place. The machine is told the mark the store holds, an ended one too,
 // since its own record of the row can be ahead of the store's. A pause's start keeps the mark only

@@ -28,7 +28,7 @@ var sliceRoundTripVersions = []int{
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
 	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion, claimSuspensionRemovedVersion,
 	stoppedTaskRemovedVersion, branchStartMarkRemovedVersion, chainStoppedVersion, silenceDeadlinesVersion,
-	pauseStopsOfTheControllerVersion, backlogSaveRemovedVersion, stopRuleMarksRemovedVersion,
+	pauseStopsOfTheControllerVersion, backlogSaveRemovedVersion, stopRuleMarksRemovedVersion, claimsQueuedVersion,
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.

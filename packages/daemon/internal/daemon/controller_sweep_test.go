@@ -21,10 +21,10 @@ import (
 )
 
 // liveTrees is a Sandbox runtime's store in which every tree's lifecycle is open, so the sweep
-// keeps every issue Sandbox it consults one for, and in which unretired names the one claim stored
-// unretired, if any: the controller's Sandbox, when the sweep deletes it, is deleted on its claim's
+// keeps every issue Sandbox it consults one for, and in which live names the one claim stored
+// live, if any: the controller's Sandbox, when the sweep deletes it, is deleted on its claim's
 // account alone, never for want of a live tree.
-type liveTrees struct{ unretired claim.Token }
+type liveTrees struct{ live claim.Token }
 
 func (liveTrees) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
 func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (string, error) {
@@ -33,8 +33,8 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
 }
-func (s liveTrees) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
-	return token != "" && token == s.unretired, nil
+func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
+	return token != "" && token == s.live, nil
 }
 func (liveTrees) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil
@@ -92,7 +92,7 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 			// The store holds the claim's row while it is queued, and none once it is released.
 			trees := liveTrees{}
 			if tc.stored {
-				trees.unretired = controller
+				trees.live = controller
 			}
 			rt, err := sandbox.New(ctx, sandboxRESTConfig(server.URL), sandbox.Options{
 				Namespace: "legion", Project: "legion", Store: trees, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),

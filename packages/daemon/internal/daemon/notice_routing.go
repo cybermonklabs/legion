@@ -445,7 +445,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // before the outbox finishes its row, so a start the rows no longer show has its claim by the
 // second read. Read before the rows alone, a start that ran between the two reads would show in
 // neither, and the notice would finish undelivered to an architect that had just come. A failed or
-// retired claim is read no second time: it is never empty, so the second read would hold the
+// queued claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
 	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
