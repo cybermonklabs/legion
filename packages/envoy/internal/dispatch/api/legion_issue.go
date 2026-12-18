@@ -246,7 +246,7 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 // read, since the daemon's line holds the issues of every project it runs, and both its place and
 // its length would count them. A daemon runs issues of more than one project and names them
 // alike, so every one of these is read against the viewer rather than against the issue's own
-// project (seenIssueKeys, the rule E2b's board holds the same keys to). An issue the viewer may
+// project (seenIssueKeys, the rule issueKeyHiddenSQL states). An issue the viewer may
 // not read keeps no place, and a line whose other issues it may not read is the place its own
 // issue has among the ones it may. A viewer that sees every row, and a nil state, are left as
 // they are.

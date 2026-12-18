@@ -160,10 +160,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
 	// before the external ref is resolved to an issue already imported. Nothing is written before
 	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility). Such a caller gets
-	// here the 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and
-	// for a project that no row holds. The checks before this one read no project, so the two get
-	// one answer whatever else the body holds, and the caller cannot tell them apart. It is refused
+	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
+	// member's cannot create in any project it does not name (access.Credential.Restricted, from
+	// the request's one read of what its caller sees, callerViewer); the sight gate refuses every
+	// restricted member this route before it runs (sightOpenOnly), so that hold decides once
+	// restricted members may create. Such a caller gets here the
+	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
+	// project that no row holds. The checks before this one read no project, so the two get one
+	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
 	// here, so it is never answered with that project's issue, which
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
@@ -171,25 +175,23 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
-		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	// What the caller sees holds the body's project too, whatever its credential names: a project
-	// it does not see, while a project is private or for a restricted member, gets the same 404 as
-	// a project no row holds, before anything is read or written of it (sight.go).
 	if projectKeyPattern.MatchString(input.Project) {
 		viewer, err := s.callerViewer(r)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if callerProject != "" {
+			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			if !found || !access.CredentialCovers(credential, input.Project, private) {
+				s.writeHandlerError(w, r, pgx.ErrNoRows)
+				return
+			}
 		}
 		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
@@ -219,7 +221,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			if existingProject != input.Project {
-				// The issue it is linked to is named only to a caller that sees its project.
 				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
 				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
 					linked = "an issue of another project"
@@ -752,7 +753,7 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if caller != "" && !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil

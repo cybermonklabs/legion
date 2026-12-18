@@ -112,7 +112,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential := access.Credential{Listed: []string{caller}}
+	credential := listedCredential(ctx, caller)
 	// What the caller sees holds every input too, whatever its credential names: a project its
 	// viewer does not see is an input the answer leaves out (deliveryrank's hidden inputs).
 	viewer, held := viewerFrom(ctx)

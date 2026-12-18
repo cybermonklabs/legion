@@ -222,10 +222,6 @@ func projectPathOf(pattern string) projectPath {
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
 	case pattern == "/agents/{session_id}/artifacts":
-		// The conversation's upload and its list of files, which this value holds to the rule that
-		// reads those files (sightStatements). The upload is sightPath on it here; the list and
-		// the routes under it, which read a file by its slug or version, are held until a project
-		// is private (sightUntilPrivate) for E2a and E2b to class on this same value.
 		return projectPathSession
 	}
 	return projectPathNone
@@ -473,9 +469,9 @@ func unaddressed(err error) bool {
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
 // A write whose path names a document by its id is held to its caller's own projects too, as the
-// file comment says. A restricted member's token covers the projects it lists alone, as its person
-// reads those alone (heldToItsList): its write of a public project's row it does not list is
-// refused as one outside its scope.
+// file comment says. A restricted member's token is read as restricted as a results token is, as
+// its person reads the projects it is listed on alone: its write of a public project's row it does
+// not list is refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -502,12 +498,20 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
+			caller, _ := s.brokerCredentialActor(r)
+			r = requestWithViewer(r, caller)
+			viewer, err := s.requestViewer(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			// A results token's one project narrows every project it reaches, private or not, as a
 			// restricted member's list does (access.CredentialCovers): the broker minted it for one
 			// CI run of one project, and that run writes the results of its own project alone
-			// (routeDecl.ResultsScope, spec_results.go). A named token's list narrows the private
-			// projects alone, as the file comment says.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r)}
+			// (routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
+			// too, as its person reads the projects it is listed on alone. Any other named token's
+			// list narrows the private projects alone, as the file comment says.
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -522,29 +526,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}
-			r, unlisted, err := s.heldToItsList(r, credential, covers, belongsTo)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if unlisted {
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-				return
-			}
-			if namesDocumentByID && private {
+			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
 				// The file comment's one write held to what its caller reads. The document check
 				// behind reads the projects this reads (withRequestViewer).
-				caller, _ := s.brokerCredentialActor(r)
-				r = requestWithViewer(r, caller)
-				viewer, err := s.requestViewer(r.Context())
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !viewerReads(viewer, belongsTo) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
+				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				return
 			}
 			if second != nil {
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
@@ -553,15 +539,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					return
 				}
 				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
-				r, unlisted, err = s.heldToItsList(r, credential, covers, checkProject)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if unlisted {
 					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 					return
 				}
@@ -586,28 +563,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// all (scopeNoWrite).
 		return handler
 	}
-}
-
-// heldToItsList reports whether a project-scoped write of project's row is held to its token's list
-// and project is not on it: a restricted member's token, whose person reads the projects it is
-// listed on alone, writes no public project it does not list. A results token's credential is
-// restricted already, and its list is the token's one project (covers), so for it, and for a row of
-// that project, nothing is asked; only a public project's row the token does not list asks whether
-// the person is restricted, of the request's one read of the caller's projects (withRequestViewer),
-// which the sight gate made in front of this check (holdToSight) and the handler's holds share. No
-// caller builds a restricted member's credential for access.CredentialCovers until restricted
-// member kinds are turned on for writes (E5), so this holds the token to its person meanwhile.
-func (s *server) heldToItsList(r *http.Request, credential access.Credential, covers, project string) (*http.Request, bool, error) {
-	if credential.Restricted || project == covers {
-		return r, false, nil
-	}
-	caller, _ := s.brokerCredentialActor(r)
-	r = requestWithViewer(r, caller)
-	viewer, err := s.requestViewer(r.Context())
-	if err != nil {
-		return r, false, err
-	}
-	return r, viewer.Restricted, nil
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to

@@ -162,7 +162,6 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
 		if !resolved || viewerSeesEveryRow(seen) {
-			// A caller that sees every row is held to none of them, as the server reads.
 			viewer.Projects = *model.ServerViewer
 		}
 		if id != "" {

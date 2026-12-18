@@ -1,21 +1,5 @@
 package api
 
-// sight.go is the gate every route of the table stands behind for what its caller sees: each route
-// states a sight class (routeDecl.Sight, a routeRow's Sight), register refuses a table holding a
-// route that states none or one its facts contradict (sightClassRefusals), and the mount wraps
-// every route in the class it states (holdToSight). The rule of who sees a project and a
-// conversation is the access package's, written once in SQL (access.ProjectClause and the clauses
-// over thread rows); this file decides which of those rules a route meets before its handler runs.
-//
-// The viewer, what the request's caller sees (access.Resolve), is resolved once a request and
-// carried on its context (viewerFrom), so the prefix layer, the gate and the handlers behind it
-// (actingViewer, viewerOf) read one viewer.
-//
-// Main's own arm of every clause holds here too (access.SessionClause's R9): an open viewer of a
-// deployment that holds no private project sees every row, so the gate reads no row for it, and a
-// deployment that holds no private project and no restricted member answers every request as it
-// did before the gate.
-
 import (
 	"context"
 	"errors"
@@ -101,10 +85,12 @@ func (class sightClass) String() string {
 // class reads no viewer, a caller that did not authenticate, or a context made apart from a
 // request. A carried read that failed is held as the zero viewer, which sees no project, so a
 // reader fails closed on it; the gate itself refuses such a request (requestViewerOf). On a
-// project-scoped credential's write, the project its token lists is seen as well (listedProjectKey):
-// R-35 lets the token write that project's rows by its list, so its holds meet them as rows it may
-// write, and a row of any other project stays held to what its person reads. The project check
-// reads the person's own viewer (requestViewer), not this.
+// project-scoped credential's write it is the hold viewer the gate made once on the request's own
+// read (holdListedProject), which sees the project the token lists as well: R-35 lets the token
+// write that project's rows by its list, so its holds meet them as rows it may write, and a row of
+// any other project stays held to what its person reads. A reader installed apart from that read
+// (withHeldViewer) is a read of its own and carries no such project. The project check reads the
+// person's own viewer (requestViewer), not this.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
@@ -113,18 +99,38 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	if lazy.err != nil {
 		return model.Viewer{}, true
 	}
-	viewer := lazy.viewer
-	if listed, writes := ctx.Value(listedProjectKey{}).(string); writes && !viewerSeesEveryRow(viewer) {
-		if at, seen := slices.BinarySearch(viewer.Sees, listed); !seen {
-			viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
-		}
+	if hold := lazy.hold.Load(); hold != nil {
+		return *hold, true
 	}
-	return viewer, true
+	return lazy.viewer, true
 }
 
-// listedProjectKey is the request-context key of the project a project-scoped credential's write
-// names by its list (holdToSight), which that write's holds see (viewerFrom).
-type listedProjectKey struct{}
+// holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
+// (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
+// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
+// row, or sees listed already, needs none, and the holds read viewer itself.
+func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || viewerSeesEveryRow(viewer) {
+		return
+	}
+	at, seen := slices.BinarySearch(viewer.Sees, listed)
+	if seen {
+		return
+	}
+	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	lazy.hold.Store(&viewer)
+}
+
+// listedCredential is, for access.CredentialCovers, the credential of a request whose credential
+// names the one project caller: that list, and whether its person is a restricted member, read
+// from the request's one read of what its caller sees (viewerFrom), so a restricted member's
+// credential covers the projects it lists alone. A context that carries no read is read as no
+// restricted member's; every route that judges a project-scoped credential reads its viewer first.
+func listedCredential(ctx context.Context, caller string) access.Credential {
+	viewer, _ := viewerFrom(ctx)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+}
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
 // server's own viewer, and an open viewer of a deployment that holds no private project (R9).
@@ -162,21 +168,9 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 // key reads it (access.ProjectClause), since the key names that project. Any other key no issue
 // holds, the empty key of a project's own observation among them, is hidden from no viewer.
 func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return issueKeyHiddenSQLIn("", keyExpr, viewerParam)
-}
-
-// issueKeyHiddenSQLIn is issueKeyHiddenSQL over the issues and projects tables of schema ("" for
-// the search path's own, else a qualifier such as "public."), for a statement that runs at a cut
-// but must read the current tables. With a schema the issue's project is read from schema's issues
-// under access.ProjectClause, since access.IssueProjectClause names issues unqualified.
-func issueKeyHiddenSQLIn(schema, keyExpr, viewerParam string) string {
-	issueHidden := access.IssueProjectClause(keyExpr, viewerParam)
-	if schema != "" {
-		issueHidden = access.ProjectClause(`(select held_project.project_key from `+schema+`issues held_project where held_project.key = `+keyExpr+`)`, viewerParam)
-	}
-	return `(case when exists (select 1 from ` + schema + `issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + issueHidden + `
-		else exists (select 1 from ` + schema + `projects named
+	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
+		else exists (select 1 from projects named
 			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
 }
 
@@ -196,9 +190,6 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
-	}
-	if seen == nil {
-		seen = []string{}
 	}
 	return seen, nil
 }
@@ -228,7 +219,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // approved version Dispatch could not read, only where the caller may read the issue that holds
 // it, the root's own terms.md among them; a finding whose other issue (specform.Finding.Issue) the
 // caller may not read loses the words that name that issue's document, its name too where the
-// finding is that document's (specform.Finding.Withheld), and keeps any text of the caller's own,
+// finding is that document's (specform.Finding.WithheldFrom), and keeps any text of the caller's own,
 // so its author still learns which text breaks the form and why; and
 // a finding is kept only where its document is the one read or one the caller sees
 // (access.DocumentClause). Each issue is judged by seenIssueKeys. A viewer that sees every row is
@@ -266,12 +257,8 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if root != nil && hidden[*root] {
 		root = nil
 	}
-	if list.Terms != nil {
-		list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
-	}
-	if list.Unread != nil {
-		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
-	}
+	list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
+	list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
 	findings = slices.Clone(findings)
 	for index, finding := range findings {
 		if hidden[finding.Issue] {
@@ -409,7 +396,8 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// referenceSeen is the test a references read holds a row's project to: every project for a
+// referenceSeen is the test a references read, and a write's dependency targets
+// (foreignDependencyTargets), hold a row's project to: every project for a
 // request that carries no viewer or a viewer that sees every row, and otherwise the projects it
 // sees and no row of none, since a row of no project (a conversation's file, a session) is held
 // by a rule the read does not bind.
@@ -498,10 +486,10 @@ func viewerReadRefusal(err error) error {
 // project check, and refuses a caller whose viewer it could not read (a store error or a timeout
 // among the causes) with that failure, as it does on a sightFiltered row, never falling back to the
 // list: the project check and every hold of the handler read that one read (viewerFrom), the holds
-// seeing the project the token lists beside what its person reads (listedProjectKey), so no hold
-// reads a scoped write as seeing every row, and none reads it inside the handler's transaction
-// (store.ErrNestedAcquire). Every read by such a credential, and every write by any other caller,
-// stays under the gate.
+// seeing the project the token lists beside what its person reads, made once on that read
+// (holdListedProject), so no hold reads a scoped write as seeing every row, and none reads it
+// inside the handler's transaction (store.ErrNestedAcquire). Every read by such a credential, and
+// every write by any other caller, stays under the gate.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
@@ -522,12 +510,15 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			r = s.withResolvedCaller(r)
 		}
 		if listed, scoped := s.callerProject(r); scoped {
-			r, _, _, err := s.requestViewerOf(r)
+			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			next(w, r.WithContext(context.WithValue(r.Context(), listedProjectKey{}, listed)))
+			if resolved {
+				holdListedProject(r.Context(), viewer, listed)
+			}
+			next(w, r)
 			return
 		}
 		held(w, r)
@@ -599,8 +590,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				// A row the caller does not see and a row nobody holds, under any spelling of
-				// its value the database does not read as a row the caller sees, get one answer.
 				writeError(w, r, notFound, noun+" not found")
 				return
 			}
@@ -688,21 +677,15 @@ type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer 
 // access package's clause of that kind of row. Each is a name of its own so the module's static
 // guards read its text (literalText), as they read every statement a keyed path sends.
 var (
-	// An issue, by its project (IssueProjectClause).
 	sightIssueStatement = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	// A project (ProjectClause), its key trimmed as the Legion routes trim the key they read
 	// (legionProject), so no spelling a handler reads as a project the caller sees is refused, and
 	// none reads a hidden one.
-	sightProjectStatement = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
-	// A document or a conversation's file (DocumentClause).
+	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	// An ask by its issue or its document, or by the conversation of the file it is on
-	// (ItemOwnerClause).
-	sightAskStatement = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
-	// A comment, as an ask is.
-	sightCommentStatement = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	// A message on an issue by its project, and a direct message by its parties (MessageClause).
-	sightMessageStatement = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	// The session whose conversation the path writes into, by the rule that reads that
 	// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
 	// SessionClause and the content rule, SessionContentClause), since an upload answers the file

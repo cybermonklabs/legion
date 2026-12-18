@@ -61,7 +61,7 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
 // the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
 // Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
-//   - every notification topic (bus.NotificationTopicPrefix) but the two lanes the deny below
+//   - every notification topic (bus.NotificationTopicPrefix) but the three lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
 //     subjects (bus.DeliverSubjectPrefix), and any other topic the listener publishes over core
 //     NATS, a role lane's forward among them (/v1/messages/publish refuses by name a
@@ -93,19 +93,18 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //   - for the last-seen bucket (bus.LastSeenBucket), the calls a listener that opens it makes and
 //     no wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
 //     write of every session's last-seen record (bus.LastSeenPrefix), fleet-wide because a record
-//     will be read across machines. No listener of this build opens either bucket yet; the
-//     listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will open both and make these
-//     calls;
+//     will be read across machines. No listener of this build opens either bucket yet; these are
+//     the calls the listener that opens both will make;
 //   - the purge of the interest bucket, which its delete-marker collection sends, and of the
 //     known-session bucket, which the purge of its replaced chunks' markers sends. NATS grants a
 //     purge by stream alone (the subject a purge filters to is in its request), so each reaches
 //     the whole bucket; a user that holds the bucket's writes can already delete or roll up every
 //     key of it, so neither removes a record that user could not.
 //
-// The publish deny names Dispatch's lane and GitHub's lane (dispatchLane, githubLane), on which
-// one user alone publishes directly each; the comment on dispatchLane says what the deny does not
-// stop. Each call builds the deny afresh, so a grant that takes one lane off (publishing) changes
-// no other call's.
+// The publish deny names Dispatch's lane, GitHub's lane and the CI lane (dispatchLane, githubLane,
+// ciLane), on which one user alone publishes directly each; the comment on dispatchLane says what
+// the deny does not stop. Each call builds the deny afresh, so a grant that takes a lane off
+// (publishing) changes no other call's.
 //
 // Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
 // which a listener of an earlier release subscribes in, and in the queue group every listener
@@ -143,7 +142,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: []string{dispatchLane, githubLane},
+		PublishDeny: []string{dispatchLane, githubLane, ciLane},
 	}
 }
 
@@ -183,7 +182,7 @@ func sessionConsumerCalls() []string {
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
-// It keeps the listener grant's deny of Dispatch's lane and GitHub's lane.
+// It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
@@ -205,9 +204,9 @@ func Listener(machineID string) Permissions {
 // hub's instance and reaches a clustered hub only as a live reload, which is left to later work.
 // The set holds none of the session's publish entries, so a process connecting as this user can
 // neither publish a session's agent stream frames nor subscribe to a session's control subject.
-// It keeps the listener grant's deny of Dispatch's lane and GitHub's lane; the listener that
-// receives GitHub's webhook takes WebhookListenerHost instead. Host stays the set of a user a
-// host's sessions share.
+// It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane; the
+// listener that receives GitHub's webhook takes WebhookListenerHost instead. Host stays the set of
+// a user a host's sessions share.
 func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
@@ -331,10 +330,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
-// An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
-// take a lane off. Its publish list names neither lane, so the deny refuses nothing that list
-// admits today. It keeps both lanes refused if the list grows.
+// Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
+// githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
+// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
+// nothing that list admits today. It keeps each lane refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
@@ -511,8 +510,8 @@ func KVRecordStore(bucket string) []string {
 
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
-// wider than its call. No listener of this build opens the bucket yet; the listener of
-// dispatch://INFRA-557 and dispatch://INFRA-6344 will make these calls. Below, <u> is the
+// wider than its call. No listener of this build opens the bucket yet; these are the calls the
+// listener that opens it will make. Below, <u> is the
 // machine's durable (bus.ListenerDurable) as the bucket's keys spell it (bus.ListenerLeaseKey):
 // each byte other than '-', '/', '_', '=', a letter or a digit, each '.' and the '%' of each of
 // the durable's escapes among them, is written as '/' and two upper-case hex digits, so <u> holds
@@ -612,8 +611,8 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 
 // LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
 // subjects that the calls of a listener that opens bus.LastSeenBucket send, each no wider than its
-// call. No listener of this build opens the bucket yet; the listener of dispatch://INFRA-557 and
-// dispatch://INFRA-6344 will make these calls. Each call is named by its function, as
+// call. No listener of this build opens the bucket yet; these are the calls the listener that
+// opens it will make. Each call is named by its function, as
 // ListenerState's are. Such a listener opens the bucket with bus.EnsureKeyValue on its bus
 // client's connection, and reads and writes its records with nats.go's KeyValue calls through the
 // handle that open returns.
@@ -664,10 +663,16 @@ func DispatchDurables() []string {
 // and every session's agent stream control subject. Subscribe: every session's agent stream
 // frames.
 //
-// Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
-// set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
-// still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
-// send a missed delivery to the webhook listener again. It also denies the listener's resume lane
+// Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
+// (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
+// event there as this user. It allows the CI lane, which Dispatch never publishes, because the
+// deployment repository's pin mover moves the broker, whose auth service answers Dispatch with
+// this grant, only to a release whose Dispatch grant still contains the grant of every Dispatch
+// build that may serve, and the Dispatch release in production holds a grant with no deny of the
+// CI lane: this grant keeps the lane open until Dispatch's server pin passes this release. No
+// session connects as this user, so no session publishes on the CI lane through it. It still
+// denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to send a
+// missed delivery to the webhook listener again. It also denies the listener's resume lane
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
@@ -689,7 +694,7 @@ func DispatchDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
-	listener := publishing(listenerGrant(machineID), dispatchLane)
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	publish := listener.Publish
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
@@ -838,19 +843,26 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane or GitHub's. A session on a host can still have a message stored
-// under either lane: this set keeps the stream's update, and a stream update that adds a subject
-// transform stores its publish there. The comment on dispatchLane says which grants hold that
-// update and what closes the gap.
+// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have a
+// message stored under each of them: this set keeps the notification stream's update, and an
+// update that adds a subject transform stores its publish under Dispatch's lane or GitHub's, and
+// one that adds a republish into notifications.ci. has the CI events stream store the republished
+// message. The comment on dispatchLane says which grants hold that update and what closes the gap.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one
-// grant, so each of them may subscribe to every notification topic. No Envoy program reads it: the
-// listener holds no core subscription on notifications.> any more, and a start that still sets
-// ENVOY_SUBSCRIBE_ALL_TOPICS is warned about by name and otherwise ignored (cmd/listener/main.go's
-// warnIgnoredEnv). Dropping it would rewrite every deployed host user, and a hub's users are
-// rendered into the VM's cloud-config, which changes only by replacing the VM, so it stays until
-// sessions connect through the auth service and take Session instead.
+// grant, so each of them may subscribe to every notification topic but the CI lane. No Envoy
+// program reads it: the listener holds no core subscription on notifications.> any more, and a
+// start that still sets ENVOY_SUBSCRIBE_ALL_TOPICS is warned about by name and otherwise ignored
+// (cmd/listener/main.go's warnIgnoredEnv). Dropping it would rewrite every deployed host user, and
+// a hub's users are rendered into the VM's cloud-config, which changes only by replacing the VM, so
+// it stays until sessions connect through the auth service and take Session instead.
+//
+// The subscribe deny names the CI lane (ciLane). Without it, notifications.> would hand every
+// session on a host each raw workflow_job body, and a session subscribed to the lane could answer
+// the webhook listener's CI publish with a forged acknowledgement that the webhook route reads as
+// stored. nats-server admits the subscription to notifications.> and withholds from it each
+// message under the deny.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	// notifications.> admits every notification subject the session's set names, its relay subject
@@ -862,9 +874,10 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return Permissions{
-		Publish:     union(listener.Publish, agent.Publish),
-		Subscribe:   union(subscribe, outside),
-		PublishDeny: union(listener.PublishDeny, agent.PublishDeny),
+		Publish:       union(listener.Publish, agent.Publish),
+		Subscribe:     union(subscribe, outside),
+		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		SubscribeDeny: []string{ciLane},
 	}
 }
 
@@ -1116,11 +1129,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
-// (topology.Store.Name); and, after each store, for each of its declared consumers, the durable's
-// info and create by its exact name, and the create with a filter token after the name
-// ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the create of a
-// consumer of one filter subject other than > on the subject that ends in that filter subject
-// (jsm.go:515-525). It names no wildcard over a stream or a consumer, and nothing of the
+// (topology.Store.Name); and, after each store, the calls of its declared consumers
+// (declaredConsumerCalls). It names no wildcard over a stream or a consumer, and nothing of the
 // notification stream.
 //
 // What its names do not hold back. A stream create or update carries a configuration of the
@@ -1147,16 +1157,27 @@ func Topology() Permissions {
 			jsAPI+"STREAM.CREATE."+stream,
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
-		for _, consumer := range store.Consumers {
-			durable := stream + "." + consumer.Config.Durable
-			publish = append(publish,
-				jsAPI+"CONSUMER.INFO."+durable,
-				jsAPI+"CONSUMER.CREATE."+durable,
-				jsAPI+"CONSUMER.CREATE."+durable+".>",
-			)
-		}
+		publish = append(publish, declaredConsumerCalls(store)...)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+}
+
+// declaredConsumerCalls are the calls that read and make each consumer store declares, by its
+// exact name: the durable's info and create, and the create with a filter token after the name
+// ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the create of a
+// consumer of one filter subject other than > on the subject that ends in that filter subject
+// (jsm.go:515-525). Topology and the webhook listener's grants (webhookListener) take them.
+func declaredConsumerCalls(store topology.Store) []string {
+	var calls []string
+	for _, consumer := range store.Consumers {
+		durable := store.Name() + "." + consumer.Config.Durable
+		calls = append(calls,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.CREATE."+durable,
+			jsAPI+"CONSUMER.CREATE."+durable+".>",
+		)
+	}
+	return calls
 }
 
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves

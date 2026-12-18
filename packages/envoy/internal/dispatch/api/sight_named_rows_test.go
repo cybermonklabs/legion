@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -274,7 +275,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 // spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
 // issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
 // or word of HIDDEN, and the same finding with words that say a document they may not read is the
-// cause (specform.Finding.Withheld), so the refusal they are told still has its finding. The
+// cause (specform.Finding.WithheldFrom), so the refusal they are told still has its finding. The
 // approval request of that spec answers its 409 the same way (writeHandlerError), and the
 // approval request of a SEEN spec that breaks no rule names the root and counts its term only for
 // sightControl (requestApproval's summaryFor). The judgment's finding carries the issue of the
@@ -330,7 +331,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		if strings.Contains(finding.Where+finding.Detail, root) {
 			withheld = finding.Finding
 			withheld.Issue = root
-			withheld = withheld.Withheld()
+			withheld = withheld.WithheldFrom("you")
 		}
 	}
 	for _, login := range []string{sightOutsider, sightRestricted} {
@@ -434,7 +435,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		}
 		want := []specFormFinding{quiet(root), quiet(under)}
 		if !held.sees {
-			want[0].Finding = want[0].Withheld()
+			want[0].Finding = want[0].WithheldFrom("you")
 		}
 		if !slices.Equal(kept, want) {
 			t.Errorf("for %s, the findings whose words name no key are held as %+v, want %+v", held.what, kept, want)
@@ -477,6 +478,54 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || strings.Contains(reason, "you may not read") ||
 		!strings.Contains(reason, "that "+askReaders+" may not read already defines this term") {
 		t.Errorf("request %s's stored reason names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, reason)
+	}
+}
+
+// TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject: a SEEN spec under HIDDEN's root
+// defines gale, and its approval request opens while HIDDEN's terms.md, which defines gale too,
+// waits for approval. Once that terms.md is approved and the SEEN issue closed, sightOutsider's
+// token naming HIDDEN reopens the SEEN issue by its list (R-35), which leaves the request resolved
+// by the form. The token's own holds see HIDDEN, the project it names (holdListedProject), but the
+// stored reason, which every reader of the SEEN issue reads, is judged for the request's readers
+// (heldToAskReaders), a reader of its own who sees SEEN alone: it names nothing of HIDDEN.
+func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	var terms model.Artifact
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it; approved only below.
+		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	under := createdIssue(t, "file SEEN's issue that defines gale", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Defines gale", "parent": root, "force": true,
+			"spec": specWithTerms(termLine("gale", "A light wind."))}, "alice"))
+	awaitSettled(t, f.rig.database, under.PrimaryArtifactID)
+	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, under.PrimaryArtifactID, nil)).Ask.ID
+	approveFormDocument(t, handler, terms.ID)
+	closeIssue(t, handler, under.Key)
+	caller := newBrokerCaller(t)
+	const token = "sightOutsider's token naming HIDDEN"
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Projects = sightOutsider, []string{sightHidden}
+	f.rig.broker.Says(token, answer)
+	request := caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+under.Key, token, map[string]string{"status": "todo"})
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	reopened := httptest.NewRecorder()
+	handler.ServeHTTP(reopened, request)
+	if reopened.Code != http.StatusOK {
+		t.Fatalf("%s reopens %s: status=%d body=%s", token, under.Key, reopened.Code, reopened.Body.String())
+	}
+	got := readBlockAsk(t, handler, ask)
+	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
+		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	}
+	if reason := got.Resolution.Reason; strings.Contains(reason, sightHidden) || strings.Contains(reason, "you may not read") ||
+		!strings.Contains(reason, "that "+askReaders+" may not read already defines this term") {
+		t.Errorf("request %s's stored reason, after %s's reopen, names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, token, reason)
 	}
 }
 
@@ -715,31 +764,40 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 
 // TestACascadeOfASeenIssueLeavesItsHiddenChildAlone: a dry run that moves SEEN's issue and its
 // children names HIDDEN's child to sightControl, who sees HIDDEN, and not to sightOutsider; and
-// sightOutsider's cascade itself leaves that child as it was.
+// sightOutsider's dry run and cascade are each taken (200), naming nothing of HIDDEN, and the
+// cascade moves SEEN's issue to todo and leaves that child as it was.
 func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
 	handler, path := fixture.rig.handler, "/api/v1/issues/"+fixture.seen.issue+"/status-change"
-	status := func() string { return fixture.lookup(`select status from issues where key = $1`, fixture.hiddenChild) }
+	status := func(key string) string { return fixture.lookup(`select status from issues where key = $1`, key) }
 	dryRun := map[string]any{"status": "todo", "include_children": true, "dry_run": true}
 	if seen := dispatchRequest(t, handler, http.MethodPost, path, dryRun, sightControl); !strings.Contains(seen.Body.String(), fixture.hiddenChild) {
 		t.Fatalf("POST %s as %s, who sees HIDDEN: %d %s, want a plan naming %s", path, sightControl, seen.Code, seen.Body.String(), fixture.hiddenChild)
 	}
-	before := status()
+	before := status(fixture.hiddenChild)
+	if from := status(fixture.seen.issue); from == "todo" {
+		t.Fatalf("%s is todo before the cascade, so no cascade could be seen to move it", fixture.seen.issue)
+	}
 	for _, body := range []map[string]any{dryRun, {"status": "todo", "include_children": true}} {
 		answered := dispatchRequest(t, handler, http.MethodPost, path, body, sightOutsider)
-		if strings.Contains(answered.Body.String(), sightHidden) {
-			t.Errorf("POST %s %v as %s: %d %s names HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
+		if answered.Code != http.StatusOK || strings.Contains(answered.Body.String(), sightHidden) {
+			t.Errorf("POST %s %v as %s: %d %s, want 200 naming nothing of HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
 		}
 	}
-	if after := status(); after != before {
+	if moved := status(fixture.seen.issue); moved != "todo" {
+		t.Errorf("%s's cascade left %s %s, want todo", sightOutsider, fixture.seen.issue, moved)
+	}
+	if after := status(fixture.hiddenChild); after != before {
 		t.Fatalf("%s's cascade moved %s from %s to %s", sightOutsider, fixture.hiddenChild, before, after)
 	}
 }
 
 // TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck: a result recorded on a SEEN issue whose
 // parent is HIDDEN's issue, naming the check k1 of HIDDEN's Verification document, is refused to a
-// credential that does not see HIDDEN and records nothing on HIDDEN's issue.
+// credential that does not see HIDDEN with the answer of a check no row holds (400 UNKNOWN_CHECK),
+// naming nothing of HIDDEN, and records nothing on HIDDEN's issue. Control: once no project is
+// private, the same request records the result (201), so the refusal is HIDDEN's sight.
 func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -751,25 +809,36 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	}
 	before := results()
 	recorded := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil))
-	if recorded.Code == http.StatusCreated || strings.Contains(recorded.Body.String(), sightHidden) {
-		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want the refusal of a check no row holds", child, recorded.Code, recorded.Body.String())
+	if code, _ := refusalOf(t, recorded); recorded.Code != http.StatusBadRequest || code != apicode.UnknownCheck.Name() ||
+		strings.Contains(recorded.Body.String(), sightHidden) {
+		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want 400 %s naming nothing of HIDDEN",
+			child, recorded.Code, recorded.Body.String(), apicode.UnknownCheck.Name())
 	}
 	if after := results(); after != before {
 		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
+	}
+	fixture.hiddenNoLonger(t)
+	if taken := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil)); taken.Code != http.StatusCreated {
+		t.Errorf("the same result once no project is private: %d %s, want 201", taken.Code, taken.Body.String())
 	}
 }
 
 // TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads: a named broker token's write,
 // which the sight gate leaves to the project check (holdToSight, R-35), is held to what its person
-// reads as the gate held it. sightRestricted's token naming SEEN, the one project its person is
-// listed on, renames SEEN's issue and is refused OPEN's, a public project it does not list, as one
-// outside its scope (403 PROJECT_SCOPE, heldToItsList), while sightOutsider's token naming SEEN, a
-// full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person does not
-// see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows nobody holds
-// (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue answers as a
-// key nobody holds; HIDDEN's check as a pointer's far end answers as an address nobody holds; and
-// the 409 of an approval request for a SEEN spec under HIDDEN's root names neither the root nor
-// HIDDEN.
+// reads as the gate held it. sightRestricted's token naming SEEN, one of the two projects its
+// person is listed on (SEEN and the public TWO), renames SEEN's issue and is refused OPEN's, a
+// public project it does not list, as one outside its scope (403 PROJECT_SCOPE,
+// withinProjectScope), while sightOutsider's token naming
+// SEEN, a full member's, renames OPEN's issue by its list. The same restricted token's question of
+// OPEN to the answerer (POST /api/v2/going-requests) is answered as a question of a project nobody
+// holds, one 404, where its question of SEEN and the full member's token's question of OPEN are
+// each recorded. Its creates, in TWO and in SEEN alike, are each answered 403 RESTRICTED_MEMBER
+// and write nothing: an issue create names no row in its path (sightOpenOnly). And
+// sightOutsider's token, whose person does not see HIDDEN, is told no more of HIDDEN's rows by its
+// write's own holds than of rows nobody holds (the gate's read of its viewer, holdToSight): a rank
+// neighbour naming HIDDEN's issue answers as a key nobody holds; HIDDEN's check as a pointer's far
+// end answers as an address nobody holds; and the 409 of an approval request for a SEEN spec under
+// HIDDEN's root names neither the root nor HIDDEN.
 // sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
 // and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
 // the root, so each answer above could show a leak. (A token naming SEEN does not see HIDDEN,
@@ -778,12 +847,16 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
-	var open projectFixture
+	var open, two projectFixture
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
 		// Before HIDDEN turns private, while every agent may write it.
 		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
 		approveFormDocument(t, f.rig.handler, terms.ID)
 		open = seedProject(t, f.rig, "OPEN", "Open")
+		// TWO is public and its list names sightRestricted too, so its person sees TWO, and the
+		// token, which lists SEEN alone, would reach TWO were it read by its person's projects.
+		two = seedProject(t, f.rig, "TWO", "Two")
+		seedMember(t, f.rig.database, f.rig.deps, sightRestricted, "restricted", two.key)
 	})
 	if f.hidden.issue != root {
 		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
@@ -818,6 +891,40 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 		if full := rename(outsider, open.issue); full.Code >= http.StatusMultipleChoices {
 			t.Errorf("%s renames OPEN's issue by its list (R-35): %d %s, want it renamed", outsider, full.Code, full.Body.String())
+		}
+	})
+
+	t.Run("a restricted member's token asks of the projects it lists alone", func(t *testing.T) {
+		ask := func(token, project string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": project})
+		}
+		public, missing := ask(restricted, open.key), ask(restricted, "NOBODY")
+		if public.Code != http.StatusNotFound || public.Code != missing.Code ||
+			strings.ReplaceAll(public.Body.String(), open.key, "<key>") != strings.ReplaceAll(missing.Body.String(), "NOBODY", "<key>") {
+			t.Errorf("%s asks of OPEN, a public project it does not list: %d %s, and of a project nobody holds %d %s; want one 404",
+				restricted, public.Code, public.Body.String(), missing.Code, missing.Body.String())
+		}
+		if own := ask(restricted, sightSeen); own.Code != http.StatusCreated {
+			t.Errorf("%s asks of SEEN, the project it lists: %d %s, want it recorded", restricted, own.Code, own.Body.String())
+		}
+		if full := ask(outsider, open.key); full.Code != http.StatusCreated {
+			t.Errorf("%s asks of OPEN by its list: %d %s, want it recorded", outsider, full.Code, full.Body.String())
+		}
+	})
+
+	t.Run("a restricted member's token creates nothing", func(t *testing.T) {
+		// An issue create names no row in its path (sightOpenOnly), so the gate refuses every
+		// restricted member, whatever project the body names. Behind it, the handler holds that
+		// project to the token's list (access.Credential.Restricted) and to what the token sees.
+		const title = "Filed by SEEN's restricted token"
+		for _, project := range []string{two.key, sightSeen} {
+			created := send(restricted, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})
+			if code, _ := refusalOf(t, created); created.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
+				t.Errorf("%s creates in %s: %d %s, want 403 %s", restricted, project, created.Code, created.Body.String(), apicode.RestrictedMember.Name())
+			}
+		}
+		if made := f.lookup(`select count(*)::text from issues where title = $1`, title); made != "0" {
+			t.Errorf("%s's refused creates left %s issues titled %q, want none", restricted, made, title)
 		}
 	})
 
