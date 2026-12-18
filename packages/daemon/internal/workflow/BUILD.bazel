@@ -508,6 +508,7 @@ go_test(
         "volume_test.go",
         "waiting_line_band_test.go",
         "wake_retro_test.go",
+        "wake_session_test.go",
         "wake_settlement_accepting_test.go",
         "wake_settlement_skipped_test.go",
         "wake_test.go",
