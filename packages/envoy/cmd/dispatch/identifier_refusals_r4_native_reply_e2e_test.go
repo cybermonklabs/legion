@@ -10,12 +10,17 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -86,12 +91,16 @@ type r4NativeRoleRig struct {
 	// delivery to publishForRole (unheldRoleTarget): no Legion project answers for the role on
 	// these stacks, so this is staged as native/slot-d/publish's Dispatch subcase stages it.
 	answering bool
-	// The listener's bus is cut after the claim read of the cutOnRead-th role read since arm, or
-	// of the next publish when cutOnPublish is set.
-	cutOnRead    int
+	// The listener's bus is cut after the claim read of the next publish when cutOnPublish is set.
 	cutOnPublish bool
 	// native404, when set, answers each publish in place of the listener.
 	native404 []byte
+	// replay, when set, answers the replayOn-th role read since arm in place of the listener
+	// (replayLocked); replayed records that it did, and mismatch what that read named instead.
+	replay    *r4NativeRoleCapture
+	replayOn  int
+	replayed  bool
+	mismatch  string
 	reads     int
 	publishes int
 	fired     <-chan struct{}
@@ -145,13 +154,46 @@ func (rr *r4NativeRoleRig) setNative404(body []byte) {
 	rr.mu.Unlock()
 }
 
-// arm starts a count of the role reads and publishes Dispatch makes, cutting the listener's bus
-// after the claim read of role read cutOnRead (none for 0), or of the next publish.
-func (rr *r4NativeRoleRig) arm(cutOnRead int, cutOnPublish bool) {
+// arm starts a count of the role reads and publishes Dispatch makes, with no read replayed,
+// cutting the listener's bus after the claim read of the next publish when cutOnPublish is set.
+func (rr *r4NativeRoleRig) arm(cutOnPublish bool) {
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
 	rr.reads, rr.publishes, rr.fired = 0, 0, nil
-	rr.cutOnRead, rr.cutOnPublish = cutOnRead, cutOnPublish
+	rr.cutOnPublish = cutOnPublish
+	rr.replay, rr.replayOn, rr.replayed, rr.mismatch = nil, 0, false, ""
+}
+
+// replayRead has the read-th role read since arm answered with capture's answer in place of the
+// listener (replayLocked).
+func (rr *r4NativeRoleRig) replayRead(read int, capture *r4NativeRoleCapture) {
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	rr.replay, rr.replayOn = capture, read
+}
+
+// replayState is whether the replay answered its read since arm, and what that read named in
+// place of the capture's path and query where it did not.
+func (rr *r4NativeRoleRig) replayState() (replayed bool, mismatch string) {
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	return rr.replayed, rr.mismatch
+}
+
+// replayLocked is the capture that answers r, the role read rr has just counted: the replay's,
+// where r is the read it was armed for and names exactly the path and query the capture sent, and
+// nil for every other read, which the listener answers. The read it was armed for that names
+// another request is recorded in mismatch. rr.mu is held.
+func (rr *r4NativeRoleRig) replayLocked(r *http.Request) *r4NativeRoleCapture {
+	if rr.replay == nil || rr.reads != rr.replayOn {
+		return nil
+	}
+	if mismatch := r4NativeReplayMismatch(rr.replay, r.URL.EscapedPath(), r.URL.RawQuery); mismatch != "" {
+		rr.mismatch = mismatch
+		return nil
+	}
+	rr.replayed = true
+	return rr.replay
 }
 
 // counts is the role reads and publishes Dispatch made since arm, and whether the cut fired.
@@ -170,21 +212,27 @@ func (rr *r4NativeRoleRig) counts() (reads, publishes int, cut bool) {
 }
 
 // intercept runs on the fault proxy's goroutine, so it reports a failed listener call as a 502 to
-// Dispatch rather than failing the test there.
+// Dispatch rather than failing the test there, and records a replayed read's mismatch for the case
+// to fail on (replayLocked).
 func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) bool {
-	s := rr.eph.Stack
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+rr.role:
 		rr.mu.Lock()
 		rr.reads++
-		if rr.reads == rr.cutOnRead {
-			rr.fired = s.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
-		}
+		replay := rr.replayLocked(r)
 		answering := rr.answering
 		rr.mu.Unlock()
+		if replay != nil {
+			maps.Copy(w.Header(), replay.answer.header.Clone())
+			w.Header().Del("Content-Length")
+			w.WriteHeader(replay.answer.status)
+			_, _ = w.Write(replay.answer.body)
+			return true
+		}
 		if !answering {
 			return false
 		}
+		s := rr.eph.Stack
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.Listener.url(r.URL.RequestURI()), nil)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
@@ -219,7 +267,7 @@ func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) boo
 		rr.publishes++
 		if rr.cutOnPublish {
 			rr.cutOnPublish = false
-			rr.fired = s.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
+			rr.fired = rr.eph.Stack.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
 		}
 		native404 := rr.native404
 		rr.mu.Unlock()
@@ -244,6 +292,451 @@ func (rr *r4NativeRoleRig) reconnect(t *testing.T) {
 		ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/roles/"+rr.role), idRefListenerAPIToken, nil)
 		return ans.status == http.StatusNotFound || ans.status == http.StatusOK
 	})
+}
+
+// r4NativeRoleReadQuery is the query of Dispatch's role read (internal/dispatch/envoy Client.Role's
+// includeUnresponsive, at B and H alike), which a capture sends and a replay requires.
+const r4NativeRoleReadQuery = "include=unresponsive"
+
+// r4NativeRoleReadPath is the escaped path of Dispatch's role read of role (Client.Role).
+func r4NativeRoleReadPath(role string) string {
+	return "/v1/roles/" + url.PathEscape(role)
+}
+
+// r4NativeReplyKeptRead is the role read of a reply to a kept attempt that the case replays: the
+// reply reads the role twice before its transaction, lookUpRoleHolderReply's read, which the
+// listener answers live, and keptRoleHolder's, the second.
+const r4NativeReplyKeptRead = 2
+
+// r4NativeRoleReadAnswer names a side's captured answer among the answers the case compares.
+const r4NativeRoleReadAnswer = "role_read"
+
+// r4NativeReplyCaptureTries is how many reads one capture makes before it fails. Which answer a
+// read gets is decided inside the listener (r4NativeRoleCaptureClass), so a read that misses is
+// made again. It is the smallest count at which every read missing has a chance below 1e-6 at the
+// worst miss rate measured for any side and holder form, 0.65: 0.65^33 is about 6.7e-7, and
+// 0.65^32 about 1.0e-6.
+const r4NativeReplyCaptureTries = 33
+
+// idRefCaptureMeasureEnv is the count of measuring reads (r4NativeRoleRig.measure) each side that
+// captures makes for each holder form before its capture. The wrapper sets it from
+// IDENTIFIER_REFUSALS_CAPTURE_MEASURE, which it takes only beside a development selector.
+const idRefCaptureMeasureEnv = "IDENTIFIER_REFUSALS_E2E_CAPTURE_MEASURE"
+
+// r4NativeCaptureMeasureOf is the count raw, idRefCaptureMeasureEnv's value, asks of a run whose
+// development selector is devSelector: 0 where raw is empty, and an error where raw is no positive
+// integer written plainly or the run has no selector, since a measurement proves nothing.
+func r4NativeCaptureMeasureOf(raw, devSelector string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || strconv.Itoa(n) != raw {
+		return 0, fmt.Errorf("%s=%q is not a positive integer", idRefCaptureMeasureEnv, raw)
+	}
+	if devSelector == "" {
+		return 0, fmt.Errorf("%s=%q needs a development selector (%s): a measurement is no proof", idRefCaptureMeasureEnv, raw, idRefDevSelectorEnv)
+	}
+	return n, nil
+}
+
+// The classes of a capture's read (r4NativeRoleCaptureClass), and the name a measuring read gives
+// an answer none of them names.
+const (
+	r4NativeCaptureHit                 = "reconnect-wait"
+	r4NativeCaptureHolderLapsed        = "holder-lapsed"
+	r4NativeCaptureReadLost            = "read-lost"
+	r4NativeCaptureRefusedReconnecting = "refused-while-reconnecting"
+	r4NativeCaptureUnnamed             = "unnamed"
+)
+
+// r4NativeRoleCaptureClass names a capture's read of role, whose claim names holder and whose
+// listener's build shows that holder as shown, by the listener's whole answer: its status and its
+// body's error. The cut falls just after the read's claim read is answered. nats.go marks its
+// connection down only once its read loop meets the close, while that answer reaches the role read
+// on another goroutine, so the order of those steps inside the listener decides the answer:
+//
+//   - r4NativeCaptureHit: nats.go marked the connection down after the claim's answer reached the
+//     read and before Refresh read the connection's state (bus.BoundedOn), so the session read
+//     waited for the reconnect until its bound. The holder is matched as the build shows it or as
+//     it is, so a holder that leaked still reaches the case's scans.
+//   - r4NativeCaptureHolderLapsed: Refresh read the state first, and a holder nats.go's key alphabet
+//     refuses was read as not found with nothing sent (bus.KeyValue.Get,
+//     SessionRegistry.applyRead): the lapsed holder's 404.
+//   - r4NativeCaptureReadLost: the claim read or the session read was lost with the connection.
+//     The claim read is lost where nats.go marked the connection down before the claim's answer
+//     reached the read ("read role %s's claim: %w", internal/store/roles.go:1142 at both). The
+//     session read is lost where Refresh read the state first: a holder the alphabet takes is sent
+//     and lost, and a holder it refuses, which nats.go refuses with nothing sent, is answered lost
+//     all the same where the read's wait saw the drop before that refusal came back
+//     (internal/bus/kv.go:879-888, :1052-1058 and internal/bus/request_lost.go:67 at both). Either
+//     session read's text holds the holder as Refresh writes it, "read session %s from the bucket:
+//     %w" (internal/session/registry.go:1584 at B, the holder as it is; :1585 at H, through
+//     lonecr.Diagnostic), under the resolution's and the listener's prefixes (below).
+//   - r4NativeCaptureRefusedReconnecting: Refresh read the state as connected, and nats.go marked
+//     the connection down before the session read's send, which it then refused at once, the
+//     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
+//     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
+//     a read it answered as it is (internal/session/registry.go:1586 and :1662-1663 at B b8d58194,
+//     :1587 and :1663-1664 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
+//     (internal/bus/kv.go:449-451 and internal/bus/reconnecting.go:26 and :41 at both), the
+//     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the
+//     listener writes "%s: %s" of its bus-unanswered prefix and that error (writeBusUnavailable,
+//     cmd/listener/api.go:438 at B, :439 at H).
+//
+// It is "" for any other answer, which no order of these explains.
+func r4NativeRoleCaptureClass(role, holder, shown string, status int, errText string) string {
+	const (
+		wait    = "bus: NATS is reconnecting: context deadline exceeded"
+		lost    = "bus: a JetStream call: bus: the request was lost with its NATS connection"
+		refused = "bus: NATS is reconnecting"
+	)
+	unanswered := contracts.BusUnansweredPrefix + ": "
+	sessionRead := func(named, tail string) string {
+		return unanswered + "read role holder session: read session " + named + " from the bucket: " + tail
+	}
+	takesKey := r4NativeNATSKeyValid(holder)
+	switch status {
+	case http.StatusServiceUnavailable:
+		if errText == sessionRead(shown, wait) || errText == sessionRead(holder, wait) {
+			return r4NativeCaptureHit
+		}
+		if errText == unanswered+"read role "+role+"'s claim: "+lost || errText == sessionRead(shown, lost) {
+			return r4NativeCaptureReadLost
+		}
+		if takesKey && errText == unanswered+"read role holder session: "+refused {
+			return r4NativeCaptureRefusedReconnecting
+		}
+	case http.StatusNotFound:
+		if !takesKey && errText == "role "+role+" holder "+shown+" lapsed; claim retained (last seen unavailable)" {
+			return r4NativeCaptureHolderLapsed
+		}
+	}
+	return ""
+}
+
+// r4NativeCaptureCounts is the count of reads of each class in classes, in one order, as a log
+// line names them.
+func r4NativeCaptureCounts(classes map[string]int) string {
+	parts := make([]string, 0, 5)
+	for _, class := range []string{r4NativeCaptureHit, r4NativeCaptureHolderLapsed, r4NativeCaptureReadLost, r4NativeCaptureRefusedReconnecting, r4NativeCaptureUnnamed} {
+		parts = append(parts, fmt.Sprintf("%s=%d", class, classes[class]))
+	}
+	return strings.Join(parts, " ")
+}
+
+// r4NativeReplyUnnamed is text with form's side tokens written as <L> and <R>, quoted, so a line
+// names the text in full but holds neither token nor a raw CR.
+func r4NativeReplyUnnamed(form r4NativeIdentifierForm, text string) string {
+	return strconv.Quote(strings.NewReplacer(form.left, "<L>", form.right, "<R>").Replace(text))
+}
+
+// r4NativeReplayMismatch is how the role read Dispatch sent, by its escaped path and raw query,
+// differs from the read capture sent, and "" where it does not.
+func r4NativeReplayMismatch(capture *r4NativeRoleCapture, escapedPath, rawQuery string) string {
+	if escapedPath == capture.path && rawQuery == capture.query {
+		return ""
+	}
+	return fmt.Sprintf("Dispatch sent GET %s?%s where the capture sent GET %s?%s", escapedPath, rawQuery, capture.path, capture.query)
+}
+
+// r4NativeRoleCapture is a side's own listener's answer to the role read Dispatch's keptRoleHolder
+// makes, which the case reads from that listener itself and then replays to that side's Dispatch:
+// the path and query the read named, the listener's answer, that answer as the case compares it,
+// every line the listener wrote over the capture's reads, and the count of reads of each class.
+type r4NativeRoleCapture struct {
+	path, query string
+	answer      httpAnswer
+	observed    identifierObservedAnswer
+	lines       []string
+	classes     map[string]int
+}
+
+// captureTry makes one read of rr's role on its listener, by the path and query of Dispatch's role
+// read, with the listener's bus first restored and then cut just after the read's claim read is
+// answered (r4NativeRoleClaimRead), and returns the listener's answer, the call's window and the
+// stand-in's record of the cut.
+func (rr *r4NativeRoleRig) captureTry(t *testing.T) (httpAnswer, identifierTimeWindow, r4NativeNATSCutLanding) {
+	t.Helper()
+	s := rr.eph.Stack
+	rr.reconnect(t)
+	s.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
+	start := time.Now().UTC()
+	ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodGet, s.Listener.url(r4NativeRoleReadPath(rr.role)+"?"+r4NativeRoleReadQuery), idRefListenerAPIToken, nil)
+	return ans, identifierTimeWindow{Start: start, End: time.Now().UTC()}, s.Probes.ListenerNATS.CutLanding()
+}
+
+// capture reads rr's role on its listener (captureTry) until the answer is the reconnect wait,
+// within r4NativeReplyCaptureTries reads, and logs each read with its class
+// (r4NativeRoleCaptureClass) for the holder as side's build shows it, shown. An answer no class
+// names, or a read the cut did not follow, fails the case at once, naming the answer's text with
+// the holder's tokens masked.
+func (rr *r4NativeRoleRig) capture(t *testing.T, side string, form r4NativeIdentifierForm, shown string) *r4NativeRoleCapture {
+	t.Helper()
+	s := rr.eph.Stack
+	mark := r4NativeLogMarkOf(s)
+	c := &r4NativeRoleCapture{path: r4NativeRoleReadPath(rr.role), query: r4NativeRoleReadQuery, classes: map[string]int{}}
+	for try := 1; try <= r4NativeReplyCaptureTries; try++ {
+		ans, window, landing := rr.captureTry(t)
+		_, errText := r4NativeJSONErrorField(t, ans.body)
+		class := r4NativeRoleCaptureClass(rr.role, rr.holder, shown, ans.status, errText)
+		if class == "" || !landing.Fired {
+			t.Fatalf("%s %s capture read %d: no order of the listener's reads after the cut explains its answer (status=%d class=%q error_sha=%s text=%s record=%s)",
+				side, form.name, try, ans.status, class, sha256HexString(errText)[:12], r4NativeReplyUnnamed(form, errText), r4NativeCutLandingLine(landing))
+		}
+		c.classes[class]++
+		t.Logf("r4-capture-try: case=%s side=%s stack=%s try=%d class=%s error_sha=%s record=%s",
+			t.Name(), side, s.Role, try, class, sha256HexString(errText)[:12], r4NativeCutLandingLine(landing))
+		if class != r4NativeCaptureHit {
+			continue
+		}
+		c.answer = ans
+		c.observed = r4NativeObservedFromAnswer(http.MethodGet, ans, nil, window, "")
+		mark.collect(t, nil)
+		c.lines = strings.Split(s.Listener.Output.String()[mark.listener:], "\n")
+		t.Logf("r4-capture-tries: case=%s side=%s stack=%s tries=%d %s", t.Name(), side, s.Role, try, r4NativeCaptureCounts(c.classes))
+		return c
+	}
+	t.Fatalf("%s %s: none of the capture's %d reads met the reconnect wait (%s)", side, form.name, r4NativeReplyCaptureTries, r4NativeCaptureCounts(c.classes))
+	return nil
+}
+
+// measure makes n reads as a capture makes them (captureTry) and logs each with its class, an
+// answer no class names, or a read the cut did not follow, as r4NativeCaptureUnnamed with its text
+// masked, then one line of the count of each class, from which each holder form's rate of each
+// order is read. It asserts nothing.
+func (rr *r4NativeRoleRig) measure(t *testing.T, side string, form r4NativeIdentifierForm, shown string, n int) {
+	t.Helper()
+	s := rr.eph.Stack
+	classes := map[string]int{}
+	for try := 1; try <= n; try++ {
+		ans, _, landing := rr.captureTry(t)
+		_, errText := r4NativeJSONErrorField(t, ans.body)
+		class, text := r4NativeRoleCaptureClass(rr.role, rr.holder, shown, ans.status, errText), ""
+		if class == "" || !landing.Fired {
+			class, text = r4NativeCaptureUnnamed, " text="+r4NativeReplyUnnamed(form, errText)
+		}
+		classes[class]++
+		t.Logf("r4-capture-measure-try: case=%s side=%s form=%s stack=%s try=%d class=%s status=%d error_sha=%s%s record=%s",
+			t.Name(), side, form.name, s.Role, try, class, ans.status, sha256HexString(errText)[:12], text, r4NativeCutLandingLine(landing))
+	}
+	t.Logf("r4-capture-measure: case=%s side=%s form=%s stack=%s tries=%d %s", t.Name(), side, form.name, s.Role, n, r4NativeCaptureCounts(classes))
+}
+
+// r4NativeRoleCaptureLeaks is the listener-answer scan of capture for tokens: its answer's body
+// and headers and every line its listener wrote over its reads.
+func r4NativeRoleCaptureLeaks(caseID string, capture r4NativeRoleCapture, tokens []identifierSideTokenPair) []identifierLeakFinding {
+	return scanIdentifierLeaks(capture.answer.body, capture.answer.header, capture.lines, identifierLeakScanConfig{CaseID: caseID, Tokens: tokens})
+}
+
+// r4NativeRoleCaptureWithRawHolder is capture with each LoneCRWords its answer's error holds put
+// back as holder, which a listener without the lone-CR protection writes there: B's Refresh
+// formats the session id it read as it is.
+func r4NativeRoleCaptureWithRawHolder(capture r4NativeRoleCapture, holder string) r4NativeRoleCapture {
+	var body map[string]any
+	if json.Unmarshal(capture.answer.body, &body) != nil {
+		return capture
+	}
+	if text, ok := body["error"].(string); ok {
+		body["error"] = strings.ReplaceAll(text, r4NativeLoneCRWords, holder)
+		capture.answer.body, _ = json.Marshal(body)
+	}
+	return capture
+}
+
+// TestR4NativeRoleCaptureClassNamesEachOrderByItsText holds a capture's classes to each build's
+// whole text: the reconnect wait with the holder as H shows a lone-CR one, as B shows it and as a
+// leaking build would; the lapsed holder's 404 on a holder nats.go's key alphabet refuses; the lost
+// claim read on any holder, and the lost session read on any holder as the build shows it, a
+// lone-CR holder through H's words or raw as B writes it and a literal-backslash-r holder as it is;
+// and the session read refused while the connection reconnects on a holder the alphabet takes. The
+// lapsed 404 of a holder the alphabet takes, H's lost session read with B's raw lone-CR spelling,
+// the lost session read of another holder, the refused session read on a lone-CR or
+// literal-backslash-r holder or with its wait's deadline or in a 404, the wait cut short or
+// overtaken or in another status or of another holder, a lapsed holder H shows raw or last seen or
+// in a 503, another role's claim, a lost claim read in a 404 and a claim read that waited for the
+// reconnect name none.
+func TestR4NativeRoleCaptureClassNamesEachOrderByItsText(t *testing.T) {
+	t.Parallel()
+	const role = "r4-d05-reply-role"
+	const refused, takes, literal = "TRRPLCRAA\rTRRPLCRBB", "TRRPLORDAA-TRRPLORDBB", `TRRPLBSAA\rTRRPLBSBB`
+	const (
+		wait        = "bus: NATS is reconnecting: context deadline exceeded"
+		lost        = "bus: a JetStream call: bus: the request was lost with its NATS connection"
+		unavailable = "(last seen unavailable)"
+	)
+	unanswered := contracts.BusUnansweredPrefix + ": "
+	sessionRead := func(named, tail string) string {
+		return unanswered + "read role holder session: read session " + named + " from the bucket: " + tail
+	}
+	lapsed := func(named, seen string) string {
+		return "role " + role + " holder " + named + " lapsed; claim retained " + seen
+	}
+	claimLost := unanswered + "read role " + role + "'s claim: " + lost
+	refusedSend := unanswered + "read role holder session: bus: NATS is reconnecting"
+	words := r4NativeLoneCRWords
+	for _, c := range []struct {
+		name, holder, shown string
+		status              int
+		text, class         string
+	}{
+		{"H's wait of its shown holder", refused, words, http.StatusServiceUnavailable, sessionRead(words, wait), r4NativeCaptureHit},
+		{"B's wait of its raw holder", refused, refused, http.StatusServiceUnavailable, sessionRead(refused, wait), r4NativeCaptureHit},
+		{"a leaking H's wait of the raw holder", refused, words, http.StatusServiceUnavailable, sessionRead(refused, wait), r4NativeCaptureHit},
+		{"the wait of a holder the alphabet takes", takes, takes, http.StatusServiceUnavailable, sessionRead(takes, wait), r4NativeCaptureHit},
+		{"H's lapsed holder the alphabet refuses", refused, words, http.StatusNotFound, lapsed(words, unavailable), r4NativeCaptureHolderLapsed},
+		{"B's lapsed holder the alphabet refuses", refused, refused, http.StatusNotFound, lapsed(refused, unavailable), r4NativeCaptureHolderLapsed},
+		{"a lost claim read", refused, words, http.StatusServiceUnavailable, claimLost, r4NativeCaptureReadLost},
+		{"a lost claim read of a holder the alphabet takes", takes, takes, http.StatusServiceUnavailable, claimLost, r4NativeCaptureReadLost},
+		{"a lost session read of a holder the alphabet takes", takes, takes, http.StatusServiceUnavailable, sessionRead(takes, lost), r4NativeCaptureReadLost},
+		{"a session read refused on the reconnecting connection", takes, takes, http.StatusServiceUnavailable, refusedSend, r4NativeCaptureRefusedReconnecting},
+		{"a lapsed holder the alphabet takes", takes, takes, http.StatusNotFound, lapsed(takes, unavailable), ""},
+		{"H's lost session read of a lone-CR holder", refused, words, http.StatusServiceUnavailable, sessionRead(words, lost), r4NativeCaptureReadLost},
+		{"B's lost session read of a lone-CR holder", refused, refused, http.StatusServiceUnavailable, sessionRead(refused, lost), r4NativeCaptureReadLost},
+		{"the lost session read of a literal-backslash-r holder", literal, literal, http.StatusServiceUnavailable, sessionRead(literal, lost), r4NativeCaptureReadLost},
+		{"H's lost session read with B's raw lone-CR spelling", refused, words, http.StatusServiceUnavailable, sessionRead(refused, lost), ""},
+		{"the lost session read of another holder than a lone-CR one", refused, words, http.StatusServiceUnavailable, sessionRead("r4-d05-other", lost), ""},
+		{"the lost session read of another holder than a literal-backslash-r one", literal, literal, http.StatusServiceUnavailable, sessionRead("r4-d05-other", lost), ""},
+		{"the lost session read of another holder than an ordinary one", takes, takes, http.StatusServiceUnavailable, sessionRead("r4-d05-other", lost), ""},
+		{"the refused session read of a lone-CR holder", refused, words, http.StatusServiceUnavailable, refusedSend, ""},
+		{"the refused session read of a literal-backslash-r holder", literal, literal, http.StatusServiceUnavailable, refusedSend, ""},
+		{"the refused session read with its wait's deadline", takes, takes, http.StatusServiceUnavailable, refusedSend + ": context deadline exceeded", ""},
+		{"the refused session read in a 404", takes, takes, http.StatusNotFound, refusedSend, ""},
+		{"the wait cut short", refused, words, http.StatusServiceUnavailable, sessionRead(words, "bus: NATS is reconnecting"), ""},
+		{"an overtaken session read", takes, takes, http.StatusServiceUnavailable, sessionRead(takes, "context deadline exceeded"), ""},
+		{"the wait in a 500", refused, words, http.StatusInternalServerError, sessionRead(words, wait), ""},
+		{"the wait of another holder", refused, words, http.StatusServiceUnavailable, sessionRead("r4-d05-other", wait), ""},
+		{"H's lapsed holder shown raw", refused, words, http.StatusNotFound, lapsed(refused, unavailable), ""},
+		{"a lapsed holder last seen", refused, refused, http.StatusNotFound, lapsed(refused, "(last seen 1765900000)"), ""},
+		{"a lapsed holder in a 503", refused, refused, http.StatusServiceUnavailable, lapsed(refused, unavailable), ""},
+		{"another role's lost claim read", refused, refused, http.StatusServiceUnavailable, unanswered + "read role other's claim: " + lost, ""},
+		{"a lost claim read in a 404", refused, refused, http.StatusNotFound, claimLost, ""},
+		{"a claim read that waited for the reconnect", takes, takes, http.StatusServiceUnavailable, unanswered + "read role " + role + "'s claim: " + wait, ""},
+	} {
+		if class := r4NativeRoleCaptureClass(role, c.holder, c.shown, c.status, c.text); class != c.class {
+			t.Errorf("%s: class=%q, want %q", c.name, class, c.class)
+		}
+	}
+}
+
+// TestR4NativeRoleRigReplaysOnlyTheReadItWasArmedFor holds the fault proxy's replay to the one role
+// read it was armed for, and to that read only where it names the capture's path and query: the
+// reads before and after it go to the listener, the armed read gets the captured status, headers
+// and body, and an armed read with no query, another query or another spelling of the path goes to
+// the listener too, recorded as a mismatch with nothing replayed.
+func TestR4NativeRoleRigReplaysOnlyTheReadItWasArmedFor(t *testing.T) {
+	t.Parallel()
+	rr := &r4NativeRoleRig{role: "r4-d05-reply-role"}
+	capture := &r4NativeRoleCapture{
+		path: r4NativeRoleReadPath(rr.role), query: r4NativeRoleReadQuery,
+		answer: httpAnswer{
+			status: http.StatusServiceUnavailable,
+			header: http.Header{"Content-Type": {"application/json"}, "Retry-After": {"1"}},
+			body:   []byte(`{"error":"captured"}`),
+		},
+	}
+	read := func(target string) (*httptest.ResponseRecorder, bool) {
+		rec := httptest.NewRecorder()
+		return rec, rr.intercept(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	}
+	sent := capture.path + "?" + capture.query
+	rr.arm(false)
+	rr.replayRead(r4NativeReplyKeptRead, capture)
+	if _, handled := read(sent); handled {
+		t.Fatal("the read before the armed one was answered from the capture")
+	}
+	rec, handled := read(sent)
+	if !handled || rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"error":"captured"}` || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("the armed read: handled=%t status=%d body=%q, want the captured 503", handled, rec.Code, rec.Body.String())
+	}
+	if _, handled := read(sent); handled {
+		t.Fatal("the read after the armed one was answered from the capture")
+	}
+	if replayed, mismatch := rr.replayState(); !replayed || mismatch != "" {
+		t.Fatalf("replayed=%t mismatch=%q, want the armed read replayed", replayed, mismatch)
+	}
+	for _, other := range []string{capture.path, capture.path + "?include=unresponsive,stopped", "/v1/roles/r4-d05-reply%2Drole?" + capture.query} {
+		rr.arm(false)
+		rr.replayRead(r4NativeReplyKeptRead, capture)
+		read(sent)
+		if _, handled := read(other); handled {
+			t.Errorf("an armed read of %s was answered from the capture", other)
+		}
+		if replayed, mismatch := rr.replayState(); replayed || mismatch == "" {
+			t.Errorf("an armed read of %s: replayed=%t mismatch=%q, want a mismatch and nothing replayed", other, replayed, mismatch)
+		}
+	}
+}
+
+// TestR4NativeCaptureMeasureNeedsAPositiveCountAndASelector holds the measurement's count to a
+// positive integer written plainly in a run with a development selector, and to none where it is
+// unset; a count in a run with no selector, zero, a negative, a padded or signed count, a fraction
+// and a word are refused.
+func TestR4NativeCaptureMeasureNeedsAPositiveCountAndASelector(t *testing.T) {
+	t.Parallel()
+	const selector = "^TestIdentifierRefusalsLive$/^r4$/^target-read$/^reply-role-holder$"
+	for _, c := range []struct {
+		raw, selector string
+		want          int
+		refused       bool
+	}{
+		{"", "", 0, false},
+		{"", selector, 0, false},
+		{"100", selector, 100, false},
+		{"1", selector, 1, false},
+		{"100", "", 0, true},
+		{"0", selector, 0, true},
+		{"-5", selector, 0, true},
+		{"05", selector, 0, true},
+		{"+5", selector, 0, true},
+		{"1.5", selector, 0, true},
+		{"ten", selector, 0, true},
+	} {
+		n, err := r4NativeCaptureMeasureOf(c.raw, c.selector)
+		if (err != nil) != c.refused || n != c.want {
+			t.Errorf("raw=%q selector=%q: n=%d err=%v, want n=%d refused=%t", c.raw, c.selector, n, err, c.want, c.refused)
+		}
+	}
+}
+
+// TestR4NativeRoleCaptureLeaksFindTheRawHolder holds the listener-answer scan to a capture whose
+// answer shows a lone-CR holder by its words and whose listener lines hold none of its tokens, and
+// holds its control to the same answer with the raw holder put back at its slot, as a listener
+// without the protection writes it, and to a capture whose listener logged a token: each of those
+// two fails the scan.
+func TestR4NativeRoleCaptureLeaksFindTheRawHolder(t *testing.T) {
+	t.Parallel()
+	const left, right = "TRRPLCRAA", "TRRPLCRBB"
+	holder := left + "\r" + right
+	tokens := []identifierSideTokenPair{{FieldID: "holder_session_id", Left: left, Right: right}}
+	wait := func(named string) []byte {
+		body, _ := json.Marshal(map[string]string{"error": contracts.BusUnansweredPrefix +
+			": read role holder session: read session " + named + " from the bucket: bus: NATS is reconnecting: context deadline exceeded"})
+		return body
+	}
+	protected := r4NativeRoleCapture{
+		answer: httpAnswer{
+			status: http.StatusServiceUnavailable,
+			header: http.Header{"Content-Type": {"application/json"}, "Retry-After": {"1"}},
+			body:   wait(r4NativeLoneCRWords),
+		},
+		lines: []string{`time=2026-12-18T07:44:57.000Z level=INFO msg="envoy nats disconnected" name=envoy`},
+	}
+	if findings := r4NativeRoleCaptureLeaks("protected", protected, tokens); len(findings) != 0 {
+		t.Fatalf("the protected capture failed the scan: %s", formatLeakFindingsSummary(findings))
+	}
+	raw := r4NativeRoleCaptureWithRawHolder(protected, holder)
+	if !bytes.Equal(raw.answer.body, wait(holder)) {
+		t.Fatal("the raw holder was not put back at its slot")
+	}
+	if len(r4NativeRoleCaptureLeaks("raw", raw, tokens)) == 0 {
+		t.Error("the capture with the raw holder at its slot passed the scan")
+	}
+	logged := protected
+	logged.lines = []string{`time=2026-12-18T07:44:57.000Z level=WARN msg="read role holder session" holder=` + left}
+	if len(r4NativeRoleCaptureLeaks("logged", logged, tokens)) == 0 {
+		t.Error("a capture whose listener logged the holder's left token passed the scan")
+	}
 }
 
 // post posts kind on rr's issue to rr's role in aside mode, as a person, and returns the post's id
@@ -354,8 +847,9 @@ func r4NativeCaseTargetReadReplyRoleHolder(t *testing.T, h *identifierRefusalsHa
 }
 
 // r4NativeReplySide is what one build served the reply routes of one role case, by reply
-// (<post kind>_reply), with the ids of the posts they answered and the Idempotency-Key each reply's
-// counted try sent, which its answer names back.
+// (<post kind>_reply), with the ids of the posts they answered, the Idempotency-Key each reply
+// sent, which its answer names back, and the capture its Dispatch's kept-role read was answered
+// from, nil on a side that kept no attempt.
 type r4NativeReplySide struct {
 	role     string
 	absent   bool
@@ -368,6 +862,7 @@ type r4NativeReplySide struct {
 	probes   map[string]int64
 	attempts r4NativeAttemptSet
 	window   identifierTimeWindow
+	capture  *r4NativeRoleCapture
 }
 
 func (side r4NativeReplySide) observation() r4Observation {
@@ -377,8 +872,7 @@ func (side r4NativeReplySide) observation() r4Observation {
 }
 
 // r4NativeReplyBinder binds the comment and message ids left's and right's replies name, and the
-// Idempotency-Key each side's counted try sent: a missed try is retried under a key of its own, so
-// the two sides' counted tries can differ.
+// Idempotency-Key each side's replies sent.
 func r4NativeReplyBinder(t *testing.T, left, right r4NativeReplySide) *identifierIDBinder {
 	t.Helper()
 	binder := newIdentifierIDBinder()
@@ -466,6 +960,10 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 	holderID := form.value
 	tokens := []identifierSideTokenPair{{FieldID: "holder_session_id", Left: form.left, Right: form.right}}
 	complete := h.Inputs.Mode == idRefModeComplete
+	measure, err := r4NativeCaptureMeasureOf(strings.TrimSpace(os.Getenv(idRefCaptureMeasureEnv)), h.Inputs.DevSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	probe := func(t *testing.T, side string, input identifierRoleInput) r4NativeReplySide {
 		t.Helper()
@@ -498,51 +996,62 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s recorded no attempt kept for role %s on both posts (%s)", side, role, strings.Join(states, " "))
 		}
 
-		// A reply to a kept attempt reads the role twice before its transaction: lookUpRoleHolderReply's
-		// read answers, and keptRoleHolder's, the second, is the target read.
-		cutOnRead, tries := 2, 10
-		if !kept {
-			cutOnRead, tries = 0, 1
+		// The race that decides whether the listener's kept-role read meets the reconnect is inside
+		// the listener, so a side that kept its attempts reads that answer from its own listener until
+		// it does, and its Dispatch's kept-role read of each reply is answered with it.
+		if kept {
+			shown := holderID
+			if side == "H" {
+				shown = form.shown()
+			}
+			if measure > 0 {
+				rr.measure(t, side, form, shown, measure)
+			}
+			out.capture = rr.capture(t, side, form, shown)
+			out.answers[r4NativeRoleReadAnswer] = out.capture.observed
+			rr.reconnect(t)
 		}
 		for _, kind := range r4NativePostKinds {
 			name := kind.name + "_reply"
-			for try := range tries {
-				rr.reconnect(t)
-				rr.arm(cutOnRead, false)
-				mark := r4NativeLogMarkOf(s)
-				key := fmt.Sprintf("r4-d05-%s-%s-%d", name, form.name, try)
-				body, _ := json.Marshal(map[string]any{
-					"actor":   map[string]string{"kind": "session", "id": replier},
-					"attempt": 1,
-					"body":    "reply to the attempt kept for the role",
-				})
-				ans, observed, lines, reqLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
-					Method:         http.MethodPost,
-					Path:           fmt.Sprintf(kind.reply, out.ids[kind.name]),
-					Body:           string(body),
-					Credential:     credSharedAgent,
-					UserAgent:      h.nextUserAgent("d05-" + name + "-" + side),
-					IdempotencyKey: key,
-				}, "/api/v1/"+kind.path+"/{id}/reply")
-				reads, _, cut := rr.counts()
-				if kept && !(cut && reads == 2 && r4NativeReplyReadRefresh(t, ans)) {
+			rr.arm(false)
+			if kept {
+				rr.replayRead(r4NativeReplyKeptRead, out.capture)
+			}
+			mark := r4NativeLogMarkOf(s)
+			key := fmt.Sprintf("r4-d05-%s-%s", name, form.name)
+			body, _ := json.Marshal(map[string]any{
+				"actor":   map[string]string{"kind": "session", "id": replier},
+				"attempt": 1,
+				"body":    "reply to the attempt kept for the role",
+			})
+			ans, observed, lines, reqLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+				Method:         http.MethodPost,
+				Path:           fmt.Sprintf(kind.reply, out.ids[kind.name]),
+				Body:           string(body),
+				Credential:     credSharedAgent,
+				UserAgent:      h.nextUserAgent("d05-" + name + "-" + side),
+				IdempotencyKey: key,
+			}, "/api/v1/"+kind.path+"/{id}/reply")
+			reads, _, _ := rr.counts()
+			if kept {
+				replayed, mismatch := rr.replayState()
+				switch {
+				case mismatch != "":
+					t.Fatalf("%s %s/%s: the role read the case replays was another request than the capture's: %s", side, form.name, name, mismatch)
+				case reads != r4NativeReplyKeptRead || !replayed:
+					t.Fatalf("%s %s/%s: Dispatch made %d role reads, and the capture answered its read %d: %t", side, form.name, name, reads, r4NativeReplyKeptRead, replayed)
+				case !r4NativeReplyReadRefresh(t, ans):
 					code, _ := r4NativeJSONErrorField(t, ans.body)
-					t.Logf("%s %s/%s try %d missed the target read (status=%d code=%q role_reads=%d cut=%v); trying again",
-						side, form.name, name, try, ans.status, code, reads, cut)
-					continue
+					t.Fatalf("%s %s/%s: the reply whose kept-role read got the captured reconnect wait answered status=%d code=%q, not keptRoleHolder's 503 for that read",
+						side, form.name, name, ans.status, code)
 				}
-				out.answers[name], out.lines[name], out.reqLogs[name] = observed, lines, reqLog
-				out.keys[name] = key
-				out.logs[name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
-				out.probes["role_reads/"+name] = int64(reads)
-				out.probes["request_keys/"+name] = r4NativeRequestKeyRows(t, s, key)
-				break
 			}
-			if _, ok := out.answers[name]; !ok {
-				t.Fatalf("%s %s/%s: no try of %d failed keptRoleHolder's role read in Refresh on a reconnecting bus", side, form.name, name, tries)
-			}
+			out.answers[name], out.lines[name], out.reqLogs[name] = observed, lines, reqLog
+			out.keys[name] = key
+			out.logs[name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
+			out.probes["role_reads/"+name] = int64(reads)
+			out.probes["request_keys/"+name] = r4NativeRequestKeyRows(t, s, key)
 		}
-		s.Probes.ListenerNATS.Restore()
 		out.attempts = r4NativeCaptureAttemptSet(t, s, out.ids["comment"], out.ids["message"], start, sendsBefore)
 		for kind, effects := range posts {
 			r4ObserveWindow(&out.attempts.obs, "post_"+kind, effects)
@@ -608,6 +1117,27 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			}
 		}
 	}
+	var roleRead []string
+	if bSide != nil {
+		roleRead = append(roleRead, "B{"+r4NativeServed(bSide.capture.observed)+"}")
+	}
+	roleRead = append(roleRead, "H{"+r4NativeServed(hSide.capture.observed)+"}")
+	t.Logf("r4-served case=%s/%s/%s %s", caseID, form.name, r4NativeRoleReadAnswer, strings.Join(roleRead, " "))
+	if r4NativeHoldsLoneCR(holderID) {
+		label := caseID + "/" + form.name + "/" + r4NativeRoleReadAnswer
+		if findings := r4NativeRoleCaptureLeaks(label, *hSide.capture, tokens); len(findings) != 0 {
+			t.Errorf("H %s: the listener-answer scan of its capture failed: %s", label, formatLeakFindingsSummary(findings))
+		}
+		// The control is an answer of a listener without the lone-CR protection: B's own capture, or
+		// in production mode, which runs no B, H's with the raw holder where B's listener writes it.
+		unprotected, source := r4NativeRoleCaptureWithRawHolder(*hSide.capture, holderID), "H's capture with the raw holder at its slot"
+		if bSide != nil {
+			unprotected, source = *bSide.capture, "B's capture"
+		}
+		if len(r4NativeRoleCaptureLeaks(label, unprotected, tokens)) == 0 {
+			t.Errorf("%s control failed: the listener-answer scan passes %s, an answer without the lone-CR protection", label, source)
+		}
+	}
 	if bSide == nil && wSide.absent {
 		r4NativeHeadUncompared(t, caseID+"/"+form.name, "W predates publishForRole and keptRoleHolder and production mode runs no B")
 		return
@@ -631,10 +1161,14 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 	binder := r4NativeReplyBinder(t, left, hSide)
 	bh := r4ComparisonConfig{IDBinder: binder}
 	r4OutputsRequestLogConfig(&bh, left.reqLogs, hSide.reqLogs, true)
+	compared := []string{r4NativeRoleReadAnswer}
+	for _, kind := range r4NativePostKinds {
+		compared = append(compared, kind.name+"_reply")
+	}
 	if r4NativeHoldsLoneCR(holderID) {
-		for _, kind := range r4NativePostKinds {
+		for _, answer := range compared {
 			bh.Permitted = append(bh.Permitted, r4PermittedTransform{
-				RuleID: "D05", Location: r4JSONLocation(kind.name+"_reply", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID,
+				RuleID: "D05", Location: r4JSONLocation(answer, "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID,
 			})
 		}
 	}
@@ -647,13 +1181,15 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, wObs, bObs, hObs, wb, bh)
 	r4OutputsLogControls(t, caseID+"/"+form.name, left.reqLogs, hSide.reqLogs, binder)
 	r4NativeCompareAttemptSets(t, caseID+"/"+form.name+"/attempts", wAttempts, bAttempts, hSide.attempts, "", "", "")
-	for _, kind := range r4NativePostKinds {
-		name := kind.name + "_reply"
+	for _, name := range compared {
 		if changed, ok := r4NativeReplyByteChanged(hObs, name); !ok {
 			t.Errorf("%s/%s/%s: H's error holds no %q to change a byte of", caseID, form.name, name, " from the bucket:")
 		} else if compareR4BToH(leftObs, changed, bh).Equal {
 			t.Errorf("%s/%s/%s comparator control failed: H's error with one byte outside the holder changed was not rejected", caseID, form.name, name)
 		}
+	}
+	for _, kind := range r4NativePostKinds {
+		name := kind.name + "_reply"
 		var wLogs, bLogs *r4NativeLogs
 		if !wSide.absent {
 			logs := wSide.logs[name]
@@ -771,7 +1307,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				s := rr.eph.Stack
 				rr.setAnswering(true)
 				mark := r4NativeLogMarkOf(s)
-				rr.arm(0, failure.refresh)
+				rr.arm(failure.refresh)
 				if !failure.refresh {
 					rr.setNative404(rr.slotDRefusal(t))
 				}

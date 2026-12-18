@@ -1161,8 +1161,11 @@ func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 
 // identifierWToBEventTables is, by event type, the tables the positive value contract reads for an
 // event of that type: the thread's user_threads rows for person-inbox read (1) (wtobThreadEvent),
-// with the messages a message event's thread root is found up (wtobEventThread), and the ask's
-// ask_followers rows for an event whose follower copies are gap routes (wtobGapRoute).
+// with the messages a message event's thread root is found up (wtobEventThread), the ask's
+// ask_followers rows for an event whose follower copies are gap routes (wtobGapRoute), and an ask
+// event's ask with its project for read (3) (wtobAskedOfPerson). A comment event names an ask for
+// read (3) only where it is in an ask's thread, and no entry writes a comment there, so a comment
+// type reads no asks.
 var identifierWToBEventTables = map[string][]string{
 	"comment.created":  {"user_threads", "ask_followers"},
 	"comment.answered": {"user_threads"},
@@ -1170,10 +1173,12 @@ var identifierWToBEventTables = map[string][]string{
 	"comment.reopened": {"ask_followers"},
 	"comment.edited":   {"ask_followers"},
 	"comment.deleted":  {"ask_followers"},
-	"ask.answered":     {"user_threads", "ask_followers"},
-	"ask.edited":       {"ask_followers"},
-	"ask.resolved":     {"ask_followers"},
-	"ask.handed_back":  {"ask_followers"},
+	"ask.opened":       {"asks", "projects"},
+	"ask.answered":     {"user_threads", "ask_followers", "asks", "projects"},
+	"ask.edited":       {"ask_followers", "asks", "projects"},
+	"ask.resolved":     {"ask_followers", "asks", "projects"},
+	"ask.handed_back":  {"ask_followers", "asks", "projects"},
+	"ask.asked_of":     {"asks", "projects"},
 	"message.created":  {"messages", "user_threads"},
 	"message.answered": {"messages", "user_threads"},
 }
@@ -1184,7 +1189,7 @@ var identifierWToBEventTables = map[string][]string{
 // not change. On a route of WB-11a or WB-14a that is every one of them (a comment's mentions and
 // deliveries, a document's reviews, versions and retirement). Elsewhere it is the tables of each
 // event type the entry's effects name (identifierWToBEventTables), and all of them for an events
-// effect that names no type, which may be any of them.
+// effect that names no type, which may be any of them, an ask rewrite's ask.rewriting among them.
 func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	route := identifierWToBRouteKey{entry.Method, entry.Pattern}
 	if slices.Contains(identifierWB11aRoutes, route) || slices.Contains(identifierWB14aRoutes, route) {
@@ -1193,7 +1198,7 @@ func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	var tables []string
 	for _, effect := range entry.Effects {
 		if effect == "events" {
-			return identifierWithTables(tables, []string{"messages", "user_threads", "ask_followers"})
+			return identifierWithTables(tables, []string{"messages", "user_threads", "ask_followers", "asks", "projects"})
 		}
 		if kind, ok := strings.CutPrefix(effect, "events:"); ok {
 			tables = identifierWithTables(tables, identifierWToBEventTables[kind])
@@ -1226,9 +1231,10 @@ func identifierWToBCapturingBuilders(builders map[string]registeredEntryBuilder)
 // compatibility list's builders, in its read list and never in its compared set: one on a route of
 // WB-11a or WB-14a reads every table of identifierWToBAfterTables, one whose events effect names an
 // event of person-inbox read (1) reads user_threads, and messages for a message event, one whose
-// events effect names no type reads both, each after the builder's own read tables and none twice;
-// every request compares only the tables its builder names, any other request builds as it did,
-// and the registry's own builders stay as they were.
+// events effect names an ask event reads asks and projects for read (3), which one naming a comment
+// event does not, one whose events effect names no type reads them all, each after the builder's
+// own read tables and none twice; every request compares only the tables its builder names, any
+// other request builds as it did, and the registry's own builders stay as they were.
 func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 	t.Parallel()
 	building := func(req identifierBuiltRequest) identifierEntryBuilder {
@@ -1244,6 +1250,7 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"message":  {Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages", Field: "path:session_id", Effects: []string{"events:message.created"}},
 		"resolve":  {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Field: "actor.id", Effects: []string{"events:ask.resolved"}},
 		"review":   {Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/reviews", Field: "actor.id", Effects: []string{"artifact_reviews", "events"}},
+		"asked-of": {Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/asked-of", Field: "?session", Effects: []string{"asks", "events:ask.asked_of"}},
 		"settings": {Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/settings", Field: "actor.id", Effects: []string{"issues", "events:issue.updated"}},
 	}
 	registered := map[string]registeredEntryBuilder{}
@@ -1251,6 +1258,7 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"accept":   {ExtraTables: []string{"comments", "doc_updates"}},
 		"comment":  {ExtraTables: []string{"comments"}},
 		"review":   {ExtraTables: []string{"artifact_reviews"}, ReadTables: []string{"user_threads"}},
+		"asked-of": {ExtraTables: []string{"asks"}},
 		"settings": {ExtraTables: []string{"issues"}},
 	}
 	for id, entry := range entries {
@@ -1272,10 +1280,11 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 		"accept":   identifierWToBAfterTables,
 		"restore":  identifierWToBAfterTables,
 		"comment":  {"user_threads", "ask_followers"},
-		"answer":   {"user_threads", "ask_followers"},
+		"answer":   {"user_threads", "ask_followers", "asks", "projects"},
 		"message":  {"messages", "user_threads"},
-		"resolve":  {"ask_followers"},
-		"review":   {"user_threads", "messages", "ask_followers"},
+		"resolve":  {"ask_followers", "asks", "projects"},
+		"review":   {"user_threads", "messages", "ask_followers", "asks", "projects"},
+		"asked-of": {"asks", "projects"},
 		"settings": nil,
 	} {
 		req := requestOf(capturing, id)

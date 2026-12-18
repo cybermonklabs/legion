@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -467,33 +468,26 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string)
 	}
 }
 
-// r4PreparedObserveRosterRead adds ans, the answer to the personal person's GET of path on the
-// route pattern names, to obs as step with that request: the compatibility list chooses an answer's
-// entries by its request.
-func r4PreparedObserveRosterRead(obs *r4Observation, step string, s *r4PreparedStack, path, pattern string, ans httpAnswer, win identifierTimeWindow) {
-	r4PreparedObserveAnswer(obs, step, http.MethodGet, ans, win)
-	r4PreparedObserveSent(obs, step, s, identifierBuiltRequest{Method: http.MethodGet, Path: path, Credential: credPersonalPerson}, pattern)
-}
-
-// read sends one GET of path, on the route pattern names, and adds its answer
-// (r4PreparedObserveRosterRead), its window and the listener session reads it made to the run's
-// observation as step.
+// read sends one GET of path, on the route pattern names, and adds its answer with the exchange it
+// came back on (r4PreparedObserveCallAnswer), its window and the listener session reads it made to
+// the run's observation as step.
 func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path, pattern string) httpAnswer {
 	r.t.Helper()
 	before := r.hook.reads.Load()
 	win := identifierTimeWindow{Start: time.Now()}
-	ans, effects := s.windowedCall(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
+	ans, exchange, clocks, effects := s.windowedCallExchanged(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
 	win.End = time.Now()
-	r4PreparedObserveRosterRead(r.obs, step, s, path, pattern, ans, win)
+	r4PreparedObserveCallAnswer(r.obs, step, s, http.MethodGet, path, pattern, ans, win, clocks, exchange)
 	r4ObserveWindow(r.obs, step, r4PreparedWindowSettings(effects, s))
 	r.obs.Probes[step+"|listener_session_reads"] = r.hook.reads.Load() - before
 	return ans
 }
 
 // async starts one agents read of path, on the route pattern names, whose answer the case collects
-// (r4PreparedObserveRosterRead) once done closes, and opens its R4 window; the case closes the
+// (r4PreparedObserveCallAnswer) once done closes, and opens its R4 window; the case closes the
 // window with end once the read and every write the case waits for after it are done, and the
-// window's rows go on the read's answer.
+// window's rows go on the read's answer. The answer records no exchange, so it keeps exact framing:
+// each read a case holds is of /api/v1/agents, a route whose framing nothing derives.
 func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path, pattern string, ctx context.Context) (done <-chan struct{}, end func()) {
 	closed := make(chan struct{})
 	req := r4PreparedRequest(r.t, s, http.MethodGet, path).WithContext(ctx)
@@ -501,7 +495,7 @@ func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path, patte
 	identifierRecordPresentation(req.URL.String(), req.Header)
 	win := identifierTimeWindow{Start: time.Now()}
 	observe := func(ans httpAnswer) {
-		r4PreparedObserveRosterRead(r.obs, step, s, path, pattern, ans, identifierTimeWindow{Start: win.Start, End: time.Now()})
+		r4PreparedObserveCallAnswer(r.obs, step, s, http.MethodGet, path, pattern, ans, identifierTimeWindow{Start: win.Start, End: time.Now()}, nil, nil)
 	}
 	go func() {
 		defer close(closed)
@@ -1305,7 +1299,7 @@ func r4PreparedRequest(t *testing.T, s *r4PreparedStack, method, path string) *h
 
 // TestPreparedRosterStatesReadsReachTheListWithTheirRequest holds each roster step's agent states
 // reads (r4PreparedRosterStatesReads) to reach the compatibility list with the request each was
-// sent as (r4PreparedObserveRosterRead): the personal person's GET on its states route. W's router
+// sent as (r4PreparedObserveCallAnswer): the personal person's GET on its states route. W's router
 // 404 is then WB-9a's witness of a new read route; a read kept without its request witnesses
 // nothing, so WB-9a is never chosen.
 func TestPreparedRosterStatesReadsReachTheListWithTheirRequest(t *testing.T) {
@@ -1316,7 +1310,7 @@ func TestPreparedRosterStatesReadsReachTheListWithTheirRequest(t *testing.T) {
 	observe := func(role string, answer func(pattern string) httpAnswer) *r4Observation {
 		obs := r4PreparedNewObservation(role)
 		for _, states := range r4PreparedRosterStatesReads {
-			r4PreparedObserveRosterRead(obs, "fetch|"+states.suffix, stack, states.pattern+"?"+query, states.pattern, answer(states.pattern), identifierTimeWindow{})
+			r4PreparedObserveCallAnswer(obs, "fetch|"+states.suffix, stack, http.MethodGet, states.pattern+"?"+query, states.pattern, answer(states.pattern), identifierTimeWindow{}, nil, nil)
 		}
 		return obs
 	}
@@ -1359,5 +1353,130 @@ func TestPreparedRosterStatesReadsReachTheListWithTheirRequest(t *testing.T) {
 		if _, newRead := witnessed(t, bare, name); newRead {
 			t.Errorf("%s kept without its request must witness no new read route", name)
 		}
+	}
+}
+
+// TestPreparedRosterStatesReadsFrameEachBuildByItsOwnBytes holds each roster step's agent states
+// reads to reach the W-to-B comparison with the exchange each came back on, as read records it
+// (callExchanged, r4PreparedObserveCallAnswer). W's router 404, which fits net/http's buffer and so
+// carries its Content-Length, and B's page, which does not and so is chunked, are each held to the
+// framing its own bytes give it, and the list leaves no Content-Length difference. A Content-Length
+// that B's bytes do not give it still differs, and the same pair kept with no exchange keeps exact
+// framing, so its Content-Length presence still differs.
+func TestPreparedRosterStatesReadsFrameEachBuildByItsOwnBytes(t *testing.T) {
+	t.Parallel()
+	stack := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{
+		Process: &dispatchProcess{port: 1}, ClockAlignment: &identifierProcessAlignment{GoVersion: identifierFramingServerGo},
+	}}
+	query := url.Values{}
+	var roster []map[string]any
+	var items []string
+	for i := range 16 {
+		id := fmt.Sprintf("r4p-roster-%02d", i)
+		query.Add("id", id)
+		roster = append(roster, map[string]any{
+			"session_id": id, "title": "R4 roster session " + id, "dir": "/work/" + id, "machine_id": "r4p-machine", "host": "r4p-host",
+			"roles": []any{}, "capabilities": []any{"btw"}, "state": "live", "last_seen": json.Number("1797571690734"),
+		})
+		items = append(items, `{"session_id":"`+id+`","title":"R4 roster session `+id+`","dir":"/work/`+id+
+			`","machine_id":"r4p-machine","host":"r4p-host","roles":[],"capabilities":["btw"],"state":"live","last_seen":null}`)
+	}
+	page := []byte(`{"items":[` + strings.Join(items, ",") + `],"total":` + strconv.Itoa(len(items)) + `,"limit":100,"offset":0}` + "\n")
+	if len(page) <= identifierBufferBeforeChunkingLength {
+		t.Fatalf("B's page is %d bytes, which net/http's buffer holds whole", len(page))
+	}
+	observe := func(role string, answer func(pattern string) (httpAnswer, []string)) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		for _, states := range r4PreparedRosterStatesReads {
+			path := states.pattern + "?" + query.Encode()
+			ans, transferEncoding := answer(states.pattern)
+			exchange := stack.beginClockBracket(t, http.MethodGet, path).exchanged(http.Header{}, transferEncoding)
+			if exchange.Route != states.pattern {
+				t.Fatalf("GET %s reaches framed route %q, want %q", states.pattern, exchange.Route, states.pattern)
+			}
+			r4PreparedObserveCallAnswer(obs, "fetch|"+states.suffix, stack, http.MethodGet, path, states.pattern, ans, identifierTimeWindow{}, nil, exchange)
+		}
+		return obs
+	}
+	w := observe("W", func(pattern string) (httpAnswer, []string) {
+		code, hint, header := "NO_ROUTE", "GET /api/v2 lists every route", http.Header{"Link": {wtobLinkV2ServiceDesc}}
+		if strings.HasPrefix(pattern, "/api/v1/") {
+			code, hint, header = "NOT_FOUND", "GET /api/v1 lists every route", http.Header{"Deprecation": {wtobDeprecation}, "Link": {wtobLinkV1Index}}
+		}
+		body := `{"code":"` + code + `","error":"no route for GET ` + pattern + `","hint":"` + hint + `"}` + "\n"
+		header.Set("Content-Type", "application/json")
+		header.Set("Content-Length", strconv.Itoa(len(body)))
+		header.Set("X-Content-Type-Options", "nosniff")
+		return httpAnswer{status: http.StatusNotFound, header: header, body: []byte(body)}, nil
+	})
+	// pageAnswer is B's tagged page on each states route: chunked, or where sized, with the
+	// Content-Length of its bytes.
+	pageAnswer := func(sized bool) func(pattern string) (httpAnswer, []string) {
+		return func(pattern string) (httpAnswer, []string) {
+			header := http.Header{"Link": {wtobLinkV2ServiceDesc}, "Vary": slices.Clone(wtobVaryLines)}
+			if strings.HasPrefix(pattern, "/api/v1/") {
+				header.Set("Deprecation", wtobDeprecation)
+				header.Set("Link", `</api/v2/agents/states>; rel="successor-version"`)
+			}
+			header.Set("Cache-Control", "private, no-cache")
+			header.Set("Content-Type", "application/json")
+			header.Set("Etag", computeBodyETag(page))
+			header.Set("X-Content-Type-Options", "nosniff")
+			var transferEncoding []string
+			if sized {
+				header.Set("Content-Length", strconv.Itoa(len(page)))
+			} else {
+				transferEncoding = []string{"chunked"}
+			}
+			return httpAnswer{status: http.StatusOK, header: header, body: page}, transferEncoding
+		}
+	}
+	compare := func(left, right *r4Observation) identifierComparisonResult {
+		cfg := r4WToBForCase("roster/known-title", r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+			c.Fixture.Roster = roster
+		}))
+		cfg.Mode = compareWToB
+		return compareR4ObservationsUnrecorded(*left, *right, cfg)
+	}
+	// differs reports whether res differs at every states read for reason.
+	differs := func(res identifierComparisonResult, reason string) bool {
+		for _, states := range r4PreparedRosterStatesReads {
+			prefix := "answer:fetch|" + states.suffix + ": "
+			if !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, prefix) && strings.Contains(d, reason) }) {
+				return false
+			}
+		}
+		return !res.Equal
+	}
+	unexchanged := func(obs *r4Observation) *r4Observation {
+		out := *obs
+		out.Answers = make(map[string]identifierObservedAnswer, len(obs.Answers))
+		for name, answer := range obs.Answers {
+			answer.Exchange = nil
+			out.Answers[name] = answer
+		}
+		return &out
+	}
+
+	chunked := observe("B", pageAnswer(false))
+	res := compare(w, chunked)
+	if !res.Equal {
+		t.Fatalf("W's router 404 and B's chunked page, each with its exchange, must compare equal under the list: %v", res.Differences)
+	}
+	for _, states := range r4PreparedRosterStatesReads {
+		at := "answer:fetch|" + states.suffix + ":header:Content-Length"
+		for _, side := range []string{"left", "right"} {
+			if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+				return b.Path == at && b.Kind == "derived-get-framing" && strings.HasPrefix(b.Source, side+" GET "+states.pattern+" (")
+			}) {
+				t.Errorf("%s: the %s side's framing is not derived from its own bytes: %+v", at, side, res.Bindings)
+			}
+		}
+	}
+	if res := compare(w, observe("B", pageAnswer(true))); !differs(res, "right GET framing") {
+		t.Errorf("B's page with a Content-Length its own %d bytes do not give it must differ at each states read: %v", len(page), res.Differences)
+	}
+	if res := compare(unexchanged(w), unexchanged(chunked)); !differs(res, "header:Content-Length presence mismatch: left=true right=false") {
+		t.Errorf("the pair kept with no exchange must keep exact framing and differ in Content-Length presence: %v", res.Differences)
 	}
 }

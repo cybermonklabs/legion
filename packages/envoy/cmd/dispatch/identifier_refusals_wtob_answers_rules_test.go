@@ -431,6 +431,41 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				}
 			})
 		}
+		t.Run("own-removal", func(t *testing.T) {
+			removal := func(pattern, path string) identifierWToBCase {
+				b := wtobTestAnswer(1, http.StatusNoContent, "", nil)
+				b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {
+					wtobTestEvent(11, "subscription.remove_requested", map[string]any{"session_id": "ses-a"}),
+					wtobTestEvent(12, "subscription.removed", map[string]any{"session_id": "ses-a"}, wtobTestSubjectKey),
+				}}, nil)
+				removed := wtobTestCase(wtobTestKeyed(http.MethodDelete, pattern, path, "k-r"), wtobTestAnswer(0, http.StatusForbidden, "", nil), b, identifierWToBFixture{})
+				removed.Shape = wtobShapeRefusedWrite
+				return removed
+			}
+			own := removal("/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/K-1/subscribers/ses-a")
+			events := func(ids ...int64) expectedWriteRecipients {
+				return expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
+			}
+			for _, tc := range []struct {
+				name   string
+				c      identifierWToBCase
+				want   expectedWriteRecipients
+				admits wtobPatterns
+				own    bool
+			}{
+				{"the-published-removal", own, events(12), all, true},
+				{"the-request-event", own, events(11), all, false},
+				{"both-events", own, events(11, 12), all, false},
+				{"outside-its-surfaces", own, events(12), wb4c, false},
+				{"a-document-delete", removal("/api/v2/artifacts/{id}", "/api/v2/artifacts/doc-1"), events(12), all, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if pattern, _ := wtobContractPattern(&tc.c, tc.want, tc.admits); (pattern == "own removal") != tc.own {
+						t.Fatalf("pattern %q, want the own-removal pattern %v", pattern, tc.own)
+					}
+				})
+			}
+		})
 	})
 
 	t.Run("WB-1", func(t *testing.T) {
@@ -465,6 +500,22 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		interrupt := wtobTestUnkeyed(http.MethodPost, "/api/v2/agents/{session_id}/interrupts", "/api/v2/agents/ses-a/interrupts")
 		interruptW := wtobTestAnswer(0, 200, `{"withdrawn":0}`+"\n", nil)
 		interruptB := withEffects(wtobTestAnswer(1, 200, `{"withdrawn":0,"write_recipients":`+wtobTestUnknown+`}`+"\n", nil))
+		interruptV1 := wtobTestUnkeyed(http.MethodPost, "/api/v1/agents/{session_id}/interrupts", "/api/v1/agents/ses-a/interrupts")
+		deployV1 := wtobTestUnkeyed(http.MethodPost, "/api/v1/deploys", "/api/v1/deploys")
+		deployV2 := wtobTestUnkeyed(http.MethodPost, "/api/v2/deploys", "/api/v2/deploys")
+		deployW := func(status int) identifierObservedAnswer { return wtobTestAnswer(0, status, `{"id":1}`+"\n", nil) }
+		deployB := func(status int, recipients string, events ...r4TableRow) identifierObservedAnswer {
+			return withEffects(wtobTestAnswer(1, status, `{"id":1,"write_recipients":`+recipients+`}`+"\n", nil), events...)
+		}
+		rewriteV1 := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/rewrites", "/api/v1/asks/a-1/rewrites")
+		rewriteW := func(started bool) identifierObservedAnswer {
+			return wtobTestAnswer(0, 202, fmt.Sprintf(`{"ask_id":"a-1","started":%t}`, started)+"\n", nil)
+		}
+		rewriteB := func(started bool, recipients string, events ...r4TableRow) identifierObservedAnswer {
+			return withEffects(wtobTestAnswer(1, 202, fmt.Sprintf(`{"ask_id":"a-1","started":%t,"write_recipients":%s}`, started, recipients)+"\n", nil), events...)
+		}
+		rewriting := wtobTestEvent(7, "ask.rewriting", map[string]any{"id": "a-1"}, wtobTestSubjectKey)
+		definition := wtobTestUnkeyed(http.MethodPost, "/api/v2/definitions", "/api/v2/definitions")
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"known-event", wtobTestCase(write, wEffects, withEffects(answer(known, nil), issueEvent), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
 			{"routed-session", wtobTestCase(write, wEffects, withEffects(answer(routed, nil), routedEvent), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
@@ -493,8 +544,31 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				withEffects(wtobTestAnswer(1, 200, `{"withdrawn":1,"write_recipients":{"known":false,"items":[],"event_ids":[7]}}`+"\n", nil), wtobTestEvent(7, "message.withdrawn", nil, wtobTestSubjectKey)),
 				identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
 			{"unknown-audience-elsewhere", wtobTestCase(write, wEffects, withEffects(answer(wtobTestUnknown, nil)), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"unknown-audience-of-a-v1-interrupt", wtobTestCase(interruptV1, interruptW, interruptB, identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"unknown-audience-of-a-new-v1-deploy", wtobTestCase(deployV1, deployW(201), deployB(201, wtobTestUnknown), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"unknown-audience-of-a-new-v2-deploy", wtobTestCase(deployV2, deployW(201), deployB(201, wtobTestUnknown), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"known-audience-of-a-new-deploy", wtobTestCase(deployV1, deployW(201), deployB(201, wtobTestKnownEmpty), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"unknown-audience-of-a-deploy-named-again", wtobTestCase(deployV1, deployW(200), deployB(200, wtobTestUnknown), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"unknown-audience-of-a-new-deploy-with-an-event", wtobTestCase(deployV2, deployW(201),
+				deployB(201, `{"known":false,"items":[],"event_ids":[7]}`, wtobTestEvent(7, "deploy.recorded", nil, wtobTestSubjectKey)),
+				identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
+			{"unknown-audience-of-a-started-v1-rewrite", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, `{"known":false,"items":[{"kind":"person","id":"alice","state":"inbox"}],"event_ids":[7]}`, rewriting), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"unknown-audience-of-a-rewrite-its-running-run-answered", wtobTestCase(rewriteV1, rewriteW(false), rewriteB(false, wtobTestUnknown), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
+			{"known-audience-of-a-rewrite-its-running-run-answered", wtobTestCase(rewriteV1, rewriteW(false), rewriteB(false, wtobTestKnownEmpty), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
+			{"unknown-audience-of-a-definition", wtobTestCase(definition, wtobTestAnswer(0, 201, `{"id":"d-1"}`+"\n", nil),
+				withEffects(wtobTestAnswer(1, 201, `{"id":"d-1","write_recipients":`+wtobTestUnknown+`}`+"\n", nil)), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 			{"w-created-key", wtobTestCase(write.with(func(r *wtobTestRequest) { r.key, r.replay = "k-1", wtobReplayWCreated }), wEffects, withEffects(answer(known, nil), issueEvent), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
 		})
+
+		persons := func(logins ...string) string {
+			items := make([]string, len(logins))
+			for i, login := range logins {
+				items[i] = `{"kind":"person","id":"` + login + `","state":"inbox"}`
+			}
+			return `{"known":true,"items":[` + strings.Join(items, ",") + `],"event_ids":[7]}`
+		}
 
 		t.Run("person-inbox-read-1", func(t *testing.T) {
 			replied := "2026-12-17T08:00:05+00:00"
@@ -509,13 +583,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				row := wtobTestEvent(7, kind, payload, wtobTestSubjectKey)
 				row.Columns["after"].(map[string]any)["actor"] = map[string]any{"kind": "user", "id": " Carol "}
 				return row
-			}
-			persons := func(logins ...string) string {
-				items := make([]string, len(logins))
-				for i, login := range logins {
-					items[i] = `{"kind":"person","id":"` + login + `","state":"inbox"}`
-				}
-				return `{"known":true,"items":[` + strings.Join(items, ",") + `],"event_ids":[7]}`
 			}
 			created := event("comment.created", map[string]any{"id": "c-1"})
 			reply := event("comment.created", map[string]any{"id": "c-3", "reply_to": "c-1"})
@@ -545,6 +612,77 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				{"fixture-names-a-read-1-login", wtobTestAfter(t, written(persons("alice"), created, fixture("alice")), commentThreads), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 				{"neither-user-threads-nor-fixture", written(persons("alice"), created, identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 				{"fixture-in-place-of-user-threads", written(persons("alice"), created, fixture("alice")), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			})
+		})
+
+		t.Run("person-inbox-read-3", func(t *testing.T) {
+			put := wtobTestUnkeyed(http.MethodPut, "/api/v1/asks/{id}/asked-of", "/api/v1/asks/a-1/asked-of")
+			wPut := wtobTestAnswer(0, 200, `{"id":"a-1"}`+"\n", nil)
+			wPut.RequestEffects = wtobTestDelta(0, nil, nil)
+			askedOf := wtobTestEvent(7, "ask.asked_of", map[string]any{"id": "a-1"}, wtobTestSubjectKey)
+			reply := wtobTestEvent(7, "comment.created", map[string]any{"id": "c-1", "ask_id": "a-1"}, wtobTestSubjectKey)
+			reply.Columns["after"].(map[string]any)["actor"] = map[string]any{"kind": "user", "id": "carol"}
+			ask := func(edit func(map[string]any)) map[string][]map[string]any {
+				row := map[string]any{"id": "a-1", "state": "open", "asked_of": nil, "issue_key": "K-1", "artifact_id": nil}
+				if edit != nil {
+					edit(row)
+				}
+				return map[string][]map[string]any{"asks": {row}, "projects": {{"key": "P1", "default_assignee": "erin"}}}
+			}
+			issue := func(edit func(map[string]any)) []r4TableRow {
+				after := map[string]any{"key": "K-1", "project_key": "P1", "assignee": "ada", "closed_at": nil}
+				if edit != nil {
+					edit(after)
+				}
+				return []r4TableRow{{Key: "key=K-1", Columns: map[string]any{"operation": "changed", "after": after}}}
+			}
+			written := func(c identifierWToBCase, issues []r4TableRow, tables map[string][]map[string]any) identifierWToBCase {
+				if issues != nil {
+					c.B.RequestEffects.Tables["issues"] = issues
+				}
+				if tables != nil {
+					c = wtobTestAfter(t, c, tables)
+				}
+				return c
+			}
+			asked := func(recipients string, issues []r4TableRow, tables map[string][]map[string]any, fixture identifierWToBFixture) identifierWToBCase {
+				b := withEffects(wtobTestAnswer(1, 200, `{"id":"a-1","write_recipients":`+recipients+`}`+"\n", nil), askedOf)
+				return written(wtobTestCase(put, wPut, b, fixture), issues, tables)
+			}
+			replied := func(recipients string) identifierWToBCase {
+				tables := ask(nil)
+				tables["user_threads"] = []map[string]any{{"login": "ada", "thread_id": "a-1", "kind": "comment", "replied_at": "2026-12-17T08:00:05+00:00", "dismissed_at": nil}}
+				return written(wtobTestCase(write, wEffects, withEffects(answer(recipients, nil), reply), identifierWToBFixture{}), issue(nil), tables)
+			}
+			closedAsk := func(row map[string]any) { row["state"] = "answered" }
+			ownRecipient := func(row map[string]any) { row["asked_of"] = "carol" }
+			unassigned := func(row map[string]any) { row["assignee"] = nil }
+			closedIssue := func(row map[string]any) { row["closed_at"] = "2026-12-17T07:30:00+00:00" }
+			documentAsk := ask(func(row map[string]any) { row["issue_key"], row["artifact_id"] = nil, "d-1" })
+			documentAsk["artifacts"] = []map[string]any{{"id": "d-1", "project_key": "P1"}}
+			noProjects := ask(nil)
+			delete(noProjects, "projects")
+			none := identifierWToBFixture{}
+			inboxFixture := identifierWToBFixture{InboxPerson: map[int64][]string{7: {"ada"}}}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"the-issue-assignee", asked(persons("ada"), issue(nil), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"another-person", asked(persons("bob"), issue(nil), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"the-person-left-out", asked(persons(), issue(nil), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"the-ask-s-own-recipient", asked(persons("carol"), issue(nil), ask(ownRecipient), none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"the-issue-assignee-in-place-of-the-ask-s-own-recipient", asked(persons("ada"), issue(nil), ask(ownRecipient), none), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"the-project-default", asked(persons("erin"), issue(unassigned), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"a-document-ask", asked(persons("erin"), nil, documentAsk, none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"a-closed-ask", asked(persons("ada"), issue(nil), ask(closedAsk), none), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"a-closed-ask-reaches-nobody", asked(persons(), issue(nil), ask(closedAsk), none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"a-closed-issue", asked(persons("ada"), issue(closedIssue), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"a-closed-issue-reaches-nobody", asked(persons(), issue(closedIssue), ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"named-once-by-read-1-and-read-3", replied(persons("ada")), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"named-again-after-read-1", replied(persons("ada", "ada")), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"asks-not-in-the-snapshot", asked(persons("ada"), issue(nil), nil, none), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+				{"fixture-in-place-of-asks", asked(persons("ada"), issue(nil), nil, inboxFixture), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"fixture-beside-asks", asked(persons("ada"), issue(nil), ask(nil), inboxFixture), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+				{"the-issue-not-in-the-window", asked(persons("ada"), nil, ask(nil), none), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+				{"projects-not-in-the-snapshot", asked(persons("erin"), issue(unassigned), noProjects, none), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 			})
 		})
 
@@ -594,7 +732,7 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				recipients := `{"known":true,"items":[{"kind":"session","id":` + string(id) + `,"state":"routed"}],"event_ids":[7]}`
 				put := followerPut.with(func(r *wtobTestRequest) { r.path = "/api/v2/asks/a-1/followers/" + url.PathEscape(session) })
 				return wtobTestCase(put, wtobTestAnswer(0, 200, `{"ask_id":"a-1"}`+"\n", nil),
-					withEffects(wtobTestAnswer(1, 200, `{"ask_id":"a-1","write_recipients":`+recipients+`}`+"\n", nil), row), identifierWToBFixture{})
+					withEffects(wtobTestAnswer(1, 200, `{"ask_id":"a-1","write_recipients":`+recipients+`}`+"\n", nil), row), identifierWToBFixture{InboxPerson: map[int64][]string{7: {}}})
 			}
 			wtobTestRunAnswers(t, []wtobTestAnswerCase{
 				{"follower-put", followed, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
@@ -723,6 +861,45 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				{"the-delivery-s-receipt", wtobTestCase(send, wSent, sent(audience("pending", false, "7,8"), "bc-1"), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 				{"a-message-of-no-broadcast", wtobTestCase(send, wSent, sent(audience("pending", false, "7"), nil), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 			})
+		})
+
+		t.Run("retry-of-an-earlier-message", func(t *testing.T) {
+			wRetried := wtobTestAnswer(0, 201, `{"message_id":"m-1","attempt":2,"state":"queued"}`+"\n", nil)
+			receipt := func(edit func(map[string]any)) map[string]any {
+				payload := map[string]any{"message_id": "m-1", "attempt": json.Number("2"), "target": "session:ses-a", "session_id": "ses-a", "state": "queued", "delivery": "steer"}
+				if edit != nil {
+					edit(payload)
+				}
+				return payload
+			}
+			retried := func(recipients string, payload map[string]any) identifierObservedAnswer {
+				b := wtobTestAnswer(1, 201, `{"message_id":"m-1","attempt":2,"state":"queued","write_recipients":`+recipients+`}`+"\n", nil)
+				b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{
+					"events": {wtobTestEvent(9, "message.delivery", payload, wtobTestSubjectKey)},
+					"message_deliveries": {{Key: "message_id=m-1,attempt=2", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"message_id": "m-1", "attempt": json.Number("2"), "state": "queued", "delivery": "steer", "session_id": "ses-a",
+					}}}},
+				}, map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey)}})
+				return b
+			}
+			attempted := func(session string) string {
+				return `{"known":true,"items":[{"kind":"session","id":"` + session + `","state":"attempted","attempts":[` +
+					`{"item_id":"m-1","target":"session:` + session + `","session_id":"ses-a","state":"queued","kept":true,"attempt":2,"delivery":"steer"}]}],"event_ids":[9]}`
+			}
+			for _, version := range []string{"v1", "v2"} {
+				retry := wtobTestUnkeyed(http.MethodPost, "/api/"+version+"/messages/{id}/deliveries", "/api/"+version+"/messages/m-1/deliveries")
+				t.Run(version, func(t *testing.T) {
+					wtobTestRunAnswers(t, []wtobTestAnswerCase{
+						{"the-retry-s-queued-attempt", wtobTestCase(retry, wRetried, retried(attempted("ses-a"), receipt(nil)), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+						{"a-session-other-than-the-message-s-target", wtobTestCase(retry, wRetried, retried(attempted("ses-b"), receipt(nil)), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+						{"the-attempt-left-out", wtobTestCase(retry, wRetried, retried(`{"known":true,"items":[],"event_ids":[9]}`, receipt(nil)), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+						{"a-receipt-with-no-target", wtobTestCase(retry, wRetried, retried(attempted("ses-a"), receipt(func(p map[string]any) { delete(p, "target") })), identifierWToBFixture{}),
+							wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+						{"a-receipt-of-an-attempt-no-row-holds", wtobTestCase(retry, wRetried, retried(attempted("ses-a"), receipt(func(p map[string]any) { p["attempt"] = json.Number("3") })), identifierWToBFixture{}),
+							wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+					})
+				})
+			}
 		})
 
 		t.Run("attempted-role", func(t *testing.T) {
@@ -869,6 +1046,32 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if calls, requests := wtobTestTakenCalls(rules, 1, "listener"); !slices.Equal(calls, []int{0, 1}) || requests != 2 {
 				t.Fatalf("B reads a subject once for each event that holds it, and no more: calls %v, requests %d", calls, requests)
 			}
+		})
+		t.Run("reads-in-a-window-two-answers-share", func(t *testing.T) {
+			listener := func(side, reads int) *identifierRequestEffectDelta {
+				calls := []map[string]any{}
+				for range reads {
+					calls = append(calls, wtobTestRead(wtobTestSubjectKey))
+				}
+				d := wtobTestDelta(side, nil, map[string][]map[string]any{"listener": calls})
+				d.Probes["listener_requests"] = int64(reads)
+				return d
+			}
+			// W reads no interests, so the listener effects compare equal only where WB-1's take-out
+			// leaves none of B's reads.
+			compare := func(windowAnswers, reads int) identifierComparisonResult {
+				b := answer(known, nil)
+				b.RequestEffects = listener(1, reads)
+				b.RequestEffects.Tables["events"] = []r4TableRow{wtobTestEvent(7, "issue.created", nil, wtobTestSubjectKey)}
+				c := wtobTestCase(write, wEffects, b, identifierWToBFixture{})
+				c.Request.WindowAnswers = windowAnswers
+				rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB1Answer)
+				return wtobFxCompare(compareWToB, wtobFxNeutral(listener(0, 0), nil), wtobFxNeutral(listener(1, reads), nil), identifierWToBRules{TakeOuts: rules.TakeOuts}, nil)
+			}
+			wtobFxExpect(t, "a read of the subject for each of two answers sharing a window", true, compare(2, 2))
+			wtobFxExpect(t, "three reads in a window two answers share", false, compare(2, 3))
+			wtobFxExpect(t, "two reads in an answer's own window", false, compare(0, 2))
+			wtobFxExpect(t, "two reads in a window of one answer", false, compare(1, 2))
 		})
 		t.Run("reads-of-a-refused-value", func(t *testing.T) {
 			role := expectedWriteRecipients{Known: true, EventIDs: []int64{7}, Items: []expectedRecipientItem{{Kind: "role", ID: "r-1", State: "attempted"}}}
@@ -1224,13 +1427,13 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				}
 				return h
 			}
-			check := func(t *testing.T, ev r4TableRow, h map[string]any, pass bool) {
+			check := func(t *testing.T, r wtobTestRequest, h map[string]any, pass bool, events ...r4TableRow) {
 				t.Helper()
 				w := w204
 				w.RequestEffects = wtobTestDelta(0, map[string][]r4TableRow{"request_keys": {wtobTestKeyRow("k-f", map[string]any{"status": json.Number("204"), "headers": map[string]any{}})}}, nil)
-				b := withRead(wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", mergedPrefer)), ev)
+				b := withRead(wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", mergedPrefer)), events...)
 				b.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-f", map[string]any{"status": json.Number("204"), "headers": h})}
-				rules := wtobTestBuild(t, wtobTestCase(keyedFollower, w, b, identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobTestBuilders(wtobWB4aAnswer, wtobWB4cAnswer))
+				rules := wtobTestBuild(t, wtobTestCase(r, w, b, identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobTestBuilders(wtobWB4aAnswer, wtobWB4cAnswer))
 				if slices.ContainsFunc(rules.Paths, func(p identifierWToBPathRule) bool { return strings.HasSuffix(p.At, ".after.status") }) {
 					t.Fatal("B stores W's status, so no entry names the stored status")
 				}
@@ -1250,7 +1453,7 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				{"private-header-off-contract", copied(map[string]any{"successor value write recipients": wtobTestLines(`{"known":false,"items":[],"event_ids":[7]}`)}), false},
 				{"vary-two-lines", copied(map[string]any{"Vary": wtobTestLines(vary...)}), false},
 			} {
-				t.Run(tc.name, func(t *testing.T) { check(t, event, tc.b, tc.pass) })
+				t.Run(tc.name, func(t *testing.T) { check(t, keyedFollower, tc.b, tc.pass, event) })
 			}
 			routedTo := func(session string) map[string]any {
 				id, _ := json.Marshal(session)
@@ -1272,46 +1475,78 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				{"private-header-routed-session-no-event-routes", event, routedTo("ses-f"), false},
 				{"private-header-refused-subject-on-another-event-type", otherType, routedTo("ses\nf"), false},
 			} {
-				t.Run(tc.name, func(t *testing.T) { check(t, tc.ev, tc.b, tc.pass) })
+				t.Run(tc.name, func(t *testing.T) { check(t, keyedFollower, tc.b, tc.pass, tc.ev) })
+			}
+			keyedRemoval := wtobTestKeyed(http.MethodDelete, "/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/K-1/subscribers/ses-f", "k-f")
+			requested := wtobTestEvent(11, "subscription.remove_requested", map[string]any{"session_id": "ses-f"})
+			subscriptionRemoved := wtobTestEvent(12, "subscription.removed", map[string]any{"session_id": "ses-f", "request_event_id": json.Number("11")},
+				wtobTestSubjectKey, "notifications.agent.ses-f")
+			removalHeader := func(eventIDs string) map[string]any {
+				return copied(map[string]any{"successor value write recipients": wtobTestLines(`{"known":true,"items":[{"kind":"session","id":"ses-f","state":"routed"}],"event_ids":[` + eventIDs + `]}`)})
+			}
+			for _, tc := range []struct {
+				name string
+				b    map[string]any
+				pass bool
+			}{
+				{"private-header-of-another-session-s-removal", removalHeader("12"), true},
+				{"private-header-naming-the-removal-s-request", removalHeader("11,12"), false},
+				{"private-header-naming-the-request-alone", removalHeader("11"), false},
+			} {
+				t.Run(tc.name, func(t *testing.T) { check(t, keyedRemoval, tc.b, tc.pass, requested, subscriptionRemoved) })
 			}
 		})
 		t.Run("stored-headers-observation", func(t *testing.T) {
-			table, rowKey := "v0|request_keys", "idempotency_key=k-s"
-			row := func(h map[string]any) r4TableRow {
-				return r4TableRow{Key: rowKey, Columns: map[string]any{"path": "/api/v1/projects/P1/architecture-sources/sync", "status": json.Number("200"),
+			table := "v0|request_keys"
+			follower := func(h map[string]any) r4TableRow {
+				return r4TableRow{Key: "idempotency_key=k-f", Columns: map[string]any{"path": "/api/v1/asks/a-1/followers/ses-f", "status": json.Number("204"), "headers": h}}
+			}
+			syncArray := func(h map[string]any) r4TableRow {
+				return r4TableRow{Key: "idempotency_key=k-s", Columns: map[string]any{"path": "/api/v1/projects/P1/architecture-sources/sync", "status": json.Number("200"),
 					"response": []any{map[string]any{"repo": "acme/widgets"}}, "headers": h}}
 			}
 			bHeaders := map[string]any{"Vary": wtobTestLines(mergedPrefer...), "successor value write recipients": wtobTestLines(knownEvent)}
-			observation := func(fixture identifierWToBFixture) identifierWToBObservationCase {
+			observation := func(row func(map[string]any) r4TableRow, fixture identifierWToBFixture) identifierWToBObservationCase {
 				return identifierWToBObservationCase{Mode: compareWToB, Fixture: fixture,
 					W: r4Observation{Role: "W", Tables: map[string][]r4TableRow{table: {row(map[string]any{})}}},
 					B: r4Observation{Role: "B", Tables: map[string][]r4TableRow{table: {row(bHeaders)}}}}
 			}
+			audience := identifierWToBFixture{Recipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{7}}}
 			for _, tc := range []struct {
 				name    string
 				fixture identifierWToBFixture
 				pass    bool
 			}{
-				{"fixture-audience", identifierWToBFixture{Recipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{7}}}, true},
+				{"fixture-audience", audience, true},
 				{"other-audience", identifierWToBFixture{Recipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{8}}}, false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					c := observation(tc.fixture)
+					c := observation(follower, tc.fixture)
 					var rules identifierWToBRules
 					if err := wtobWB4cObservation(&c, &rules); err != nil {
 						t.Fatal(err)
 					}
-					equal, err := wtobTestApplyPaths(t, rules, r4TableLocation(table, rowKey, "headers").canonicalPath(), map[string]any{}, bHeaders)
+					equal, err := wtobTestApplyPaths(t, rules, r4TableLocation(table, follower(nil).Key, "headers").canonicalPath(), map[string]any{}, bHeaders)
 					if (err == nil && equal) != tc.pass {
 						t.Fatalf("stored headers equal=%v err=%v, want pass %v", equal, err, tc.pass)
 					}
 				})
 			}
 			t.Run("without-fixture", func(t *testing.T) {
-				c := observation(identifierWToBFixture{})
+				c := observation(follower, identifierWToBFixture{})
 				var rules identifierWToBRules
 				if err := wtobWB4cObservation(&c, &rules); err == nil {
 					t.Fatal("a stored audience binds to the fixture's recipients, which this case does not hold")
+				}
+			})
+			t.Run("keyed-plural-sync-array-row-is-a-gap", func(t *testing.T) {
+				c := observation(syncArray, audience)
+				var rules identifierWToBRules
+				if err := wtobWB4cObservation(&c, &rules); err != nil {
+					t.Fatal(err)
+				}
+				if len(rules.Paths)+len(rules.Answer)+len(rules.TakeOuts) != 0 {
+					t.Fatalf("a keyed plural sync's stored array row got WB-4c rules: %d paths, %d answer rules, %d take-outs", len(rules.Paths), len(rules.Answer), len(rules.TakeOuts))
 				}
 			})
 		})
@@ -1606,9 +1841,13 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				"Etag", []string{etag}, "Cache-Control", []string{"private, no-cache"}))
 		}
 		both := wtobTestBuilders(wtobWB9aAnswer, wtobWB9bAnswer)
+		agents := wtobTestUnkeyed(http.MethodGet, "/api/v1/agents", "/api/v1/agents")
+		untagged := wtobTestUnkeyed(http.MethodGet, "/api/v1/issues", "/api/v1/issues")
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"inbox", wtobTestCase(inbox, wtobTestAnswer(0, 200, body, nil), tagged(computeBodyETag([]byte(body))), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestPasses},
 			{"weak-tag", wtobTestCase(inbox, wtobTestAnswer(0, 200, body, nil), tagged("W/"+computeBodyETag([]byte(body))), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestFails},
+			{"v1-agents", wtobTestCase(agents, wtobTestAnswer(0, 200, body, nil), tagged(computeBodyETag([]byte(body))), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestPasses},
+			{"untagged-v1-read", wtobTestCase(untagged, wtobTestAnswer(0, 200, body, nil), tagged(computeBodyETag([]byte(body))), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestNoRule},
 			{"new-route", wtobTestCase(states, wNoRoute, countAnswer(computeBodyETag([]byte(countBody))), identifierWToBFixture{WaitingCount: &count}), wtobShapeNone, both, wtobTestPasses},
 			{"tag-of-w-body", wtobTestCase(states, wNoRoute, countAnswer(computeBodyETag(wNoRoute.Body)), identifierWToBFixture{WaitingCount: &count}), wtobShapeNone, both, wtobTestFails},
 			{"cache-control-on-a-403", wtobTestCase(inbox, wtobTestAnswer(0, 403, `{"code":"X","error":"y"}`+"\n", nil), wtobTestAnswer(1, 403, `{"code":"X","error":"y"}`+"\n", wtobTestHeaders("Cache-Control", []string{"private, no-cache"})), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestNoRule},
@@ -1756,10 +1995,17 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		preferred := accept.with(func(r *wtobTestRequest) { r.prefer = true })
 		keyedOnly := only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh })
 		actorKind := wtobTestAnswer(1, 400, `{"code":"ACTOR_KIND","error":"`+wtobActorKindText+`"}`+"\n", wtobTestHeaders("Vary", vary))
+		plainComment := func(tables map[string][]map[string]any) { tables["comments"][0]["suggestion"] = nil }
+		plain := func(decided bool) string {
+			return strings.Replace(comment(decided, ""), `"suggestion":{"accepted":true,"replace_with":"omega"}`, `"suggestion":null`, 1)
+		}
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"accept", decision(accept, comment(true, ""), hdr, commentTables(true)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
 			{"accept-preferred", decision(preferred, comment(true, ""), hdr, commentTables(true)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
 			{"reopen", reopened(decision(reopen, comment(false, ""), hdr, commentTables(false)), nil), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+			{"reopen-of-a-comment-with-no-suggestion", reopened(decision(reopen, plain(false), hdr, commentTables(false, plainComment)), nil), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+			{"reopen-of-a-comment-with-no-suggestion-answering-one", reopened(decision(reopen, comment(false, ""), hdr, commentTables(false, plainComment)), nil), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestFails},
+			{"accept-of-a-comment-with-no-suggestion", decision(accept, plain(true), hdr, commentTables(true, plainComment)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestNoRule},
 			{"reopen-of-an-anchored-comment", reopened(decision(reopen, strings.Replace(comment(false, ""), `"anchor":null`, `"anchor":{"artifact_id":"d-1","block_id":"b-1"}`, 1), hdr, commentTables(false)), map[string]any{"artifact_id": "d-1", "block_id": "b-1"}), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestNoRule},
 			{"reopen-without-its-change", decision(reopen, comment(false, ""), hdr, commentTables(false)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestRefused},
 			{"comment-with-mentions-and-deliveries", decision(accept, sides, hdr, commentTables(true, withSides)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestNoRule},
@@ -1795,6 +2041,40 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"only-form", wtobTestCase(only, scopeRefusal(403), actorKind, identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
 			{"actor-kind-on-a-session-actor", wtobTestCase(accept, scopeRefusal(403), actorKind, identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestNoRule},
 			{"keyed-only-form", wtobTestCase(keyedOnly, scopeRefusal(403), wtobTestAnswer(1, 400, `{"code":"ACTOR_KIND","error":"`+wtobActorKindText+`"}`+"\n", wtobTestHeaders("Vary", merged)), identifierWToBFixture{}), wtobShapeGap, wtobWB11aAnswer, wtobTestNoRule},
+		})
+		t.Run("state-route", func(t *testing.T) {
+			stateWrite := func(state, actor string) wtobTestRequest {
+				return agentWrite(http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c-1/state", actor).with(func(r *wtobTestRequest) {
+					r.body = `{"actor":{"kind":"session","id":` + strconv.Quote(actor) + `},"state":"` + state + `"}`
+				})
+			}
+			stateRefusal := func(body string) identifierObservedAnswer {
+				return wtobTestAnswer(0, 403, body, wtobTestHeaders("Vary", vary, "Www-Authenticate", []string{wtobTestScopeChallenge}))
+			}
+			refusalOf := func(text string) string { return `{"code":"OAUTH_SCOPE_REQUIRED","error":"` + text + `"}` + "\n" }
+			stateDecision := func(state, wBody, bBody string, tables map[string][]map[string]any) identifierWToBCase {
+				return wtobTestAfter(t, wtobTestCase(stateWrite(state, "ses-a"), stateRefusal(wBody), writeEvent(wtobTestAnswer(1, 200, bBody, hdr)), identifierWToBFixture{}), tables)
+			}
+			opened := func(wBody string) identifierWToBCase {
+				return reopened(stateDecision("open", wBody, plain(false), commentTables(false, plainComment)), nil)
+			}
+			rejected := strings.Replace(comment(true, ""), `,"lost":false`, "", 1)
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"accepted", stateDecision("accepted", refusalOf(identifierWToBStateScopeText("accepted")), comment(true, ""), commentTables(true)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+				{"open", opened(refusalOf(identifierWToBStateScopeText("open"))), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+				{"rejected", stateDecision("rejected", refusalOf(identifierWToBStateScopeText("rejected")), rejected, commentTables(true)), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+				{"rejected-only-form", wtobTestCase(stateWrite("rejected", "\r"), stateRefusal(refusalOf(identifierWToBStateScopeText("rejected"))), actorKind, identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestPasses},
+				{"open-under-the-route-wide-text", opened(refusalOf(wtobScopeText)), wtobShapeNone, wtobWB11aAnswer, wtobTestNoRule},
+				{"open-under-another-state-s-text", opened(refusalOf(identifierWToBStateScopeText("accepted"))), wtobShapeNone, wtobWB11aAnswer, wtobTestNoRule},
+				{"open-refusal-with-a-member-more", opened(`{"code":"OAUTH_SCOPE_REQUIRED","error":"` + identifierWToBStateScopeText("open") + `","hint":"h"}` + "\n"), wtobShapeRefusedWrite, wtobWB11aAnswer, wtobTestFails},
+			})
+			for _, state := range []string{"accepted", "open", "rejected", "resolved", "closed"} {
+				c := wtobTestCase(stateWrite(state, "ses-a"), stateRefusal(refusalOf(identifierWToBStateScopeText(state))), wtobTestAnswer(1, 200, "{}\n", nil), identifierWToBFixture{})
+				text, named := wtobWB11aRefusalText(&c)
+				if want := state == "accepted" || state == "open" || state == "rejected"; named != want || text != identifierWToBStateScopeText(state) {
+					t.Errorf("state %q: W's text %q, named %v; want the state's text, named %v", state, text, named, want)
+				}
+			}
 		})
 		t.Run("caller-states", func(t *testing.T) {
 			for _, tc := range []struct {

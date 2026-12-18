@@ -636,7 +636,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			secondReq := r4PreparedArchSyncRequest(t, s, secondWrote)
 			first, second := make(chan r4PreparedSent, 1), make(chan r4PreparedSent, 1)
 			// The two callers share one flight, so they share one window, whose rows go on the
-			// first answer.
+			// first answer, which the list case gives the reads of both (r4PreparedArchFailListCase).
 			window := beginR4Window(t, s.Pool, role.Name+" shared flight")
 			go func() { first <- r4PreparedSend(s.DirectHTTP, firstReq) }()
 			go func() { second <- r4PreparedSend(s.DirectHTTP, secondReq) }()
@@ -828,7 +828,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	if bObs == nil {
 		// W's comparison with P is W-to-B's (below) with P on the right: the list case built for
 		// P's events.
-		wToH := r4PreparedArchFailListCase(hObs)
+		wToH := r4PreparedArchFailListCase(name, hObs)
 		if name == "plural-preferred" {
 			_, wErr := decodeStrictJSON(baseline.Answers["sync"].Body)
 			hValue := r4PreparedDecodeMember(hObs.Answers["sync"].Body, "value")
@@ -845,7 +845,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation
 	if wObs != nil {
-		wToB, wBase = r4PreparedArchFailListCase(bObs), bObs
+		wToB, wBase = r4PreparedArchFailListCase(name, bObs), bObs
 		if name == "plural-preferred" {
 			// The list compares W's bare array with B's value member, so the times each program
 			// stamped pair at those locations, not at the two bodies' own paths.
@@ -866,10 +866,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 // observation or, in production mode, the head's: the project event reaches no session, so each
 // write answer's recipients follow the known-event, no-recipient pattern with the events base's
 // own events table holds for that write (the repeat case's first sync's in first|events); each
-// replay answer repeats the key the case's own sync wrote on that build; and the project is the
-// case's, whose stored failure event a replay reads the interests of. The leased loop's pass
-// answers no write.
-func r4PreparedArchFailListCase(base *r4Observation) r4ComparisonConfig {
+// replay answer repeats the key the case's own sync wrote on that build; the project is the
+// case's, whose stored failure event a replay reads the interests of; and shared-flight's sync-a
+// holds the window of both its callers. The leased loop's pass answers no write.
+func r4PreparedArchFailListCase(name string, base *r4Observation) r4ComparisonConfig {
 	wantOf := func(table string) expectedWriteRecipients {
 		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 		for _, row := range base.Tables[table] {
@@ -895,6 +895,9 @@ func r4PreparedArchFailListCase(base *r4Observation) r4ComparisonConfig {
 	cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
 		c.Fixture.Project = r4PreparedArchFailProject
 		c.Fixture.AnswerRecipients = recipients
+		if name == "shared-flight" {
+			c.Requests = r4SetRequest(c.Requests, "sync-a", identifierWToBRequest{WindowAnswers: 2})
+		}
 	})
 	for _, answer := range replays {
 		cfg = r4WToBReplay(cfg, answer, wtobReplayBCreated, wtobReplayBCreated)

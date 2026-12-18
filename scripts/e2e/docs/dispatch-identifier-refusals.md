@@ -45,6 +45,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [ISSUER_BIN=<dev-oidc-issuer>] \
   [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+  [IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<positive integer, with IDENTIFIER_REFUSALS_GO_TEST_RUN>] \
   [IDENTIFIER_REFUSALS_SHARD=<proof shard>] \
   [RECOVERY_IMAGE=<repository>@sha256:<64 hex>] [RECOVERY_INDEX_DIGEST=sha256:<64 hex>] \
   [EXPECTED_TESTED_MAIN=<40-hex>] \
@@ -178,6 +179,15 @@ bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --count 1 -v --out "$TMPDIR/process/native-github-controls.log"
 ```
 
+The controls of `target-read/reply-role-holder`'s capture: its read classes, its replay, its measurement count and its listener-answer scan (build tag `e2e`, no stack and no input):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestR4NativeRoleCaptureClassNamesEachOrderByItsText|TestR4NativeRoleRigReplaysOnlyTheReadItWasArmedFor|TestR4NativeCaptureMeasureNeedsAPositiveCountAndASelector|TestR4NativeRoleCaptureLeaksFindTheRawHolder)$' \
+  --count 1 -v --out "$TMPDIR/process/reply-capture-controls.log"
+```
+
 The compaction wait's, the settle budget's, the compaction guard's and the sweep tripwire's controls, with the held-duty control (build tag `e2e`, no stack and no input, an injected clock and stand-in schedules and logs):
 
 ```sh
@@ -196,12 +206,21 @@ bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d
   --out "$TMPDIR/process/compaction-run.log"
 ```
 
+The rate of each class of `target-read/reply-role-holder`'s capture reads, 100 reads for each side that captures and each holder form (explicitly non-proof; `--pr-base main` makes `B` `main`, whose listener has no lone-CR protection):
+
+```sh
+bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/^r4$/^target-read$/^reply-role-holder$" IDENTIFIER_REFUSALS_CAPTURE_MEASURE=100 IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/reply-capture-measure.log"
+```
+
 ## Shards and the union
 
 One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
 A shard is not a development selector: it is a proof run of every unit the shard holds, and the proof passes only when every shard passes and the union check passes.
 `IDENTIFIER_REFUSALS_SHARD=<shard>` selects one shard in any mode.
-The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN`, and prints no NON-PROOF note for it.
+The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN` or `IDENTIFIER_REFUSALS_CAPTURE_MEASURE`, and prints no NON-PROOF note for it.
 
 A unit is one form of an inventory entry in one phase, one registered family other than `r4`, or one R4 case.
 `identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, family or R4 case always lands in exactly one shard.
@@ -436,9 +455,10 @@ HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross
 
 A case that snapshots storage before and after its request (`captureEffectSnapshot`, and the capture of `W`'s, `B`'s and `H`'s request in every complete-mode run) reads its compared set row by row: the default tables (`issues`, `near_copy_checks`, `events`, `graph_tuples`, `graph_nodes`, `request_keys`, `request_key_steps` and `message_send_request_keys`) and the tables its builder names (`ExtraTables`: an act-row or actor-row entry's inventory `effects` that name a table, and for every builder the tables its route's handler, triggers and started workers write, by route in `identifierRouteWriteTables`, which `registerIdentifierWritingBuilder` adds).
 A request's capture also reads the tables whose rows after it the compatibility list's builders bind its answer to, rows the write read but did not change among them, without adding them to its compared set (its read list, `ReadTables`, which `identifierWToBCapturingBuilders` fills from `identifierWToBCaptureTables`).
-On a route of `WB-11a` or `WB-14a` that is every table of `identifierWToBAfterTables`, for a comment's mentions and deliveries, a document's reviews, versions and retirement, and an ask's followers.
-Elsewhere it is the tables each event type the entry's `effects` name needs (`identifierWToBEventTables`), and all of them for an untyped `events` effect: `user_threads` for a comment, ask or message event that person-inbox read (1) covers, `messages` for a message event's thread root, and `ask_followers` for a comment or ask event whose copies to an ask's followers the list leaves as gaps, so that `WB-1`'s builder reads them from each side's after snapshot.
+On a route of `WB-11a` or `WB-14a` that is every table of `identifierWToBAfterTables`, for a comment's mentions and deliveries, a document's reviews, versions and retirement, an ask's followers, an ask's asked-of person, and a document's question-map revisions, which `WB-11b` holds a revision bump's fold to.
+Elsewhere it is the tables each event type the entry's `effects` name needs (`identifierWToBEventTables`), and all of them for an untyped `events` effect: `user_threads` for a comment, ask or message event that person-inbox read (1) covers, `messages` for a message event's thread root, `ask_followers` for a comment or ask event whose copies to an ask's followers the list leaves as gaps, and `asks` and `projects` for an ask event whose ask's asked-of person read (3) names, so that `WB-1`'s builder reads them from each side's after snapshot.
 Such a table is compared only where the compared set above names it anyway: no `W`-to-`B`, `W`-to-`H` or `B`-to-`H` comparison sees any other, the table guard below holds it unchanged by its fingerprint as it holds every table outside the set, and a build that does not have it, as `W` has no `artifact_deletions`, gives its builders no rows of it and makes no difference (`TestIdentifierReadTablesReachTheBuildersUncompared`).
+Read (3) takes the ask's issue from the rows the request's window wrote, since appending an event on an issue changes the issue's row in the same statement (`wtobAskedOfPerson`).
 Each request the harness sends to a Dispatch process for a case to compare, a CLI's through the harness's proxy among them, goes over a connection of its own with no `Connection` header added (`identifierOneConnectionEach`), since Dispatch answers a request on a connection past a set age with `Connection: close` and a keyed write stores that header with the answer it keeps in `request_keys`, so on a reused connection a stored answer would depend on how long the harness waited before sending it.
 A Define entry's `effects` name `word_questions`, the row `store.RecordDefineUse` writes in the request's own transaction, so `H`'s no-effect assertion, the request captures and the `W`-to-`B`, `W`-to-`H` and `B`-to-`H` comparisons each read the word row.
 In each of those comparisons the word row binds as every row a request writes binds: its `id` as the row's own identity, its `text_key` through the `definitions.id` pair the case binds, and its `written_at` to each side's capture window by the clock rule.
@@ -542,6 +562,7 @@ Every `W`-to-`B` and `W`-to-head comparison of an R4 case asks the compatibility
 An entry's take-out then removes exactly what the entry permits, so each listener interests read `B` makes for a subject it stored a window's events on leaves `B`'s listener log by WB-1's reads, with WB-10a's project-keyed subject.
 A site gives its list case what neither answer shows: the replay state it made (`r4WToBReplay`, as `broadcast-title`'s `new-recovery` replays and `refusal/structured-exceptions`'s `window:replay` do), the request of a window answer that keeps none (`r4WToBRequest`), and fixture values (`identifierWToBFixture`: per-answer recipients, the project, the stored events' subjects, `roster`'s listener rows and `Retry-After`).
 It names as lone-CR identifier values each value its requests send in an identifier inventory field that holds a lone CR (`r4WToBLoneCR`); a value the case seeds into storage or the listener is none.
+Where answers share one flight, and so one window whose rows go on one of them, the site names on that answer how many answers' effects its window holds (`identifierWToBRequest.WindowAnswers`, as `architecture-failure/shared-flight` does for `sync-a`), and the take-out of a write's interests reads then removes one read per subject of the write's events for each of those answers, and no more.
 `W`'s role stack numbers its events apart from the other build's, so a comparison of `W`'s attempt sets first binds each window's `events` rows of one type that name one message or comment, or carry one created item, the left's item as the binder pairs it, in id order where both windows hold as many (`r4BindWindowEvents`).
 An R4 window's snapshots read each `artifact_versions` row's render stamp beside it, as a request capture's do, and its answer carries its stack's `/healthz` commit and the commit the harness built it from, so a window row's `doc_update_row` and `near_copy_checks.build_commit` bind as a request capture's do (`captureSchemaRows`, `r4ObserveWindow`).
 `historical/anchor-refresh` binds its edit window's rows and notifications to what each reader's database held (`r4PreparedRefreshBindings`).
@@ -624,6 +645,21 @@ Each try's proxy record must show the cut just after those two answers with noth
 A try wins where the listener's own answer to the send is the reconnect wait by its whole text, with the holder as the build shows it or as it is (`r4NativeMovedRoleHit`), so a holder that leaked reaches the case's scans and comparisons; in the Dispatch drive that answer decides, not the error Dispatch stores in its own words.
 A try is retried only where that answer is one of the five misses `r4NativeMovedRoleMiss` names by each build's own text; any other record or answer fails the case at once, naming the text with the holder's tokens masked.
 Each miss is logged as `r4-cut-miss:` with its side, probe, stack, try, class, its text's digest and the proxy's record, and each win as `r4-cut-tries:` with the tries it took.
+`target-read/reply-role-holder` needs the listener's own answer to Dispatch's kept-role read (`keptRoleHolder`) to be the session read's reconnect wait, and which answer that read gets is decided inside the listener, after the last byte the NATS stand-in relays.
+With the bus cut just after the read's claim read is answered, nats.go marks its connection down only once its read loop meets the close, while the claim's answer reaches the role read on another goroutine.
+Where the connection is marked down after that answer and before `Refresh` reads its state, the session read waits for the reconnect, the hit; where `Refresh` reads its state first, a holder nats.go's key alphabet refuses is read as not found with nothing sent, the lapsed holder's 404, unless the read's wait sees the drop before that local refusal comes back and answers the read as lost, and a holder it takes is read on the dropped connection and lost, or is refused at its send where nats.go marks the connection down between that read of its state and the send; where the connection is marked down before the claim's answer reaches the read, the claim read is lost.
+No cut the case places decides that order, so the case captures and replays.
+Each side that kept its attempts (`B`, and `H` or `P`) reads the role from its own listener directly, by the path and query of Dispatch's role read, with the cut armed after the read's claim read, until the answer is the reconnect wait, within `r4NativeReplyCaptureTries` reads (`r4NativeRoleRig.capture`).
+That budget, 33, is the smallest count at which every read missing has a chance below 1e-6 at the worst miss rate measured for any side and holder form, 0.65.
+The fault proxy then answers that side's Dispatch's second role read of each reply, `keptRoleHolder`'s, with the captured status, headers and body, and only where Dispatch sent exactly the path and query the capture sent; the first role read and every other request go to the listener, and a second read that names another request fails the case (`r4NativeRoleRig.replayLocked`).
+Each capture read is classified by its whole text (`r4NativeRoleCaptureClass`): the reconnect wait, with the holder as the build shows it or as it is, so a holder that leaked reaches the case's scans; the lapsed holder's 404, only on a holder the key alphabet refuses; a lost read's 503, the claim read's, or the session read's on any holder, with the holder only as the build shows it, through `H`'s words for a lone CR and as it is at `B`; or the session read refused while the connection reconnects, `envoy: the message bus did not answer: read role holder session: bus: NATS is reconnecting`, only on a holder the alphabet takes, since nats.go refuses any other key before its send.
+Any other answer, or a read the cut did not follow, fails the case at once, naming the text with the holder's tokens masked.
+Each read is logged as `r4-capture-try:` with its side, stack, try, class, its text's digest and the stand-in's record, and each capture as `r4-capture-tries:` with the reads it took and the count of each class.
+The captured answer is compared as `role_read`, `B`'s with `H`'s, under `D05` for a lone-CR holder, and the reply to it goes through the Dispatch-side checks and scans a reply always did.
+For a lone-CR holder, `H`'s captured answer and every line its listener wrote over the capture go through the listener-answer scan (`r4NativeRoleCaptureLeaks`), whose control is an answer without the lone-CR protection, which must fail it: `B`'s own capture, since `B`'s `Refresh` writes the holder as it is, or in production mode, which runs no `B`, `H`'s answer with the raw holder put back at its slot.
+`IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<n>` has each side that captures make n reads as a capture makes them, for each holder form, before its capture: each is logged as `r4-capture-measure-try:` with its class, an answer no class names as `unnamed` with its text masked, and one `r4-capture-measure:` line per side and form gives the count of each class.
+The measuring reads assert nothing and record nothing, and the case then runs as it does without them.
+The wrapper takes the input only beside `IDENTIFIER_REFUSALS_GO_TEST_RUN`, refuses it beside a shard or the union and when it is no positive integer, names it in its NON-PROOF note, and hands it to the test as `IDENTIFIER_REFUSALS_E2E_CAPTURE_MEASURE`.
 `TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database, a table a capture reads only for the builders among those it guards; `TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition` holds the partition a window's own project gets to that one table, and `TestIdentifierPartitionSettleNamesEachProjectWithoutItsPartition` and `TestIdentifierPartitionSettleRunsTheProductsStepOnce` hold the settle before a window to every project's partition.
 
 ## Synthetic evidence output format
@@ -764,7 +800,7 @@ A column that names that table's id, as `event_id` and `source_event` name an `e
 In a `W`-to-`B` comparison, an `events` row pairs with the other side's where the two differ only by members an entry of the `W`-to-`B` compatibility list names (`identifierWToBListedMembers`: `WB-10a`'s `published_destinations`, `WB-12d`'s `actor.act.session`, `WB-16`'s `payload.needs` and `WB-17`'s `payload.rank_revision`), so its `events.id` binds and the notifications that carry it bind through it; a row that differs by any other member pairs with no row.
 `WB-19`'s `artifact_versions.renderer_version` pairs version rows the same way, and its `text_trees.version` key column pairs a tree of version 8 on `W` with the same tree of version 10 on `B`.
 Pairing permits no difference: each listed member that differs stays a difference for its entry to judge.
-An entry also gives path rules, which judge a value at each location their pattern matches (one `[*]` matches one bracket of any content) in answer bodies, stored rows, calls and log lines, and take-outs, which remove the exact rows, calls, log lines or tables only one side holds and lower that side's counters by the same amount; a path rule that matches nothing, or a take-out that cannot account for its items exactly, is a difference naming the entry.
+An entry also gives path rules, which judge a value at each location their pattern matches (one `[*]` matches one bracket of any content) in answer bodies, stored rows, calls and log lines, and take-outs, which remove the exact rows, calls, log lines or tables only one side holds, or only the named attributes of such log lines, and lower that side's counters by the same amount; a path rule that matches nothing, or a take-out that cannot account for its items exactly, is a difference naming the entry.
 `legion_reads` compares as a table with no primary key (`identifierKeylessComparedTables`), its rows pairing one to one by their columns: one settings wake reads every configured project at once, and each side numbers the reads in the order they finish, so an equal id names no same read.
 A column holding the build that wrote its row (`near_copy_checks.build_commit`, `issue_facts_computed.computed_build`, and in a `W`-to-`B` comparison `server_build_announcements.commit`) is never compared across sides: on each side it must be the commit that side's `/healthz` reports, and that commit must be the one the harness built for the side (`BuiltCommit`).
 A `search_text_versions_spec` row's `fill_token` must be its own side's `search_text_versions_fill.token`, read by the snapshot that read the row; it is not compared across sides, and spec rows pair by their other columns.
