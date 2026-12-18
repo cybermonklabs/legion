@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The heads of the record watch's rows: whole commits, one per row that needs a record of its own.
@@ -110,13 +111,36 @@ func (r *recordWatchRig) openBucket() {
 	r.listener = listener
 }
 
+// writeRecord makes write, one write of the listener's store (cistore.Store.Record), again while
+// the store gives it up at its own bound, until it is answered otherwise or the test's waits end
+// (testwait.Context). A write the store gave up on answers context.DeadlineExceeded: its KV calls
+// went unanswered for production's RecordWait (4 s), which a CI runner whose cores are all busy and
+// whose disk is waited on can pass for one write (#10399's run 50368164618: the machine 4 of 4
+// cores busy, then 2.2 waiting on I/O, as two rows' writes went unanswered). The rows set records
+// up through it and assert what the watch and the intake make of them, not that a write meets
+// production's bound. Writing again is what a redelivery does: the write is a compare-and-swap of
+// the record read afresh, so one that landed after it was given up is read back and adds nothing.
+func writeRecord(t *testing.T, write func() error) error {
+	t.Helper()
+	waits := testwait.Context(t)
+	for {
+		err := write()
+		if !errors.Is(err, context.DeadlineExceeded) || waits.Err() != nil {
+			return err
+		}
+		t.Logf("the CI store gave up on a write at its own bound (%v); writing it again", err)
+	}
+}
+
 // record writes a run of acme/tools' pull request number at sha as the listener's webhook route
 // does (cistore.Store.Record).
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
-		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
-		Status: status, Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+	if err := writeRecord(r.t, func() error {
+		return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+			SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
+			Status: status, Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339)})
+	}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
 	}
 }
@@ -126,9 +150,11 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
-			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
-			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+		err := writeRecord(r.t, func() error {
+			return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
+				Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+		})
 		if errors.Is(err, bus.ErrTooLarge) {
 			if !r.state(number, sha).Overflowed {
 				r.t.Fatalf("the record of acme/tools#%d at %.7s refused a run past its bound and is not marked overflowed", number, sha)
@@ -405,8 +431,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
-				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
+			if err := writeRecord(t, func() error {
+				return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+					SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"})
+			}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
 		})
