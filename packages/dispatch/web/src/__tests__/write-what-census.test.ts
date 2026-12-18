@@ -37,6 +37,8 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/conversation/ConversationCards.tsx#ConversationReply.retry", fallback],
   ["features/conversation/ConversationCards.tsx#CommentTurn.retry", fallback],
   ["features/conversation/ConversationCards.tsx#TargetedMessageTurn.retry", fallback],
+  // Both cards' delivery Retry: each card passes its own words, and this call forwards them.
+  ["features/conversation/ConversationCards.tsx#useDeliveryAgain", "what"],
   [
     "features/conversation/held-sends.ts#send",
     'owner.kind === "session" || request.replyTo?.parentKind === "message" ? "your message" : request.replyTo !== null ? "your reply" : "your comment"',
@@ -315,13 +317,16 @@ test("every write of the app names the words of its own surface", () => {
             ? 2
             : name === "useAskWrites"
               ? 1
-              : 0;
+              : name === "useDeliveryAgain"
+                ? 4
+                : 0;
         let write =
           name === "useKeyedWrite" ||
           name === "useOutstandingAnswerWrite" ||
           name === "useInboxAnswerWrite" ||
           name === "useOwnAnswerWrite" ||
-          name === "useAskWrites";
+          name === "useAskWrites" ||
+          name === "useDeliveryAgain";
         if (name === "claimUnsent" && ts.isPropertyAccessExpression(node.expression)) write = true;
         if (name === "run" && ts.isPropertyAccessExpression(node.expression)) {
           const receiver = text(node.expression.expression);

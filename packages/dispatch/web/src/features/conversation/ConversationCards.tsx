@@ -182,6 +182,27 @@ function replyTargetFor(
  *  `target`, and the words' Markdown blocks go at the end of what it holds. */
 export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
 
+/** The Retry of a message's delivery to `targetName`, in the mode the reader picks: a reply's
+ *  card and a targeted message's card offer the same one, for the message `messageId`. Each card
+ *  names the words of its own surface (`what`), as every write of the app does. */
+function useDeliveryAgain(
+  messageId: string,
+  targetName: AgentPart,
+  text: AgentText,
+  issueKey: string,
+  what: string
+) {
+  const queryClient = useQueryClient();
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
+    what,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 /** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
  *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
@@ -207,17 +228,9 @@ function ConversationReply({
   root: MessageConversation;
 }): ReactNode {
   const agents = useTabAgents();
-  const queryClient = useQueryClient();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    what: DEFAULT_WRITE_WHAT,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+  const retry = useDeliveryAgain(reply.id, targetName, text, issueKey, DEFAULT_WRITE_WHAT);
   const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
@@ -942,17 +955,9 @@ export function TargetedMessageTurn({
   // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
   // the read of the delivery targets' rows settles (`useTabAgents`).
   const agents = useTabAgents();
-  const queryClient = useQueryClient();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    what: DEFAULT_WRITE_WHAT,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
-  });
+  const retry = useDeliveryAgain(item.root.id, targetName, text, issueKey, DEFAULT_WRITE_WHAT);
   const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
