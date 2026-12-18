@@ -28,8 +28,10 @@ go_inner_test(
 # It carries no tag that a route leaves out, so the daily scheduled run is the model's daily full
 # check. Its data are what the models command reads for the model beyond its tool: the model and
 # its faults (this package), the trace driver and through its deps the fence's Go code and
-# migrations, the fence's API files, which the driver does not import, the manifest and the other
-# models it validates (//tests/models:tree), and the model tools' installer.
+# migrations, the fence's API files, which the driver does not import (the request check and its
+# mount, the raise's route row and the RaisesFence field it sets, the handler errors, and the
+# refusals' codes), the manifest and the other models it validates (//tests/models:tree), and the
+# model tools' installer.
 # keep
 step_test(
     name = "formal_model_dispatch_fence",
@@ -47,7 +49,10 @@ step_test(
         "//:go_work",
         "//packages/envoy/internal/dispatch/api:handler_errors.go",
         "//packages/envoy/internal/dispatch/api:legion_fence.go",
+        "//packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+put.go",
+        "//packages/envoy/internal/dispatch/api:routes_versions.go",
         "//packages/envoy/internal/dispatch/api:server.go",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",
