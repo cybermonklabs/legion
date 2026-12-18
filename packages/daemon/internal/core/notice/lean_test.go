@@ -30,12 +30,8 @@ var comparisonSeeds = []uint64{1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 0x6532, 0x3570
 // runs are the table's rows and a sequence drawn from each seed.
 func runs() []run {
 	var out []run
-	for _, r := range slices.Concat(plantRows, caseRows, conflictReplayRows) {
-		l := notice.Limits{Keep: r.keep}
-		if r.keep == 0 && !r.keepZero {
-			l.Keep = keep
-		}
-		out = append(out, run{name: r.name, limits: l, events: r.events})
+	for _, r := range tableRows() {
+		out = append(out, run{name: r.name, limits: r.limitsOf(), events: r.events})
 	}
 	for _, seed := range comparisonSeeds {
 		out = append(out, sequence(seed))
@@ -43,12 +39,13 @@ func runs() []run {
 	return out
 }
 
-// sequence draws a run from seed: a keep of 0, a few ms or Envoy's hour, and 300 events over four
-// ids, three roles and the controller, whose times mostly rise and sometimes fall back.
+// sequence draws a run from seed: a keep and a lag each of 0, a few ms or an hour, and 300 events
+// over four ids, three roles and the controller, whose times mostly rise and sometimes fall back,
+// Envoy's dead letters and take receipts among them.
 func sequence(seed uint64) run {
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	keeps := []core.Time{0, 1, 5, 10, 3_600_000}
-	l := notice.Limits{Keep: keeps[rng.IntN(len(keeps))]}
+	l := notice.Limits{Keep: keeps[rng.IntN(len(keeps))], Lag: keeps[rng.IntN(len(keeps))]}
 	ids := []string{"outbox/1", "outbox/2", "workflow/A/3", "table/4"}
 	targets := []notice.Target{notice.RoleTarget("legion-a-architect"), notice.RoleTarget("legion-b-architect"),
 		notice.RoleTarget("legion-a-tester"), notice.ControllerTarget}
@@ -64,17 +61,21 @@ func sequence(seed uint64) run {
 		if rng.IntN(10) == 0 {
 			at = max(0, at-core.Time(rng.IntN(4)))
 		} else {
-			at += core.Time(rng.IntN(4)) * core.Time(1+rng.IntN(int(min(l.Keep, 1_000_000))+1))
+			at += core.Time(rng.IntN(4)) * core.Time(1+rng.IntN(int(min(l.Bound(notice.ControllerTarget), 1_000_000))+1))
 		}
 		id, t := ids[rng.IntN(len(ids))], targets[rng.IntN(len(targets))]
 		var e notice.Event
-		switch rng.IntN(4) {
+		switch rng.IntN(6) {
 		case 0:
 			e = notice.RaiseEvent(id, t, kinds[rng.IntN(len(kinds))], at)
 		case 1:
 			e = notice.ResultEvent(id, int64(rng.IntN(4)), outcomes[rng.IntN(len(outcomes))], at)
 		case 2:
 			e = notice.HolderEvent(t, notice.Holder{State: states[rng.IntN(len(states))], Eligible: rng.IntN(4) != 0}, at)
+		case 3:
+			e = notice.ExpiredEvent(id, t, at)
+		case 4:
+			e = notice.TakenEvent(id, t, at)
 		default:
 			e = notice.TickEvent(at)
 		}
@@ -131,8 +132,9 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 }
 
 // The comparison names the field or the effect where Go and the model first differ: a Go step whose
-// new notices are sent 1 ms late differs first in that notice's Sent, and one that publishes a
-// delivery under the next attempt first in that effect's Attempt.
+// new notices are sent 1 ms late differs first in that notice's Sent, one that publishes a delivery
+// under the next attempt first in that effect's Attempt, and one whose publish leaves no wait for
+// its answer first in that notice's Awaiting.
 func TestComparisonNamesTheField(t *testing.T) {
 	if !leanlink.Available {
 		t.Skip("built without the tags leancopy and cgo, so no Lean copy is linked")
@@ -143,6 +145,7 @@ func TestComparisonNamesTheField(t *testing.T) {
 	}{
 		{"a raise is sent 1 ms late", `^State\.Notices\[\d+\]\.Sent$`},
 		{"a delivery names the next attempt", `^effects\[\d+\]\.Attempt$`},
+		{"a publish leaves no wait for its answer", `^State\.Notices\[\d+\]\.Awaiting$`},
 	} {
 		t.Run(c.fault, func(t *testing.T) {
 			i := slices.IndexFunc(plantedFaults(), func(f plantedFault) bool { return f.name == c.fault })
@@ -325,7 +328,37 @@ func plantedFaults() []plantedFault {
 			return next, effects
 		}},
 		{"the keep ends a millisecond late", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
-			return notice.Step(notice.Limits{Keep: l.Keep + 1}, s, e)
+			return notice.Step(notice.Limits{Keep: l.Keep + 1, Lag: l.Lag}, s, e)
+		}},
+		{"the bound is the keep alone", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			return notice.Step(notice.Limits{Keep: l.Keep}, s, e)
+		}},
+		{"a publish leaves no wait for its answer", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			next, effects := notice.Step(l, s, e)
+			next.Notices = slices.Clone(next.Notices)
+			for i := range next.Notices {
+				next.Notices[i].Awaiting = false
+			}
+			return next, effects
+		}},
+		{"a notice awaiting its answer moves as if answered", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			s.Notices = slices.Clone(s.Notices)
+			for i := range s.Notices {
+				s.Notices[i].Awaiting = false
+			}
+			return notice.Step(l, s, e)
+		}},
+		{"a dead letter is read as a tick", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			if e.Kind == notice.EventExpired {
+				e = notice.TickEvent(e.At)
+			}
+			return notice.Step(l, s, e)
+		}},
+		{"a take receipt is read as a tick", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			if e.Kind == notice.EventTaken {
+				e = notice.TickEvent(e.At)
+			}
+			return notice.Step(l, s, e)
 		}},
 		{"the clock follows each event back", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
 			next, effects := notice.Step(l, s, e)

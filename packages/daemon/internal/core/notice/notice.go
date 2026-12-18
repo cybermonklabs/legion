@@ -1,9 +1,12 @@
 // Package notice is the notice core. It decides each notice from its recipient, the state of the
-// recipient's role holder and the clock: it delivers the notice to the recipient; it sends the
-// notice to the project's controller at once when the recipient cannot take it, and when it reached
-// no session within Envoy's keep; it writes an upgrade notice its recipient cannot take on its issue
-// with one alert and sends the controller no copy; and it writes a notice the controller cannot take
-// into the project's outage item. The daemon holds no obligation for a notice.
+// recipient's role holder, Envoy's answers and the clock: it delivers the notice to the recipient;
+// it sends the notice to the project's controller at once when the recipient cannot take it, at
+// Envoy's dead letter of the recipient's copy, and at its own bound (Envoy's keep plus its longest
+// expiry lag) where no dead letter comes; it ends the notice when a session took it, by Envoy's
+// answer or by its receipt that a later holder took the kept copy; it writes an upgrade notice its
+// recipient cannot take on its issue with one alert and sends the controller no copy; and it writes
+// a notice the controller cannot take into the project's outage item. A notice whose publish has no
+// answer yet stays put. The daemon holds no obligation for a notice.
 //
 // It is the Go copy of Cores/Notice/Step.lean's step, field for field and effect for effect, so it
 // keeps what Cores/Notice/Proofs.lean proves of that step. Like every core it reads no clock,
@@ -12,8 +15,8 @@
 //
 // Ids and roles are compared for equality alone, and the notices keep the order they came in, so a
 // one-to-one map from the strings onto the model's numbers gives the same behaviour. Go's int64 sums
-// equal the model's while 0 <= Keep, every event's At is in [0, MaxInt64-Keep], and no notice is
-// published MaxInt64 times.
+// equal the model's while 0 <= Keep, 0 <= Lag, every event's At is in [0, MaxInt64-Keep-Lag], and
+// no notice is published MaxInt64 times.
 package notice
 
 import (
@@ -111,8 +114,13 @@ type Notice struct {
 	Attempts int64
 	// Escalated says it went on to the controller.
 	Escalated bool
-	// Sent is when the publish to its current target went out; the keep there ends at Sent+Keep.
+	// Sent is when the publish to its current target went out; the bound there ends at
+	// Sent+Keep+Lag (Limits.Bound).
 	Sent core.Time
+	// Awaiting says its current publish has no answer yet: each publish sets it, and any answer to
+	// that publish clears it. A notice that awaits an answer stays put: no rule moves it until that
+	// publish is answered, so no move sends a second copy while the first may still be on its way.
+	Awaiting bool
 }
 
 // Target is where x waits now: its recipient, until it went on to the controller.
@@ -178,15 +186,21 @@ const (
 	EventResult EventKind = "result"
 	EventHolder EventKind = "holder"
 	EventTick   EventKind = "tick"
+	// EventExpired is Envoy's dead letter of the copy of ID it kept for Target: Envoy dropped
+	// that copy, and no session took it.
+	EventExpired EventKind = "expired"
+	// EventTaken is Envoy's receipt that a session of Target took the copy of ID it kept.
+	EventTaken EventKind = "taken"
 )
 
 // Event is one input of the core at runner time At; the fields of its Kind carry its payload.
 type Event struct {
 	Kind EventKind
 	At   core.Time
-	// ID is the notice of a raise or a result.
+	// ID is the notice of a raise, a result, a dead letter or a take receipt.
 	ID string
-	// Target is a raise's recipient, or whose holder a holder event tells.
+	// Target is a raise's recipient, whose holder a holder event tells, or the target whose kept
+	// copy a dead letter or a take receipt names.
 	Target Target
 	// NoticeKind is a raise's.
 	NoticeKind Kind
@@ -216,6 +230,16 @@ func HolderEvent(t Target, h Holder, at core.Time) Event {
 // TickEvent is the runner's clock.
 func TickEvent(at core.Time) Event { return Event{Kind: EventTick, At: at} }
 
+// ExpiredEvent is Envoy's dead letter of the copy of notice id it kept for t.
+func ExpiredEvent(id string, t Target, at core.Time) Event {
+	return Event{Kind: EventExpired, At: at, ID: id, Target: t}
+}
+
+// TakenEvent is Envoy's receipt that a session of t took the copy of notice id it kept.
+func TakenEvent(id string, t Target, at core.Time) Event {
+	return Event{Kind: EventTaken, At: at, ID: id, Target: t}
+}
+
 type EffectKind string
 
 const (
@@ -244,7 +268,13 @@ type Effect struct {
 	Target Target
 }
 
-// Limits is the core's one allowance: Envoy's keep, how long a published message waits for a
-// session of its target. The runner reads it from Envoy's own window (roleholder.KeptRoleWindow),
-// so the core and the listener keep one clock.
-type Limits struct{ Keep core.Time }
+// Limits is the core's allowances: Keep, Envoy's keep, how long a published message waits for a
+// session of its target; and Lag, Envoy's longest lag from a kept copy's keep end to its drop and
+// its dead letter. The core sends a notice on from a target at Envoy's dead letter of that target's
+// copy, and at its own bound, Keep plus Lag, only where no dead letter comes. The runner reads Keep
+// from Envoy's own window (roleholder.KeptRoleWindow), so the core and the listener keep one
+// clock, and Lag from the age at which Envoy's sweep warns of a copy no walk ended.
+type Limits struct{ Keep, Lag core.Time }
+
+// Bound is the core's bound at t: Keep plus Lag, the same at both targets.
+func (l Limits) Bound(_ Target) core.Time { return l.Keep + l.Lag }
