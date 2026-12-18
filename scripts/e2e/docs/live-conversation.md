@@ -587,7 +587,7 @@ These cases expose no assertion switch and leave the private-path, attachment, w
 
 [`lib/live-conversation-realtime-backend.ts`](../lib/live-conversation-realtime-backend.ts) supplies a loopback WebSocket peer for the native Codex realtime producer proof.
 No realtime model runs.
-Use the unmodified Codex **0.154.0** binary with `features.realtime_conversation = true`.
+Use the unmodified Codex release that `.codex-pin` names with `features.realtime_conversation = true`.
 Set `experimental_realtime_ws_base_url` in its isolated `CODEX_HOME/config.toml` to the `baseUrl` returned by `startLocalRealtimeBackend(evidenceDirectory)`, including `/v1`.
 This changes only the realtime address, not the ordinary app-server model provider.
 The server binds `127.0.0.1` on a kernel-chosen port and accepts native upgrades at `/v1/realtime`, including query parameters.

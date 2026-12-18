@@ -85,7 +85,7 @@ steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-hi
 merge base, git merge-base origin/main HEAD with main fetched from origin first; a baseline of
 --codex-history with --sender-origin names --plugins-from.
 --send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
---sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
+--sender-origin uses the unmodified native Codex release .codex-pin names, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
 --codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host built from that merge base
