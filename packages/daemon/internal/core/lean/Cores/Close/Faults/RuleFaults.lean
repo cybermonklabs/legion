@@ -17,9 +17,14 @@ ruled judge does not close.
   production term cannot see it.
 - `CheckReason` (CL-27): an open check row is taken as answered whatever the answer lists.
 - `TellEvery` (CL-1's tell): the owner is told of a missing block at each judgment.
-- `BootRestamp` (CL-18/20's boot): the boot stamps every issue's entry again.
-- `BootZeroOnly` (CL-18/20's boot): the boot stamps only a missing entry, and keeps one of another
-  generation, an earlier release's entry with no generation among them, whose reads never count.
+- `EntryMissing`, `EntryGenerationless` and `EntryOtherGeneration` (CL-18/20's loader contract): a
+  row of each old shape, loaded as it is. The contract excludes it, and where it stood a read of the
+  issue's generation after its entry would never count; the control is the row the migration writes
+  from it, which is loaded and which that read closes.
+- `MigrationRestamps` (CL-18/20's migration): the migration enters every row again, so a read that
+  counted before the deploy no longer counts.
+- `MigrationZeroOnly` (CL-18/20's migration): the migration enters only a row with no entry, and
+  leaves one with no generation or of another generation, whose reads never count.
 -/
 
 namespace Close.Faults.RuleFaults
@@ -186,43 +191,97 @@ theorem control : (tellsOf Rules.closeWaitOf [] [Unlisted.witness, Unlisted.witn
 
 end TellEvery
 
-/-! ## CL-18/20's boot -/
+/-! ## CL-18/20: the rows the loader contract excludes, and the migration -/
 
-namespace BootRestamp
+namespace EntryMissing
 
-/-- The boot stamps every issue's entry. -/
-def boot (now : Time) (f : Facts) : Facts := { f with entered := now, enteredGeneration := f.generation }
+/-- `clean` stored with no entry. -/
+def witness : Facts := { clean with entered := Time.zero, enteredGeneration := 0 }
 
-theorem refutes : ¬ ∀ now f, f.entered.isZero = false → f.enteredGeneration = f.generation → boot now f = f := by
-  intro h
-  have := h ⟨9, 0⟩ clean (by decide) (by decide)
+/-- The row the migration writes from it at second 3. -/
+def migrated : Facts := { witness with entered := ⟨3, 0⟩, enteredGeneration := witness.generation }
+
+theorem refutes : ¬ Loaded witness ∧ ¬ ReadsCount witness := by
+  refine ⟨by decide, fun h => ?_⟩
+  have := h ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩ ⟨[], none, none, []⟩ rfl rfl rfl rfl (by decide)
   revert this
   decide
 
-theorem control : bootStamp ⟨9, 0⟩ clean = clean := boot_keeps _ _ (by decide) (by decide)
+theorem control : Migrated ⟨3, 0⟩ witness migrated ∧ Loaded migrated ∧ (Rules.closeWaitOf migrated).done = true := by
+  decide
 
-end BootRestamp
+end EntryMissing
 
-namespace BootZeroOnly
+namespace EntryGenerationless
 
-/-- The boot stamps only a missing entry, and keeps one of another generation, as an entry an
-earlier release stored with no generation is: no read of that issue would ever count. -/
-def boot (now : Time) (f : Facts) : Facts :=
-  if f.entered.isZero then { f with entered := now, enteredGeneration := f.generation } else f
+/-- `clean` stored with an entry an earlier release wrote, which names no generation. -/
+def witness : Facts := { clean with entered := ⟨1, 0⟩, enteredGeneration := 0 }
 
-/-- `clean` with an entry stored by an earlier release, which names no generation. -/
-def legacy : Facts := { clean with enteredGeneration := 0 }
+/-- The row the migration writes from it at second 3. -/
+def migrated : Facts := { witness with entered := ⟨3, 0⟩, enteredGeneration := witness.generation }
 
-theorem refutes : ¬ ∀ now f, f.enteredGeneration ≠ f.generation → (boot now f).enteredGeneration = f.generation := by
-  intro h
-  have := h ⟨9, 0⟩ legacy (by decide)
+theorem refutes : ¬ Loaded witness ∧ ¬ ReadsCount witness := by
+  refine ⟨by decide, fun h => ?_⟩
+  have := h ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩ ⟨[], none, none, []⟩ rfl rfl rfl rfl (by decide)
   revert this
   decide
 
-theorem control : (bootStamp ⟨9, 0⟩ legacy).enteredGeneration = legacy.generation ∧
-    (Rules.closeWaitOf legacy).unread = true := ⟨(boot_stamps _ _ (Or.inr (by decide))).2, by decide⟩
+theorem control : Migrated ⟨3, 0⟩ witness migrated ∧ Loaded migrated ∧ (Rules.closeWaitOf migrated).done = true := by
+  decide
 
-end BootZeroOnly
+end EntryGenerationless
+
+namespace EntryOtherGeneration
+
+/-- `clean` stored with an entry of generation 1 while the issue is of generation 2. -/
+def witness : Facts := { clean with entered := ⟨1, 0⟩, enteredGeneration := 1 }
+
+/-- The row the migration writes from it at second 3. -/
+def migrated : Facts := { witness with entered := ⟨3, 0⟩, enteredGeneration := witness.generation }
+
+theorem refutes : ¬ Loaded witness ∧ ¬ ReadsCount witness := by
+  refine ⟨by decide, fun h => ?_⟩
+  have := h ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩ ⟨[], none, none, []⟩ rfl rfl rfl rfl (by decide)
+  revert this
+  decide
+
+theorem control : Migrated ⟨3, 0⟩ witness migrated ∧ Loaded migrated ∧ (Rules.closeWaitOf migrated).done = true := by
+  decide
+
+end EntryOtherGeneration
+
+namespace MigrationRestamps
+
+/-- A migration that enters every row again at the deploy's time. -/
+def migrate (deployAt : Time) (f : Facts) : Facts := { f with entered := deployAt, enteredGeneration := f.generation }
+
+theorem refutes : ¬ ∀ deployAt f a, f.fresh = some a → (migrate deployAt f).fresh = some a := by
+  intro h
+  have := h ⟨9, 0⟩ clean ⟨[], none, none, []⟩ (by decide)
+  revert this
+  decide
+
+theorem control : Migrated ⟨9, 0⟩ clean clean ∧ clean.fresh = some ⟨[], none, none, []⟩ := by decide
+
+end MigrationRestamps
+
+namespace MigrationZeroOnly
+
+/-- A migration that enters only a row with no entry. -/
+def migrate (deployAt : Time) (f : Facts) : Facts :=
+  if f.entered.isZero then { f with entered := deployAt, enteredGeneration := f.generation } else f
+
+theorem refutes : ¬ ∀ deployAt f, deployAt.isZero = false → Loaded (migrate deployAt f) := by
+  intro h
+  have := h ⟨3, 0⟩ EntryGenerationless.witness (by decide)
+  revert this
+  decide
+
+theorem control : Migrated ⟨3, 0⟩ EntryGenerationless.witness EntryGenerationless.migrated ∧
+    Loaded EntryGenerationless.migrated := by
+  decide
+
+end MigrationZeroOnly
 
 /-! ## The axioms check -/
 
@@ -250,13 +309,25 @@ end BootZeroOnly
 #guard_msgs in #print axioms TellEvery.refutes
 /-- info: 'Close.Faults.RuleFaults.TellEvery.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms TellEvery.control
-/-- info: 'Close.Faults.RuleFaults.BootRestamp.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms BootRestamp.refutes
-/-- info: 'Close.Faults.RuleFaults.BootRestamp.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms BootRestamp.control
-/-- info: 'Close.Faults.RuleFaults.BootZeroOnly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms BootZeroOnly.refutes
-/-- info: 'Close.Faults.RuleFaults.BootZeroOnly.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms BootZeroOnly.control
+/-- info: 'Close.Faults.RuleFaults.EntryMissing.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryMissing.refutes
+/-- info: 'Close.Faults.RuleFaults.EntryMissing.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryMissing.control
+/-- info: 'Close.Faults.RuleFaults.EntryGenerationless.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryGenerationless.refutes
+/-- info: 'Close.Faults.RuleFaults.EntryGenerationless.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryGenerationless.control
+/-- info: 'Close.Faults.RuleFaults.EntryOtherGeneration.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryOtherGeneration.refutes
+/-- info: 'Close.Faults.RuleFaults.EntryOtherGeneration.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EntryOtherGeneration.control
+/-- info: 'Close.Faults.RuleFaults.MigrationRestamps.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MigrationRestamps.refutes
+/-- info: 'Close.Faults.RuleFaults.MigrationRestamps.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MigrationRestamps.control
+/-- info: 'Close.Faults.RuleFaults.MigrationZeroOnly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MigrationZeroOnly.refutes
+/-- info: 'Close.Faults.RuleFaults.MigrationZeroOnly.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MigrationZeroOnly.control
 
 end Close.Faults.RuleFaults

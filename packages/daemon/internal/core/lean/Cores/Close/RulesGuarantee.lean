@@ -18,9 +18,14 @@ Guarantee 7b's three statements over `Rules.closeWaitOf`, the judge Go's `record
    judged alike whatever their status or closer: a person's close is no input, and makes no pass.
 
 `ruled_tells_once`: while a block id stays missing over a run of judgments, the owner is told of it
-exactly once. `boot_once`, `boot_keeps` and `boot_stamps`: the boot's stamp is one-time, keeps an
-entry of the issue's generation, and stamps one that is missing or of another generation in the
-issue's generation.
+exactly once.
+
+CL-18/20's loader contract (`Loaded`): under it a read counts by its own terms
+(`loaded_reads_count`), and a read that counts says the row met it (`fresh_needs_loaded`). The
+deploy's migration (`Migrated`) meets it (`migrated_loaded`): it enters a row of an old shape at the
+deploy's time in its generation (`migrated_stamps`), keeps a row that met it (`migrated_keeps`) and
+every read that counted (`migrated_keeps_reads`), and writes once, whatever the second run's time
+(`migrated_once`). None of statements 1 to 3 rests on the contract: it is what makes a read count.
 -/
 
 namespace Close.Rules
@@ -231,24 +236,61 @@ theorem ruled_tells_once : TellsOnce closeWaitOf := by
     unfold closeWaitOf at h0
     omega
 
-/-! ## CL-18/20's boot stamp -/
+/-! ## CL-18/20: the loader contract and the deploy's migration -/
 
-theorem boot_once (now : Time) (f : Facts) : bootStamp now (bootStamp now f) = bootStamp now f := by
-  unfold bootStamp
-  by_cases h : (f.entered.isZero || f.enteredGeneration != f.generation) = true
-  · simp only [h, ↓reduceIte]
-    split <;> rfl
-  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+/-- A read counts by its own terms: where it answered with a decoded answer, is of the issue's
+generation and began after the issue's entry, it is the fresh answer. -/
+def ReadsCount (f : Facts) : Prop :=
+  ∀ r a, f.read = some r → r.failure = "" → r.answer = .decoded a → r.generation = f.generation →
+    r.readAt.after f.entered = true → f.fresh = some a
 
-theorem boot_keeps (now : Time) (f : Facts) (h : f.entered.isZero = false)
-    (hg : f.enteredGeneration = f.generation) : bootStamp now f = f := by
-  simp [bootStamp, h, hg]
+/-- Under the loader contract, a read counts by its own terms. -/
+theorem loaded_reads_count (f : Facts) (h : Loaded f) : ReadsCount f := by
+  intro r a hr hf ha hg haf
+  obtain ⟨hz, heg⟩ := h
+  simp [Facts.fresh, hr, hf, ha, hg, haf, hz, heg]
 
-theorem boot_stamps (now : Time) (f : Facts) (h : f.entered.isZero = true ∨ f.enteredGeneration ≠ f.generation) :
-    (bootStamp now f).entered = now ∧ (bootStamp now f).enteredGeneration = f.generation := by
-  have hc : (f.entered.isZero || f.enteredGeneration != f.generation) = true := by
-    rcases h with h | h <;> simp [h]
-  simp [bootStamp, hc]
+/-- A read that counts says the loaded row met the contract: no read of a row of an old shape ever
+counts, so such an issue would wait for a read for good. -/
+theorem fresh_needs_loaded {f : Facts} {a : CheckReadAnswer} (h : f.fresh = some a) : Loaded f := by
+  obtain ⟨-, -, -, -, -, hz, heg, -⟩ := fresh_some h
+  exact ⟨hz, heg⟩
+
+/-- The migration meets the contract: each row it writes at a deploy time that is not zero is
+loaded with an entry of its current generation. -/
+theorem migrated_loaded {deployAt : Time} {before after : Facts} (hat : deployAt.isZero = false)
+    (h : Migrated deployAt before after) : Loaded after := by
+  by_cases hl : Loaded before
+  · rw [h.1 hl]; exact hl
+  · rw [h.2 hl]; exact ⟨hat, rfl⟩
+
+/-- A row whose entry is missing, has no generation or is of another generation is entered at the
+deploy's time, in its generation. -/
+theorem migrated_stamps {deployAt : Time} {before after : Facts} (h : Migrated deployAt before after)
+    (hs : before.entered.isZero = true ∨ before.enteredGeneration ≠ before.generation) :
+    after.entered = deployAt ∧ after.enteredGeneration = before.generation := by
+  have hl : ¬ Loaded before := by
+    rintro ⟨hz, heg⟩
+    rcases hs with hs | hs
+    · simp [hz] at hs
+    · exact hs heg
+  rw [h.2 hl]
+  exact ⟨rfl, rfl⟩
+
+/-- A row that meets the contract stays as it was. -/
+theorem migrated_keeps {deployAt : Time} {before after : Facts} (h : Migrated deployAt before after)
+    (hl : Loaded before) : after = before := h.1 hl
+
+/-- A read that counted before the deploy still counts after it. -/
+theorem migrated_keeps_reads {deployAt : Time} {before after : Facts} {a : CheckReadAnswer}
+    (h : Migrated deployAt before after) (hb : before.fresh = some a) : after.fresh = some a := by
+  rw [h.1 (fresh_needs_loaded hb)]
+  exact hb
+
+/-- The migration writes once: a second run, at any deploy time, keeps every row the first wrote. -/
+theorem migrated_once {deployAt deployAt' : Time} {before mid after : Facts} (hat : deployAt.isZero = false)
+    (h : Migrated deployAt before mid) (h' : Migrated deployAt' mid after) : after = mid :=
+  h'.1 (migrated_loaded hat h)
 
 /-! ## The axioms check -/
 
@@ -260,11 +302,19 @@ theorem boot_stamps (now : Time) (f : Facts) (h : f.entered.isZero = true ∨ f.
 #guard_msgs in #print axioms ruled_reads_facts_only
 /-- info: 'Close.Rules.ruled_tells_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ruled_tells_once
-/-- info: 'Close.Rules.boot_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms boot_once
-/-- info: 'Close.Rules.boot_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms boot_keeps
-/-- info: 'Close.Rules.boot_stamps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms boot_stamps
+/-- info: 'Close.Rules.loaded_reads_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms loaded_reads_count
+/-- info: 'Close.Rules.fresh_needs_loaded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fresh_needs_loaded
+/-- info: 'Close.Rules.migrated_loaded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrated_loaded
+/-- info: 'Close.Rules.migrated_stamps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrated_stamps
+/-- info: 'Close.Rules.migrated_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrated_keeps
+/-- info: 'Close.Rules.migrated_keeps_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrated_keeps_reads
+/-- info: 'Close.Rules.migrated_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms migrated_once
 
 end Close.Rules

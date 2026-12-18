@@ -19,14 +19,14 @@ const closeEntryRelease = "the release that counts a read of an issue's checks o
 
 // 20261218183712 stamps, once at the upgrade, the entry of each issue whose close or next change
 // waits and that holds no entry of its own generation (CL-18/20; Cores/Close/Rules.lean's
-// bootStamp, the loader's contract on migrated rows): an issue in verifying, or on a next change
-// (record.OnNextChange), whose stored wait is missing, names no entry or the zero one, or names an
-// entry of another generation, an entry an earlier release stored with no generation among them.
-// The stamp is the upgrade's moment in the issue's generation, and every other key of the stored
-// wait stays. An issue whose entry is of its generation keeps it, and an issue that waits for
-// nothing is not touched. The stored wait still decodes as record.StoredWait. Its way back takes the
-// generation of the entry out of every stored wait and deletes the version row, and the
-// roll-forward stamps each waiting issue again.
+// Migrated, which meets the loader's contract on migrated rows, Loaded): an issue in verifying, or
+// on a next change (record.OnNextChange), whose stored wait is missing, names no entry or the zero
+// one, or names an entry of another generation, an entry an earlier release stored with no
+// generation among them. The stamp is the upgrade's moment in the issue's generation, and every
+// other key of the stored wait stays. An issue whose entry is of its generation keeps it, and an
+// issue that waits for nothing is not touched. The stored wait still decodes as record.StoredWait.
+// Its way back takes the generation of the entry out of every stored wait and deletes the version
+// row, and the roll-forward stamps each waiting issue again.
 func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

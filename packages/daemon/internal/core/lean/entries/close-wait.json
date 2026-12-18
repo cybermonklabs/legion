@@ -96,19 +96,39 @@
       "test": "TestLean_ruled_tells_once"
     },
     {
-      "name": "Close.Rules.boot_once",
+      "name": "Close.Rules.loaded_reads_count",
       "module": "Cores.Close.RulesGuarantee",
-      "test": "TestLean_boot_once"
+      "test": "TestLean_loaded_reads_count"
     },
     {
-      "name": "Close.Rules.boot_keeps",
+      "name": "Close.Rules.fresh_needs_loaded",
       "module": "Cores.Close.RulesGuarantee",
-      "test": "TestLean_boot_keeps"
+      "test": "TestLean_fresh_needs_loaded"
     },
     {
-      "name": "Close.Rules.boot_stamps",
+      "name": "Close.Rules.migrated_loaded",
       "module": "Cores.Close.RulesGuarantee",
-      "test": "TestLean_boot_stamps"
+      "test": "TestLean_migrated_loaded"
+    },
+    {
+      "name": "Close.Rules.migrated_stamps",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_migrated_stamps"
+    },
+    {
+      "name": "Close.Rules.migrated_keeps",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_migrated_keeps"
+    },
+    {
+      "name": "Close.Rules.migrated_keeps_reads",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_migrated_keeps_reads"
+    },
+    {
+      "name": "Close.Rules.migrated_once",
+      "module": "Cores.Close.RulesGuarantee",
+      "test": "TestLean_migrated_once"
     },
     {
       "name": "Close.RuleCases.case_clean",
@@ -136,9 +156,9 @@
       "test": "TestLean_rule_case_time_only"
     },
     {
-      "name": "Close.RuleCases.case_boot",
+      "name": "Close.RuleCases.case_migrated",
       "module": "Cores.Close.RuleCases",
-      "test": "TestLean_rule_case_boot"
+      "test": "TestLean_rule_case_migrated"
     },
     {
       "name": "Close.RuleCases.case_assessment_open",
@@ -358,24 +378,54 @@
       "valid_test": "TestLean_rule_tell_every_control"
     },
     {
-      "id": "rule-boot-restamp",
+      "id": "rule-entry-missing",
       "kind": "lean",
       "module": "Cores.Close.Faults.RuleFaults",
-      "refutes": "Close.Rules.boot_keeps",
-      "witness": "Close.Faults.RuleFaults.BootRestamp.refutes",
-      "test": "TestLean_rule_boot_restamp_refutes",
-      "valid": "Close.Faults.RuleFaults.BootRestamp.control",
-      "valid_test": "TestLean_rule_boot_restamp_control"
+      "refutes": "Close.Rules.loaded_reads_count",
+      "witness": "Close.Faults.RuleFaults.EntryMissing.refutes",
+      "test": "TestLean_rule_entry_missing_refutes",
+      "valid": "Close.Faults.RuleFaults.EntryMissing.control",
+      "valid_test": "TestLean_rule_entry_missing_control"
     },
     {
-      "id": "rule-boot-zero-only",
+      "id": "rule-entry-generationless",
       "kind": "lean",
       "module": "Cores.Close.Faults.RuleFaults",
-      "refutes": "Close.Rules.boot_stamps",
-      "witness": "Close.Faults.RuleFaults.BootZeroOnly.refutes",
-      "test": "TestLean_rule_boot_zero_only_refutes",
-      "valid": "Close.Faults.RuleFaults.BootZeroOnly.control",
-      "valid_test": "TestLean_rule_boot_zero_only_control"
+      "refutes": "Close.Rules.loaded_reads_count",
+      "witness": "Close.Faults.RuleFaults.EntryGenerationless.refutes",
+      "test": "TestLean_rule_entry_generationless_refutes",
+      "valid": "Close.Faults.RuleFaults.EntryGenerationless.control",
+      "valid_test": "TestLean_rule_entry_generationless_control"
+    },
+    {
+      "id": "rule-entry-other-generation",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.loaded_reads_count",
+      "witness": "Close.Faults.RuleFaults.EntryOtherGeneration.refutes",
+      "test": "TestLean_rule_entry_other_generation_refutes",
+      "valid": "Close.Faults.RuleFaults.EntryOtherGeneration.control",
+      "valid_test": "TestLean_rule_entry_other_generation_control"
+    },
+    {
+      "id": "rule-migration-restamps",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.migrated_keeps_reads",
+      "witness": "Close.Faults.RuleFaults.MigrationRestamps.refutes",
+      "test": "TestLean_rule_migration_restamps_refutes",
+      "valid": "Close.Faults.RuleFaults.MigrationRestamps.control",
+      "valid_test": "TestLean_rule_migration_restamps_control"
+    },
+    {
+      "id": "rule-migration-zero-only",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.RuleFaults",
+      "refutes": "Close.Rules.migrated_loaded",
+      "witness": "Close.Faults.RuleFaults.MigrationZeroOnly.refutes",
+      "test": "TestLean_rule_migration_zero_only_refutes",
+      "valid": "Close.Faults.RuleFaults.MigrationZeroOnly.control",
+      "valid_test": "TestLean_rule_migration_zero_only_control"
     },
     {
       "id": "closes-over-unmerged",

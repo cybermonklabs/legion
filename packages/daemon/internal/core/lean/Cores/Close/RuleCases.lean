@@ -42,11 +42,12 @@ theorem case_time_only :
     (Close.closeWaitOf TimeOnly.witness.copyFacts).done = true ∧ (Rules.closeWaitOf TimeOnly.witness).unread = true := by
   decide
 
-/-- CL-18/20's boot: an issue with no entry whose read of its own generation began after the boot.
-Unread before the boot's stamp, done after it. -/
-theorem case_boot :
+/-- CL-18/20's migration: an issue stored with no entry, whose read of its own generation began
+after the deploy. Unread as an earlier release stored it, done as the migration writes it. -/
+theorem case_migrated :
     let f : Facts := { clean with entered := Time.zero, enteredGeneration := 0 }
-    (Rules.closeWaitOf f).unread = true ∧ (Rules.closeWaitOf (bootStamp ⟨3, 0⟩ f)).done = true := by
+    let g : Facts := { f with entered := ⟨3, 0⟩, enteredGeneration := f.generation }
+    (Rules.closeWaitOf f).unread = true ∧ Migrated ⟨3, 0⟩ f g ∧ (Rules.closeWaitOf g).done = true := by
   decide
 
 /-- CL-24: an open result-triggered assessment that no corrective merge replaced holds in both. -/
@@ -102,8 +103,8 @@ theorem case_check_reason_answered :
 #guard_msgs in #print axioms case_null
 /-- info: 'Close.RuleCases.case_time_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_time_only
-/-- info: 'Close.RuleCases.case_boot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_boot
+/-- info: 'Close.RuleCases.case_migrated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms case_migrated
 /-- info: 'Close.RuleCases.case_assessment_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_assessment_open
 /-- info: 'Close.RuleCases.case_assessment_replaced' depends on axioms: [propext, Classical.choice, Quot.sound] -/

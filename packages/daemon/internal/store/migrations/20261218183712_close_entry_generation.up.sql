@@ -13,8 +13,8 @@
 -- generation. Every other key of its stored wait stays. An issue whose entry is of its generation
 -- keeps it, and an issue that waits for nothing is not touched. A read made before the upgrade then
 -- counts for no such issue, and the next read does. The daemon has no code of its own for this: the
--- close core's boot rules (Cores/Close/Rules.lean, bootStamp) are the contract the migrated rows
--- meet.
+-- close core's loader contract (Cores/Close/Rules.lean, Loaded) is what the migrated rows meet, and
+-- its Migrated is what this file writes.
 --
 -- The release before reads and writes `entered` as it did and names no `enteredGeneration`: it
 -- keeps the stamped moment as the entry, and a stored wait it writes again drops the generation.

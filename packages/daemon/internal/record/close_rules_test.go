@@ -94,7 +94,7 @@ func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 				t.Fatalf("the wait = %+v, want unread", w)
 			}
 		}},
-		{name: "case_boot (CL-18/20): unread with no entry, done once an entry is stamped in the generation", facts: func(t *testing.T) CloseFacts {
+		{name: "case_migrated (CL-18/20): unread with no entry, done once the migration enters it in the generation", facts: func(t *testing.T) CloseFacts {
 			f := rulesClean(t)
 			f.Entered, f.EnteredGeneration = time.Time{}, 0
 			return f
@@ -105,7 +105,7 @@ func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 			f := rulesClean(t)
 			f.Entered, f.EnteredGeneration = time.Unix(3, 0), f.Generation
 			if stamped := CloseWaitOf(f); !stamped.Done() {
-				t.Fatalf("the wait with the boot's entry = %+v, want done", stamped)
+				t.Fatalf("the wait with the migration's entry = %+v, want done", stamped)
 			}
 		}},
 		{name: "case_assessment_open (CL-24): an assessment no corrective merge replaced holds", facts: func(t *testing.T) CloseFacts {

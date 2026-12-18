@@ -13,7 +13,11 @@ Each rule is named by its row of the assumption ledger:
   close (`Wait.unlisted`). Dispatch's reader contract is checked, not assumed.
 - CL-5: a stored answer that is JSON `null` is unread, as an empty or undecodable one is.
 - CL-18/20: a read counts only where the entry into verifying is stamped (not zero) in the issue's
-  generation, the read is of that generation, and it began after the entry.
+  generation, the read is of that generation, and it began after the entry. The engine stamps no
+  entry at its boot: the store migration `20261218183712_close_entry_generation` writes the entries
+  of the rows an earlier release stored once (`Migrated`), and the engine loads each issue in
+  verifying or on a next change with an entry of its current generation (`Loaded`, the loader
+  contract).
 - CL-24: the production term reads every production check of the generation, and leaves out only
   an assessment a corrective merge replaced, by `ProductionCheck.ReplacedAssessment`'s rule.
 - CL-27: every open defect row holds the close, but a check row whose check the answer lists,
@@ -249,12 +253,30 @@ def tellsOf (judge : Facts → Wait) : List String → List Facts → List (List
   | _, [] => []
   | told, f :: fs => (judge { f with told := told }).tell :: tellsOf judge (judge { f with told := told }).told fs
 
-/-- CL-18/20's boot: each issue in verifying or on a next change whose entry is missing (a zero
-one) or not of its generation, an entry stored with no generation among them, is stamped as
-entered now, in its generation; an issue with an entry of its generation keeps it. -/
-def bootStamp (now : Time) (f : Facts) : Facts :=
-  if f.entered.isZero || f.enteredGeneration != f.generation then
-    { f with entered := now, enteredGeneration := f.generation }
-  else f
+/-- The loader contract on migrated rows (CL-18/20): each issue the daemon reads in verifying or
+on a next change (`record.OnNextChange`) has an entry of its current generation, the stored wait's
+`Entered` (`issues.close_wait`'s `entered`) not zero and its `EnteredGeneration`
+(`enteredGeneration`) the issue's `Generation`. The entry is the upgrade's, which the store
+migration `20261218183712_close_entry_generation` writes once for each row an earlier release
+stored (`Migrated`), or one the engine stamps later in the issue's generation (workflow's
+`enterWait` and `enteredAt`): at the merge's entry into verifying (`enterVerifying`, and a
+lingering tree's `closeMerged`, through `storeEnteredWait`), at a lingering tree's entry again
+(`reenterVerifying`), and at a next change's start (`StartNextChange`) and end (`endChange`). The
+boot stamps none. -/
+def Loaded (f : Facts) : Prop := f.entered.isZero = false ∧ f.enteredGeneration = f.generation
+
+instance (f : Facts) : Decidable (Loaded f) := inferInstanceAs (Decidable (_ ∧ _))
+
+/-- What the store migration `20261218183712_close_entry_generation` writes, once, at the upgrade's
+moment `deployAt`, to an issue in verifying or on a next change: a row that meets the contract
+stays as it was, and a row whose stored wait is missing, names no entry or the zero one, or names
+an entry of another generation (an earlier release's names none) is entered at `deployAt` in its
+generation, every other key of its stored wait kept. -/
+def Migrated (deployAt : Time) (before after : Facts) : Prop :=
+  (Loaded before → after = before) ∧
+    (¬ Loaded before → after = { before with entered := deployAt, enteredGeneration := before.generation })
+
+instance (deployAt : Time) (before after : Facts) : Decidable (Migrated deployAt before after) :=
+  inferInstanceAs (Decidable (_ ∧ _))
 
 end Close.Rules
