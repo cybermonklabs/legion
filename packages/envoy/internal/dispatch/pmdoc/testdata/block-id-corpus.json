@@ -681,6 +681,37 @@
       ]
     },
     {
+      "name": "copy-directly-above-in-the-transaction-that-changes-the-original",
+      "only": "browser",
+      "kinds": ["copy-above", "batch"],
+      "change": "in one transaction, b changed to Beta gamma! and a copy of b as it stood put directly before it, so that the copy and b both lie inside the transaction's changed spans",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma!", "id": "b"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "one transaction",
+          "says": "one transaction: insert of ! in b, and a copy of b with its attributes and its text as it stood put directly before b",
+          "steps": [
+            {"op": "insert-text", "block": "b", "where": {"at": "end"}, "text": "!", "replaces": "."},
+            {"op": "copy-block", "one_transaction": true, "block": "b", "text": "Beta gamma.", "where": {"before": "b"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
       "name": "enter-at-start",
       "only": "browser",
       "kinds": ["split-start", "split-by-split-block"],

@@ -168,8 +168,12 @@ func versionRoutePatterns() []string {
 // content, so one read builds the tree and every later read of the same version - on another
 // route, with blocks=true, or after the process cached it - answers the ids the first read gave.
 // Two versions give a block of the same content and the same rank the same id, which a block that
-// moved and a block left when its twin was deleted keep. The route of an agent's conversation
-// holds files and images alone, so it is held to the file version it serves today.
+// moved and a block left when its twin was deleted keep. A typed block inside a container takes an
+// id of its own beside the container's, and a change inside it gives new ids to it, its changed
+// child and the container alone; a block's content leaves out every id under it, so the container
+// takes its earlier id back where a later version writes its earlier text under a typed block of
+// another id. The route of an agent's conversation holds files and images alone, so it is held to
+// the file version it serves today.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
 	// built, across its reads, and a parallel test's read moves that count too.
@@ -258,6 +262,51 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		} {
 			withBlocks := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d with %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d with %s", number, what), first[number-1], withBlocks)
+		}
+	}
+
+	// A check inside a blockquote whose markdown names no id: each upload that changes the check
+	// mints it a fresh id, so version 3, which writes version 1's text again, holds a third.
+	const quoted = "# Checks\n\nBefore.\n\n> Context.\n>\n> :::check{surface=\"api\" run=\"go test ./x\"}\n" +
+		"> First line.\n>\n> %s\n> :::\n\nAfter.\n"
+	checksID := uploadVersionsTo(t, handler, issue.Key, "checks.md",
+		fmt.Sprintf(quoted, "Second line."), fmt.Sprintf(quoted, "Second line, changed."), fmt.Sprintf(quoted, "Second line."))
+	const container, typed, changedChild = "2", "2.1", "2.1.1"
+	nested := make([]map[string]string, 3)
+	for number := 1; number <= 3; number++ {
+		target := "/api/v1/artifacts/" + checksID + "/versions/" + strconv.Itoa(number)
+		nested[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("checks.md version %d", number), target)
+		shape := make(map[string]string)
+		for _, block := range versionBlocksOf(readVersionTree(t, handler, target).Tree) {
+			shape[block.path] = block.node
+		}
+		if shape[container] != "blockquote" || shape[typed] != "check" || shape[changedChild] != "paragraph" {
+			t.Fatalf("checks.md version %d holds %v, want a check inside the blockquote at %s", number, shape, container)
+		}
+	}
+	for _, pair := range [][2]int{{1, 2}, {2, 3}} {
+		before, after := nested[pair[0]-1], nested[pair[1]-1]
+		if len(before) != len(after) {
+			t.Fatalf("checks.md versions %d and %d hold %d and %d blocks", pair[0], pair[1], len(before), len(after))
+		}
+		for path, id := range before {
+			switch {
+			case path == container || path == typed || path == changedChild:
+				if after[path] == id {
+					t.Errorf("the block at %s keeps %q from checks.md version %d to %d, though the change inside the check changed it", path, id, pair[0], pair[1])
+				}
+			case after[path] != id:
+				t.Errorf("the block at %s is %q in checks.md version %d and %q in version %d, want one id: only the check, its changed child and its blockquote changed",
+					path, id, pair[0], after[path], pair[1])
+			}
+		}
+	}
+	if nested[2][typed] == nested[0][typed] {
+		t.Fatalf("the check of checks.md version 3 holds version 1's id %q, want the fresh id its upload minted it", nested[0][typed])
+	}
+	for path, id := range nested[0] {
+		if path != typed && nested[2][path] != id {
+			t.Errorf("the block at %s of checks.md version 3, which writes version 1's text again, is %q, want version 1's %q", path, nested[2][path], id)
 		}
 	}
 
