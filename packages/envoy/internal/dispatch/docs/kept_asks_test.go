@@ -46,11 +46,14 @@ func agentTokenSession(session string) model.Actor {
 
 // answeredAskSocket is DOC-1's spec holding markdown, whose ask of block q-own alice answers, and
 // a socket the api package hands caller to it (socketOn). It answers the issue, the ask's id and
-// the socket.
+// the socket. Alice's answer writes the ask's state into its block in her name, so the room is
+// settled before the socket opens: a version the socket's edits then make lists their author
+// alone, and names no one else as the remover of a block they take out (versionPerson).
 func answeredAskSocket(t *testing.T, markdown string, caller SocketCaller) (*restoreIssue, string, *docstest.Peer) {
 	t.Helper()
 	issue := newRestoreIssue(t, markdown)
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
+	settleCurrentGeneration(t, issue.service, issue.spec)
 	return issue, ask, socketOn(t, issue, caller)
 }
 
@@ -165,10 +168,22 @@ func withBlockAppended(block *pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 }
 
 // requireAskBlockKeptClose fails unless the room closed peer's socket with the ask-block
-// refusal: DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason.
-func requireAskBlockKeptClose(t *testing.T, peer *docstest.Peer) {
+// refusal: DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason. A room that takes the
+// update instead, leaving no ask block q-own in issue's spec, fails it at once rather than at the
+// binary's deadline.
+func requireAskBlockKeptClose(t *testing.T, issue *restoreIssue, peer *docstest.Peer) {
 	t.Helper()
-	requireEnds(t, peer, "its update took an ask's block out")
+	testwait.Until(t, "the room to close the socket whose update took an ask's block out", func() (struct{}, bool) {
+		select {
+		case <-peer.Ended:
+			return struct{}{}, true
+		default:
+		}
+		if askBlockIn(liveTree(t, issue.service, issue.spec), "q-own") == nil {
+			t.Fatal("the room took the update that left no ask block q-own, and its socket is open")
+		}
+		return struct{}{}, false
+	})
 	_, readErr := peer.DroppedWithoutCloseFrame()
 	var closed *gws.CloseError
 	if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAskBlockKeptCloseReason {
@@ -221,7 +236,7 @@ func TestASocketWhoseWritesAreNotAPersonsOwnKeepsAnAnsweredAsksBlock(t *testing.
 			issue, ask, peer := answeredAskSocket(t, row.markdown, SocketCaller{Actor: agentTokenSession("session-keeps-the-answer"), MayWrite: true})
 			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, row.change)
 			defer unsubscribe()
-			requireAskBlockKeptClose(t, peer)
+			requireAskBlockKeptClose(t, issue, peer)
 			requireAnswerKept(t, issue, ask)
 		})
 	}
@@ -245,7 +260,15 @@ func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.
 	if ids, err := crdt.ContentIDsFromUpdateV1(update); err != nil || ids.Deletes == nil || ids.Deletes.IsEmpty() {
 		t.Fatalf("the move's update deletes nothing (%v): the row would not reach the room's judgement of a deletion", err)
 	}
-	testwait.Receive(t, "the room to take the move", recorded)
+	testwait.Until(t, "the room to take the move", func() (struct{}, bool) {
+		requireOpen(t, peer, "the move")
+		select {
+		case <-recorded:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
 	settleCurrentGeneration(t, issue.service, issue.spec)
 	latest := issue.latest(issue.spec)
 	if at, last := strings.Index(latest, "#q-own "), strings.Index(latest, "The readers are agents."); at < 0 || last < 0 || at < last {
@@ -254,9 +277,17 @@ func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.
 	if held := heldRemovalsOf(t, issue, ask); len(held) != 0 {
 		t.Fatalf("the ask %s holds the removals %+v, want none: the move kept its block", ask, held)
 	}
+	requireOpen(t, peer, "the move")
+}
+
+// requireOpen fails at once if the room has closed peer's socket, which an update the room should
+// have taken (what) never survives, so a wait for that update fails by name rather than running to
+// the binary's deadline.
+func requireOpen(t *testing.T, peer *docstest.Peer, what string) {
+	t.Helper()
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the room closed the socket that moved the block: %s", peer.Ending())
+		t.Fatalf("the room closed the socket that sent %s: %s", what, peer.Ending())
 	default:
 	}
 }
@@ -282,9 +313,15 @@ func TestASocketWhoseWritesAreAPersonsOwnRemovesAnAnsweredAsksBlockAsThatPerson(
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, row.caller)
-			_, recorded, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
+			// A removal inserts nothing, so its update carries no clock of the socket's client
+			// and observeBrowserUpdate never fires for it: the room's tree is read instead.
+			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
 			defer unsubscribe()
-			testwait.Receive(t, "the room to take the removal", recorded)
+			testwait.Until(t, "the room to take the removal", func() (string, bool) {
+				requireOpen(t, peer, "the removal")
+				tree := liveTree(t, issue.service, issue.spec)
+				return "the room still holds q-own", askBlockIn(tree, "q-own") == nil
+			})
 			settleCurrentGeneration(t, issue.service, issue.spec)
 			if latest := issue.latest(issue.spec); strings.Contains(latest, "#q-own ") {
 				t.Fatalf("the settled version still holds q-own, which the socket removed:\n%s", latest)
@@ -317,7 +354,7 @@ func TestAPersonsBrowserBesideARefusedSocketIsRecordedAsNoRemover(t *testing.T) 
 	}
 	_, _, unsubscribeAgent := sendTreeAs(t, issue.service, issue.spec, agent, withoutBlockByID("q-own"))
 	defer unsubscribeAgent()
-	requireAskBlockKeptClose(t, agent)
+	requireAskBlockKeptClose(t, issue, agent)
 	requireAnswerKept(t, issue, ask)
 	if latest := issue.latest(issue.spec); !strings.Contains(latest, note) {
 		t.Fatalf("the settled version holds no paragraph of carol's, so the row proves nothing of her authorship:\n%s", latest)
@@ -355,7 +392,7 @@ func TestAParkingUpdateThatTakesAnAnsweredAsksBlockOutIsRefusedWhole(t *testing.
 	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
 		t.Fatalf("send the parking update: %v", err)
 	}
-	requireAskBlockKeptClose(t, peer)
+	requireAskBlockKeptClose(t, issue, peer)
 	if guarded := room.PendingStats().Guarded; guarded != 0 {
 		t.Fatalf("the room's guarded queue holds %d structs of the refused update, want none", guarded)
 	}
@@ -387,7 +424,7 @@ func TestNoTokenSocketTakesAnOpenAsksBlockOut(t *testing.T) {
 			peer := socketOn(t, issue, row.caller)
 			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
 			defer unsubscribe()
-			requireAskBlockKeptClose(t, peer)
+			requireAskBlockKeptClose(t, issue, peer)
 			if askBlockIn(liveTree(t, issue.service, issue.spec), "q-own") == nil {
 				t.Fatal("the room holds no ask block q-own after the refused update")
 			}
