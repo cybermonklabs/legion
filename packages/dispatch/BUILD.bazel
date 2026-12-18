@@ -1225,7 +1225,8 @@ step_test(
 # Job test-x86_64: the stub-values check (e2e/stub/answers/values.ts), each typed builder's
 # answer held to the real Dispatch server's on the harness's own stack, without a browser. It
 # reads the web dist and Go programs Bazel built (_BUILT), and the build-poll state reads that
-# dist's index.html. exclusive runs it alone in its leg.
+# dist's index.html. It runs no spec and declares none (_SCRIPT_ONLY, e2e-data-consumers.bzl).
+# exclusive runs it alone in its leg.
 step_test(
     name = "e2e_stub_values",
     timeout = "moderate",

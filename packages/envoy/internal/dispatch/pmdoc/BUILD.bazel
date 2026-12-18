@@ -527,10 +527,6 @@ filegroup(
         "testdata/corpus/**",
         "testdata/corpus-display/**",
     ]) + [
-        "testdata/corpus/empty.md",
-        "testdata/corpus/marks-on-images.md",
-        "testdata/corpus/paragraphs.md",
-        "testdata/corpus/table.md",
         "testdata/fixtures.json",
         "testdata/span-escape.json",
         "testdata/task-form-live.json",
