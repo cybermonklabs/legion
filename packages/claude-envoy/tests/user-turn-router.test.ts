@@ -26,7 +26,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled as waitSettled, until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
   MOD_ROUTE_REQUESTS,
