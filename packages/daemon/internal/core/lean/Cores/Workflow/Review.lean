@@ -487,4 +487,32 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Steppin
       if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
+/-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the
+route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/
+def roundWords (task : String) (place : Int64) : String :=
+  s!"task {task}'s review round at place {place} has answered nothing: no task moved and none returned. " ++
+    "Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " ++
+    "The architect is told if the round stays open."
+
+/-- The round effect of task `t`'s review whose completion `worked` records: the reviewer's claim, its task, place and
+entry, and the words to the reviewer. -/
+def roundEffect (t : Task) (worked : StepRecord) : Effect :=
+  { (default : Effect) with
+    kind := EffectRound
+    owe := { (default : Owe) with claim := worked.claim, role := Reviewer, task := t.id, place := t.«at»,
+                                  phase := Reviewing, entry := worked.entry }
+    message := { «to» := worked.claim, role := Reviewer, body := roundWords t.id t.«at» } }
+
+/-- The task at `ti` of `st` runs, waits for nothing, and is owed to no one. -/
+def roundDue (st : Stepping) (ti : Nat) : Bool :=
+  let t := st.s.tasks.getD ti default
+  t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
+
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+nothing, its task running at its review, waiting for nothing and owed to no one, emits the round effect
+(`roundEffect`); the composed route opens an obligation on it to tell the reviewer, the architect told at its deadline.
+`settleRound` calls it at each exit that moves no task. -/
+def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+  if roundDue st ti then (emit st (roundEffect (st.s.tasks.getD ti default) worked)).2 else st
+
 end Workflow

@@ -512,6 +512,15 @@ def readMerge (s : State) (t : Core.Time) (r : Report) : List Effect :=
       kind := EffectReadMergeState, read := { repo := s.pullRequest.repo, number := s.pullRequest.number } }]
   else []
 
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): the round a review round that answers nothing opens
+(`openRound`), where `T` stands at its review, runs, waits for nothing and is owed to no one once rule 17 closed the
+run's waits: the reviewer's claim, `T`'s task, place and entry, and the words to the reviewer; none otherwise. -/
+def roundOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
+  if Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true then
+    [roundEffect (Case.task s r) (worked s t r)]
+  else []
+
 /-- The retro-held notice of the hold `hold` on `T`'s retro. -/
 def retroHeldOf (s : State) (T : Task) (hold : RetroHold) : Effect :=
   noticeOf { (default : Notice) with
@@ -1055,7 +1064,7 @@ def Stays (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Eff
 after the closes (`ReviewerTells`), and the state rule 17's taken state but for its told records. -/
 def StaysTold (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
-    (∃ l, Same effs (closes s r ++ l ++ readMerge s t r) ∧ ReviewerTells l) ∧
+    (∃ l, Same effs (closes s r ++ l ++ roundOf s t r ++ readMerge s t r) ∧ ReviewerTells l) ∧
     ∃ L told, s' = { TakenState s t r L with told }
 
 section Cases
@@ -2375,12 +2384,13 @@ theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {before : Ro
     Id.run_pure, Id.run_bind]
 
 /-- The review round of a task whose own pull request merged to main, rejected, tells the reviewer what
-`rejectionTell` says and moves nothing (LEGION 2026-12-17 22:48Z (iii), 22:52Z). -/
+`rejectionTell` says, moves nothing, and opens the round (LEGION 2026-12-17 22:48Z (iii), 22:52Z, 23:07Z). -/
 theorem settleRound_mergedRejected {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (hm : onMainByOwnPullRequest (st.s.tasks.getD ti default) = true)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
     settleRound st ti row before at' c n w =
-      tellRejection st (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other := by
+      openRound (tellRejection st (st.s.tasks.getD ti default) row
+        (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti w := by
   unfold settleRound
   simp only [hr, rejectedAttestation_merged hm, beq_self_eq_true, ↓reduceIte, Bool.not_false, Id.run_pure,
     Id.run_bind]
@@ -2495,6 +2505,48 @@ theorem emitAll_app (st : Stepping) (es : List Effect) :
       rw [h1]
       simp [emit_eq]
     · simp [h2, unId]
+
+/-- The round `openRound` emits from `X` for the task at `ti`, the run `w`: one where the task runs, waits for nothing
+and is owed to no one (`roundDue`), none otherwise. -/
+def roundList (X : Stepping) (ti : Nat) (w : StepRecord) : List Effect :=
+  if roundDue X ti = true then [roundEffect (X.s.tasks.getD ti default) w] else []
+
+theorem openRound_emitAll (X : Stepping) (ti : Nat) (w : StepRecord) :
+    openRound X ti w = emitAll X (roundList X ti w) := by
+  unfold openRound roundList
+  split <;> rfl
+
+/-- The round reads only the tasks and the owed tasks of the stepping. -/
+theorem roundList_frame {X Y : Stepping} (ht : X.s.tasks = Y.s.tasks) (ho : X.s.owed = Y.s.owed) (ti : Nat)
+    (w : StepRecord) : roundList X ti w = roundList Y ti w := by
+  unfold roundList roundDue
+  rw [ht, ho]
+
+theorem roundOf_nil {s : State} {t : Core.Time} {r : Report} (h : Case.stands s r ≠ Reviewing) : roundOf s t r = [] := by
+  unfold roundOf
+  simp [h]
+
+/-- Where the stepping's tasks are the input's and its owed tasks rule 17's, the round `openRound` emits for the
+report's task is `roundOf`'s. -/
+theorem roundList_of_tasks {s : State} {t : Core.Time} {r : Report} {X : Stepping} (ht : X.s.tasks = s.tasks)
+    (ho : X.s.owed = owedLeft s r) (hv : Case.stands s r = Reviewing) :
+    roundList X (Case.index s r) (worked s t r) = roundOf s t r := by
+  by_cases hc : (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true
+  · have h1 : roundDue X (Case.index s r) = true := by
+      unfold roundDue
+      rw [ht, ho]
+      simp only [Bool.and_eq_true, beq_iff_eq]
+      exact ⟨⟨hc.1, hc.2.1⟩, hc.2.2⟩
+    unfold roundList roundOf
+    rw [if_pos h1, if_pos ⟨hv, hc⟩, ht]
+  · have h1 : ¬ roundDue X (Case.index s r) = true := by
+      unfold roundDue
+      rw [ht, ho]
+      simp only [Bool.and_eq_true, beq_iff_eq]
+      exact fun ⟨⟨a, b⟩, c⟩ => hc ⟨a, b, c⟩
+    unfold roundList roundOf
+    rw [if_neg h1, if_neg fun h => hc h.2]
 
 theorem tail_app (st : Stepping) :
     ∃ l, (readStep s t r (rateStep s t r st)).effects = st.effects ++ l ∧
@@ -3287,7 +3339,7 @@ theorem rated_nil (h : (Case.stands s r == Retro) = false) : rated s t r = [] :=
 theorem settleRound_open {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord}
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundOpen) :
-    settleRound st ti row before at' c n w = st := by
+    settleRound st ti row before at' c n w = openRound st ti w := by
   unfold settleRound
   simp only [hr, ↓reduceIte, Id.run_pure, Id.run_bind, reduceCtorEq]
   rfl
@@ -3337,7 +3389,7 @@ theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hh : HeldImplemen
 phase moves nothing", an implementation the pull request lets not move, a verdict neither pass nor fail,
 an open round). -/
 theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r) :
-    TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [] := by
+    TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 (roundOf s t r) := by
   obtain ⟨hnp, hnf, hnh, hns, hnm⟩ := hs
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
@@ -3349,7 +3401,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   have hret : (Case.stands s r == Retro) = false := by simp [hR]
   refine stays_of hv ha hret ?_
   by_cases hI : Case.stands s r = Implementing
-  · have hlm : letsImplementationMove s.pullRequest = false := by
+  · rw [roundOf_nil (by rw [hI]; decide)]
+    have hlm : letsImplementationMove s.pullRequest = false := by
       cases h : letsImplementationMove s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
@@ -3363,7 +3416,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
     simp only [hg, hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
-  · have hpass : (r.verdict == VerdictPass) = false := by
+  · rw [roundOf_nil (by rcases hT with h | h <;> rw [h] <;> decide)]
+    have hpass : (r.verdict == VerdictPass) = false := by
       simpa using fun h => hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h⟩))))
     have hfail : (r.verdict == VerdictFail) = false := by
       simpa using fun h => hnf (Or.inl ⟨hT, h⟩)
@@ -3384,31 +3438,34 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
         · exact absurd ⟨hV, h, hm⟩ hnm
       · exact absurd ⟨hV, h⟩ hns
     rw [afterTaken_reviewing hc hl hpr (by simpa using hI) ht (by simp [hV]),
-      takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact RoundRules.copy_outcome hopen)]
-    rfl
+      takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact RoundRules.copy_outcome hopen),
+      openRound_emitAll, roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl hV]
   rw [afterTaken_other hc hl hpr (by simpa using hI) ht (by simpa using hV),
-    takenSt_off ha (by simp only [beq_eq_false_iff_ne]; exact fun h => hT (Or.inr h))]
+    takenSt_off ha (by simp only [beq_eq_false_iff_ne]; exact fun h => hT (Or.inr h)), roundOf_nil hV]
   rfl
 
-/-- The outcome of a report whose step leaves `taken0` as it is but for the reviewer's tell (`TellsOnly`). -/
+/-- The outcome of a report whose step leaves `taken0` as it is but for the reviewer's tell (`TellsOnly`) and the round
+(`roundOf`). -/
 theorem stays_told_of {X : Stepping} (hv : Valid s r) (ha : s.attests = false)
     (hret : (Case.stands s r == Retro) = false) (hX : TellsOnly (taken0 s t r) X)
-    (h : afterTaken s t r = readStep s t r (rateStep s t r X)) :
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll X (roundOf s t r)))) :
     TakenBase s t r (report s t r).1 ∧ StaysTold s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨⟨told, last, hs⟩, ⟨msgs, he, hm⟩, -⟩ := hX
-  have hXa : X.s.attests = false := by rw [hs]; exact ha
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq X (roundOf s t r)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app X (roundOf s t r)
+  have hXa : (emitAll X (roundOf s t r)).s.attests = false := by rw [h1, hs]; exact ha
   obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv hXa
-  rw [hs] at hL
+  rw [h1, hs] at hL
   rw [hL]
   refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, ⟨msgs, ?_, hm⟩, L, told, rfl⟩
   unfold Same
-  rw [hl1, he]
-  simp only [List.map_append, hl2, rated_nil hret, List.nil_append]
-  rfl
+  rw [hl1, e1, he]
+  simp only [List.map_append, m1, hl2, rated_nil hret, List.nil_append, List.append_assoc]
+  all_goals rfl
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z, on a plan that does not attest: the rejected
-review round of a task whose own pull request merged to main moves nothing, and the reviewer is told
-(`tellRejection`). -/
+review round of a task whose own pull request merged to main moves nothing, the reviewer is told (`tellRejection`),
+and the round opens (23:07Z). -/
 theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : MergedRejected s t r) :
     TakenBase s t r (report s t r).1 ∧ StaysTold s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨h, hround, hmain⟩ := hm
@@ -3416,9 +3473,15 @@ theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : Me
   have hl := lateReview_off (r := r) ha
   have hA := afterTaken_reviewing (t := t) hc hl (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
+  have hT := tellRejection_shape (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
+    (completedRow s t r) (reviewRound (taken0 s t r).s ((taken0 s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).other
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := id hT
   rw [takenSt_off ha (by rw [stands_beq h]; decide),
-    settleRound_mergedRejected (by exact hmain) (by exact RoundRules.copy_outcome hround)] at hA
-  exact stays_told_of hv ha (by rw [stands_beq h]; decide) (tellRejection_shape _ _ _ _) hA
+    settleRound_mergedRejected (by exact hmain) (by exact RoundRules.copy_outcome hround), openRound_emitAll,
+    roundList_frame (Y := taken0 s t r) (by rw [hs]) (by rw [hs]),
+    roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl h] at hA
+  exact stays_told_of hv ha (by rw [stands_beq h]; decide) hT hA
 
 /-- The step once rule 17 took a report that is not current. -/
 theorem takenSt_left (hc : Case.current s r = false) : takenSt s t r = taken0 s t r := by
@@ -3583,9 +3646,10 @@ theorem settleRound_stuck {st : Stepping} {ti : Nat} {row : Row} {before : Round
     {n : Notice} {w : StepRecord}
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundStuck) :
     settleRound st ti row before at' c n w =
-      if (reviewRound st.s (st.s.tasks.getD ti default) row at').cause = .stuckMergeState then
+      openRound (if (reviewRound st.s (st.s.tasks.getD ti default) row at').cause = .stuckMergeState then
         tellStuckMergeState st (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at')
-      else stuckOther st (st.s.tasks.getD ti default) row before (reviewRound st.s (st.s.tasks.getD ti default) row at') := by
+      else stuckOther st (st.s.tasks.getD ti default) row before (reviewRound st.s (st.s.tasks.getD ti default) row at'))
+        ti w := by
   unfold settleRound
   have h1 : (RoundOutcome.roundStuck == .roundRejected) = false := rfl
   have h2 : (RoundOutcome.roundStuck == .roundApproved) = false := rfl
@@ -3814,7 +3878,7 @@ state but for the decisions the stuck round marks (doc.go lines 736-746) and the
 writes no review into a decision. -/
 def StuckOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
-  (∃ l, Same effs (closes s r ++ l ++ readMerge s t r) ∧ (∀ f ∈ l, StuckTell s (Case.task s r) f) ∧
+  (∃ l, Same effs (closes s r ++ l ++ roundOf s t r ++ readMerge s t r) ∧ (∀ f ∈ l, StuckTell s (Case.task s r) f) ∧
     (StuckToldBefore s t r → l = []) ∧ (StuckTells s t r → ∃ f ∈ l, IsStuckNotice s (Case.task s r) f)) ∧
   ∃ L rows linked, s' = { TakenState s t r L with rows := rows, linked := linked } ∧ RowsMarked s t r rows ∧
     LinkedMarked s.linked linked
@@ -3822,7 +3886,8 @@ def StuckOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : L
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
-/-- Group 2: a valid reviewer's completion whose round is stuck, on a plan that does not attest. -/
+/-- Group 2: a valid reviewer's completion whose round is stuck, on a plan that does not attest: the stuck tells, then
+the round (LEGION 2026-12-17 23:07Z). -/
 theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r) :
     StuckOutcome s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨h, hround⟩ := hs
@@ -3831,6 +3896,11 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
   rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact RoundRules.copy_outcome hround)]
     at hm
+  have hm' : afterTaken s t r = readStep s t r (rateStep s t r (openRound
+      (if (round s t r).cause = .stuckMergeState then
+        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r)
+      else stuckOther (taken0 s t r) (Case.task s r) (completedRow s t r)
+        (reviewRound s (Case.task s r) (Case.row s r) t) (round s t r)) (Case.index s r) (worked s t r))) := hm
   have hS : StuckSettles (taken0 s t r) (Case.task s r)
       (if (round s t r).cause = .stuckMergeState then
         tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r)
@@ -3849,16 +3919,25 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r
     split
     · exact tellStuckMergeState_marks _ _ _ _
     · exact stuckOther_marks _ _ _ _ _
+  generalize (if (round s t r).cause = .stuckMergeState then
+        tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r)
+      else stuckOther (taken0 s t r) (Case.task s r) (completedRow s t r)
+        (reviewRound s (Case.task s r) (Case.row s r) t) (round s t r)) = Y at hm' hS hY
   obtain ⟨⟨hT, hR, hO, hA, hAp, hM, -⟩, l, hl1, hall, htold, hnot⟩ := hS
   obtain ⟨L0, rows, linked, hYs, hrows, hlinked⟩ := hY
-  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm hv (by exact hA.trans ha)
-  have hx : (report s t r).2 = closes s r ++ l ++ l2 := by
-    rw [e2]
-    exact congrArg (· ++ l2) hl1
-  rw [hL]
+  rw [openRound_emitAll, roundList_frame (Y := taken0 s t r) hT hO,
+    roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl h]
+    at hm'
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r)
+  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact hA.trans ha)
+  have hx : (report s t r).2 = closes s r ++ l ++ l1 ++ l2 := by
+    rw [e2, e1, hl1]
+    all_goals rfl
+  rw [hL, h1]
   refine ⟨⟨hAp, hM⟩, hT, hR, hO, ⟨l, ?_, hall, htold, hnot⟩, L, rows, linked,
     (congrArg (fun x : State => { x with lastEffect := L }) hYs).trans rfl, rowsMarked_of hrows, hlinked⟩
-  simp only [Same, hx, List.map_append, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), List.nil_append,
+  simp only [Same, hx, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), List.nil_append,
     List.append_assoc]
 
 end
@@ -3887,6 +3966,41 @@ def LateTell (s : State) (t : Core.Time) (r : Report) (f : Effect) : Prop :=
 /-- No task moves: each task's id, place, state, wait and pass as they were. -/
 def NoTaskMoves (a b : List Task) : Prop :=
   b.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass)) = a.map (fun u => (u.id, u.«at», u.state, u.wait, u.pass))
+
+theorem noTaskMoves_getD {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
+    (b.getD i default).id = (a.getD i default).id ∧ (b.getD i default).«at» = (a.getD i default).«at» ∧
+      (b.getD i default).state = (a.getD i default).state ∧ (b.getD i default).wait = (a.getD i default).wait := by
+  have h' := congrArg (fun m => m[i]?) h
+  simp only [List.getElem?_map] at h'
+  simp only [List.getD_eq_getElem?_getD]
+  cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all
+
+/-- Where no task moved from the input and the owed tasks are rule 17's, the round `openRound` emits for the report's
+task is `roundOf`'s. -/
+theorem roundList_of {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hN : NoTaskMoves s.tasks X.s.tasks)
+    (ho : X.s.owed = owedLeft s r) (hv : Case.stands s r = Reviewing) :
+    roundList X (Case.index s r) (worked s t r) = roundOf s t r := by
+  obtain ⟨hid, hat, hst, hw⟩ := noTaskMoves_getD hN (Case.index s r)
+  have he : roundEffect (X.s.tasks.getD (Case.index s r) default) (worked s t r) =
+      roundEffect (Case.task s r) (worked s t r) := by
+    unfold roundEffect
+    rw [hid, hat]
+  by_cases hc : (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
+      (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true
+  · have h1 : roundDue X (Case.index s r) = true := by
+      unfold roundDue
+      rw [ho]
+      simp only [hid, hst, hw, Bool.and_eq_true, beq_iff_eq]
+      exact ⟨⟨hc.1, hc.2.1⟩, hc.2.2⟩
+    unfold roundList roundOf
+    rw [if_pos h1, if_pos ⟨hv, hc⟩, he]
+  · have h1 : ¬ roundDue X (Case.index s r) = true := by
+      unfold roundDue
+      rw [ho]
+      simp only [hid, hst, hw, Bool.and_eq_true, beq_iff_eq]
+      exact fun ⟨⟨a, b⟩, c⟩ => hc ⟨a, b, c⟩
+    unfold roundList roundOf
+    rw [if_neg h1, if_neg fun h => hc h.2]
 
 /-- `out` is the stepping `st` once the attestations settle (doc.go rule 17: "Last, whatever r moved, the
 attestations settle"). -/
@@ -4251,7 +4365,7 @@ no task moves, the step ends with read_merge_state of the pull request, and the 
 def DeferOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
     completedRow s t r ∈ s'.rows ∧ (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) ∧
-    Same effs (closes s r ++ [readMergeOf s]) ∧ ∃ L, s' = TakenState s t r L
+    Same effs (closes s r ++ roundOf s t r ++ [readMergeOf s]) ∧ ∃ L, s' = TakenState s t r L
 
 /-- The round of a deferred technical read stuck undecided on the issue's own pull request. -/
 def DeferredRound (s : State) (t : Core.Time) (r : Report) : Prop :=
@@ -4282,11 +4396,11 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
   have hm := afterTaken_reviewing (t := t) hc (lateReview_off ha) (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
   rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact hround)] at hm
-  have hm' : afterTaken s t r = readStep s t r (rateStep s t r
+  have hm' : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (round s t r).cause = .stuckMergeState then
         tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r)
       else stuckOther (taken0 s t r) (Case.task s r) (completedRow s t r)
-        (reviewRound s (Case.task s r) (Case.row s r) t) (round s t r))) := hm
+        (reviewRound s (Case.task s r) (Case.row s r) t) (round s t r)) (Case.index s r) (worked s t r))) := hm
   have hnm : (round s t r).cause ≠ .stuckMergeState := by rw [hcause]; decide
   simp only [hnm, ↓reduceIte] at hm'
   have hdef : (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) := by
@@ -4309,19 +4423,21 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
     have h5 : ((round s t r).cause == .stuckUndecided) = true := by rw [hcause]; rfl
     unfold stuckOther
     simp only [h1, h2, h3, h4, h5, Bool.true_and, Bool.and_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-  rw [hso] at hm'
-  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by exact ha)
+  rw [hso, openRound_emitAll, roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl h] at hm'
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (taken0 s t r) (roundOf s t r)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) (roundOf s t r)
+  obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact ha)
   have hst : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
     rintro ⟨-, h'⟩; rw [h] at h'; exact absurd h' (by decide)
-  rw [hL]
+  rw [hL, h1]
   refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, ?_, hdef, ?_, L, rfl⟩
   · show completedRow s t r ∈ takenRows s t r
     simp only [takenRows, hst, ↓reduceIte]
     exact mem_putRow_self _ _
   · have hrd : readMerge s t r = [readMergeOf s] := by simp only [readMerge, hdr, ↓reduceIte]; rfl
-    simp only [Same, e2, List.map_append, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), hrd,
-      List.nil_append]
-    rfl
+    simp only [Same, e2, e1, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), hrd,
+      List.nil_append, List.append_assoc]
+    all_goals rfl
 
 end
 
@@ -5768,6 +5884,15 @@ theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' al_step
 
+theorem Al.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Al L st) : Al L (openRound st ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' al_step
+
+theorem Al.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Al L st) :
+    Al L (stuckRound st t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' al_step
+
 theorem Al.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Al L st) :
     Al L (tellRejection st t row other) := by
   unfold Workflow.tellRejection
@@ -6174,7 +6299,7 @@ theorem settleRound_approvedK {st : Stepping} {ti : Nat} {row : Row} {before : R
     settleRound st ti row before at' c n w =
       if (approveAttestation st (st.s.tasks.getD ti default) row).1 = true then
         moveOn (approveAttestation st (st.s.tasks.getD ti default) row).2 ti c n w
-      else (approveAttestation st (st.s.tasks.getD ti default) row).2 := by
+      else openRound (approveAttestation st (st.s.tasks.getD ti default) row).2 ti w := by
   unfold settleRound
   simp only [hr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, reduceCtorEq, Bool.false_eq_true]
   generalize approveAttestation st (st.s.tasks.getD ti default) row = p
@@ -6463,7 +6588,7 @@ def StaysToldAttestWith (S : Stepping → State × List Effect → Prop) (s : St
     (out : State × List Effect) : Prop :=
   ∃ pre : Stepping, S pre out ∧ AttestTakenTold s t r pre.s ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
-    (∃ l, Same pre.effects (closes s r ++ l ++ readMerge s t r) ∧ ReviewerTells l) ∧
+    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r ++ readMerge s t r) ∧ ReviewerTells l) ∧
     ((s.tasks.map (·.id)).Nodup → SettleFacts pre out)
 
 /-- `StaysToldAttestWith` with the copy's settle (`Settles`). -/
@@ -6524,30 +6649,32 @@ theorem stays_attest {notices : List Effect} (hv : Valid s r) (ha : s.attests = 
   exact stays_attest_from hv hret k1 k2 (takenSt_attestTaken hv.2 ha hst) k4 k5 k6 h
 
 /-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame, then
-tells only the reviewer (`TellsOnly`). -/
+tells only the reviewer (`TellsOnly`), then opens the round (`roundOf`, LEGION 2026-12-17 23:07Z). -/
 theorem stays_told_attest_from {X Y : Stepping} (hv : Valid s r)
     (hret : (Case.stands s r == Retro) = false)
     (k1 : X.s.runs = s.runs) (k2 : X.s.owed = owedLeft s r)
     (k3 : AttestTaken s t r X.s) (k4 : X.s.movedAt = t)
     (k5 : X.effects = closes s r) (k6 : NoTaskMoves s.tasks X.s.tasks) (hY : TellsOnly X Y)
-    (h : afterTaken s t r = readStep s t r (rateStep s t r Y)) :
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll Y (roundOf s t r)))) :
     StaysToldAttest s t r (report s t r) := by
   obtain ⟨⟨told, last, hs⟩, ⟨msgs, he, hm⟩, -⟩ := hY
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) Y
-  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) Y
-  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [h, hL, hs]; exact k6
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r)
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r))
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r))
+  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [h, hL, h1, hs]; exact k6
   have hS : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
   refine ⟨afterTaken s t r, hS, ?_, ?_, ?_, ?_, hNT, ⟨msgs, ?_, hm⟩,
     fun hN => settleFacts_of hS (nodup_of_noTaskMoves hNT hN)⟩
-  · rw [h, hL, hs]
+  · rw [h, hL, h1, hs]
     obtain ⟨L0, ev, hx⟩ := k3
     rw [hx]
     exact ⟨L, ev, told, rfl⟩
-  · rw [h, hL, hs]; exact k4
-  · rw [h, hL, hs]; exact k1
-  · rw [h, hL, hs]; exact k2
+  · rw [h, hL, h1, hs]; exact k4
+  · rw [h, hL, h1, hs]; exact k1
+  · rw [h, hL, h1, hs]; exact k2
   · unfold Same
-    rw [h, hl1, he, k5, List.map_append, List.map_append, hl2, rated_nil (t := t) hret]
+    rw [h, hl1, e1, he, k5, List.map_append, List.map_append, List.map_append, m1, hl2, rated_nil (t := t) hret]
     simp only [List.map_append, List.nil_append, List.append_assoc]
 
 /-- Group 5 on an attesting plan: a held implementation moves no task and tells the owner the pull request is at
@@ -6584,22 +6711,25 @@ def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (StillAttest s t r) := by
   unfold StillAttest; infer_instance
 
-/-- On an attesting plan, a valid report that moves nothing (`StillAttest`): nothing moves and nothing is told. -/
+/-- On an attesting plan, a valid report that moves nothing (`StillAttest`): nothing moves, nothing is told, and an
+open review round opens the round (LEGION 2026-12-17 23:07Z). -/
 theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hs : StillAttest s t r) : StaysAttest s t r (report s t r) [] := by
+    (hs : StillAttest s t r) : StaysAttest s t r (report s t r) (roundOf s t r) := by
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
     · rfl
     · exact absurd ⟨hv.2, h'⟩ hnl
   rcases hs with ⟨h, hlm, hg⟩ | ⟨hT, hnp, hnf⟩ | ⟨h, hopen⟩ | ⟨hP, hR, hI, hTe, hSt, hV⟩
-  · refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
+  · rw [roundOf_nil (by rw [h]; decide)]
+    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
     rw [afterTaken_implementing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
-  · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
+  · rw [roundOf_nil (by rcases hT with h | h <;> rw [h] <;> decide)]
+    have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
@@ -6614,12 +6744,13 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     have hf' : (r.verdict == VerdictFail) = false := by simpa using hnf
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte]
     rfl
-  · refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
+  · obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
+    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
     rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      settleRound_open (RoundRules.copy_outcome hopen)]
-    rfl
-  · refine stays_attest hv ha (by simpa using hR) (by simpa using hSt) ?_
+      settleRound_open (RoundRules.copy_outcome hopen), openRound_emitAll, roundList_of k6 k2 h]
+  · rw [roundOf_nil hV]
+    refine stays_attest hv ha (by simpa using hR) (by simpa using hSt) ?_
     rw [afterTaken_other hc hl (by simp [hP, hR]) (by simpa using hI) (by simp [hTe, hSt]) (by simpa using hV)]
     rfl
 
@@ -6649,7 +6780,7 @@ def StuckAttestWith (S : Stepping → State × List Effect → Prop) (s : State)
       pre.s = { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, rows := rows, linked := linked } ∧
       RowsMarked s t r rows ∧ LinkedMarked s.linked linked) ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
-    (∃ l, Same pre.effects (closes s r ++ l ++ readMerge s t r) ∧
+    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r ++ readMerge s t r) ∧
       (∀ f ∈ l, StuckTell (takenSt s t r).s (reviewTask s t r) f) ∧
       (AttestingStuckToldBefore s t r → l = []) ∧
       (AttestingStuckTells s t r → ∃ f ∈ l, IsStuckNotice (takenSt s t r).s (reviewTask s t r) f)) ∧
@@ -6702,13 +6833,13 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     split
     · exact tellStuckMergeState_marks _ _ _ _
     · exact stuckOther_marks _ _ _ _ _
-  replace hm : afterTaken s t r = readStep s t r (rateStep s t r
+  replace hm : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause = .stuckMergeState then
         tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r)
           (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t)
       else stuckOther (takenSt s t r) (reviewTask s t r) (completedRow s t r)
         (reviewRound s (Case.task s r) (Case.row s r) t)
-        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t))) := hm
+        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t)) (Case.index s r) (worked s t r))) := hm
   generalize (if (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause = .stuckMergeState then
         tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r)
           (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t)
@@ -6728,22 +6859,25 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   rw [hR'] at hrows
   rw [hlk] at hlinked
   have hT : NoTaskMoves s.tasks Y.s.tasks := by unfold NoTaskMoves; rw [f1]; exact k6
-  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) Y
-  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) Y
+  rw [openRound_emitAll, roundList_of hT (f3.trans k2) hR] at hm
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r)
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r))
+  obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll Y (roundOf s t r))
   have hS' : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
-  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [hm, hL]; exact hT
+  have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [hm, hL, h1]; exact hT
   refine ⟨afterTaken s t r, hS', ?_, ?_, ?_, ?_, hNT, ⟨l, ?_, hall, hsilence, hnotice⟩,
     fun hN => settleFacts_of hS' (nodup_of_noTaskMoves hNT hN)⟩
   · refine ⟨L, ev, rows, linked, ?_, rowsMarked_of hrows, hlinked⟩
-    rw [hm, hL, hYs, hE]
+    rw [hm, hL, h1, hYs, hE]
     rfl
-  · rw [hm, hL]; exact f6.trans k4
-  · rw [hm, hL]; exact f2.trans k1
-  · rw [hm, hL]; exact f3.trans k2
+  · rw [hm, hL, h1]; exact f6.trans k4
+  · rw [hm, hL, h1]; exact f2.trans k1
+  · rw [hm, hL, h1]; exact f3.trans k2
   · unfold Same
     have hrn := rated_nil (s := s) (t := t) (r := r) (by rw [stands_beq hR]; decide)
-    rw [hm, e2, hl1, k5]
-    simp only [List.map_append, m2, hrn, List.nil_append, List.append_assoc]
+    rw [hm, e2, e1, hl1, k5]
+    simp only [List.map_append, m1, m2, hrn, List.nil_append, List.append_assoc]
 
 /-- On an attesting plan, a deferred technical read whose round, as the step reads it once rule 17 took the report,
 is stuck undecided on the issue's own pull request. -/
@@ -6756,9 +6890,10 @@ def DeferredRoundAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRoundAttest s t r) := by
   unfold DeferredRoundAttest; infer_instance
 
-/-- Group 3 on an attesting plan: a deferred technical read moves no task and tells nothing but read_merge_state. -/
+/-- Group 3 on an attesting plan: a deferred technical read moves no task, opens the round (LEGION 2026-12-17
+23:07Z) and tells nothing else but read_merge_state. -/
 theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hd : DeferredRoundAttest s t r) : StaysAttest s t r (report s t r) [] := by
+    (hd : DeferredRoundAttest s t r) : StaysAttest s t r (report s t r) (roundOf s t r) := by
   obtain ⟨hdr, hround, hcause, hother⟩ := hd
   replace hround := RoundRules.copy_outcome hround
   replace hcause := RoundRules.copy_cause hcause
@@ -6776,13 +6911,13 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   have hm := afterTaken_reviewing (t := t) hc hl (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
   rw [settleRound_stuck hround] at hm
-  replace hm : afterTaken s t r = readStep s t r (rateStep s t r
+  replace hm : afterTaken s t r = readStep s t r (rateStep s t r (openRound
       (if (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause = .stuckMergeState then
         tellStuckMergeState (takenSt s t r) (reviewTask s t r) (completedRow s t r)
           (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t)
       else stuckOther (takenSt s t r) (reviewTask s t r) (completedRow s t r)
         (reviewRound s (Case.task s r) (Case.row s r) t)
-        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t))) := hm
+        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t)) (Case.index s r) (worked s t r))) := hm
   have hnm : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause ≠ .stuckMergeState := by
     rw [hcause]; decide
   simp only [hnm, ↓reduceIte] at hm
@@ -6808,7 +6943,8 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
         = true := by rw [hcause]; rfl
     unfold stuckOther
     simp only [h1, h2, h3, h4, h5, Bool.and_true, ↓reduceIte, Id.run_pure]
-  rw [hso] at hm
+  obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
+  rw [hso, openRound_emitAll, roundList_of k6 k2 h] at hm
   exact stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) hm
 
 end
@@ -6865,8 +7001,8 @@ theorem settleRound_rejectedK {st : Stepping} {ti : Nat} {row : Row} {before : R
       if (rejectedAttestation st (st.s.tasks.getD ti default) row).1 = true then
         returnWork (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti 0 c
           (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w
-      else tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2 (st.s.tasks.getD ti default) row
-        (reviewRound st.s (st.s.tasks.getD ti default) row at').other := by
+      else openRound (tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2
+        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other) ti w := by
   unfold settleRound
   simp only [hr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = p
@@ -7524,9 +7660,10 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewAttestRefus
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
-/-- A valid approved review whose input attestation does not hold moves nothing before settlement. -/
+/-- A valid approved review whose input attestation does not hold moves nothing before settlement, and opens the round
+(LEGION 2026-12-17 23:07Z). -/
 theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hR : ReviewAttestRefused s t r) : StaysAttest s t r (report s t r) [] := by
+    (hR : ReviewAttestRefused s t r) : StaysAttest s t r (report s t r) (roundOf s t r) := by
   obtain ⟨h, hround, hap⟩ := hR
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
@@ -7541,8 +7678,9 @@ theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl
   have hst := (approveAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).2.1 hap'
   simp only [hap', Bool.false_eq_true, ↓reduceIte, hst] at hm
-  refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
-  exact hm
+  obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
+  rw [openRound_emitAll, roundList_of k6 k2 h] at hm
+  exact stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) hm
 
 end
 
@@ -7683,8 +7821,13 @@ theorem clause_reviewRejectRefused (hv : Valid s r) (ha : s.attests = true) (hnl
       (completedRow s t r)).2.1 hrej'
   simp only [hrej', Bool.false_eq_true, ↓reduceIte, hsame] at hm
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
+  have hT := tellRejection_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+    (completedRow s t r) (reviewRound (takenSt s t r).s ((takenSt s t r).s.tasks.getD (Case.index s r) default)
+      (completedRow s t r) t).other
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := id hT
+  rw [openRound_emitAll, roundList_frame (Y := takenSt s t r) (by rw [hs]) (by rw [hs]), roundList_of k6 k2 h] at hm
   exact stays_told_attest_from hv (by rw [stands_beq h]; decide) k1 k2
-    (takenSt_attestTaken hc ha (by rw [stands_beq h]; decide)) k4 k5 k6 (tellRejection_shape _ _ _ _) hm
+    (takenSt_attestTaken hc ha (by rw [stands_beq h]; decide)) k4 k5 k6 hT hm
 
 end
 
@@ -7726,7 +7869,7 @@ variable {s : State} {t : Core.Time} {r : Report}
 theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Advances s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ AttestAdvances s t r (report s t r) ∨
-       HeldAnyOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) []) := by
+       HeldAnyOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) (roundOf s t r)) := by
   refine ⟨fun h => clause7 hv h hp, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hlate)
@@ -7813,8 +7956,8 @@ theorem clauseHeld_any (hv : Valid s r) (hh : HeldImplementation s r) :
   · exact Or.inr (clause_held_attest hv ha hl hh)
 
 theorem clauseStill_any (hv : Valid s r) (hs : Still s t r) :
-    PlanCases s (TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [])
-      (LateReviewOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) []) := by
+    PlanCases s (TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 (roundOf s t r))
+      (LateReviewOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) (roundOf s t r)) := by
   refine ⟨fun ha => clause_still hv ha hs, fun ha => ?_⟩
   by_cases hl : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hl)
@@ -7841,7 +7984,7 @@ theorem clauseStuck_any (hv : Valid s r) (hs : Stuck s t r) :
 
 theorem clauseDefer_any (hv : Valid s r) (hd : DeferredRound s t r) :
     PlanCases s (DeferOutcome s t r (report s t r).1 (report s t r).2)
-      (LateReviewOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) []) := by
+      (LateReviewOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) (roundOf s t r)) := by
   refine ⟨fun ha => clause_defer hv ha hd, fun ha => ?_⟩
   by_cases hl : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hl)
@@ -7875,7 +8018,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcome s t r out ∨ AttestAdvances s t r out ∨
-          HeldAnyOutcome s t r out ∨ StaysAttest s t r out [])) ∧
+          HeldAnyOutcome s t r out ∨ StaysAttest s t r out (roundOf s t r))) ∧
     (Valid s r → Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcome s t r out ∨ NormalReturnOutcome s t r out ∨
@@ -7884,8 +8027,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcome s t r out ∨ StaysAttest s t r out [missingNotice s r])) ∧
     (Valid s r → Still s t r →
-      PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [])
-        (LateReviewOutcome s t r out ∨ StaysAttest s t r out [])) ∧
+      PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs (roundOf s t r))
+        (LateReviewOutcome s t r out ∨ StaysAttest s t r out (roundOf s t r))) ∧
     (Taken s r → ¬ Current s r → MergerCompletes s r →
       PlanCases s (MergerOutcome s t r s' effs)
         (∃ pre : Stepping, Settles pre out ∧ MergerOutcome s t r pre.s pre.effects)) ∧
@@ -7898,7 +8041,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Taken s r → LateReviewed s r → LateReviewOutcome s t r out) ∧
     (Valid s r → DeferredRound s t r →
       PlanCases s (DeferOutcome s t r s' effs)
-        (LateReviewOutcome s t r out ∨ StaysAttest s t r out [])) ∧
+        (LateReviewOutcome s t r out ∨ StaysAttest s t r out (roundOf s t r))) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) →
       r.verdict = VerdictPass → GateHolds s t r → GateHoldOutcome s t r out) ∧
     Numbered s out ∧
@@ -7909,11 +8052,12 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       LeftOutcome s t r pre.s pre.effects) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → HeldImplementation s r →
       StaysAttest s t r out [missingNotice s r]) ∧
-    (Valid s r → s.attests = true → ¬ LateReviewed s r → StillAttest s t r → StaysAttest s t r out []) ∧
+    (Valid s r → s.attests = true → ¬ LateReviewed s r → StillAttest s t r → StaysAttest s t r out (roundOf s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → Case.stands s r = Reviewing →
       (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck →
       StuckAttest s t r out) ∧
-    (Valid s r → s.attests = true → ¬ LateReviewed s r → DeferredRoundAttest s t r → StaysAttest s t r out []) ∧
+    (Valid s r → s.attests = true → ¬ LateReviewed s r → DeferredRoundAttest s t r →
+      StaysAttest s t r out (roundOf s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
       NormalReturnAttest s t r → NormalReturnOutcome s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
@@ -7925,7 +8069,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       EmptyFailedAttest s t r → NormalReturnOutcome s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → PassingStep s t r →
       GateHoldsAny s t r → HeldAnyOutcome s t r out) ∧
-    (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewAttestRefused s t r → StaysAttest s t r out []) ∧
+    (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewAttestRefused s t r →
+      StaysAttest s t r out (roundOf s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewRejectRefused s t r → StaysToldAttest s t r out) ∧
     (Valid s r → MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
@@ -9696,7 +9841,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ AttestAdvancesWith S s t r out ∨
-          HeldAnyOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [])) ∧
+          HeldAnyOutcomeWith S s t r out ∨ StaysAttestWith S s t r out (roundOf s t r))) ∧
     (ReportRule.Valid s r → ReportRule.Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ NormalReturnOutcomeWith S s t r out ∨
@@ -9705,8 +9850,8 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [missingNotice s r])) ∧
     (ReportRule.Valid s r → ReportRule.Still s t r →
-      PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [])
-        (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [])) ∧
+      PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs (roundOf s t r))
+        (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out (roundOf s t r))) ∧
     (ReportRule.Taken s r → ¬ ReportRule.Current s r → ReportRule.MergerCompletes s r →
       PlanCases s (MergerOutcome s t r s' effs)
         (∃ pre : Stepping, S pre out ∧ MergerOutcome s t r pre.s pre.effects)) ∧
@@ -9719,7 +9864,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Taken s r → ReportRule.Late s r → LateReviewOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → ReportRule.DeferredRound s t r →
       PlanCases s (DeferOutcome s t r s' effs)
-        (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [])) ∧
+        (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out (roundOf s t r))) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r →
       (ReportRule.stands s r = Testing ∨ ReportRule.stands s r = StepPhase) →
       r.verdict = VerdictPass → GateHolds s t r → GateHoldOutcomeWith S s t r out) ∧
@@ -9733,12 +9878,12 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReportRule.HeldImplementation s r →
       StaysAttestWith S s t r out [missingNotice s r]) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → StillAttest s t r →
-      StaysAttestWith S s t r out []) ∧
+      StaysAttestWith S s t r out (roundOf s t r)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReportRule.stands s r = Reviewing →
       (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck →
       StuckAttestWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → DeferredRoundAttest s t r →
-      StaysAttestWith S s t r out []) ∧
+      StaysAttestWith S s t r out (roundOf s t r)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
       NormalReturnAttest s t r → NormalReturnOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
@@ -9751,7 +9896,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → PassingStep s t r →
       GateHoldsAny s t r → HeldAnyOutcomeWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReviewAttestRefused s t r →
-      StaysAttestWith S s t r out []) ∧
+      StaysAttestWith S s t r out (roundOf s t r)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReviewRejectRefused s t r →
       StaysToldAttestWith S s t r out) ∧
     (ReportRule.Valid s r → ReportRule.MergedRejected s t r →

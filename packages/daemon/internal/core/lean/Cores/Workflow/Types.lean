@@ -569,6 +569,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
+the architect told at its deadline. -/
+def EffectRound : EffectKind := "round"
 
 structure PullRequestKey where
   repo : String

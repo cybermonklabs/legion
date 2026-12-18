@@ -729,17 +729,18 @@ theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
-  unfold settleRound
+  unfold settleRound stuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
     | with_reducible exact h
     | with_reducible exact waits_returnWork (by rw [hrt]; exact h) (hs.same hrt)
     | with_reducible exact waits_moveOn (by rw [hat]; exact h) (hs.same hat)
-    | with_reducible exact waits_tellStuckMergeState h
-    | (rw [tellRejection_tasks, hrt]; exact h)
-    | (rw [hrt]; exact h)
-    | (rw [hat]; exact h)
+    | (rw [openRound_tasks, tellRejection_tasks, hrt]; exact h)
+    | (rw [openRound_tasks, hat]; exact h)
+    | (rw [openRound_tasks]; exact waits_tellStuckMergeState h)
+    | (rw [openRound_tasks]; exact h)
+    | (rw [openRound_tasks]; waits_close)
     | waits_close
 
 theorem Kept.waits {st : Stepping} (h : Kept s st) : Waits s r st.s.tasks := by
@@ -897,17 +898,18 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) 
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
   have hat : (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [happ.2]
-  unfold settleRound
+  unfold settleRound stuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
     | with_reducible rfl
     | (rw [ids_returnWork _ _ _ _ _ _ _ (by rw [hrt]; exact hN) (by rw [hrt]; exact hti), hrt])
     | (rw [ids_moveOn _ _ _ _ _ (by rw [hat]; exact hN) (by rw [hat]; exact hti), hat])
-    | (rw [tellStuckMergeState_tasks])
-    | (rw [tellRejection_tasks, hrt])
-    | (rw [hrt])
-    | (rw [hat])
+    | (rw [openRound_tasks, tellRejection_tasks, hrt])
+    | (rw [openRound_tasks, hat])
+    | (rw [openRound_tasks, tellStuckMergeState_tasks])
+    | (rw [openRound_tasks]; rfl)
+    | (rw [openRound_tasks])
     | rfl
 
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/

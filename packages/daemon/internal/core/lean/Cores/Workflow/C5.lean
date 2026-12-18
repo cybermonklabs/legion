@@ -1529,6 +1529,16 @@ theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ok_step
 
+theorem Ok.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ok s e A st) :
+    Ok s e A (openRound st ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' ok_step
+
+theorem Ok.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Ok s e A st) :
+    Ok s e A (stuckRound st t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' ok_step
+
 theorem Ok.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ok s e A st) :
     Ok s e A (tellRejection st t row other) := by
   unfold Workflow.tellRejection
