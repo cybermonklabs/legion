@@ -92,7 +92,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			return written(recorded), err
 		}},
 		{"blockPrefixCandidates", func(ctx context.Context, q store.Queryer) (string, error) {
-			found, err := blockPrefixCandidates(ctx, q, &seededReader, Scope{Document: document.RefKey, Version: refstest.SeededVersions}, "ITEM-00", origins)
+			found, err := blockPrefixCandidates(ctx, q, &seededReader, Scope{Document: document.RefKey, Version: refstest.SeededVersions}, "ITEM-00", model.Viewer{All: true}, origins)
 			if err == nil && len(found) == 0 {
 				err = nothing
 			}
@@ -104,7 +104,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 				{Kind: "block", Scope: Scope{Document: document.RefKey, Version: 2}, Prefix: refstest.SeededList},
 			}
 			found := map[ShortID][]Candidate{}
-			err := blockShortIDCandidates(ctx, q, &seededReader, ids, true, origins, found)
+			err := blockShortIDCandidates(ctx, q, &seededReader, model.Viewer{All: true}, ids, true, origins, found)
 			if err == nil && (len(found[ids[0]]) == 0 || len(found[ids[1]]) != 1) {
 				err = fmt.Errorf("read %+v, want the items of the first id and the list of the second", found)
 			}

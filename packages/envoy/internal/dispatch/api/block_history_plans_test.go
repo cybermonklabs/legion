@@ -127,7 +127,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 			SQL: present.meaningEvery, Args: presentMeaningArguments(t, ctx, database, search, queryVector(), blockHistoryPlanModel),
 		}, nil},
 		{"searchAsOfMeaningQuery's covered block", explaintest.Statement{
-			SQL: meaningAtTheCut, Args: searchMeaningQueryArguments(searchAtTheCut, queryVector(), blockHistoryPlanModel),
+			SQL: meaningAtTheCut, Args: searchMeaningQueryArguments(asof.WithCut(ctx, cut), searchAtTheCut, queryVector(), blockHistoryPlanModel),
 		}, coveredBlockOfTheSeededHit},
 		{"decisionEntriesRead", explaintest.Statement{
 			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes()},

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "topology",
-    srcs = ["command.go"],
+    srcs = [
+        "command.go",
+        "list.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
     deps = [
@@ -18,12 +21,23 @@ go_library(
 
 go_test(
     name = "topology_test",
-    srcs = ["command_test.go"],
-    # Its tests build envoy-infra and calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    srcs = [
+        "command_test.go",
+        "list_test.go",
+    ],
+    data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    deadline = 1800,  # keep
+    # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,
+    # against NATS servers they start in the process, so they run in the sandbox and Bazel can
+    # reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "calloutd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        }],
+    })},  # keep
+    race = "on",  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":topology",
@@ -34,7 +48,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -48,7 +61,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -62,7 +74,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -76,7 +87,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -90,7 +100,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -104,7 +113,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -118,7 +126,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -132,7 +139,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -146,7 +152,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -160,7 +165,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
@@ -174,7 +178,6 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natsgrant",
-            "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",

@@ -15,7 +15,10 @@ import "strings"
 //     its TestMain. A test there names a stand-in with LEGION_CMD_TEST_CURL, or with
 //     leakguardCurl in that process.
 //   - A `legion` that a test builds links it with NoCurlLinked. That binary has no other way to
-//     learn of a stand-in, so a test that needs a curl read builds a binary of its own.
+//     learn of a stand-in, so a test that needs a curl read builds a binary of its own. The
+//     `legion` that Bazel builds for the tmux runtime's real-tmux tests
+//     (//packages/daemon/cmd/legion:legion_test_nocurl) writes this path in its x_defs, since
+//     Bazel cannot read this constant: a change here changes that target too.
 const NoCurl = "/nonexistent/legion-test-names-no-curl"
 
 // NoCurlLinked is the linker flag that sets NoCurl as the guards' curl of a `legion` that a test
@@ -30,7 +33,7 @@ const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
 // the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
-// (prepushCheckPath), so it reads no list and execs no push step of the pod's; and deadline, the
+// (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
 // building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
 // built binary sets on a program it starts takes what is left of it, none where deadline is
 // empty. Callers pass their linked values as arguments.

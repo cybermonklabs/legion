@@ -189,6 +189,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.MeasureInbox
 	case config.NATSJSRead:
 		inbox = natsgrant.JSReadInbox
+	case config.NATSProofFrontier:
+		scope, inbox = "PRIV", natsgrant.ProofFrontierInbox
 	case config.NATSStepDown:
 		inbox = natsgrant.StepDownInbox
 	case config.NATSOSSVFind:
@@ -236,6 +238,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
+		{Stream: topology.CIEventsStream},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)

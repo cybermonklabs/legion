@@ -48,6 +48,61 @@ function artifactByReference(
   return artifact;
 }
 
+/**
+ * The document `reference` names among `artifacts`, an owner's live documents, as
+ * `artifactByReference` finds it; where it names none of them, the one it names among
+ * `withDeleted()`, the owner's documents with each deleted one among them (`include_deleted=true`).
+ * `deleted` answers a deleted document found there with its mark, for the delete and the restore,
+ * which act on one. Any other caller reads it by its id, which Dispatch refuses
+ * `410 ARTIFACT_DELETED` with who deleted it and when, so the call fails with those words rather
+ * than with a document that does not exist. A reference that names no document there either
+ * keeps the refusal the live documents give.
+ */
+async function liveOrDeletedByReference(
+  client: DispatchClient,
+  artifacts: readonly Artifact[],
+  reference: string,
+  owner: Owner,
+  { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
+  withDeleted: () => Promise<readonly Artifact[]>
+): Promise<Artifact> {
+  try {
+    return artifactByReference(artifacts, reference, owner, canonical);
+  } catch (error) {
+    if (!(error instanceof DocumentNotFoundError)) throw error;
+    let listed: readonly Artifact[];
+    try {
+      listed = await withDeleted();
+    } catch (failed) {
+      // The delete and the restore find their document in this list, so its failure is theirs.
+      // Any other call reads it only for the 410's words, and a read of it that fails leaves that
+      // call the refusal of the live documents, which is what it got before documents were
+      // deleted.
+      throw deleted ? failed : error;
+    }
+    let found: Artifact;
+    try {
+      found = artifactByReference(listed, reference, owner, canonical);
+    } catch (unfound) {
+      throw unfound instanceof DocumentNotFoundError ? error : unfound;
+    }
+    return deleted || found.deleted_at === undefined ? found : client.getArtifact(found.id, read);
+  }
+}
+
+/** The documents of `owner` with each deleted one among them (`include_deleted=true`), read at
+ *  `read`'s cut: an issue's, or a project's own, the documents no issue holds. */
+export function listWithDeleted(
+  client: DispatchClient,
+  owner: Owner,
+  read: AsOfRead = {}
+): Promise<readonly Artifact[]> {
+  const withDeleted = { includeDeleted: true };
+  return owner.kind === "project"
+    ? client.listProjectArtifacts(owner.project, true, read, withDeleted)
+    : client.listIssueArtifacts(owner.issue, read, withDeleted);
+}
+
 /** A document one read found, and whether Dispatch's answer named it retired: true only where the
  *  answer of a route that reads one document said so (`DocumentRead.retired`). */
 interface FoundDocument {
@@ -208,7 +263,9 @@ function routeSettlesBareReference(routed: Artifact, reference: string): boolean
  *  `retired` is a read command's resolution, which finds a retired document too, by its slug or
  *  its whole id (`issueDocumentToRead`); every other caller, each write among them, resolves among
  *  the documents its owner lists, and a project's slug route. The result is marked
- *  `retired` only where Dispatch's answer of the document said so. */
+ *  `retired` only where Dispatch's answer of the document said so. A reference that names no live
+ *  document is looked for among the owner's deleted documents too (`liveOrDeletedByReference`):
+ *  `deleted` answers one found there, and any other call meets Dispatch's `410 ARTIFACT_DELETED`. */
 export async function resolveArtifact(
   client: DispatchClient,
   owner: Owner,
@@ -216,8 +273,14 @@ export async function resolveArtifact(
   {
     canonical = false,
     read = {},
+    deleted = false,
     retired = false,
-  }: { readonly canonical?: boolean; readonly read?: AsOfRead; readonly retired?: boolean } = {}
+  }: {
+    readonly canonical?: boolean;
+    readonly read?: AsOfRead;
+    readonly deleted?: boolean;
+    readonly retired?: boolean;
+  } = {}
 ): Promise<ResolvedArtifact> {
   if (owner.kind === "project") {
     if (artifactReference === undefined) {
@@ -225,10 +288,14 @@ export async function resolveArtifact(
     }
     // Project artifact routes resolve a slug, then a filename no other document shares, which is
     // what a dispatch:// reference means. The route reads a retired document by its slug too.
+    // A deleted document answers 410, which only the delete and restore look past to the list.
     const routed = await readOneDocument(
       (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
       read
-    );
+    ).catch((error: unknown) => {
+      if (deleted && dispatchAnswered(error, 410)) return undefined;
+      throw error;
+    });
     if (
       routed !== undefined &&
       (canonical || routeSettlesBareReference(routed.artifact, artifactReference))
@@ -252,22 +319,30 @@ export async function resolveArtifact(
         : [routed.artifact, ...unlinked.filter((candidate) => candidate.id !== routed.artifact.id)];
     // A read command finds a retired document of the project by its whole id too, which neither
     // the route nor the list answers, as one more document matched in the same order.
-    const identified =
-      retired && !artifacts.some((candidate) => candidate.id === artifactReference)
-        ? await documentByWholeId(
+    const checkedWholeId =
+      retired &&
+      !artifacts.some((candidate) => candidate.id === artifactReference) &&
+      normalizeUUID(artifactReference) === artifactReference;
+    const identified = checkedWholeId
+      ? await documentByWholeId(
+          client,
+          artifactReference,
+          read,
+          (artifact) => (artifact.issue_key ?? null) === null && artifact.project === owner.project
+        )
+      : undefined;
+    const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
+    const artifact =
+      checkedWholeId && !deleted
+        ? artifactByReference(candidates, artifactReference, owner, canonical)
+        : await liveOrDeletedByReference(
             client,
+            candidates,
             artifactReference,
-            read,
-            (artifact) =>
-              (artifact.issue_key ?? null) === null && artifact.project === owner.project
-          )
-        : undefined;
-    const artifact = artifactByReference(
-      identified === undefined ? artifacts : [identified.artifact, ...artifacts],
-      artifactReference,
-      owner,
-      canonical
-    );
+            owner,
+            { canonical, deleted, read },
+            () => listWithDeleted(client, owner, read)
+          );
     const found =
       [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
       listedDocument(artifact);
@@ -289,22 +364,34 @@ export async function resolveArtifact(
     }
     return { owner, issue, artifact };
   }
+  const issueOwner: Owner = { kind: "issue", issue: issue.key };
   if (retired) {
-    const found = await issueDocumentToRead(
-      client,
-      issue.key,
-      issueArtifacts,
-      artifactReference,
-      canonical,
-      read
-    );
-    return resolvedDocument(owner, found, issue);
+    try {
+      const found = await issueDocumentToRead(
+        client,
+        issue.key,
+        issueArtifacts,
+        artifactReference,
+        canonical,
+        read
+      );
+      return resolvedDocument(owner, found, issue);
+    } catch (error) {
+      if (
+        !(error instanceof DocumentNotFoundError) ||
+        (!deleted && normalizeUUID(artifactReference) === artifactReference)
+      ) {
+        throw error;
+      }
+    }
   }
-  const artifact = artifactByReference(
+  const artifact = await liveOrDeletedByReference(
+    client,
     issueArtifacts,
     artifactReference,
-    { kind: "issue", issue: issue.key },
-    canonical
+    issueOwner,
+    { canonical, deleted, read },
+    () => listWithDeleted(client, issueOwner, read)
   );
   return { owner, issue, artifact };
 }

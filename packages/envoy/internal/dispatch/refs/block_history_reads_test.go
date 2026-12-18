@@ -818,7 +818,8 @@ func subjectResolvePrefix(ctx context.Context, database *store.Store, documents 
 // mainBlockCandidate is main's blockCandidate over a row of its prefix statements: a block of the
 // document the row's columns name, body its text.
 func mainBlockCandidate(blockID, body string, id, issueKey *string, project string, session, slug, kind *string, primary *bool) refs.Candidate {
-	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: refs.FirstLine(body, historyOrigins)}
+	line, _ := refs.FirstLine(body, historyOrigins)
+	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: line, FirstLinePiece: true}
 	if id != nil {
 		ref := refs.ArtifactRef(issueKey, project, session, *slug, *kind, *primary)
 		candidate.Ref = refs.BlockRef(ref, blockID)
@@ -889,7 +890,7 @@ func subjectResolvePrefixes(ctx context.Context, database *store.Store, document
 	for index, p := range pins {
 		ids[index] = refs.ShortID{Kind: refs.BlockNodeKind, Scope: refs.Scope{Document: p.document.refKey, Version: p.version}, Prefix: p.prefix}
 	}
-	whole, ambiguous, err := refs.ResolvePrefixes(ctx, database.Pool, &historyReader, ids, historyOrigins)
+	whole, ambiguous, err := refs.ResolvePrefixes(ctx, database.Pool, &historyReader, refs.Viewer{Human: true, Origins: historyOrigins}, ids)
 	if err != nil {
 		return nil, err
 	}

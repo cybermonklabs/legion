@@ -43,7 +43,7 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	instance := uuid.NewString()
 	if _, err := database.Pool.Exec(t.Context(), processes.RegisterStatement,
 		instance, "", "", []string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), "", false,
-		store.OwnerLockProtocol, processes.LegionStateIntake, 0); err != nil {
+		store.OwnerLockProtocol, processes.LegionStateIntake, 0, nil); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once

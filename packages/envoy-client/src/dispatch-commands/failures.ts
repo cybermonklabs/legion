@@ -121,7 +121,7 @@ export function searchNotRun(error: unknown): unknown {
  *   of their own. A fenced call split in two keeps its sequence on the first call; the second is
  *   decided again from a read of the issue after the first, and sends that read's `last_seq`.
  *   A read-again sequence alone would let the second call write its stale decision, such as a
- *   whole `--blocked-by` list, over a link another session added between the two calls.
+ *   whole `--label` set, over a label another session added between the two calls.
  *
  * `issue` is absent from `args` when the owner came from `LEGION_ISSUE`, which a command run again
  * without `--issue` resolves the same way, so a line names `--issue` only where the call did.
@@ -147,7 +147,7 @@ export function parentStatusConflictLines(
 }
 
 const CHILD_FLAGS =
-  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or, with a status other than done, --include-children, which moves the open issues under the issue with it. A person signed in at a browser closes them with it on the issue's page.";
+  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or --include-children, which moves the open issues under the issue with it.";
 
 const PARENT_FLAG =
   "dispatch issue-update --status takes --include-parent, which moves each issue above the issue that is not in work to in_progress.";
@@ -228,7 +228,7 @@ function nextSteps(
   }
   const others = ISSUE_UPDATE_PATCH_FIELDS.some((field) => written[field] !== undefined);
   const secondCall = fenced
-    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's blocked_by), and send that read's last_seq in --expected-sequence."
+    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --label set from that read's labels), and send that read's last_seq in --expected-sequence."
     : "";
   const apart = (subject: string): string =>
     others

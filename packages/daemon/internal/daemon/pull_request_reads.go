@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -113,6 +112,27 @@ func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullReq
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
 			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, w.handlers...)
+	return err
+}
+
+// recordReadEnd applies a merge or an unmerged close GitHub answered, as its webhook would, and
+// reports whether pull was one: true ends the read without following a head or applying mergeability.
+func (w *workflowRuntime) recordReadEnd(ctx context.Context, pr record.PullRequest, pull githubPullRequest, answeredAt time.Time) (bool, error) {
+	switch {
+	case pull.Merged:
+		return true, w.recordReadMerge(ctx, pr, pull, "merged:"+w.mergeabilityEventID(pr, answeredAt))
+	case pull.State == "closed":
+		return true, w.recordReadClose(ctx, pr, pull, "closed:"+w.mergeabilityEventID(pr, answeredAt))
+	}
+	return false, nil
+}
+
+// recordReadClose applies an unmerged close as the corresponding webhook would. The fact carries
+// the read's updated_at, which the stored clock and the lateness fence take, and closed_at, which
+// places the close before the run and says whether it repeats a close already applied.
+func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
+	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
+		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, ClosedAt: pull.ClosedAt}, w.handlers...)
 	return err
 }
 
@@ -239,31 +259,33 @@ func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.
 // conflictReadsHeadChecks says whether a read that finds pr's head conflicting with its base reads
 // that head's checks too, in the whole GraphQL answer (readWholeAnswer), by the rule the decision
 // on the conflict reads them by (classify.ConflictReadsHeadChecks): wherever the base's rules
-// decide, and held from each, and in reviewing after a technical handoff at the head; not in
-// testing, reviewing otherwise, retro, merging or an acceptance no step of the task follows, where
-// an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
-// transaction, the issue as it stands for pr's task and that task's line
-// (workflow.StandingOfPullRequest), the scope the workflow decides the conflict on (workflow's
-// mergeability), and in reviewing the reviewer's row now (record.PhaseRowOf), since a
+// decide, and held from each, and in an open review round (reviewing, or a join whose review step
+// runs, as tester+reviewer runs at testing) after a technical handoff at the head; not in testing
+// or reviewing otherwise, retro, merging or an acceptance no step of the task follows, where an
+// active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
+// transaction, the phase, hold and line of pr's task and whether that task's reviewer's step runs
+// where it stands (workflow.StandingOfPullRequest), never the issue's aggregate phase copy. In an
+// open review round it reads that task's reviewer row (workflow.ConflictReviewer), since a
 // confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
 // row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
 func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var reads bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
+		at, hold, reviewerRuns, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
 		if err != nil || !ok {
 			return err
 		}
 		var reviewer *record.PhaseRow
-		if issue.Phase == phase.Reviewing {
-			rows, err := w.records.Phases(ctx, tx, pr.Issue)
+		if at == phase.Reviewing || hold == nil && reviewerRuns {
+			row, reviewing, err := workflow.ConflictReviewer(ctx, w.records, tx, pr)
 			if err != nil {
 				return err
 			}
-			row := record.PhaseRowOf(rows, claim.RoleReviewer)
-			reviewer = &row
+			if reviewing {
+				reviewer = &row
+			}
 		}
-		reads = classify.ConflictReadsHeadChecks(issue, line, reviewer, pr)
+		reads = classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, reviewer, pr)
 		return nil
 	})
 	return reads, err

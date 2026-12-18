@@ -12,9 +12,11 @@ function ordered(entries: [string, string][]): [string, string][] {
 
 // Matches internal/dispatch/openapifiles. Keep raw entry values: JSON.stringify would move
 // numeric response codes before the emitter's default response, changing its bytes.
-export function openAPISource(path: string): string {
+export function openAPISource(path: string, onRead?: (file: string) => void): string {
   const directory = path.replace(/\.json$/, "");
-  const metadata = JSON.parse(readFileSync(join(directory, "metadata.json"), "utf8"));
+  const metadataFile = join(directory, "metadata.json");
+  const metadata = JSON.parse(readFileSync(metadataFile, "utf8"));
+  onRead?.(metadataFile);
   const paths: [string, string][] = [];
   const components: Record<string, [string, string][]> = Object.fromEntries(
     Object.keys(metadata.components).map((section) => [section, []])
@@ -27,6 +29,7 @@ export function openAPISource(path: string): string {
     if (!entry.name.endsWith(".json")) throw new Error(`unexpected OpenAPI entry ${file}`);
     const key = decodeURIComponent(entry.name.slice(0, -5));
     const raw = readFileSync(file, "utf8").trimEnd();
+    onRead?.(file);
     // Refuse malformed entries before an aggregate replaces a previously usable file.
     JSON.parse(raw);
     if (relative.length === 2 && relative[0] === "paths") {
@@ -55,9 +58,13 @@ export function openAPISource(path: string): string {
   return `${source.replace(/[<>&\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`)}\n`;
 }
 
-export async function assembleOpenAPI(path: string): Promise<Record<string, unknown>> {
-  const rendered = openAPISource(path);
-  const output = Bun.file(path);
+export async function assembleOpenAPI(
+  path: string,
+  onRead?: (file: string) => void,
+  outputPath = path
+): Promise<Record<string, unknown>> {
+  const rendered = openAPISource(path, onRead);
+  const output = Bun.file(outputPath);
   if (!(await output.exists()) || (await output.text()) !== rendered)
     await Bun.write(output, rendered);
   return JSON.parse(rendered);
