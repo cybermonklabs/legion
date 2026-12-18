@@ -1,4 +1,4 @@
-package store
+package projectowners
 
 import (
 	"context"
@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // projectAccessVersion stores who may see a project: projects.owner and projects.visibility, the
@@ -22,27 +25,27 @@ const ownerFallback = "operator@example.com"
 func TestEveryProjectHasAnOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, projectAccessVersion-1)
-	if _, err := store.Pool.Exec(ctx, `insert into people (email) values ('carol@example.com'), ($1)`, ownerFallback); err != nil {
+	database := openBeforeProjectAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ('carol@example.com'), ($1)`, ownerFallback); err != nil {
 		t.Fatalf("seed people before %d: %v", projectAccessVersion, err)
 	}
-	if _, err := store.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values
 			('SIGNED', 'Its default has signed in', 'carol@example.com'),
 			('STRAY', 'Its default never signed in', 'gone@example.com')
 	`); err != nil {
 		t.Fatalf("seed projects before %d: %v", projectAccessVersion, err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate to head: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('LATER', 'Created after the migration', 'dave@example.com')
 	`); err != nil {
 		t.Fatalf("create a project after the migration: %v", err)
 	}
 
-	if err := EnsureProjectOwners(ctx, store.Pool, ownerFallback, giveByUpdate); err != nil {
+	if err := EnsureProjectOwners(ctx, database.Pool, ownerFallback, giveByUpdate); err != nil {
 		t.Fatalf("EnsureProjectOwners(%q): %v", ownerFallback, err)
 	}
 
@@ -51,11 +54,11 @@ func TestEveryProjectHasAnOwner(t *testing.T) {
 		{"STRAY", ownerFallback, "the boot's fallback: its default assignee never signed in"},
 		{"LATER", "dave@example.com", "the insert trigger: a project created with no owner takes its default assignee"},
 	} {
-		if got := projectOwner(t, store, want.project); got != want.owner {
+		if got := projectOwner(t, database, want.project); got != want.owner {
 			t.Errorf("project %s owner = %q, want %q (%s)", want.project, got, want.owner, want.why)
 		}
 	}
-	if stranded := projectsWithNoOwner(t, store); len(stranded) != 0 {
+	if stranded := projectsWithNoOwner(t, database); len(stranded) != 0 {
 		t.Fatalf("projects with no owner after the boot: %s", strings.Join(stranded, ", "))
 	}
 }
@@ -73,24 +76,24 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 		{"a setting that names a restricted member", "outsider@other.example"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
-			store := openMigratedTestStore(t, projectAccessVersion-1)
-			if _, err := store.Pool.Exec(ctx, `
+			database := openBeforeProjectAccess(t)
+			if _, err := database.Pool.Exec(ctx, `
 				insert into projects (key, name, default_assignee) values
 					('STRAY', 'Stray', 'gone@example.com'),
 					('LOST', 'Lost', 'left@example.com');
 			`); err != nil {
 				t.Fatalf("seed projects: %v", err)
 			}
-			if err := store.Migrate(ctx); err != nil {
+			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("migrate to head: %v", err)
 			}
-			if _, err := store.Pool.Exec(ctx, `
+			if _, err := database.Pool.Exec(ctx, `
 				insert into people (email, member_kind) values ('outsider@other.example', 'restricted')
 			`); err != nil {
 				t.Fatalf("seed a restricted member: %v", err)
 			}
 
-			err := EnsureProjectOwners(ctx, store.Pool, setting.fallback, giveByUpdate)
+			err := EnsureProjectOwners(ctx, database.Pool, setting.fallback, giveByUpdate)
 			if err == nil {
 				t.Fatalf("EnsureProjectOwners(%q) = nil, want a refusal naming LOST and STRAY", setting.fallback)
 			}
@@ -104,7 +107,7 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 					t.Errorf("EnsureProjectOwners(%q) = %q, which names %q: the boot logs it", setting.fallback, err, email)
 				}
 			}
-			if stranded := projectsWithNoOwner(t, store); len(stranded) != 2 {
+			if stranded := projectsWithNoOwner(t, database); len(stranded) != 2 {
 				t.Errorf("projects with no owner = %v, want LOST and STRAY left as they were", stranded)
 			}
 		})
@@ -116,19 +119,19 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 func TestAWriteThatClearsTheOwnerIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'carol@example.com')`); err != nil {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'carol@example.com')`); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
-	_, err := store.Pool.Exec(ctx, `update projects set owner = null where key = 'KEPT'`)
+	_, err := database.Pool.Exec(ctx, `update projects set owner = null where key = 'KEPT'`)
 	if !isSQLState(err, "23514") {
 		t.Fatalf("clearing the owner: %v, want check_violation (23514)", err)
 	}
-	if got := projectOwner(t, store, "KEPT"); got != "carol@example.com" {
+	if got := projectOwner(t, database, "KEPT"); got != "carol@example.com" {
 		t.Fatalf("owner after the refused write = %q, want carol@example.com", got)
 	}
 	// Moving the owner to another person is a write the trigger lets through.
-	if _, err := store.Pool.Exec(ctx, `update projects set owner = 'dave@example.com' where key = 'KEPT'`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update projects set owner = 'dave@example.com' where key = 'KEPT'`); err != nil {
 		t.Fatalf("giving the project to another person: %v", err)
 	}
 }
@@ -139,19 +142,19 @@ func TestAWriteThatClearsTheOwnerIsRefused(t *testing.T) {
 func TestAnOwnerIsANonEmptyLowercaseLogin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'carol@example.com')`); err != nil {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'carol@example.com')`); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
 	for _, owner := range []string{"", "Dave@example.com"} {
-		if _, err := store.Pool.Exec(ctx, `update projects set owner = $1 where key = 'KEPT'`, owner); !isSQLState(err, "23514") {
+		if _, err := database.Pool.Exec(ctx, `update projects set owner = $1 where key = 'KEPT'`, owner); !isSQLState(err, "23514") {
 			t.Errorf("owner %q: %v, want check_violation (23514)", owner, err)
 		}
-		if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner) values ('NEW', 'New', 'carol@example.com', $1)`, owner); !isSQLState(err, "23514") {
+		if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner) values ('NEW', 'New', 'carol@example.com', $1)`, owner); !isSQLState(err, "23514") {
 			t.Errorf("an insert naming owner %q: %v, want check_violation (23514)", owner, err)
 		}
 	}
-	if got := projectOwner(t, store, "KEPT"); got != "carol@example.com" {
+	if got := projectOwner(t, database, "KEPT"); got != "carol@example.com" {
 		t.Fatalf("owner after the refused writes = %q, want carol@example.com", got)
 	}
 }
@@ -162,23 +165,24 @@ func TestAnOwnerIsANonEmptyLowercaseLogin(t *testing.T) {
 func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	if _, err := store.Pool.Exec(ctx, `
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('DEFAULT', 'Default', 'carol@example.com');
 		insert into projects (key, name, default_assignee, owner) values ('NAMED', 'Named', 'carol@example.com', 'dave@example.com');
 	`); err != nil {
 		t.Fatalf("seed projects: %v", err)
 	}
-	if got := projectOwner(t, store, "DEFAULT"); got != "carol@example.com" {
+	if got := projectOwner(t, database, "DEFAULT"); got != "carol@example.com" {
 		t.Errorf("owner of a project inserted with none = %q, want its default assignee carol@example.com", got)
 	}
-	if got := projectOwner(t, store, "NAMED"); got != "dave@example.com" {
+	if got := projectOwner(t, database, "NAMED"); got != "dave@example.com" {
 		t.Errorf("owner of a project inserted with one = %q, want dave@example.com as named", got)
 	}
 }
 
-// giveByUpdate is the store's own stand-in for the boot's giver (access.GiveOwnerless, which this
-// package cannot import): it writes the owner of a project that still has none, and nothing else.
+// giveByUpdate is this package's stand-in for the boot's giver (access.GiveOwnerless), so these
+// tests read EnsureProjectOwners alone: it writes the owner of a project that still has none, and
+// nothing else.
 // The boot's own record of the grant is held by cmd/dispatch's DISPATCH_PROJECT_OWNER_FALLBACK row
 // and access's TestTheBootsGrantIsRecordedAsTheCommandsIs.
 func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) error {
@@ -186,10 +190,10 @@ func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) error {
 	return err
 }
 
-func projectOwner(t *testing.T, store *Store, key string) string {
+func projectOwner(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	var owner *string
-	if err := store.Pool.QueryRow(context.Background(), `select owner from projects where key = $1`, key).Scan(&owner); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select owner from projects where key = $1`, key).Scan(&owner); err != nil {
 		t.Fatalf("read project %s owner: %v", key, err)
 	}
 	if owner == nil {
@@ -198,9 +202,9 @@ func projectOwner(t *testing.T, store *Store, key string) string {
 	return *owner
 }
 
-func projectsWithNoOwner(t *testing.T, store *Store) []string {
+func projectsWithNoOwner(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select key from projects where owner is null order by key`)
+	rows, err := database.Pool.Query(context.Background(), `select key from projects where owner is null order by key`)
 	if err != nil {
 		t.Fatalf("read projects with no owner: %v", err)
 	}

@@ -1,10 +1,11 @@
-package store
+package peoplestore
 
 import (
 	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The sign-in epoch counts every write of people.signed_in_at, whoever makes it, and nothing moves
@@ -14,8 +15,8 @@ import (
 func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	email := "epoch-" + randomDatabaseSuffix(t) + "@d.example"
 	requireEpoch := func(what string, want int64) {
 		t.Helper()
@@ -72,8 +73,8 @@ func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t
 func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	sessions := NewPgSessionStore(database.Pool)
 	email := "principal-" + randomDatabaseSuffix(t) + "@d.example"
 	alice := auth.Principal{Issuer: "https://accounts.google.com", Subject: "subject-1"}

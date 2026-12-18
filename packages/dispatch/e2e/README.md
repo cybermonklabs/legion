@@ -815,6 +815,23 @@ Its selectors use the existing PR identity, not the new reason, so the pre-chang
 Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
 Run neither variant against production.
 
+### Subject and literal-paint extents
+
+`e2e/subject-extent.e2e.ts` reads real comment-thread subjects in the Inbox list and reading pane, and comment titles on a person's page.
+It records summary GETs separately for a key after a leading U+FEFF in a whole text and in a line cut from inside a text, and checks the references each surface draws.
+Its live-turn row holds the parse worker's chunk and requires the whole text's leading key to be linked while the body still carries `data-markdown-pending`.
+Its unavailable-engine row refuses the headless-engine chunk, lets the page spend its normal reload budget, and checks both extents in the literal fallback.
+The piece's leading occurrence stays text while a later occurrence of the same key links.
+
+Run all four rows against an already-built dashboard and the real stack:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  --workers=1 --retries=0 e2e/subject-extent.e2e.ts
+```
+
 ### Lists of options
 
 `e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.

@@ -1,4 +1,4 @@
-package store
+package peoplestore
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 )
 
 // testSigningKey is the one-key set the package's people stores seal under.
-var testSigningKey = auth.SingleSigningKey("signing-key")
+func testSigningKey() auth.SigningKeys { return auth.SingleSigningKey("signing-key") }
 
 // signingKeys is auth.ParseSigningKeys for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
@@ -23,7 +23,7 @@ func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 // repeated GCM nonce under one key reveals the XOR of the two tokens and the authentication key.
 func TestRefreshTokenSealDrawsAFreshNonce(t *testing.T) {
 	t.Parallel()
-	seal := newRefreshTokenSeal(testSigningKey)
+	seal := newRefreshTokenSeal(testSigningKey())
 	if a, b := seal.seal("alice@d.example", "refresh-v1"), seal.seal("alice@d.example", "refresh-v1"); a == b {
 		t.Fatalf("sealing one token twice stored %q both times, want a fresh nonce each time", a)
 	}
@@ -34,7 +34,7 @@ func TestRefreshTokenSealDrawsAFreshNonce(t *testing.T) {
 // It opens under its key alone and under a set that holds its key second, as after a rotation.
 func TestRefreshTokenSealOpensAStoredV1Value(t *testing.T) {
 	t.Parallel()
-	for _, keys := range []auth.SigningKeys{testSigningKey, signingKeys(t, "rotated-signing-key signing-key")} {
+	for _, keys := range []auth.SigningKeys{testSigningKey(), signingKeys(t, "rotated-signing-key signing-key")} {
 		token, err := newRefreshTokenSeal(keys).open("alice@d.example", "v1:r0BoP-FEdLZtGu05-m8CAo8qzvy77FVWOv8itleQYmrMtd_r_rQ")
 		if err != nil || token != "refresh-v1" {
 			t.Fatalf("open under %d keys = %q, %v; want refresh-v1", len(keys.Fingerprints()), token, err)
