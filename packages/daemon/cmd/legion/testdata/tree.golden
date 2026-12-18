@@ -1,4 +1,5 @@
 legion
+legion ci-head	--repo string	--sha string
 legion claims
 legion claims close	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims compact	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
