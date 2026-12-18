@@ -55,9 +55,10 @@ export interface SessionOptions {
   // runs on, and refuses, holds or slows a prompt holding words the row names in its directory
   // (served-rows-held-kit.ts, promptHook).
   promptHook?: boolean;
-  // The bridge's stdout read by the driver, as the shim reads it, and copied to rpc-<n>.jsonl,
-  // where pauseShim stops that read: a shim that falls behind, which keeps the bridge from reading
-  // Claude Code's output and defers a Stop behind it. By default the bridge writes that file itself.
+  // The bridge's stdout read by the driver, as the shim reads it, and copied to the session's rpc
+  // file, where pauseShim stops that read: a shim that falls behind, which keeps the bridge from
+  // reading Claude Code's output and defers a Stop behind it. By default the bridge writes that
+  // file itself.
   pausableShim?: boolean;
 }
 
@@ -603,7 +604,7 @@ export class Session {
       ...bridge,
       pin: this.options.pin,
     });
-    const log = join(this.evidence, `bridge-stderr-${generation}.jsonl`);
+    const log = join(this.evidence, `bridge-stderr-${this.id.slice(0, 8)}-${generation}.jsonl`);
     void (async () => {
       const decoder = new TextDecoder();
       let pending = "";

@@ -12,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInboxNotifier } from "../../../packages/claude-envoy/src/legion-inbox";
 import type { Response } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { Caller, DispatchExchange, Release } from "./served-rows-dispatch-proxy";
@@ -47,8 +47,8 @@ type Rec = Record<string, unknown>;
 const LATE_WITHDRAWAL =
   /^Claude Code did not run this message: the Legion bridge withdrew it \(withdrawn by a stop of turn \S+\)\. Send it again to run it\.$/;
 
-/** The card's words of a Send whose write Dispatch holds (nativeWrittenText). */
-const DELIVERED = "Delivered to the session's conversation.";
+/** The card's headline of a Send whose write Dispatch holds (TargetedMessageCard, deliveryHeadline). */
+const DELIVERED = "Delivered to";
 
 /** The card's waiting line (delivery.ts, waitingText). */
 const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
@@ -204,12 +204,33 @@ async function crashAndStart(
  * Fails each read of the transcript the bridge makes over the session's project directories, as
  * the crash rig's poison does: a directory where another project's transcript file would be. Claude
  * Code reads and writes its own transcript as before, and the repair's look for a frame's row,
- * which opens regular files alone, passes it over. Gives the call that ends the fault.
+ * which opens regular files alone, passes it over. claude-envoy's read of the transcript fails
+ * too, so a restarted plugin offers no restored Send of its own again while the fault stands.
+ * Gives the call that ends the fault.
  */
 function blockReads(ctx: RowContext, session: Session): () => void {
   const project = join(session.config, "projects", "served-rows-unreadable");
   const path = join(project, `${session.id}.jsonl`);
   mkdirSync(path, { recursive: true });
+  return faultEnds(ctx, session, project, path);
+}
+
+/**
+ * Fails only a restart's read of the main and subagent transcript files, as the crash rig's poison
+ * of a subagents directory does: a file where another project's subagents directory of the session
+ * would be. The bridge's read that lets frames go on and claude-envoy's read open no subagents
+ * directory, so both succeed: the plugin offers its restored Send again, and later Sends are
+ * handed over. Gives the call that ends the fault.
+ */
+function blockRestartReads(ctx: RowContext, session: Session): () => void {
+  const project = join(session.config, "projects", "served-rows-unreadable");
+  const path = join(project, session.id, "subagents");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "not a directory\n");
+  return faultEnds(ctx, session, project, path);
+}
+
+function faultEnds(ctx: RowContext, session: Session, project: string, path: string): () => void {
   ctx.record.emit({ kind: "transcript-reads-blocked", session: session.id, path });
   let open = true;
   return () => {
@@ -309,14 +330,20 @@ function showsLateWithdrawal(shown: Shown): boolean {
   );
 }
 
-/** The card and the live row show the written receipt, not the cannot-be-told text. */
+/** The card shows the written receipt, and neither surface reads the cannot-be-told text or a
+ *  held line. The live row of a Send whose turn ran is drawn from that turn's frame, which carries
+ *  no notice of the write (AgentRuntimeThread.tsx, STREAMED_ROW_OUTCOMES). */
 function showsWritten(shown: Shown): boolean {
+  const row = shown.row?.text ?? "";
+  const card = shown.card?.text ?? "";
   return (
     shown.attempt?.write_receipt === "written" &&
-    (shown.row?.text ?? "").includes(DELIVERED) &&
-    !(shown.row?.text ?? "").includes(NOT_YET_KNOWN) &&
-    (shown.card?.text ?? "").includes(DELIVERED) &&
-    !(shown.card?.text ?? "").includes(NOT_YET_KNOWN)
+    shown.row !== undefined &&
+    !row.includes(NOT_YET_KNOWN) &&
+    !row.includes("Held:") &&
+    card.includes(DELIVERED) &&
+    !card.includes(NOT_YET_KNOWN) &&
+    !card.includes("Held:")
   );
 }
 
@@ -667,9 +694,10 @@ export async function stopTakenRepair(ctx: RowContext): Promise<void> {
 /**
  * S5g's tool variant, its no-replay assertion: the stopped turn received a model response with a
  * tool_use before the Stop, so its take is outside decision 3's taken case. After the crash, the
- * restored transcript and the restart, F is taken with its turn incomplete and not handed over
- * again: its tool runs once and one model request carries it. Its R2 part, the Send in the resumed
- * agent's context, leaves the merge set; the row records the card's words for it.
+ * restored transcript and the restart, F is taken and not handed over again: its tool runs once
+ * and one model request carries it. The bridge's repair of the rows it observed may put F's rows
+ * back before that decision, so the row records which take the restart names. Its R2 part, the
+ * Send in the resumed agent's context, leaves the merge set; the row records the card's words for it.
  */
 export async function stopTakenTool(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -739,11 +767,11 @@ export async function stopTakenTool(ctx: RowContext): Promise<void> {
     { toolUse, take }
   );
   check(
-    decided?.includes("with its turn incomplete") === true &&
+    decided?.includes(`the restart takes attempt ${uuidOf(frame)}`) === true &&
       ctx.facts.handoversAfter === 0 &&
       ctx.facts.toolRuns === 1 &&
       ctx.facts.requests === 1,
-    "F is taken with its turn incomplete and not replayed: no handover after the restart, its tool runs once, one model request carries it",
+    "F is taken and not replayed: no handover after the restart, its tool runs once, one model request carries it",
     {
       decided,
       handoversAfter: ctx.facts.handoversAfter,
@@ -1435,9 +1463,10 @@ interface Owed {
 
 /**
  * A person's Send F handed over to a stopped Claude Code (SIGSTOP), then a crash and a restart
- * whose every read of the transcript fails: the restart keeps F owed, and answers F's line, which
- * the restarted plugin offers again, transcript_unread, so the plugin posts the cannot-be-told
- * reply and keeps a receipts-only watch on F.
+ * whose every read of the main and subagent transcript files fails: the restart keeps F owed, and
+ * answers F's line, which the restarted plugin offers again, transcript_unread, so the plugin posts
+ * the cannot-be-told reply and keeps a receipts-only watch on F. The bridge's read that lets
+ * frames go on succeeds, so a later Send is handed over past F at the restart's bound.
  */
 async function owedSend(
   ctx: RowContext,
@@ -1457,7 +1486,7 @@ async function owedSend(
   }
   let unblock: () => void = () => {};
   const restartedAt = await crashAndStart(session, () => {
-    unblock = blockReads(ctx, session);
+    unblock = blockRestartReads(ctx, session);
   });
   const owedLine = await waitFor(
     "the restart to keep F owed on its failed read",
@@ -2047,7 +2076,7 @@ async function judgeWritten(
   );
   check(
     showsWritten(shown) && shown.attempt?.held_reason == null,
-    `${part}: the card and row show the written receipt in place of the cannot-be-told text, with no hold left`,
+    `${part}: the card shows the written receipt, and neither the card nor the row reads the cannot-be-told text or a held line, with no hold left`,
     shown
   );
   return posts;
@@ -2609,6 +2638,18 @@ async function queuedBeforeSnapshot(ctx: RowContext, facts: Rec): Promise<void> 
       unblock = blockReads(ctx, session);
     });
     await view.reload();
+    // The restart's bound lets S past the attempts its failed read left owed only where Dispatch
+    // dates S more than restoredSkew (2 s) after the journal's newest transcript_read record
+    // (goesPastOwed); otherwise S waits with them, held as undecided input.
+    const readAt = Math.max(
+      0,
+      ...session
+        .journalFile()
+        .filter((record) => record.kind === "transcript_read")
+        .map((record) => Date.parse(String(record.at)))
+    );
+    await sleep(Math.max(0, readAt + 3_000 - Date.now()));
+    facts.readAt = readAt;
     const s = token("S");
     const sent = await view.send(
       `Legacy-unknown row S, before the first snapshot: reply with ${s}.`
@@ -2814,10 +2855,11 @@ export async function heldCutFinal(ctx: RowContext): Promise<void> {
 
 /**
  * H: a drain leaves an unresolved hold and its line in place. F stays undecided and owned after a
- * restart whose every read fails (held undecided_input); G, past it, has its first answer held at
- * the capture while the store is stopped, so the session line reads output held beside F. Once
- * the store returns, G's output drains and G is written, while F's hold and its held line stay:
- * the session line reads "1 message held: the session has not confirmed whether it arrived".
+ * restart whose read of the main and subagent files fails (held undecided_input, beside the
+ * cannot-be-told text of its owed line); G, past it, has its first answer held at the capture
+ * while the store is stopped, so the session line reads output held beside F. Once the store
+ * returns, G's output drains and G is written, while F's hold and its held line stay: the session
+ * line reads "1 message held: the session has not confirmed whether it arrived".
  */
 export async function heldDrainKeeps(ctx: RowContext): Promise<void> {
   const facts = ctx.facts;

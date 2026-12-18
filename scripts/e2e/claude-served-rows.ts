@@ -666,7 +666,7 @@ const ROWS: Row[] = [
     name: "stop-taken-tool",
     check: "c-held-status-view",
     procedure:
-      "S5g's tool variant, its no-replay assertion: a Stop during the turn's tool call, a crash, the transcript restored; taken with its turn incomplete, never replayed",
+      "S5g's tool variant, its no-replay assertion: a Stop during the turn's tool call, a crash, the transcript restored; taken, never replayed",
     hooks: "no: the Stop comes while the turn's tool runs, and the claims are of the restart",
     run: stopTakenTool,
   },
