@@ -271,3 +271,48 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 		t.Fatalf("the held replacement of issue A lost its record: %+v", standing)
 	}
 }
+
+// The ask-only pass opens no round and opens no ended round again: with no round it asks and posts
+// nothing; with a round open it queues one ask however often it runs; and once the round's end is
+// pending or landed it asks nothing more, even over claims read before the end. The ask of a round
+// (askRound) asks nothing of a round the walk has ended, even over claims read before the end
+// whose ask has since been published.
+func TestPodUpdateAskSettleDoesNotOpenOrReopenRounds(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+		t.Fatalf("the ask-only pass opened a round: %+v", c)
+	}
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	claims := rig.snapshot()
+	for range 2 {
+		rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	}
+	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+		t.Fatalf("the ask-only passes queued %d asks, want exactly one", len(rows))
+	}
+	// The lane publishes the ask, which marks the claim and deletes the row; claims, read before,
+	// still shows the claim unasked.
+	rig.runLane()
+	release := rig.holdInDecision(claim.RoleImplementer)
+	rig.s.endPodUpdates(podUpdateIssue, claims, podUpdateRound)
+	rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	rig.s.askRound(rig.ctx, podUpdateIssue, claims, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+		t.Fatalf("a round whose end is pending was asked again: %d rows", len(rows))
+	}
+	release()
+	rig.awaitClaim(claim.RoleImplementer, "the pending end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	// A pass over claims read before the end reads the ended machine again and never posts an open.
+	rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	rig.settleAll()
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+		t.Fatalf("the ask-only pass opened an ended round again: %+v", c)
+	}
+	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+		t.Fatalf("an ended round was asked again: %d rows", len(rows))
+	}
+}
