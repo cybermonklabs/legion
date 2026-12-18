@@ -457,6 +457,9 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
+	if passes, closed := service.schemaRechecks.passes.Load(), service.schemaRechecks.closed.Load(); passes != 1 || closed != 1 {
+		t.Errorf("the pass that closed the older page's socket counted %d passes and %d closed sockets, want 1 and 1", passes, closed)
+	}
 
 	requireRevokedClose(t, older, "the older page's socket")
 	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {

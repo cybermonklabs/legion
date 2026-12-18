@@ -169,6 +169,32 @@ export function roomCounters(artifactId: string, process: DispatchProcess): Prom
   return processHook(process, "GET", `/api/v1/artifacts/${artifactId}/_test/room-counters`);
 }
 
+/** What `process`'s schema-admission re-check did since it started
+ *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the writable document sockets they
+ *  closed, and the live window that paces them, in milliseconds. */
+export interface SchemaRechecks {
+  readonly passes: number;
+  readonly closed: number;
+  readonly live_window_ms: number;
+}
+
+/** Reads `process`'s re-check counts (`SchemaRechecks`), refusing any answer but those. */
+export async function schemaRechecks(process: DispatchProcess): Promise<SchemaRechecks> {
+  const answer = await processHook(process, "GET", "/api/v1/artifacts/_test/schema-rechecks");
+  const body = answer.body as Partial<SchemaRechecks> | null;
+  if (
+    answer.status !== 200 ||
+    typeof body?.passes !== "number" ||
+    typeof body.closed !== "number" ||
+    typeof body.live_window_ms !== "number"
+  ) {
+    throw new Error(
+      `process ${process} answered its schema re-check counts ${answer.status} ${JSON.stringify(answer.body)}`
+    );
+  }
+  return { closed: body.closed, live_window_ms: body.live_window_ms, passes: body.passes };
+}
+
 /** One read of the document's live text on one process: its status, the error code of a refusal,
  *  and the Markdown and version of an answer. */
 export interface TextRead {

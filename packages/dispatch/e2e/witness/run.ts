@@ -14,20 +14,20 @@
  *  precondition is an unexercised schedule, never no loss.
  *
  *  Once every hold is released and the room has settled it reads the room's verdict on each
- *  process, waits one schema-admission re-check and reads it again, then reads the stored state,
- *  the live Markdown and newest version on each process, each writer page's pending edits before
- *  and after a reload, the reloaded page, and a fresh reader in a fresh context on each process.
+ *  process, waits until one schema-admission re-check has run on each process (`recheck.ts`) and
+ *  reads it again, then reads the stored state, the live Markdown and newest version on each
+ *  process, each writer page's pending edits before and after a reload, the reloaded page, and a
+ *  fresh reader in a fresh context on each process.
  *  Every read is made here, inside the row, before any quiesce or reset: `resetDatabase`'s
  *  quiesce closes rooms and cancels settlement (`docs/service.go`), so it is cleanup, never an
  *  observation barrier. It judges every surface (`judge.ts`), writes and attaches the record
  *  (`record.ts`), and only then closes what it opened. A run that met any error throws
  *  `WitnessError` after the record is attached, so no error reads as a loss or as no loss.
  *
- *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
- *  has, and adds no hook of its own. */
+ *  It runs on the server and web of the build under test, reading routes, test hooks and tables
+ *  of that build; the re-check's count is the one hook it reads that the server serves for it. */
 
 import { execFile } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -43,7 +43,6 @@ import {
   harnessProcessCount,
   webDistOf,
 } from "../harness-processes";
-import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
@@ -57,6 +56,7 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
+import { awaitRecheck } from "./recheck";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
 import {
@@ -112,10 +112,6 @@ const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
  *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
  *  settlement, its version and the catch-up of the other process. */
 const QUIET_MS = 1_500;
-
-/** How long past a schema-admission re-check a run waits for one to have run: the re-check runs
- *  every live window of the registry (`RunSchemaAdmission`, `processes.LiveWindow`). */
-const RECHECK_MS = (liveWindowSeconds + 2) * 1_000;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -744,8 +740,17 @@ async function observe(driving: Driving): Promise<void> {
   const { record, run } = driving;
   record.verdict.settled = await verdictNow(driving);
   // The claim is a span: the room's verdict once one schema-admission re-check has run, which the
-  // server makes on its own ticker, every live window of the registry, and reports nowhere.
-  await sleep(RECHECK_MS);
+  // server makes on its own ticker, every live window of the registry, and counts for its hooks.
+  const recheck = await awaitRecheck({
+    others: () => [
+      ...driving.readers.map((reader) => reader.wire.closes),
+      ...[...driving.probes.values()].map((probe) => probe.closes),
+    ],
+    processes: driving.processes,
+    remaining: (cap) => remaining(driving, cap),
+    writers: [...driving.pages.values()].map((page) => page.wire),
+  });
+  note(driving, "a schema-admission re-check ran on every process", recheck);
   record.verdict.rechecked = await verdictNow(driving);
 
   const final = await readStored(driving.artifactId);
