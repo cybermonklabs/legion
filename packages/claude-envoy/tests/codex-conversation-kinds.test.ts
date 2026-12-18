@@ -28,6 +28,7 @@ import {
   putInbox,
   recordFollowing,
   recordQueued,
+  startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { historyRequest, replayRequest } from "./agent-stream-harness"
@@ -90,6 +91,11 @@ const PICTURE = "/work/new-project/dot.png"
 const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
 
+/** The heading of a developer item that no record of the plugin's names, on a rollout whose items
+ *  carry no kind: Codex's instructions and a hook's context are then written alike. */
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
 // This is the expected conversation, not a list of the reader's events or a copy of its switch.
 // Each key names the source entry in the committed rollout, and an entry with no id of its own,
 // such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
@@ -101,6 +107,8 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
   "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
+  // The plugin's own SessionStart context, which its `contexts/` record names, whole.
+  "session-start": [{ origin: "Codex hook" }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
   "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
@@ -725,11 +733,15 @@ function queuedMessage(directory: string, id: string, words: string, item: Codex
   return userMessage(id, words, clientId)
 }
 
-/** The session's inbox for the committed rollout: the hook context of `inbox-wrapper` and the
- *  two lines the plugin queued while the session was idle, each kept under the client id its line
- *  carries, as the plugin keeps it when it delivers them. */
+/** The session's inbox for the committed rollout: the context of the plugin's SessionStart hook,
+ *  the hook context of `inbox-wrapper` and the two lines the plugin queued while the session was
+ *  idle, each kept under the client id its line carries, as the plugin keeps it when it delivers
+ *  them. */
 const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
 beforeAll(async () => {
+  const start = rollout.find((line) => line.payload.id === "session-start")?.payload.content[0]
+  if ((await startContext(kindsInbox, start?.text ?? "")) !== start?.text)
+    throw new Error("the SessionStart context is not the rollout's")
   const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
   const context = await hookContext(kindsInbox, [
     {
@@ -1698,8 +1710,7 @@ test("keeps hiding every local path the session has had once a newer turn change
     inboxDeliveries(inbox),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
-  // Items with no kind and no record of the plugin's naming them: Codex's instructions or a hook's.
-  const developer = `senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`
+  const developer = `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`
   expect(messages.map((message) => message.parts)).toEqual([
     [
       { type: "text", text: developer },
@@ -1714,6 +1725,63 @@ test("keeps hiding every local path the session has had once a newer turn change
       { type: "text", text: "From /home/second" },
     ],
     [{ type: "text", text: "From /home/second" }],
+  ])
+})
+
+/** Lines a real Codex 0.149.0, the last release whose rollout items carry no kind, wrote for one
+ *  `codex exec` turn run against a stand-in model with one SessionStart hook of no plugin's: the
+ *  turn's start, its developer message of two tagged instruction items, its environment, its turn
+ *  context, the hook's context and the person's message. Byte for byte, but for the recording
+ *  machine's work directory, written `/work/old-codex`, and Codex home, `/home/user/.codex`. */
+const KINDLESS_ROLLOUT = readFileSync(join(FIXTURES, "rollout-0.149.0-kindless.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+  .map((raw) => JSON.parse(raw))
+
+test("shows each developer item of a recorded Codex 0.149.0 rollout, tagged instructions and a hook's context alike, whole under the senders not recorded", async () => {
+  const content = (id: string): readonly { text: string }[] =>
+    KINDLESS_ROLLOUT.find((line) => line.payload.id === id)?.payload.content ?? []
+  const instructions = content("msg_01a28946-1fd8-7670-9cb8-75d887ba445b")
+  const environment = content("msg_01a28946-1fd8-7670-9cb8-75e2be432a5a")
+  const hook = content("msg_01a28946-2004-7bc0-880e-12df546764e5")
+  expect(instructions.map((item) => item.text.slice(0, item.text.indexOf("\n")))).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+  ])
+  expect(hook.map((item) => item.text)).toEqual(["PROBE CONTEXT FROM A SESSIONSTART HOOK"])
+  // The work directory and every writable root the permissions item names are local paths.
+  const words = (item: { text: string } | undefined) => ({
+    type: "text",
+    text: (item?.text ?? "")
+      .replaceAll("/work/old-codex", "[local path]")
+      .replaceAll("`/tmp`", "`[local path]`"),
+  })
+  const heading = {
+    type: "text",
+    text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  }
+
+  expect(shownRows(await rowsFor(KINDLESS_ROLLOUT))).toEqual([
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75d887ba445b:0",
+      parts: [heading, words(instructions[0])],
+    },
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75d887ba445b:1",
+      parts: [heading, words(instructions[1])],
+    },
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75e2be432a5a",
+      parts: [
+        { type: "text", text: `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        words(environment[0]),
+      ],
+    },
+    { id: "e:msg_01a28946-2004-7bc0-880e-12df546764e5", parts: [heading, words(hook[0])] },
+    {
+      id: "01a28946-200a-7971-a08c-4da4dec609ce",
+      parts: [{ type: "text", text: "Reply with one word." }],
+    },
   ])
 })
 
@@ -2559,13 +2627,14 @@ const PERMISSIONS = [
 
 // A world-state change mid-turn writes the permissions before the environment and starts no turn
 // (core/src/session/mod.rs:3416-3448), so the permissions row names its own paths.
+// With no kinds, the tag tells no sender: the item is Codex's instructions or a hook's context.
 const permissionsKinds = [
-  ["with its kind", ["permissions.instructions"]],
-  ["by its tag on a rollout with no kinds", undefined],
+  ["with its kind", "Codex instructions", ["permissions.instructions"]],
+  ["by its tag on a rollout with no kinds", DEVELOPER_SENDERS_NOT_RECORDED, undefined],
 ] as const
 test.each(permissionsKinds)(
-  "hides the writable roots and the denied paths of a permissions item found %s",
-  async (_label, kinds) => {
+  "hides the writable roots and the denied paths of a permissions item found %s, under %s",
+  async (_label, origin, kinds) => {
     const frames = await rowsFor([
       {
         type: "response_item",
@@ -2585,9 +2654,21 @@ test.each(permissionsKinds)(
       .replace("`/home/ada/work`", "`[local path]`")
       .replace("`/home/ada/.ssh`", "`[local path]`")
     expect(hidden).toContain("- glob `**/*.pem`")
-    expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
-      ["e:permissions", { type: "text", text: hidden }],
-      ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:permissions",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: hidden },
+        ],
+      },
+      {
+        id: "e:later",
+        parts: [
+          { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: "Never open [local path]/id_ed25519." },
+        ],
+      },
     ])
   },
 )
