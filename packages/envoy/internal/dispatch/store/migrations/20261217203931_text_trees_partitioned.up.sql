@@ -30,7 +30,9 @@
 -- parent keeps with the same key. Postgres plans its prepared statements again against the parent,
 -- and its stores at its own version route to the legacy partition. Rollback: an image rollback alone
 -- while a partition covers the rolled-back release's version (on production, the legacy partition);
--- a revert of this change ships this file's .down.sql as a forward migration with it.
+-- a revert of this change ships this file's .down.sql as a forward migration with it, which takes
+-- text_trees back whether retention has dropped the legacy partition or not, and deletes the three
+-- migrations' versions so a later build partitions the table again.
 set local lock_timeout = '1s';
 set local statement_timeout = '2s';
 create table public.text_trees_partitioned (

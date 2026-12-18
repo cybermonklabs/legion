@@ -3,7 +3,12 @@ package store
 import (
 	"context"
 	"math"
+	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The three migrations that partition text_trees by display-tree version (INFRA-9244): the CHECK
@@ -212,20 +217,8 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	}
 	insertTextTrees(t, store, 11, 1, "v11")
 
-	down, err := migrationFiles.ReadFile("migrations/20261217203931_text_trees_partitioned.down.sql")
-	if err != nil {
-		t.Fatalf("read M3's rollback: %v", err)
-	}
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, string(down)); err != nil {
-		_ = tx.Rollback(ctx)
+	if err := runTextTreesDown(t, store); err != nil {
 		t.Fatalf("run M3's rollback: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit M3's rollback: %v", err)
 	}
 
 	var oid uint32
@@ -244,5 +237,219 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	}
 	if got := countAtVersion(t, store, 10); got != 2 {
 		t.Errorf("a read at version 10 after the rollback answers %d rows, want 2", got)
+	}
+}
+
+// runTextTreesDown runs M3's .down.sql on store's database in one transaction, as an operator does
+// with psql -1, and returns its error.
+func runTextTreesDown(t *testing.T, store *Store) error {
+	t.Helper()
+	ctx := context.Background()
+	down, err := migrationFiles.ReadFile("migrations/20261217203931_text_trees_partitioned.down.sql")
+	if err != nil {
+		t.Fatalf("read M3's rollback: %v", err)
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, string(down)); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// textTreesShape is what text_trees is, one fact a line, sorted: its kind and options, each column
+// with its type, storage, nullability and default, each index's definition and each constraint's.
+func textTreesShape(t *testing.T, store *Store) []string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), `
+		select 'kind ' || c.relkind::text || ' options ' || coalesce(array_to_string(c.reloptions, ','), '')
+		  from pg_class c where c.oid = 'public.text_trees'::regclass
+		union all
+		select 'column ' || a.attnum || ' ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+		       || ' storage ' || a.attstorage::text || case when a.attnotnull then ' not null' else '' end
+		       || coalesce(' default ' || pg_get_expr(d.adbin, d.adrelid), '')
+		  from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+		 where a.attrelid = 'public.text_trees'::regclass and a.attnum > 0 and not a.attisdropped
+		union all
+		select 'index ' || pg_get_indexdef(x.indexrelid) from pg_index x where x.indrelid = 'public.text_trees'::regclass
+		union all
+		select 'constraint ' || k.conname || ' ' || pg_get_constraintdef(k.oid) from pg_constraint k where k.conrelid = 'public.text_trees'::regclass
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read text_trees' shape: %v", err)
+	}
+	shape, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read text_trees' shape: %v", err)
+	}
+	return shape
+}
+
+// textTreeTablesBesides is the tables named text_trees_<something> besides the bookkeeping tables
+// text_tree_rebuild and text_tree_builds: partitions, attached or not, and their leftovers.
+func textTreeTablesBesides(t *testing.T, store *Store) []string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), `select relname::text from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname like 'text\_trees\_%' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+// partitioningVersionsRecorded is the versions of the three partitioning migrations
+// schema_migrations records.
+func partitioningVersionsRecorded(t *testing.T, store *Store) []int64 {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), `select version from schema_migrations where version = any($1) order by 1`,
+		[]int64{textTreesLegacyCheckVersion, textTreesLegacyValidateVersion, textTreesPartitionedVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return versions
+}
+
+// Once retention has dropped text_trees_legacy - which a fresh database's first pass does, its
+// legacy partition covering no version, and production's once its bound passes H - M3's .down.sql
+// still takes text_trees back: it drops the partitioned parent with its partitions, and a
+// standalone text_trees_v<N> a pass left, and makes text_trees as 20261105121325 made it, empty,
+// since its rows are a cache. It deletes the three partitioning migrations' versions, so a later
+// build that holds them partitions the table again.
+func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartition(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	original := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyCheckVersion-1))
+	store := openTestStore(t)
+	for _, version := range []int{12, 13, 14} {
+		if err := EnsureTextTreePartition(ctx, store.Pool, version); err != nil {
+			t.Fatalf("make the partition of version %d: %v", version, err)
+		}
+	}
+	insertTextTrees(t, store, 13, 2, "seed")
+	dropped, _, err := DropTextTreePartitionsBelow(ctx, store.Pool, 13)
+	if err != nil {
+		t.Fatalf("drop the partitions below 13: %v", err)
+	}
+	if !slices.Contains(dropped, "text_trees_legacy") {
+		t.Fatalf("control: the pass below 13 dropped %v, want text_trees_legacy among them", dropped)
+	}
+	// A standalone table a pass left between its detach and its DROP.
+	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees detach partition public.text_trees_v13`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runTextTreesDown(t, store); err != nil {
+		t.Fatalf("run M3's rollback with the legacy partition gone: %v", err)
+	}
+	if got := textTreesShape(t, store); !slices.Equal(got, original) {
+		t.Errorf("after the rollback text_trees is\n  %s\nwant it as 20261105121325 made it:\n  %s", strings.Join(got, "\n  "), strings.Join(original, "\n  "))
+	}
+	if others := textTreeTablesBesides(t, store); len(others) != 0 {
+		t.Errorf("after the rollback the tables %v are left, want none", others)
+	}
+	if recorded := partitioningVersionsRecorded(t, store); len(recorded) != 0 {
+		t.Errorf("after the rollback schema_migrations records %v, want none of the partitioning migrations' versions", recorded)
+	}
+}
+
+// M3's .down.sql run by hand, then the next boot of a build that holds the partitioning migrations:
+// the boot runs them again, since the rollback deleted their versions, and a store lands in a
+// partition. Were the versions left recorded, the boot would skip them, text_trees would stay a
+// plain table, and every ensure's ATTACH would fail (42809).
+func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	insertTextTrees(t, store, 0, 2, "seed")
+	if err := runTextTreesDown(t, store); err != nil {
+		t.Fatalf("run M3's rollback: %v", err)
+	}
+	var kind string
+	if err := store.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" {
+		t.Fatalf("control: text_trees is of kind %q after the rollback, want the plain table r", kind)
+	}
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate after the rollback: %v", err)
+	}
+	if err := store.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "p" {
+		t.Errorf("text_trees is of kind %q after the next boot's migrations, want the partitioned parent p", kind)
+	}
+	if err := InsertTextTrees(ctx, store.Pool, 12, func(ctx context.Context) error {
+		_, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('after the roll forward'), 0, 12, '\x7b7d')`)
+		return err
+	}); err != nil {
+		t.Fatalf("store at version 12 after the roll forward: %v", err)
+	}
+	var table string
+	if err := store.Pool.QueryRow(ctx, `select tableoid::regclass::text from text_trees where version = 12`).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	if table != "text_trees_v12" {
+		t.Errorf("the row of version 12 landed in %s, want text_trees_v12", table)
+	}
+	if got := countAtVersion(t, store, 0); got != 2 {
+		t.Errorf("a read at version 0 answers %d rows after the roll forward, want the 2 the legacy table kept", got)
+	}
+}
+
+// M3's .down.sql shipped as a revert's forward migration: the revert build's set holds none of the
+// three partitioning files and holds the rollback under a version of its own. The runner leaves the
+// three recorded versions with no file as they are, runs the rollback - its first lock among them -
+// and records it; text_trees is the plain table again and the three versions are gone, so a later
+// build that holds them partitions the table again.
+func TestTheSwapsRollbackRunsAsARevertsForwardMigration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	insertTextTrees(t, store, 0, 2, "seed")
+	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
+		t.Fatalf("make the partition of version 12: %v", err)
+	}
+	revert := migrationsWithout(t, "20261217203929_text_trees_legacy_check", "20261217203930_text_trees_legacy_validate", "20261217203931_text_trees_partitioned")
+	down, err := migrationFiles.ReadFile("migrations/20261217203931_text_trees_partitioned.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const revertVersion = 20261217203932
+	revert["migrations/20261217203932_text_trees_unpartitioned.up.sql"] = &fstest.MapFile{Data: down}
+
+	if err := store.migrate(ctx, revert); err != nil {
+		t.Fatalf("migrate the revert build's set: %v", err)
+	}
+	var kind string
+	var revertRecorded bool
+	if err := store.Pool.QueryRow(ctx, `select (select relkind::text from pg_class where oid = 'public.text_trees'::regclass),
+		exists(select from schema_migrations where version = $1)`, revertVersion).Scan(&kind, &revertRecorded); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" || !revertRecorded {
+		t.Errorf("after the revert build's migrations text_trees is of kind %q and its rollback recorded %t, want the plain table r and the rollback recorded", kind, revertRecorded)
+	}
+	if recorded := partitioningVersionsRecorded(t, store); len(recorded) != 0 {
+		t.Errorf("after the revert build's migrations schema_migrations records %v, want none of the partitioning migrations' versions", recorded)
+	}
+	if got := countAtVersion(t, store, 0); got != 2 {
+		t.Errorf("a read at version 0 after the revert answers %d rows, want the 2 the legacy table kept", got)
+	}
+	if others := textTreeTablesBesides(t, store); len(others) != 0 {
+		t.Errorf("after the revert the tables %v are left, want none", others)
 	}
 }

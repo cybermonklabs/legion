@@ -5,7 +5,8 @@ body: |-
   The table as it stood becomes the partition `text_trees_legacy`, attached unscanned for every version below one above the highest it held (11 on production); each later version gets a partition of its own, which the boot makes before it serves and a store makes where none covers its version.
   The retention's bound is unchanged.
   Its line `dispatch: display tree retention dropped older versions` now gives the tables it dropped (`partitions`), the ones whose drop it skipped and the cursors it deleted, and `dispatch: display tree retention progress` is gone.
-  A revert of this change must ship `20261217203931`'s `.down.sql` as a forward migration with it, and no display-tree version raise may deploy before this change is live.
+  A revert of this change must ship `20261217203931`'s `.down.sql` as a forward migration with it; it takes `text_trees` back whether retention has dropped the legacy partition or not, and deletes the three migrations' versions so a later build partitions the table again.
+  No display-tree version raise may deploy before this change is live.
 time: 2026-12-17T21:31:33Z
 custom:
   Issue: INFRA-9244
