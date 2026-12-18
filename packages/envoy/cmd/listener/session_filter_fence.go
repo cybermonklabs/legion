@@ -381,8 +381,11 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	// A ctx that had ended before the write began says nothing of this write's wait for the lock:
 	// the write has no budget left to wait or call in, so it takes no lock and says the budget had
 	// ended. The settle of a registration this listener did not answer runs on that registration's
-	// own budget (registerSession), which the registration's own work has often spent.
+	// own budget (registerSession), which the registration's own work has often spent. It leaves
+	// the filter unconfirmed as a lock that was not free does (filterUnconfirmed), so the
+	// session's registration after it takes the full path, which sets the filter.
 	if err := ctx.Err(); err != nil {
+		m.filterUnconfirmed(sessionID)
 		m.logger.Warn("session consumer filter left unchanged: the filter write's budget had ended before the write began; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the filter write's budget had ended before the write began: %w", err)
