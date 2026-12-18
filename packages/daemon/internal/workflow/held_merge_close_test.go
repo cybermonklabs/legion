@@ -431,3 +431,22 @@ func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen(t *tes
 		t.Fatalf("the set-back = %q, want it to say that the child stays held while b is not done", notice.Reason)
 	}
 }
+
+// The owning architect's done on a merged child held with its task stopped stands it in verifying
+// though task b of its plan is not done, where b stands as merged: its steps passed and its own
+// pull request, #45 on legion/LEGION-209.b, merged, so no return can change it and it holds neither
+// a task that needs it nor the merge.
+//
+// The fault it catches is the stopped merge's read of the plan's other tasks counting b as open,
+// under which the child stays held for a task nothing can return.
+func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged(t *testing.T) {
+	t.Parallel()
+	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskStopped}
+	standing := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)}
+	rig := heldMergedChild(t, merges, standing)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: 45,
+		Branch: claim.IssueBranch(waitChild) + ".b", Base: claim.IssueBranch(waitChild), HeadSHA: "head-b", Failing: []string{}})
+	architectsDone(rig)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
+}

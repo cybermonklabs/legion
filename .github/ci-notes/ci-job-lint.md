@@ -9,7 +9,7 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`, as `//.github/scripts:shellcheck_changed` is); merge groups run reached checks and Bazel's cache answers unchanged inputs.
+Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The test inventory is a whole-graph check in the `targets` job or a test leg.
@@ -69,7 +69,8 @@ The text check still runs first, only on a ready pull request or a merge group, 
 Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
 Cancellation still stops the report's wait; non-pull-request runs do no report work.
 
-The job checks out the full pull-request merge tree and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
 It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.

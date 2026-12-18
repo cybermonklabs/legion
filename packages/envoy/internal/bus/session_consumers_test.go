@@ -2538,14 +2538,15 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 // offline in `offline` and in `missing`, and one all of whose peers are offline as a stand-in
 // record with an empty name beside its name in `missing` (consumerListPage). A page can also name
 // one consumer in two places: as an answered record and in `missing`, or as two answered records.
-// ListSessionConsumers lists every answered session consumer of every page once, and none that its
-// page names in `missing` or `offline` or answers with an empty name, and asks each page at the
-// offset past the positions of the page before it, each consumer one position however many places
-// its page names it in, so a page that answers no record does not end the read. Each row's list is
-// served by a stand-in for the server's list handler (serveConsumerList) on a core server with no
-// JetStream, where it is the only answer, from pages built of the shapes of the committed fixtures
-// (loadConsumerListShapes); the row holds the read to the exact session ids it lists and to the
-// exact offsets of the pages it asks for.
+// ListSessionConsumers lists every answered session consumer of every page once, and none that a
+// page names in `missing` or `offline` or answers with an empty name. It asks each page after the
+// first at the offset of the last position of the page before it, with which the page must share
+// exactly one name (readConsumerList), each consumer one position however many places its page
+// names it in, so a page that answers no record but the one it shares does not end the read. Each
+// row's list is served by a stand-in for the server's list handler (serveConsumerList) on a core
+// server with no JetStream, where it is the only answer, from pages built of the shapes of the
+// committed fixtures (loadConsumerListShapes); the row holds the read to the exact session ids it
+// lists, or to the list's failure, and to the exact offsets of the pages it asks for.
 func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
@@ -2561,43 +2562,45 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		at func(t *testing.T, i int) listPosition
 		// offsets are the offsets of the pages the read must ask for, in order.
 		offsets []int
+		// unsettled says the list must fail, since none of its reads adds up.
+		unsettled bool
 	}{
-		// Positions 256-511, the whole second page, are missing: that page answers no record, and
-		// the read goes on past it to the third. A read that advanced by the records of a page
-		// alone would stop at that page, having asked for the pages at 0 and 256, and list none
-		// of 512-599.
-		{name: "missing_page", total: 600, held: 600, offsets: []int{0, 256, 512}, at: func(t *testing.T, i int) listPosition {
+		// Positions 256-511 are missing: the page at 255 answers one record, ses_255, the one it
+		// shares with the first page, and names the 255 after it in `missing`, so the read goes on
+		// to the page at 510 and lists 512-599. A read that counted a page's records alone would
+		// find the page at 255 naming no consumer past the one it shares, and never list 512-599.
+		{name: "missing_page", total: 600, held: 600, offsets: []int{0, 255, 510}, at: func(t *testing.T, i int) listPosition {
 			if i >= 256 && i < 512 {
 				return shapes.missing(t, i)
 			}
 			return shapes.session(t, i)
 		}},
 		// Position 100 is a stand-in: its record, with an empty name, and its name in `missing`
-		// are one position, so the first page holds 256 positions and the read asks for position
-		// 256 next, and position 100's session is not listed. A read that counted the stand-in's
-		// empty name as a position beside its name in `missing` would ask for the page at 257
-		// next, never reading position 256, the answered session that follows the first page. A
-		// read that advanced by the records of a page alone asks for the same pages as this one
-		// here, since it counts the stand-in's record among the 256: this row does not tell that
-		// read apart, and missing_page does.
-		{name: "unnamed_standin_boundary", total: 260, held: 260, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		// are one position, so the first page holds 256 positions and the read asks for the page
+		// at 255 next, which shares ses_255 with it, and position 100's session is not listed. A
+		// read that counted the stand-in's empty name as a position beside its name in `missing`
+		// would ask for the page at 256 next, which shares no name with the first page, so none of
+		// its reads would add up. A read that counted a page's records alone asks for the same pages
+		// as this one here, since it counts the stand-in's record among the 256: this row does not
+		// tell that read apart, and missing_page does.
+		{name: "unnamed_standin_boundary", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.standIn(t, i)
 			}
 			return shapes.session(t, i)
 		}},
 		// Positions 10-15 are offline, each named in `offline` and in `missing` with no record:
-		// each is one position, not one for each field that names it, so the second page starts
-		// at 256, and none of them is listed.
-		{name: "offline_missing_overlap", total: 300, held: 300, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		// each is one position, not one for each field that names it, so the second page is asked
+		// at 255, and none of them is listed.
+		{name: "offline_missing_overlap", total: 300, held: 300, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i >= 10 && i <= 15 {
 				return shapes.offline(t, i)
 			}
 			return shapes.session(t, i)
 		}},
 		// Position 0 is a listener's durable, no session consumer: it is a position of its page,
-		// so the second page starts at 256, and it is not listed.
-		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		// so the second page is asked at 255, and it is not listed.
+		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
@@ -2606,18 +2609,19 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// Position 100 is ses_100's answered session record, whose name the page also names in
 		// `missing` and not in `offline`. A consumer its page names missing is not listed, whatever
 		// record names it, so ses_100 is not; its record and its name are one position, so the
-		// first page holds 256 positions and the read asks for the page at 256 next, which lists
+		// first page holds 256 positions and the read asks for the page at 255 next, which lists
 		// ses_256 and ses_257. A read that handed on every named record would list ses_100, and one
-		// that counted the record and the name apart would ask for the page at 257 and never list
-		// ses_256. nats-server v2.15.1 names an answered consumer in `missing` only with an offline
-		// reason beside it, as answered_and_offline holds: it puts each info reply it reads either
-		// in `consumers` or, with an offline reason, in `offline` and `missing`
+		// that counted the record and the name apart would ask for the page at 256, which shares no
+		// name with the first page, so none of its reads would add up. nats-server v2.15.1
+		// names an answered consumer in `missing` only with an offline reason beside it, as
+		// answered_and_offline holds: it puts each info reply it reads either in `consumers` or,
+		// with an offline reason, in `offline` and `missing`
 		// (server/jetstream_cluster.go:12125-12135), and it names a consumer in `missing` alone only
 		// as a stand-in, whose record has an empty name (12091-12100), or once its info reply has
 		// not come by its 4 s timeout, with no record (12119-12124). So this row holds the `missing`
 		// half of the rule apart from `offline`: a read that left out only the names in `offline`
 		// lists ses_100 here, and passes answered_and_offline, whose name is in both fields.
-		{name: "answered_and_missing", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		{name: "answered_and_missing", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredMissing(t, i)
 			}
@@ -2632,8 +2636,8 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// answers the same info request with an offline reason 500 ms after it
 		// (server/jetstream_cluster.go:722-725, errRespDelay), beside the record the consumer's
 		// leader answers. ses_100 is not listed, and its record and its names are one position, so
-		// the first page holds 256 positions and the read asks for the page at 256 next.
-		{name: "answered_and_offline", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		// the first page holds 256 positions and the read asks for the page at 255 next.
+		{name: "answered_and_offline", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredOffline(t, i)
 			}
@@ -2646,24 +2650,43 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// server/jetstream_cluster.go:12115 and 12125-12128), so two replies to one consumer's info
 		// request that both carry a record are two records of one name. ses_100 is listed once, and
 		// its two records are one position, so the first page holds 256 positions and the read asks
-		// for the page at 256 next; a read that counted every record would ask for the page at 257
-		// and never list ses_256.
-		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		// for the page at 255 next; a read that counted every record would ask for the page at
+		// 256, which shares no name with the first page, so none of its reads would add up.
+		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
 			return shapes.session(t, i)
 		}},
-		// The list names 256 consumers and reports a total of 300: the page at 256 names no
-		// consumer in any field, and the read ends there rather than asking for that page again.
-		// A page past a list's end never answers so, since the offset reaches the total first: a
-		// clustered server's page past the end reports a total of 0 (nats-server v2.15.1
+		// Position 0 is the consumer the server sorts first, whose name, ses_999, sorts after every
+		// other: a clustered server sorts its consumers by the configured name and reports the
+		// assigned one, and a consumer made on the bare create subject keeps an empty configured name
+		// beside the name it is given (nats-server v2.15.1 server/jetstream_cluster.go:12022-12025,
+		// 12608-12621), so it sorts first. The first page's names thus run from ses_001 to ses_999
+		// and the page at 255 begins with ses_255; it shares ses_255 alone with the first page, as a
+		// list that did not move, so the read adds up and lists all 301. A read that held each page
+		// to begin with the greatest name of the page before it would wait for ses_999 there, and
+		// none of its reads would add up while such a consumer stands.
+		{name: "unnamed_create_sorted_first", total: 301, held: 301, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+			if i == 0 {
+				return shapes.session(t, 999)
+			}
+			return shapes.session(t, i)
+		}},
+		// The list names 256 consumers and reports a total of 300: the page at 255 names ses_255,
+		// the one it shares with the first page, and no consumer past it, so the read does not add
+		// up, and the list, which never changes, fails after its third read. A page past a list's
+		// end never answers so, since the offset reaches the total first: a clustered server's page
+		// past the end reports a total of 0 (nats-server v2.15.1
 		// server/jetstream_cluster.go:12049-12053), and a single server clamps the offset to the
-		// total it reports (server/jetstream_api.go:5517-5520). A single server's page does when
-		// the consumers it listed closed between its listing and their info: it reports such a
-		// consumer in no field, its info being nil (server/jetstream_api.go:5532 and
-		// server/consumer.go:3546-3548), and still counts it in its total.
-		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+		// total it reports (server/jetstream_api.go:5517-5520). A single server's page does when the
+		// consumers it listed closed between its listing and their info: it reports such a consumer
+		// in no field, its info being nil (server/jetstream_api.go:5532 and
+		// server/consumer.go:3546-3548), and still counts it in its total. Such a consumer leaves the
+		// stream's consumers in the call that closed it (server/consumer.go:6750-6856,
+		// stopWithFlags), so a read after it adds up, where one that ended at this page with the 256
+		// named would list a list the server's total says is short.
+		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 255, 0, 255, 0, 255}, at: shapes.session, unsettled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2676,7 +2699,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 				}
 			}
 			_, uri := testnats.StartConfig(t, "", nil, true)
-			asked := serveConsumerList(t, uri, shapes, tc.total, positions)
+			asked := serveConsumerList(t, uri, shapes, false, func(int) (int, []listPosition) { return tc.total, positions })
 			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
@@ -2685,10 +2708,22 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 
 			ctx := testwait.Context(t)
 			var listed map[string]*jetstream.ConsumerInfo
-			if err := madeAgainOnceBack(ctx, func() (err error) {
+			err = madeAgainOnceBack(ctx, func() (err error) {
 				listed, err = consumers.ListSessionConsumers(ctx)
 				return err
-			}); err != nil {
+			})
+			if tc.unsettled {
+				if err == nil {
+					t.Errorf("the list holds %d session consumers from reads that never add up; want it to fail after its third read", len(listed))
+				} else if !strings.Contains(err.Error(), Stream) || !strings.Contains(err.Error(), "read 3: ") {
+					t.Errorf("the failed list's error %q does not name %s and its third read", err, Stream)
+				}
+				if got := asked(); !slices.Equal(got, tc.offsets) {
+					t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
@@ -2701,6 +2736,276 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 				extra := slices.DeleteFunc(got, func(id string) bool { return slices.Contains(want, id) })
 				t.Errorf("the list holds %d session consumers, want %d: it lacks %d (the first %q) and holds %d it should not (the first %q)",
 					len(listed), len(want), len(lacks), lacks[:min(len(lacks), 5)], len(extra), extra[:min(len(extra), 5)])
+			}
+		})
+	}
+}
+
+// The consumer list ($JS.API.CONSUMER.LIST) is read a page at a time, and the stream's consumers
+// can change between two pages, or under one: nats-server v2.15.1's single server counts in its
+// total a consumer that closed between its listing and its info and names it in no field
+// (server/jetstream_api.go:5514-5543, server/consumer.go:3546-3548), and a create or a delete
+// between two pages moves each position past it by one. A read that took each page as it came
+// would hand one consumer on twice, or miss one the stream held all through the read. So
+// eachListedConsumer hands on only a read whose pages add up to one list (listConsumers), each
+// consumer once, and reads a list that does not add up again from its start, a fixed number of
+// times, after which the list fails, naming the stream and why each read did not add up. Each
+// row's list is served by the stand-in (serveConsumerList), which answers each request from the
+// list as it stands at that request, a list of session consumers of ses_<i> (listedSessionID)
+// that the row names by i, and pages it as the clustered server does or, where the row says so, as
+// a single server does. The row holds the read to the exact offsets of the pages it asks for and
+// to the consumers it hands on, in their order.
+func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) {
+	t.Parallel()
+	shapes := loadConsumerListShapes(t)
+	if shapes.limit != 256 {
+		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
+	}
+	// sessions is from to to, each of them but except.
+	sessions := func(from, to int, except ...int) []int {
+		var ids []int
+		for i := from; i <= to; i++ {
+			if !slices.Contains(except, i) {
+				ids = append(ids, i)
+			}
+		}
+		return ids
+	}
+	for _, tc := range []struct {
+		name string
+		// held is the list at the stand-in's request-th request: the sessions whose consumers the
+		// stream holds, in the order of their names, and closed, the one of them whose consumer
+		// closed between the server's listing and its info, which its page names in no field, or
+		// -1 for none.
+		held func(request int) (ids []int, closed int)
+		// offsets are the offsets of the pages the read must ask for, in order.
+		offsets []int
+		// single pages the list as a single server does (serveConsumerList) rather than as the
+		// clustered server does.
+		single bool
+		// listed are the sessions whose consumers the read must hand on, in order; unsettled says
+		// the list must fail instead, since none of its reads adds up.
+		listed    []int
+		unsettled bool
+	}{
+		// ses_100's consumer closed between the server's listing and its info at the first two
+		// requests, and is gone from the third on. The stand-in pages the clustered way, 256
+		// positions a page, and names the closed consumer in no field: a page no server sends,
+		// since a clustered server names every position of its page and a single server pages past
+		// a closed consumer to 256 records (closed_on_a_single_server). It stands for any page whose
+		// names fall short of its positions. The first page counts ses_100 in its total of 300 and
+		// names the 255 others of positions 0-255, to ses_255. The page after it is asked at 254,
+		// the last position the first page named, so it shares ses_254 and ses_255 with it, not one
+		// name, and the read is made again. The second read, of 299 consumers, adds up. A read that
+		// took the second page at 255, past the 255 positions named, would be answered ses_255 again
+		// and hand it on twice.
+		{name: "closed_then_gone", held: func(request int) ([]int, int) {
+			if request <= 2 {
+				return sessions(0, 299), 100
+			}
+			return sessions(0, 299, 100), -1
+		}, offsets: []int{0, 254, 0, 255}, listed: sessions(0, 299, 100)},
+		// The same closed consumer on a single server's pages: the server walks past it, still
+		// counting it in its total, and answers 256 records, ses_000 to ses_256 but ses_100
+		// (nats-server v2.15.1 server/jetstream_api.go:5523-5538). The page at 255 shares ses_255
+		// and ses_256 with it, not one name, so the read is made again, and the second read, of 299
+		// consumers, adds up. A read that took the second page at 256, past the 256 names, would be
+		// answered ses_256 again and hand it on twice.
+		{name: "closed_on_a_single_server", single: true, held: func(request int) ([]int, int) {
+			if request <= 2 {
+				return sessions(0, 299), 100
+			}
+			return sessions(0, 299, 100), -1
+		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 299, 100)},
+		// ses_010's consumer is deleted after the first page. The second page reports a total of
+		// 299, not the first page's 300, so the read is made again. A read that took the second
+		// page at 256 would begin it with ses_257, which the delete moved to position 256, and
+		// never list ses_256, which the stream held all through.
+		{name: "deleted_between_pages", held: func(request int) ([]int, int) {
+			if request == 1 {
+				return sessions(0, 299), -1
+			}
+			return sessions(0, 299, 10), -1
+		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 299, 10)},
+		// ses_005's consumer is created after the first page, before the first page's last
+		// position. The second page reports a total of 301, so the read is made again. A read
+		// that took the second page at 256 would begin it with ses_256, which the create moved to
+		// position 256, and hand ses_256 on twice.
+		{name: "created_before_the_offset", held: func(request int) ([]int, int) {
+			if request == 1 {
+				return sessions(0, 300, 5), -1
+			}
+			return sessions(0, 300), -1
+		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 300)},
+		// ses_010's consumer is deleted after the first page and ses_300's created, past the
+		// first page's positions, so the total stays 300. The second page, asked at 255, begins
+		// with ses_256 and shares no name with the first page, so the read is made again. A read
+		// that held only each page to the first page's total, and the pages' names to that total,
+		// would take the second page at 256, whose 44 names make the 300 the total counts, and
+		// never list ses_256, which the stream held all through.
+		{name: "deleted_and_created_between_pages", held: func(request int) ([]int, int) {
+			if request == 1 {
+				return sessions(0, 299), -1
+			}
+			return sessions(0, 300, 10), -1
+		}, offsets: []int{0, 255, 0, 255}, listed: sessions(0, 300, 10)},
+		// ses_100's consumer stays closed and never goes, so no read adds up: each asks for the
+		// pages at 0 and 254, and the list fails after its third read, naming the stream and each
+		// read, and hands on nothing.
+		{name: "never_adds_up", held: func(int) ([]int, int) { return sessions(0, 299), 100 },
+			offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Every position a row's list can hold, made before the stand-in serves, since the
+			// stand-in answers on a goroutine of its connection's.
+			const most = 300
+			records, closed := make([]listPosition, most+1), make([]listPosition, most+1)
+			for i := range records {
+				records[i], closed[i] = shapes.session(t, i), shapes.closed(t, i)
+			}
+			_, uri := testnats.StartConfig(t, "", nil, true)
+			asked := serveConsumerList(t, uri, shapes, tc.single, func(request int) (int, []listPosition) {
+				ids, gone := tc.held(request)
+				list := make([]listPosition, len(ids))
+				for n, i := range ids {
+					list[n] = records[i]
+					if i == gone {
+						list[n] = closed[i]
+					}
+				}
+				return len(list), list
+			})
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect session consumers: %v", err)
+			}
+			t.Cleanup(consumers.Close)
+
+			ctx := testwait.Context(t)
+			var handed []string
+			err = madeAgainOnceBack(ctx, func() error {
+				handed = nil
+				return consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+			})
+			if got := asked(); !slices.Equal(got, tc.offsets) {
+				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
+			}
+			if tc.unsettled {
+				if err == nil {
+					t.Fatalf("the list handed on %d consumers from reads that never add up; want it to fail after its third read", len(handed))
+				}
+				for _, want := range []string{Stream, "read 1: ", "read 2: ", "read 3: "} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the failed list's error %q does not name %q", err, want)
+					}
+				}
+				if strings.Contains(err.Error(), "read 4: ") {
+					t.Errorf("the failed list's error %q names a fourth read", err)
+				}
+				if len(handed) != 0 {
+					t.Errorf("the failed list handed on %d consumers, want none", len(handed))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("list the consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			want := make([]string, len(tc.listed))
+			for n, i := range tc.listed {
+				want[n] = records[i].name
+			}
+			if !slices.Equal(handed, want) {
+				seen := map[string]int{}
+				var twice []string
+				for _, name := range handed {
+					if seen[name]++; seen[name] == 2 {
+						twice = append(twice, name)
+					}
+				}
+				lacks := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return seen[name] > 0 })
+				extra := slices.DeleteFunc(slices.Clone(handed), func(name string) bool { return slices.Contains(want, name) })
+				t.Errorf("the list handed on %d consumers, want %d, each once in the list's order: %d twice (the first %q), %d lacking (the first %q), %d it should not (the first %q)",
+					len(handed), len(want), len(twice), twice[:min(len(twice), 5)], len(lacks), lacks[:min(len(lacks), 5)], len(extra), extra[:min(len(extra), 5)])
+			}
+		})
+	}
+}
+
+// readConsumerList refuses a read for each of its checks apart from the others, and says which:
+// each row hands it pages by offset, three positions a page, of a list of consumers named by
+// letters whose order the row lays out, and holds the read to the offsets it asks for and to the
+// reason it refuses the read, or to the consumers it answers. A read without the row's check gives
+// another reason, or answers a read it must refuse, so each row fails for a read that lacks it.
+func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
+	t.Parallel()
+	page := func(total int, names ...string) consumerListPage {
+		p := consumerListPage{Total: total}
+		for _, name := range names {
+			p.Consumers = append(p.Consumers, &jetstream.ConsumerInfo{Name: name})
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name string
+		// pages are the pages the list answers, by the offset asked.
+		pages map[int]consumerListPage
+		// offsets are the offsets the read must ask for, in order.
+		offsets []int
+		// listed are the consumers the read must answer, in order, where change is empty; change is
+		// the reason it must refuse the read otherwise.
+		listed []string
+		change string
+	}{
+		// The list a-e, unchanged: the page at 2 shares c with the first page, and the two name
+		// the five consumers the total counts.
+		{name: "adds_up", pages: map[int]consumerListPage{0: page(5, "a", "b", "c"), 2: page(5, "c", "d", "e")},
+			offsets: []int{0, 2}, listed: []string{"a", "b", "c", "d", "e"}},
+		// The list a-g. After the first page a and b are deleted and h and i created, so the page
+		// at 2 is e-g and shares no name with it. A read without this check would go on to the
+		// page at 4; with aa created and i deleted by then, that page is f-h, which shares f and g
+		// with the page before it, and its seven names make the seven the total counts, though d,
+		// which the stream held all through, was never named.
+		{name: "shares_none", pages: map[int]consumerListPage{0: page(7, "a", "b", "c"), 2: page(7, "e", "f", "g"), 4: page(7, "f", "g", "h")},
+			offsets: []int{0, 2}, change: "the page at offset 2 shared 0 names with the page before it, not one"},
+		// The list a-e. After the first page aa is created and e deleted, so the page at 2 is b-d
+		// and shares b and c with it. A read without this check would refuse the read too, but
+		// only at its end and for another reason: its pages name four consumers of five.
+		{name: "shares_two", pages: map[int]consumerListPage{0: page(5, "a", "b", "c"), 2: page(5, "b", "c", "d")},
+			offsets: []int{0, 2}, change: "the page at offset 2 shared 2 names with the page before it, not one"},
+		// The page at 4 names a again, a consumer of the first page and not of the page at 2, so
+		// each page shares one name with the page before it while the three name six consumers of
+		// the seven the total counts, as a list whose order is not its names' order can
+		// (readConsumerList).
+		{name: "names_again_a_page_two_back", pages: map[int]consumerListPage{0: page(7, "a", "b", "c"), 2: page(7, "c", "d", "e"), 4: page(7, "a", "e", "f")},
+			offsets: []int{0, 2, 4}, change: "its pages named 6 distinct consumers, of a total of 7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var asked []int
+			listed, change, err := readConsumerList(t.Context(), func(_ context.Context, offset int) (consumerListPage, error) {
+				asked = append(asked, offset)
+				p, ok := tc.pages[offset]
+				if !ok {
+					return consumerListPage{}, fmt.Errorf("no page at offset %d", offset)
+				}
+				return p, nil
+			})
+			if err != nil {
+				t.Fatalf("read the list: %v; it asked for the pages at offsets %v", err, asked)
+			}
+			if !slices.Equal(asked, tc.offsets) {
+				t.Errorf("the read asked for the pages at offsets %v, want %v", asked, tc.offsets)
+			}
+			if change != tc.change {
+				t.Errorf("the read's reason to refuse it = %q, want %q", change, tc.change)
+			}
+			var names []string
+			for _, info := range listed {
+				names = append(names, info.Name)
+			}
+			if !slices.Equal(names, tc.listed) {
+				t.Errorf("the read answered %v, want %v", names, tc.listed)
 			}
 		})
 	}
@@ -2832,6 +3137,14 @@ func (s consumerListShapes) missing(t *testing.T, i int) listPosition {
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true}
 }
 
+// closed is position i, ses_<i>'s consumer, as a single server answers one that closed between
+// its listing and its info: in no field, while the page's total still counts it (nats-server
+// v2.15.1 server/jetstream_api.go:5530-5538, server/consumer.go:3546-3548).
+func (s consumerListShapes) closed(t *testing.T, i int) listPosition {
+	t.Helper()
+	return listPosition{name: fixedName(t, listedSessionID(i))}
+}
+
 // offline is position i, ses_<i>'s consumer, as a server answers one it reports offline: its name
 // in `offline`, with offline-reason.json's reason, and in `missing`, and no record.
 func (s consumerListShapes) offline(t *testing.T, i int) listPosition {
@@ -2914,10 +3227,15 @@ type consumerListAnswer struct {
 // at the offset asked, clamped to [0, total], and holds the positions of the list from there, the
 // page limit of them, as records sorted by name (a position's record twice where its twice holds),
 // names in `missing` and names in `offline`, and it reports total, which may count more positions
-// than the list holds. It returns a reading of the offsets asked so far. A request past the 32nd is
-// answered with an error page, so a read that never ends fails, naming the offsets it asked for,
-// rather than holding the test.
-func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, total int, positions []listPosition) func() []int {
+// than the list holds. With single it pages as a single server does
+// (server/jetstream_api.go:5523-5538): from the offset it walks the list, names each position
+// `missing` or `offline` names without counting it, passes over a position with no record and no
+// such name (a consumer that closed between the listing and its info), and stops at the page
+// limit of records. list is the list as it stands at each request, numbered from 1: its total and
+// its positions, so a row can change the list between two pages or between two reads. It returns
+// a reading of the offsets asked so far. A request past the 32nd is answered with an error page,
+// so a read that never ends fails, naming the offsets it asked for, rather than holding the test.
+func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, single bool, list func(request int) (total int, positions []listPosition)) func() []int {
 	t.Helper()
 	const maxRequests = 32
 	stand, err := testnats.ConnectSeed(t, uri, "", nats.Name(t.Name()+"-stand-in"))
@@ -2944,9 +3262,27 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, tota
 		case asked > maxRequests:
 			answer.Error = &jetstream.APIError{Code: 500, Description: fmt.Sprintf("the stand-in list answers %d requests and no more", maxRequests)}
 		default:
+			total, positions := list(asked)
 			offset := min(max(request.Offset, 0), total)
 			answer.Total, answer.Offset, answer.Limit = total, offset, shapes.limit
 			page := positions[min(offset, len(positions)):min(offset+shapes.limit, len(positions))]
+			if single {
+				page = nil
+				records := 0
+				for _, p := range positions[min(offset, len(positions)):] {
+					if p.missing || p.offline {
+						page = append(page, p)
+						continue
+					}
+					if p.record == nil {
+						continue
+					}
+					page = append(page, p)
+					if records++; records >= shapes.limit {
+						break
+					}
+				}
+			}
 			records := slices.DeleteFunc(slices.Clone(page), func(p listPosition) bool { return p.record == nil })
 			slices.SortStableFunc(records, func(a, b listPosition) int { return cmp.Compare(a.recordName, b.recordName) })
 			answer.Consumers = make([]json.RawMessage, 0, len(records))

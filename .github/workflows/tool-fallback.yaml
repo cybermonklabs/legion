@@ -19,8 +19,9 @@ name: Tool Fallback
 # passes no-cache for every job whose id starts with `tool-fallback`, so no call of it here can be
 # served by the Actions cache.
 on:
-  # An hour before main's daily full CI run, so a fallback that broke is red before that run reads
-  # the same copies.
+  # The cron is at 15:41 UTC, 56 minutes before ci.yaml's daily cron at 16:37, which starts
+  # main's full CI run, so that a fallback that broke is red before that run reads the same
+  # copies. GitHub can start a scheduled run hours late, so this order is not certain.
   schedule:
     - cron: "41 15 * * *"
   workflow_dispatch:
