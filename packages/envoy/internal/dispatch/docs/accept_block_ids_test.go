@@ -29,7 +29,7 @@ const newBlockID = "new"
 // the settlement: the splice can make a block of its own to fit a replacement (the leading
 // paragraph of a list item an accept of a rule writes into), a reject's padding makes a cell and
 // a paragraph, and a list fit wraps each block of the replacement in an item of its own. Each is
-// a block the edit made, which R1 gives a new id. The ids are read from the room's tree right
+// a block the edit made, which takes a new id. The ids are read from the room's tree right
 // after the write, with the settlement an hour away, so what the write itself wrote is what they
 // show. Every other block keeps the id it held, and a repeat the live document carried elsewhere
 // - the seed's last two paragraphs, written under one id as a peer's edit leaves one - still

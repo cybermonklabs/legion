@@ -120,7 +120,7 @@ func readReplayBlocks(t *testing.T, p *dispatchProcess, artifactID string) []rep
 }
 
 // uniqueContents is the id of each block whose type and markdown no other block of the whole
-// document shares, under any parent: R5 keeps the id of such a block wherever the upload moved it.
+// document shares, under any parent: an upload keeps the id of such a block wherever it moved it.
 func uniqueContents(blocks []replayBlock) map[string]string {
 	ids, seen := map[string]string{}, map[string]int{}
 	for _, block := range blocks {

@@ -12,7 +12,7 @@ import (
 // outside all of them: the refresh never gives its mark a block and never takes one off it.
 //
 // Once the one rewrite of those spellings has reached the row, every one of those reads is the
-// placement the ask reader gives it, and the row follows the rules of R3 like any other: the
+// placement the ask reader gives it, and the row follows the anchor rules like any other: the
 // block the delete took away is taken off it, with the clear's record, and the callout written
 // afterwards under that id is no block of its own.
 //

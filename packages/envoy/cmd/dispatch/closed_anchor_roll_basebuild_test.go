@@ -30,7 +30,7 @@ const rollSigningKey = "closed-anchor-roll-signing-key"
 const rollHeadBuildStamp = "2260226022602260226022602260226022602260"
 
 // A write the release before this one takes follows that release's rules, and this release's
-// later refreshes take the marks and ids it left (spec v13). This is that rule for the clear of a
+// later refreshes take the marks and ids it left. This is that rule for the clear of a
 // closed anchor's block id.
 //
 // A comment and an ask are anchored in one block through this head and each is closed, so each

@@ -659,8 +659,7 @@ func repeatPeerBlockID(tree *pmdoc.Node, word, id string) error {
 // An anchored comment stays on the text it was written about, or is orphaned: a split, a merge,
 // a delete, an accept, an upload and a peer's update each leave the comment's anchor naming the
 // block that holds its mark, and leave an orphan naming the block it stood in while that block
-// stands and no block at all once it is gone. Each row of the table of the plan's section 5 is
-// one subtest, named after the row.
+// stands and no block at all once it is gone. Each case is one subtest, named after what it does.
 //
 // Every comment is made through POST /api/v1/issues/{key}/comments, so it holds the block id its
 // create gives, and read through GET /api/v1/comments/{id}, which carries anchor_block, the

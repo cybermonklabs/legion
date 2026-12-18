@@ -595,7 +595,7 @@ describe("a document built in batches", () => {
   // What a reader's copy of a block means while the build runs: the blocks the batches have not
   // drawn stand in the Yjs document and not in the editor, so a block pasted under the id of one
   // of them is a second holder of that id for the server, which the browser is the one to repair
-  // ("A browser repairs the repeats of its own edits before it sends them", the spec's R1). The
+  // (a browser repairs the repeats of its own edits before it sends them). The
   // block-id plugin reads those blocks through `undrawnOf` (src/progressive-build.ts) for the ids
   // the transaction wrote, and counts an id one of them holds as held outside the edit, so every
   // copy of it in the edit takes a fresh id. Each row reads the Yjs document at once, in the held
