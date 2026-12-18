@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch search embeds a query's plain words, not the query as typed, so a word the query
+  excludes no longer pulls its meaning results toward the items that hold it: `alpha -beta` embeds
+  `alpha`, `alpha -"two words"` embeds `alpha`, and `alpha OR beta` embeds `alpha beta`. A full
+  search of excluded words alone (`-ferry`) makes no embedding call and answers as
+  `keywords_only=true` does, with the newest items that meet its conditions, unmarked. The words
+  are read as `websearch_to_tsquery` reads them: a dash after a space or a parenthesis negates the
+  next word or phrase, a pair of dashes does not, and a quoted phrase's words are words, its
+  dashes its own.
+time: 2026-12-18T04:14:04Z
+custom:
+    Issue: INFRA-8556

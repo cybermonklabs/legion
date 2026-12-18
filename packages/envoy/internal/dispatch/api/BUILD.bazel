@@ -1853,6 +1853,7 @@ go_test(
         "search_project_access_plan_test.go",
         "search_project_access_test.go",
         "search_reach_test.go",
+        "search_reading_test.go",
         "search_record_test.go",
         "search_records_callers_test.go",
         "search_records_read_test.go",
