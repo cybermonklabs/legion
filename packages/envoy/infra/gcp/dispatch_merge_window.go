@@ -115,7 +115,7 @@ func dispatchMergeBotModes(modes map[string]string) string {
 
 // refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and
 // positive PostgreSQL integer range, with a size for every enabled repository.
-// Stage and land sizes are also at most 43: a stack's unit takes a group to N plus
+// Stage, drain and land sizes are also at most 43: a stack's unit takes a group to N plus
 // half of N, which then fits the staging worker's maximum of 64 members.
 func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
 	named := map[string]int{}
@@ -138,7 +138,7 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 		if mode != "off" && n == 0 {
 			return core.InputErrorf("mergeBotGroupSizes", "%s is in %s mode but has no group size N", repo, mode)
 		}
-		if (mode == "stage" || mode == "land") && n > 43 {
+		if (mode == "stage" || mode == "drain" || mode == "land") && n > 43 {
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] must be at most 43 in %s mode", repo, mode)
 		}
 	}
