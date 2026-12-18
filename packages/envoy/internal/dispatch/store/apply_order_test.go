@@ -595,6 +595,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"delivery_changes.kind": {
+		meets: "delivery_changes_kind_check: the seed's connection is this build's, which sends store.ChangeLogSetting, so the delivery " +
+			"tables' triggers log their changes into delivery_changes_pending and none fills delivery_changes before the seed reaches it",
+		literal: "'pull_request'",
+	},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
 	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
