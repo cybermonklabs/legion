@@ -686,9 +686,10 @@ func githubRequests(delta map[string]float64, caller string, n float64) {
 
 // The GitHub requests of each results read are the server's count under the caller kind results
 // over the family's reads. The counter's family and the caller kind results came in one change, so
-// a window whose metrics hold the family with no results series counts 0, a pass at the limit 0;
-// 3 a read fails; and a server with no call counter at all is unmeasured, never a 0. A run that
-// names no GitHub fake has a server with no App and holds no such line.
+// a window whose metrics hold the family with no results series, or a results series that rose by
+// none in the window, counts 0, a pass at the limit 0; 3 a read fails; and a server with no call
+// counter at all is unmeasured, never a 0. A run that names no GitHub fake has a server with no App
+// and holds no such line.
 func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t *testing.T) {
 	named := &githubFakeWindow{URL: "http://github-fake:9022"}
 	reads := func() map[string]float64 {
@@ -702,6 +703,13 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 	m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: kindAPIAlone}, GitHubFake: named}), "results.github_requests_per_read")
 	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
 		t.Errorf("a counter with no results series over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
+	}
+	zeroResults := reads()
+	githubRequests(zeroResults, "api", 400)
+	githubRequests(zeroResults, "results", 0)
+	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: zeroResults}, GitHubFake: named}), "results.github_requests_per_read")
+	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
+		t.Errorf("a results series with no request in the window over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
 	}
 	three := reads()
 	githubRequests(three, "api", 400)

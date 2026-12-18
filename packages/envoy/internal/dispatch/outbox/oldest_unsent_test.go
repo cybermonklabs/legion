@@ -136,13 +136,11 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 	defer stop()
 	waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
 	// The holder reads once as it takes the hold, before any event is owed, and arms its next tick
-	// one interval in.
+	// one interval in only once that read has returned (readEvery), so the sample is there as soon
+	// as the tick is armed: a holder that made no read fails here, not at the binary's deadline.
 	tick := began.Add(oldestUnsentReadEvery)
 	fake.AwaitArmedAt(t, "the gauge's tick after its read at the hold's start", tick)
-	testwait.Until(t, "the holder's first read, with no event owed", func() (string, bool) {
-		age, sampled := outbox.unsent.value()
-		return fmt.Sprintf("%d (sampled %v)", age, sampled), sampled && age == 0
-	})
+	requireOldestUnsent(t, outbox.unsent, 0, true, "the holder's first read, with no event owed")
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
