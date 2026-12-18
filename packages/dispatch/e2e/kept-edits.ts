@@ -484,6 +484,18 @@ export async function clocksNotStored(
   return wanted.filter((clock) => !stored.has(clock));
 }
 
+/** Of `rows`, the ones holding an item no update of the document `id`'s `doc_updates` holds: the
+ *  rows a page that applies them takes something new from, and so records again as its own. */
+export async function rowsNotStored<Row extends Pick<StoredEditRow, "update">>(
+  id: string,
+  rows: readonly Row[]
+): Promise<Row[]> {
+  const stored = new Set((await storedUpdates(id)).flatMap(itemClocks));
+  return rows.filter((row) =>
+    itemClocks(Uint8Array.from(row.update)).some((clock) => !stored.has(clock))
+  );
+}
+
 /** Of the item clocks `rows` hold, the ones neither the document `id`'s `doc_updates` nor any row
  *  the store of `page`'s origin holds of it, of any client, holds: none where each edit of the
  *  rows is stored or saved. A row a page records again holds the same items under their own

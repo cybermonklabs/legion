@@ -48,6 +48,7 @@ import {
   recordDocumentSockets,
   removeDocumentRow,
   rowName,
+  rowsNotStored,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
@@ -61,6 +62,7 @@ import {
 import { sql } from "./psql";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
+import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 /** What each document holds before anything is typed into it. */
 const SHOWS = "Written before the edits.";
@@ -800,24 +802,38 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
   }
 });
 
-/** How long a row of "Adds nothing" holds the store of the document's browser edits: longer than
- *  two tabs take to open and type under load, so tab X replays tab Y's rows while Postgres still
- *  lacks their edit. */
-const ADDS_NOTHING_HOLD_MS = 30_000;
+/** How long a row of "Adds nothing" may take to hold the store: the store gate's wait for the
+ *  document's lock. */
+const STORE_GATE_WAIT_MS = 30_000;
+
+/** How long the failed-store row holds the room's own append of Y's edit (`holdPersistence`):
+ *  longer than two tabs take to open and type under load, so the append asks whether to fail
+ *  only after tab X has resent Y's rows and the row has armed the failure. */
+const FAILED_STORE_HOLD_MS = 20_000;
 
 /**
  * The start both rows of "Adds nothing" share (verification c-rows, R1 apart from R4): the hold of
  * the document's messages is off while each SyncStatus still waits for the store
- * (`hold_off_artifact`), and the store is held (`holdPersistence`). Tab Y types `text` online,
- * tab X opens and receives Y's edit from the room before Postgres holds it, and Y's socket is cut
- * so that no receipt reaches Y. X's admission then replays Y's rows, which add nothing to X's
- * copy. Answers X, Y's rows, and the reader of X's document sockets.
+ * (`hold_off_artifact`), and the store is held: the document's lock, which every append of its
+ * history takes, a settlement's included, is held on a session of the row's own
+ * (`holdDocumentLock`). `hold-persistence` alone cannot hold the store here: it holds only the
+ * room's own append (`StoreUpdateStored`), and a settlement, 250 ms after the edit in this harness
+ * (`run-server.sh`'s settle delay), flushes the room's queue to `doc_updates` past it.
+ * `appendHoldMs`, where given, also holds the room's own append that long
+ * (`holdPersistence`), before it asks whether to fail. Tab Y types `text` online, tab X opens and
+ * receives Y's edit from the room before Postgres holds it, and Y's socket is cut so that no
+ * receipt reaches Y. X's admission then replays Y's rows, which add nothing to X's copy, and
+ * resends their bytes. Answers the gate, which the caller commits or closes, X, a hold of X's
+ * next document sockets, Y's rows, and the reader of X's document sockets.
  */
 async function addsNothing(
   alice: BrowserContext,
   document: SavedEditDocument,
-  text: string
+  text: string,
+  appendHoldMs?: number
 ): Promise<{
+  gate: StoreGate;
+  holdReconnects: () => void;
   rows: StoredEditRow[];
   sockets: DocumentSocketReader;
   x: Page;
@@ -826,42 +842,60 @@ async function addsNothing(
   const y = await alice.newPage();
   const yTransport = await documentTransport(y);
   await openWritable(y, document);
-  await holdPersistence(document.id, ADDS_NOTHING_HOLD_MS);
-  const rows = await typeRows(y, document.id, text);
-  const x = await alice.newPage();
-  const sockets = await recordDocumentSockets(x);
-  await openWritable(x, document);
-  await expect(documentEditor(x), "tab X received Y's edit").toContainText(text);
-  expect(
-    await clocksNotStored(document.id, rows),
-    "tab X received Y's edit before Postgres holds it"
-  ).not.toEqual([]);
-  yTransport.hold();
-  await yTransport.sever();
-  await expect
-    .poll(
-      async () => {
-        const sent = (await sockets())[0]?.sentUpdates ?? [];
-        return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
-      },
-      { message: "tab X sent the bytes of each of Y's rows" }
-    )
-    .toEqual([]);
-  return { rows, sockets, x };
+  const gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
+  try {
+    if (appendHoldMs !== undefined) await holdPersistence(document.id, appendHoldMs);
+    const rows = await typeRows(y, document.id, text);
+    const x = await alice.newPage();
+    const xTransport = await documentTransport(x);
+    const sockets = await recordDocumentSockets(x);
+    await openWritable(x, document);
+    await expect(documentEditor(x), "tab X received Y's edit").toContainText(text);
+    expect(
+      await clocksNotStored(document.id, rows),
+      "tab X received Y's edit before Postgres holds it"
+    ).not.toEqual([]);
+    yTransport.hold();
+    await yTransport.sever();
+    await expect
+      .poll(
+        async () => {
+          const sent = (await sockets())[0]?.sentUpdates ?? [];
+          return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
+        },
+        { message: "tab X sent the bytes of each of Y's rows" }
+      )
+      .toEqual([]);
+    return { gate, holdReconnects: () => xTransport.hold(), rows, sockets, x };
+  } catch (error) {
+    await gate.close();
+    throw error;
+  }
 }
 
-// SLOW(>=2s): the store is held for ADDS_NOTHING_HOLD_MS by design, and the rows are read until
-// each has gone.
+// SLOW(>=2s): the store is held until tab X has resent Y's rows, and the rows are read until each
+// has gone.
 test("safe delete: rows: adds nothing: a replayed row goes only on its frame's receipt, once doc_updates holds its edit", async ({
   browser,
 }) => {
-  test.setTimeout(ADDS_NOTHING_HOLD_MS + 150_000);
+  test.setTimeout(180_000);
   const document = await savedEditDocument("Rows adds nothing notes");
   const alice = await asUser(browser, "alice");
+  let gate: StoreGate | undefined;
   try {
-    const { rows, sockets, x } = await addsNothing(alice, document, "Typed in tab Y.");
+    const started = await addsNothing(alice, document, "Typed in tab Y.");
+    gate = started.gate;
+    const { rows, sockets, x } = started;
+    const unstored = await rowsNotStored(document.id, rows);
+    expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
+    // The store stays held for WATCH_MS while the rows are watched, then is let go: a row that goes
+    // while it is held goes with its edit outside doc_updates, which the watch below refuses.
+    const held = gate;
+    const letGo = sleep(WATCH_MS)
+      .then(() => held.commit())
+      .catch((error: unknown) => error);
     const gone = new Set<string>();
-    for (const deadline = Date.now() + ADDS_NOTHING_HOLD_MS + 30_000; gone.size < rows.length; ) {
+    for (const deadline = Date.now() + 60_000; gone.size < rows.length; ) {
       expect(Date.now(), "every row of Y went once the store held its edit").toBeLessThan(deadline);
       for (const name of await missingRows(x, document.id, rows)) {
         if (gone.has(name)) continue;
@@ -876,40 +910,55 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
       // twentieth of a second between reads finds a row soon after it went.
       await sleep(50);
     }
+    const committed = await letGo;
+    if (committed instanceof Error) throw committed;
     const answers = (await sockets())[0]?.statuses ?? [];
     expect(
       answers.filter((answer) => answer === 1).length,
       "tab X's socket received a receipt for each frame it resent"
     ).toBeGreaterThanOrEqual(rows.length);
   } finally {
+    await gate?.close();
     await setSafeDeleteSwitches({});
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the store is held until the replay has sent Y's rows, and its failure is waited for.
+// SLOW(>=2s): the room's own append is held for FAILED_STORE_HOLD_MS by design, and its failure is
+// waited for.
 test("safe delete: rows: adds nothing: a failed store closes the socket with 4412 before any receipt, and the row stays", async ({
   browser,
 }) => {
-  test.setTimeout(ADDS_NOTHING_HOLD_MS + 150_000);
+  test.setTimeout(FAILED_STORE_HOLD_MS + 180_000);
   const document = await savedEditDocument("Rows adds nothing failed notes");
   const alice = await asUser(browser, "alice");
+  let gate: StoreGate | undefined;
   try {
-    const { rows, sockets, x } = await addsNothing(alice, document, "Typed in tab Y.");
-    // The held store's next append fails once the hold ends, and the room closes its sockets.
+    const started = await addsNothing(alice, document, "Typed in tab Y.", FAILED_STORE_HOLD_MS);
+    gate = started.gate;
+    const { holdReconnects, rows, sockets, x } = started;
+    const unstored = await rowsNotStored(document.id, rows);
+    expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
+    // X's provider reconnects after a 4412, and its next admission records Y's rows again as its
+    // own once a room loaded from Postgres lacks them: held here, so the rows are read as the
+    // failure left them.
+    holdReconnects();
+    // The room's held append asks once its hold ends, and fails; the room closes its sockets. The
+    // document's lock stays held, so no settlement stores the edit meanwhile.
     await setSafeDeleteSwitches({ fail_next_append: document.id, hold_off_artifact: document.id });
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, {
         message: "the failed store closed tab X's socket",
-        timeout: ADDS_NOTHING_HOLD_MS + 30_000,
+        timeout: FAILED_STORE_HOLD_MS + 60_000,
       })
       .toBe(DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE);
     expect(
       (await sockets())[0]?.statuses,
       "tab X's socket received no SyncStatus 1 before its 4412"
     ).not.toContain(1);
-    await rowsStay(x, document.id, rows, "the row stays");
+    await rowsStay(x, document.id, unstored, "the row stays");
   } finally {
+    await gate?.close();
     await setSafeDeleteSwitches({});
     await alice.close();
   }
@@ -924,6 +973,11 @@ test("safe delete: rows: a refused copy keeps the source row", async ({ browser 
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
+    // The rows tab X's replay records again as its own: those whose edit Postgres lacks. A row
+    // Postgres already holds - an update the editor derived and sent before Y went offline - adds
+    // nothing, is resent, and goes on its frame's receipt ("Adds nothing").
+    const copied = await rowsNotStored(document.id, rows);
+    expect(copied.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     const x = await alice.newPage();
     // IndexedDB refuses each new row this tab writes: the transaction that adds it aborts. The tab
     // types nothing, so each row it adds is a copy its replay records.
@@ -947,7 +1001,7 @@ test("safe delete: rows: a refused copy keeps the source row", async ({ browser 
         message: "IndexedDB refused the copies tab X's replay wrote",
       })
       .toBeGreaterThan(0);
-    await rowsStay(x, document.id, rows, "the source row stays");
+    await rowsStay(x, document.id, copied, "the source row stays");
     const clients = new Set(rows.map((row) => row.clientId));
     expect(
       (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
