@@ -12,6 +12,7 @@ import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { appendToDraft } from "../conversation/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   SEND_DEADLINE_MS,
@@ -25,7 +26,6 @@ import {
   ArtifactDropZone,
   type ArtifactUpload,
   ArtifactUploadRow,
-  appendToDraft,
   DraftUploadStatus,
   useArtifactUpload,
   useDraftUpload,

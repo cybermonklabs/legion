@@ -106,7 +106,9 @@ func holdClusterTransactionID(t *testing.T) (release func()) {
 // before anything else of its test is undone. A row whose wait hangs without failing holds it until
 // that wait gives up, at the test binary's deadline less testwait's margin: no failure is known
 // before then, and no release fits that ends the hold sooner without a clock of its own. release
-// returns once end has run.
+// returns once end has run. t's cleanup also waits for the watch to return, so no read of t.Failed
+// comes after the test's cleanups: testing marks t done after them without a lock, and the race
+// detector reports a read beside that write as a race in every test running at that moment.
 func endHold(t *testing.T, end func()) (release func()) {
 	var once sync.Once
 	released := make(chan struct{})
@@ -116,7 +118,9 @@ func endHold(t *testing.T, end func()) (release func()) {
 			end()
 		})
 	}
+	watched := make(chan struct{})
 	go func() {
+		defer close(watched)
 		poll := time.NewTicker(testwait.Poll)
 		defer poll.Stop()
 		for {
@@ -134,7 +138,10 @@ func endHold(t *testing.T, end func()) (release func()) {
 			}
 		}
 	}()
-	testcleanup.Add(t, release)
+	testcleanup.Add(t, func() {
+		release()
+		<-watched
+	})
 	return release
 }
 

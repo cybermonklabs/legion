@@ -8,6 +8,8 @@
  * origin's, not the tab's. The page sweeps other logins' rows, but cannot tell whether another
  * tab of the same login still holds the write for an old file.
  */
+import { committed, settled } from "@legion/proof-editor/indexed-db";
+
 const DATABASE = "dispatch-kept-files";
 const STORE = "files";
 
@@ -66,21 +68,6 @@ export interface KeptFiles {
   delete(key: string): Promise<void>;
   /** Deletes other logins' rows, or every row for `undefined`. */
   keepOnly(login: string | undefined): Promise<void>;
-}
-
-function settled<T>(request: IDBRequest<T>): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-  return promise;
-}
-
-function committed(transaction: IDBTransaction): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  transaction.oncomplete = () => resolve();
-  transaction.onerror = () => reject(transaction.error);
-  transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB aborted a write"));
-  return promise;
 }
 
 /** The database, or `undefined` when this browser has no IndexedDB or refuses to open it (a

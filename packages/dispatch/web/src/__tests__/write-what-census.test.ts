@@ -31,7 +31,6 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/artifacts/CreateDocument.tsx#create", "(title) => `the document “${title}”`"],
   ["features/artifacts/DocumentWayBack.tsx#rename", "({ name }) => `the title “${name}”`"],
   ["features/artifacts/DocumentWayBack.tsx#remove", "({ name }) => `the delete of “${name}”`"],
-  ["features/artifacts/DocumentWayBack.tsx#restore", "({ name }) => `the restore of “${name}”`"],
   ["features/ask-body/DeclineControl.tsx#inbox", "ASK_DECLINE_WORDS.stopped.what"],
   ["features/ask-body/DeclineControl.tsx#OwnDeclineControl", "options"],
   ["features/ask-body/useAskRewrite.ts#rewriting", fallback],
@@ -71,6 +70,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
     "features/inbox/ComposeDialog.tsx#ComposeDialog.sendIssueComment",
     "SEND_KIND_WORDS[sendKind(request)].what",
   ],
+  ["features/inbox/DoneControls.tsx#write", '"the Agree mark"'],
   ["features/inbox/ask-writes.ts#{ again, mutate, owns, stopped }", "options"],
   ["features/inbox/define-write.ts#runningDefine", fallback],
   ["features/inbox/ThreadRowCard.tsx#markRead", `"this thread's read mark"`],
@@ -154,6 +154,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
     "features/settings/LegionDaemonsSection.tsx#removeDaemon",
     "(named) => `the removal of ${named}'s Legion daemon`",
   ],
+  ["features/settings/GitHubAccountSection.tsx#disconnect", '"the GitHub disconnect"'],
   ["features/settings/ProjectsSection.tsx#createProject", '"the new project"'],
   ["features/settings/ProjectsSection.tsx#mutation", "what"],
   [

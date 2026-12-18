@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tlsalert",
+    srcs = ["tlsalert.go"],
+    importpath = "github.com/sjawhar/envoy/tlsalert",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "tlsalert_test",
+    srcs = [
+        "error_tree_test.go",
+        "tlsalert_test.go",
+    ],
+    embed = [":tlsalert"],
+    deps = ["//packages/envoy/tlsalert/tlsalerttest"],
+)

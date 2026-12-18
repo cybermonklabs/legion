@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { until } from "@legion/test-fixtures/wait";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -18,6 +18,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,

@@ -226,13 +226,6 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
         'stoppedWriteNote(`the delete of “${(remove.variables ?? artifact).name}”`, "made", { again: "Delete", method: remove.method, stopped: remove.error, })',
       ],
     ],
-    [
-      "RestoreDocument",
-      "hook-render",
-      [
-        'stoppedWriteNote(`the restore of “${(restore.variables ?? artifact).name}”`, "made", { again: "Restore", method: restore.method, stopped: restore.error, })',
-      ],
-    ],
   ],
   "features/ask-body/AskBody.tsx": [
     [
@@ -469,7 +462,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
   ],
   "features/inbox/ThreadRowCard.tsx": [
     [
-      "ThreadRowCard",
+      "ThreadCardControls",
       "hook-render",
       ['stoppedNote(markRead, "this thread\'s read mark", "saved")'],
     ],

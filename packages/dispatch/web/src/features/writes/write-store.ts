@@ -1055,7 +1055,8 @@ export class Writes {
    *  one waiting its turn that was never sent, whose press is refused (`WriteDiscardedError`). A
    *  write that is out, or that went out before and waits to go again, is not the reader's to
    *  drop: it may have reached Dispatch, so it stays until Dispatch answers or the reader stops
-   *  it. */
+   *  it. A sign-out discarded while it waited its turn signed no one out, so every write of its
+   *  person it held goes on (`#signOutEnded`). */
   discard(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry === undefined) return false;
@@ -1071,6 +1072,7 @@ export class Writes {
     this.#emit({ kind: "discarded", write: entry.write });
     this.#settleOut(entry, "discarded");
     this.#advance(entry.write.target);
+    this.#signOutEnded(entry);
     return true;
   }
 
@@ -1862,7 +1864,7 @@ export class Writes {
    *  A conflict that stays takes the place of each unsent claim it carries too
    *  (`#supersedeUnsent`). If Dispatch refuses because someone else is signed in, every write
    *  of that login goes and the page reads who is signed in again. A refused sign-out leaves
-   *  its person signed in, so every write of theirs it held goes on. */
+   *  its person signed in, so every write of theirs it held goes on (`#signOutEnded`). */
   #refused(entry: Entry, refusal: Error): void {
     // A quiet write is a read mark, which Dispatch moves only forward and no row offers a Retry
     // of, so a key spent with no answer is no end of it: before its press hears anything it goes
@@ -1905,11 +1907,14 @@ export class Writes {
     this.#emit({ kind: "refused", refusal, write });
     this.#settleOut(entry, "refused");
     this.#advance(write.target);
-    if (
-      entry.endsWithSession &&
-      write.login !== undefined &&
-      this.#signingOut.delete(write.login)
-    ) {
+    this.#signOutEnded(entry);
+  }
+
+  /** A sign-out of this page's that ended with its person still signed in - refused, or
+   *  discarded while it waited its turn - lets every write of theirs it held go on: none would
+   *  start again until a reload or someone else's sign-in otherwise. */
+  #signOutEnded({ endsWithSession, write }: Entry): void {
+    if (endsWithSession && write.login !== undefined && this.#signingOut.delete(write.login)) {
       this.#advanceEvery();
     }
   }
