@@ -703,12 +703,12 @@ type commentWrite struct {
 // comment waits about one take-over window however many mentions it carries, up to
 // contracts.MaxCommentMentions. Each lookup is made for writer, the comment's author and where the
 // comment is (resolveDeliveryTarget, postWriter).
-// The lookups share the request's tracking mark: they call the listener, and a lookup of a role no
-// live session holds reads the database only in single statements (projectOfRole,
-// writerSeesProject, roleKnown), which hold no connection past their own statement and so mark
-// nothing. One that held a connection - a cursor or a transaction - would need a mark of its own, as
-// each send on the mention sender's lanes takes (poolguard.WithTransactionTracking in
-// sendCommentMention).
+// The lookups share the request's tracking mark: they call the listener, and a lookup of a Legion
+// role, or of a session that holds one, reads the database only in single statements (roleReach's
+// projectOfRole and writerSeesProject, and roleKnown), which hold no connection past their own
+// statement and so mark nothing. One that held a connection - a cursor or a transaction - would
+// need a mark of its own, as each send on the mention sender's lanes takes
+// (poolguard.WithTransactionTracking in sendCommentMention).
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, author model.Actor, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {

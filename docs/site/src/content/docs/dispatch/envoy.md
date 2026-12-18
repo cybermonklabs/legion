@@ -521,11 +521,18 @@ of the role has run. Each field is left out when it is false, and the send and p
 `404`s never carry it. An edge listener, which hands nothing off, sets neither, and Dispatch reads
 a field that a listener of an earlier release leaves out as false.
 
-Before it acts on a role's `404`, Dispatch checks that the writer may reach the role: a writer
-reaches a role of the project of the post it writes, and a role of any other project only where
-the writer sees that project. A role of a project the writer may not reach fails at once with the
-listener's no-holder answer, whether or not the `404` carries `answering`, and Dispatch publishes
-nothing.
+Before it asks the listener anything of a Legion role, Dispatch checks that the writer may reach
+the role: a writer reaches a role of the project of the post it writes, and a role of any other
+project only where the writer sees that project. A role of a project the writer may not reach
+fails at once with `no holder for role <role>`, whether the listener would name a live,
+unresponsive, lapsed or gone holder or none, and Dispatch reads, sends and publishes nothing for
+it: the attempt names no session, no title and no holder state. A Legion role of a project
+Dispatch does not hold is no project's role, so it goes to the listener. A send to a session by
+its id is held to the same rule by the roles the listener's record of the session names: a
+session that holds a role the writer may not reach fails with `no live session <id>`, naming no
+session, and nothing is sent or queued for it. An answer to an ask is sent to no role its text
+names that the answerer may not reach: the answer is taken, and such a role is left out of its
+`named_targets`.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

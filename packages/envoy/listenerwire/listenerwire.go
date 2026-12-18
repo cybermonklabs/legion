@@ -844,6 +844,13 @@ type RoleHolder struct {
 	Title     string `json:"title"`
 }
 
+// NoRoleHolderError is RoleRefusal.Error for a role no claim holds (reason unclaimed): `no holder
+// for role <role>`. Dispatch refuses a send to a Legion role its writer may not reach with the same
+// text, so its refusal tells the writer nothing the listener's answer for a free role would not.
+func NoRoleHolderError(role string) string {
+	return "no holder for role " + role
+}
+
 // RoleRefusal is the 404 of a role with no live holder, which GET /v1/roles/<role> answers, a
 // role send through POST /v1/messages/publish that kept nothing answers - one with keep false, one
 // that names no source session and delivers no Dispatch post (its Error says so), or one whose keep

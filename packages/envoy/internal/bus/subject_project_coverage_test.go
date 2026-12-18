@@ -44,14 +44,16 @@ var subjectProjectCensus = map[string][]string{
 	// A failed delivery's report on an agent subject and on a team topic.
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
-	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
-	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, and the roles a
-	// session took from another.
+	// The listener's own lanes: kept role messages, their cursors, the expiry notices of the copies
+	// Dispatch answers for (KeptExpiredSubject) and the forward notices of the copies of Dispatch's
+	// deliveries a walk forwarded to the role's holder (KeptForwardedSubject, cmd/listener's
+	// tellDispatchForwarded), resume floors, and the roles a session took from another.
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
+		KeptForwardedSubjectPrefix + ">",
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},

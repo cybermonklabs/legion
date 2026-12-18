@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"testing"
 
@@ -12,51 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// The causes the rule of a role route no live session holds tells apart (unheldRoleTarget,
-// writerSeesProject, keptForRole), one for each row of its table and one for each thing its keep
-// reads. The inventory test below walks this list, and fails for a cause it holds no row of and for
-// a row of a cause the list does not name.
-const (
-	causeNotAnswering       = "a workflow role whose no-holder answer leaves out whether its project answers"
-	causeNotAnsweringFalse  = "a workflow role whose no-holder answer says that its project does not answer"
-	causeAnswering          = "a workflow role whose no-holder answer says that its project answers"
-	causeController         = "a project controller's role, whose token its project's daemon reports"
-	causeNoLegionRole       = "a role that is no Legion role"
-	causeConnectedOnly      = "a connected-only send to a role whose project does not answer"
-	causeMisspeltRole       = "a misspelt role of a held issue of a project with a daemon, with no claim of it recorded"
-	causeMisspeltNoDaemon   = "a misspelt role of a held issue of a project that names no daemon"
-	causeIssueNotHeld       = "a role of an issue Dispatch does not hold, in a project that names no daemon"
-	causeIssueNotHeldDaemon = "a role of an issue Dispatch does not hold, in a project with a daemon"
-	causeProjectNotHeld     = "a controller of a project Dispatch does not hold"
-	causeOwnRoleClaimed     = "a role the deployment defines, with a claim of it recorded"
-	causePrivateUnseen      = "a role of a private project its writer does not see"
-	causeAnsweringUnseen    = "a role of a private project its writer does not see, whose no-holder answer says that its project answers"
-	causePrivateSeen        = "a role of a private project its writer sees"
-	causeRestrictedMember   = "a role of a public project that does not list its writer, a restricted member, from a post on another project"
-	causeJobOwnIssue        = "a role of a private project, from a post on its issue by a writer that names no person"
-	causeJobOwnDocument     = "a role of a private project, from a post on its issue's document by a writer that names no person"
-	causeJobOtherProject    = "a role of a private project, from a post on another project by a writer that names no person"
-	causeOtherProjectPart   = "a workflow role whose token's project part is not its issue's daemon's project token"
-	causeOtherPartNoDaemon  = "a workflow role whose token's project part is not its project's, in a project that names no daemon"
-	causeDaemonTokenNotKey  = "a workflow role of a daemon whose project token is not its Dispatch project's key"
-	causeControllerOfToken  = "a controller of a daemon whose project token is not its Dispatch project's key"
-	causePrivateController  = "a controller of a private project its writer does not see"
-	causeControllerOfKey    = "a controller whose token spells its project's key, whose daemon reports another token"
-	causeControllerOfPart   = "a controller whose token spells its project's key, the start of the token its daemon reports"
-	causeControllerNoDaemon = "a controller whose token spells the key of a project that names no daemon"
-	causeOtherPartUnread    = "a workflow role whose token's project part is another, of a daemon that reported no token"
-	causeKeyPartUnread      = "a workflow role whose token's project part is its project's key, of a daemon that reported no token"
-)
-
-var unheldRoleCauses = []string{
-	causeNotAnswering, causeNotAnsweringFalse, causeAnswering, causeController, causeNoLegionRole,
-	causeConnectedOnly, causeMisspeltRole, causeMisspeltNoDaemon, causeIssueNotHeld, causeIssueNotHeldDaemon,
-	causeProjectNotHeld, causeOwnRoleClaimed, causePrivateUnseen, causeAnsweringUnseen, causePrivateSeen,
-	causeRestrictedMember, causeJobOwnIssue, causeJobOwnDocument, causeJobOtherProject, causeOtherProjectPart,
-	causeOtherPartNoDaemon, causeDaemonTokenNotKey, causeControllerOfToken, causePrivateController,
-	causeControllerOfKey, causeControllerOfPart, causeControllerNoDaemon, causeOtherPartUnread, causeKeyPartUnread,
-}
 
 // The outcomes of a role route no live session holds.
 const (
@@ -106,20 +60,20 @@ func legionStateNaming(legionProject string) string {
 // attempt records that session, sent, with the publish's envelope, and that session's reply to
 // each attempt is taken. A role that is no Legion role keeps the listener's no-holder answer.
 //
-// Who may reach a role is one rule, judged before anything of the role is read (writerSeesProject),
-// whether or not the role's no-holder answer says that its project answers: a writer reaches a role
-// of the project of the post it writes, and a role of any other project only where it sees that
-// project. A role's project is its issue's, and a controller's the project whose daemon reports its
-// token. A role of a private project the post's writer does not see keeps the listener's no-holder
-// answer before anything of the role is read, and nothing is published, even where its no-holder
-// answer says that its project answers; so does that project's controller, whose daemon reports its
-// token. A writer who sees the project is kept as any other. A restricted member sees a public
-// project only where the project lists it, so carol, listed on PRIV alone, gets the listener's
-// no-holder answer for a role of the public TEST from a post on PRIV-1. A job's session that records
-// no person sees only the public projects, and still keeps a role of the private PRIV from a post on
-// PRIV-1, or on PRIV-1's document, since the write's own check let it write there, and gets the
-// no-holder answer for that role from a post on the public TEST-1. Alice, a full member, writes
-// every other row but where the row names another writer.
+// Who may reach a role is one rule, judged before the listener is asked anything of the role
+// (roleReach, writerSeesProject), whether or not the role's no-holder answer would say that its
+// project answers: a writer reaches a role of the project of the post it writes, and a role of any
+// other project only where it sees that project. A role's project is its issue's, and a
+// controller's the project whose daemon reports its token. A role of a private project the post's
+// writer does not see gets the no-holder text (listenerwire.NoRoleHolderError), and nothing is read
+// of the role or published, even where its no-holder answer would say that its project answers; so
+// does that project's controller, whose daemon reports its token. A writer who sees the project is
+// kept as any other. A restricted member sees a public project only where the project lists it, so
+// carol, listed on PRIV alone, gets the no-holder text for a role of the public TEST from a post on
+// PRIV-1. A job's session that records no person sees only the public projects, and still keeps a
+// role of the private PRIV from a post on PRIV-1, or on PRIV-1's document, since the write's own
+// check let it write there, and gets the no-holder text for that role from a post on the public
+// TEST-1. Alice, a full member, writes every other row but where the row names another writer.
 //
 // A keep is only for a role of Legion's that Dispatch holds (keptForRole). In every project, with a
 // daemon or with none, a role of an issue Dispatch does not hold and a misspelt role of an issue it
@@ -196,37 +150,38 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		}
 	}
 	rows := []row{
-		{cause: causeNotAnswering, role: unstartedRole, want: keptForTheRole},
-		{cause: causeNotAnsweringFalse, role: unstartedRole, writesFalse: true, want: keptForTheRole},
-		{cause: causeAnswering, role: handedOffRole, answering: true, want: handedOffAtThePublish},
-		{cause: causeController, role: controllerRole, daemon: naming("test"), want: keptForTheRole},
-		{cause: causeNoLegionRole, role: "reviewer", want: failedAtTheRole, failure: "no holder for role reviewer"},
+		{cause: "a workflow role whose no-holder answer leaves out whether its project answers", role: unstartedRole, want: keptForTheRole},
+		{cause: "a workflow role whose no-holder answer says that its project does not answer", role: unstartedRole, writesFalse: true, want: keptForTheRole},
+		{cause: "a workflow role whose no-holder answer says that its project answers", role: handedOffRole, answering: true, want: handedOffAtThePublish},
+		{cause: "a project controller's role, whose token its project's daemon reports", role: controllerRole, daemon: naming("test"), want: keptForTheRole},
+		{cause: "a role that is no Legion role", role: "reviewer", want: failedAtTheRole, failure: "no holder for role reviewer"},
 		{
-			cause: causeConnectedOnly, role: handedOffRole, connectedOnly: true,
+			cause: "a connected-only send to a role whose project does not answer", role: handedOffRole, connectedOnly: true,
 			want: failedAtTheRole, failure: "no holder for role " + handedOffRole,
 		},
 		{
-			cause: causeMisspeltRole, role: "legion-test-test-1-architec", daemon: naming("test"),
+			cause: "a misspelt role of a held issue of a project with a daemon, with no claim of it recorded",
+			role:  "legion-test-test-1-architec", daemon: naming("test"),
 			want: failedAtTheRole, failure: "no holder for role legion-test-test-1-architec",
 		},
 		{
-			cause: causeMisspeltNoDaemon, role: "legion-test-test-1-architec",
+			cause: "a misspelt role of a held issue of a project that names no daemon", role: "legion-test-test-1-architec",
 			want: failedAtTheRole, failure: "no holder for role legion-test-test-1-architec",
 		},
 		{
-			cause: causeIssueNotHeld, role: "legion-test-test-9-reviewer",
+			cause: "a role of an issue Dispatch does not hold, in a project that names no daemon", role: "legion-test-test-9-reviewer",
 			want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer",
 		},
 		{
-			cause: causeIssueNotHeldDaemon, role: "legion-test-test-9-reviewer", daemon: naming("test"),
-			want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer",
+			cause: "a role of an issue Dispatch does not hold, in a project with a daemon", role: "legion-test-test-9-reviewer",
+			daemon: naming("test"), want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer",
 		},
 		{
-			cause: causeProjectNotHeld, role: "legion-acme-controller",
+			cause: "a controller of a project Dispatch does not hold", role: "legion-acme-controller",
 			want: failedAtTheRole, failure: "no holder for role legion-acme-controller",
 		},
 		{
-			cause: causeOwnRoleClaimed, role: "legion-test-test-1-checker",
+			cause: "a role the deployment defines, with a claim of it recorded", role: "legion-test-test-1-checker",
 			daemon: func(t *testing.T, handler http.Handler, database *store.Store) {
 				newFakeLegionDaemon(t, handler, "TEST").read(t, database, legionStateReporting("TEST", "TEST",
 					`"TEST-1":{"key":"TEST-1","phase":"step","stepRole":"checker","workers":{"checker":{"claim":{"state":"idle"}}}}`))
@@ -234,55 +189,74 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			want: keptForTheRole,
 		},
 		{
-			cause: causePrivateUnseen, role: privateRole, private: true,
+			cause: "a role of a private project its writer does not see", role: privateRole, private: true,
 			want: failedAtTheRole, failure: "no holder for role " + privateRole,
 		},
 		{
-			cause: causeAnsweringUnseen, role: privateRole, private: true, answering: true,
+			cause: "a role of a private project its writer does not see, whose no-holder answer says that its project answers",
+			role:  privateRole, private: true, answering: true,
 			want: failedAtTheRole, failure: "no holder for role " + privateRole,
 		},
-		{cause: causePrivateSeen, role: privateRole, private: true, writer: "bob", want: keptForTheRole},
+		{cause: "a role of a private project its writer sees", role: privateRole, private: true, writer: "bob", want: keptForTheRole},
 		{
-			cause: causeRestrictedMember, role: unstartedRole, private: true, post: writtenPost{author: carol, issue: "PRIV-1"},
+			cause: "a role of a public project that does not list its writer, a restricted member, from a post on another project",
+			role:  unstartedRole, private: true, post: writtenPost{author: carol, issue: "PRIV-1"},
 			want: failedAtTheRole, failure: "no holder for role " + unstartedRole,
 		},
 		{
-			cause: causeJobOwnIssue, role: privateRole, private: true, post: writtenPost{author: job, issue: "PRIV-1"},
+			cause: "a role of a private project, from a post on its issue by a writer that names no person",
+			role:  privateRole, private: true, post: writtenPost{author: job, issue: "PRIV-1"},
 			want: keptForTheRole,
 		},
 		{
-			cause: causeJobOwnDocument, role: privateRole, private: true, post: writtenPost{author: job, issue: "PRIV-1", onDocument: true},
+			cause: "a role of a private project, from a post on its issue's document by a writer that names no person",
+			role:  privateRole, private: true, post: writtenPost{author: job, issue: "PRIV-1", onDocument: true},
 			want: keptForTheRole,
 		},
 		{
-			cause: causeJobOtherProject, role: privateRole, private: true, post: writtenPost{author: job, issue: "TEST-1"},
+			cause: "a role of a private project, from a post on another project by a writer that names no person",
+			role:  privateRole, private: true, post: writtenPost{author: job, issue: "TEST-1"},
 			want: failedAtTheRole, failure: "no holder for role " + privateRole,
 		},
 		{
-			cause: causeOtherProjectPart, role: "legion-tes-test-1-reviewer", daemon: naming("test"),
-			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer",
-		},
-		{cause: causeOtherPartNoDaemon, role: "legion-e2elegion-test-1-reviewer", want: keptForTheRole},
-		{
-			cause: causeOtherPartUnread, role: "legion-tes-test-1-reviewer", daemon: naming(""),
+			cause: "a workflow role whose token's project part is not its issue's daemon's project token",
+			role:  "legion-tes-test-1-reviewer", daemon: naming("test"),
 			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer",
 		},
 		{
-			cause: causeKeyPartUnread, role: unstartedRole, daemon: naming(""),
+			cause: "a workflow role whose token's project part is not its project's, in a project that names no daemon",
+			role:  "legion-e2elegion-test-1-reviewer", want: keptForTheRole,
+		},
+		{
+			cause: "a workflow role whose token's project part is another, of a daemon that reported no token",
+			role:  "legion-tes-test-1-reviewer", daemon: naming(""),
+			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer",
+		},
+		{
+			cause: "a workflow role whose token's project part is its project's key, of a daemon that reported no token",
+			role:  unstartedRole, daemon: naming(""),
 			want: failedAtTheRole, failure: "no holder for role " + unstartedRole,
 		},
-		{cause: causeDaemonTokenNotKey, role: "legion-e2elegion-test-1-reviewer", daemon: naming("e2e-legion"), want: keptForTheRole},
-		{cause: causeControllerOfToken, role: "legion-e2elegion-controller", daemon: naming("e2e-legion"), want: keptForTheRole},
 		{
-			cause: causePrivateController, role: "legion-priv-controller", private: true,
+			cause: "a workflow role of a daemon whose project token is not its Dispatch project's key",
+			role:  "legion-e2elegion-test-1-reviewer", daemon: naming("e2e-legion"), want: keptForTheRole,
+		},
+		{
+			cause: "a controller of a daemon whose project token is not its Dispatch project's key",
+			role:  "legion-e2elegion-controller", daemon: naming("e2e-legion"), want: keptForTheRole,
+		},
+		{
+			cause: "a controller of a private project its writer does not see", role: "legion-priv-controller", private: true,
 			want: failedAtTheRole, failure: "no holder for role legion-priv-controller",
 		},
 		{
-			cause: causeControllerOfKey, role: controllerRole, daemon: naming("zed-lab"),
+			cause: "a controller whose token spells its project's key, whose daemon reports another token",
+			role:  controllerRole, daemon: naming("zed-lab"),
 			want: failedAtTheRole, failure: "no holder for role " + controllerRole,
 		},
 		{
-			cause: causeControllerOfPart, role: "legion-zed-controller",
+			cause: "a controller whose token spells its project's key, the start of the token its daemon reports",
+			role:  "legion-zed-controller",
 			daemon: func(t *testing.T, handler http.Handler, database *store.Store) {
 				if zed := createInteractionIssue(t, handler, "ZED", "ZED's own issue", "before"); zed.Key != "ZED-1" {
 					t.Fatalf("ZED's issue is %s, want ZED-1", zed.Key)
@@ -293,22 +267,12 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			want: failedAtTheRole, failure: "no holder for role legion-zed-controller",
 		},
 		{
-			cause: causeControllerNoDaemon, role: controllerRole,
+			cause: "a controller whose token spells the key of a project that names no daemon", role: controllerRole,
 			want: failedAtTheRole, failure: "no holder for role " + controllerRole,
 		},
 	}
 	for _, r := range rows {
-		if !slices.Contains(unheldRoleCauses, r.cause) {
-			t.Fatalf("a row of the cause %q, which the rule's causes do not name", r.cause)
-		}
-	}
-	for _, cause := range unheldRoleCauses {
-		index := slices.IndexFunc(rows, func(r row) bool { return r.cause == cause })
-		if index < 0 {
-			t.Fatalf("the cause %q has no row", cause)
-		}
-		r := rows[index]
-		t.Run(cause, func(t *testing.T) {
+		t.Run(r.cause, func(t *testing.T) {
 			listener := newStoppedAgentListener(t)
 			listener.notAnswering.Store(!r.answering)
 			listener.writesFalse.Store(r.writesFalse)

@@ -2,8 +2,9 @@ kind: Added
 custom:
   Issue: pr2230
 body: |-
-  `KEPT_FORWARD_UNCONFIRMED_CAUSE`: the cause for a post to a role whose copy the Envoy listener
-  kept for the role ended after a forward of it to the role's holder was never confirmed, so the
-  holder may already have the message. It is generated into Go as
-  `contracts.KeptForwardUnconfirmedCause`, and it is one of `POSSIBLY_DELIVERED_CAUSES`, the list
-  the dashboard keys its warning of a possible second delivery on.
+  `KEPT_FORWARD_UNCONFIRMED_CAUSE`: `The holder may already have the message.`, the last sentence
+  of the failure Dispatch records for a post to a role whose copy the Envoy listener deferred for
+  the role ended after a forward of it to the role's holder was never confirmed, so the holder may
+  already have the message. It is generated into Go as `contracts.KeptForwardUnconfirmedCause`,
+  and it is one of `POSSIBLY_DELIVERED_CAUSES`, the list the dashboard keys its warning of a
+  possible second delivery on, by a cause that equals one of the list or ends in it.
