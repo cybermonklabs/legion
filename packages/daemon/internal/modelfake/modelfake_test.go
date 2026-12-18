@@ -465,6 +465,26 @@ func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
 	}
 }
 
+// TestAnAnthropicMarkMovedToTheNextTurnReadsTheTurnBefore holds the stand-in to how a conversation
+// uses Anthropic's cache: each turn marks its last message, so the next turn's request no longer
+// marks that message but starts with what the turn before wrote at it, and reads it.
+func TestAnAnthropicMarkMovedToTheNextTurnReadsTheTurnBefore(t *testing.T) {
+	const head = `{"model":"claude-sonnet-5-5","max_tokens":64,"stream":true,"system":"You read the repository's notes.","messages":[`
+	marked := func(text string) string {
+		return `{"role":"user","content":[{"type":"text","text":"` + text + `","cache_control":{"type":"ephemeral"}}]}`
+	}
+	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{modelfake.Anthropic: contractKey}})
+	fake.Script(modelfake.Rule{API: modelfake.Anthropic, Turn: modelfake.Turn{Text: "plum"}})
+	first := cachedTokens(t, modelfake.Anthropic, send(t, fake, modelfake.Anthropic, contractKey, "/v1/messages",
+		[]byte(head+marked("Read the note NOTES.md.")+`]}`)))
+	second := cachedTokens(t, modelfake.Anthropic, send(t, fake, modelfake.Anthropic, contractKey, "/v1/messages",
+		[]byte(head+`{"role":"user","content":[{"type":"text","text":"Read the note NOTES.md."}]},`+
+			`{"role":"assistant","content":[{"type":"text","text":"plum"}]},`+marked("And the next one?")+`]}`)))
+	if first != 0 || second == 0 {
+		t.Errorf("the first turn read %d cached tokens and the next %d; want none, then what the first wrote", first, second)
+	}
+}
+
 // cachedTokens are the cached tokens a streamed answer of api reports: Anthropic's
 // cache_read_input_tokens, a Responses usage's cached tokens, or a Chat usage's.
 func cachedTokens(t *testing.T, api modelfake.API, got answer) int {

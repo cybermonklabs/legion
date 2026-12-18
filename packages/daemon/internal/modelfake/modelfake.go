@@ -439,7 +439,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	usage := cached(f.cache, ro.api, key, p, f.ttl, now)
 	if f.ttl > 0 {
-		f.cache = append(f.cache, cacheEntry{key: key, prompt: p.prompt, at: now})
+		f.cache = append(f.cache, cacheEntry{key: key, prompt: p.prompt, marks: p.marks, at: now})
 	}
 	f.mu.Unlock()
 	if turn.Usage.Input > 0 {

@@ -3,6 +3,7 @@ package modelfake
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -17,13 +18,13 @@ type parsed struct {
 	tools        []string
 	forcedChoice bool
 	// prompt is the request's prompt in the order each provider caches it: on Anthropic its tools,
-	// system and messages; on Responses its tools, text format, instructions and input; on Chat its
-	// tools, response format and messages. head is how many of its bytes the tools and the format
-	// take, which the cache reads only whole. mark is where Anthropic's last cache_control mark
-	// ends in it, -1 for none.
+	// system and messages, without their cache_control members (unmarked); on Responses its tools,
+	// text format, instructions and input; on Chat its tools, response format and messages. head is
+	// how many of its bytes the OpenAI APIs' tools and format take, which their cache reads only
+	// whole. marks are where each of Anthropic's marked blocks ends in it.
 	prompt []byte
 	head   int
-	mark   int
+	marks  []int
 	echo   echo
 }
 
@@ -33,7 +34,7 @@ func parse(api API, body []byte) (parsed, bool) {
 	if json.Unmarshal(body, &request) != nil {
 		return parsed{}, false
 	}
-	p := parsed{mark: -1}
+	var p parsed
 	_ = json.Unmarshal(request["model"], &p.model)
 	_ = json.Unmarshal(request["stream"], &p.stream)
 	var texts []string
@@ -53,11 +54,7 @@ func parse(api API, body []byte) (parsed, bool) {
 		}
 		_ = json.Unmarshal(request["tool_choice"], &choice)
 		p.forcedChoice = choice.Type == "any" || choice.Type == "tool"
-		p.head = len(joinRaw(request["tools"]))
-		p.prompt = joinRaw(request["tools"], request["system"], request["messages"])
-		if i := bytes.LastIndex(p.prompt, []byte(`"cache_control"`)); i >= 0 {
-			p.mark = i
-		}
+		p.prompt, p.marks = unmarked(joinRaw(request["tools"], request["system"], request["messages"]))
 	case Responses:
 		var instructions string
 		if json.Unmarshal(request["instructions"], &instructions) == nil && instructions != "" {
@@ -156,29 +153,56 @@ func joinRaw(parts ...json.RawMessage) []byte {
 	return joined
 }
 
-// cacheEntry is one prompt the cache keeps: whose it is, the prompt, and when it was sent.
+// cacheEntry is one prompt the cache keeps: whose it is, the prompt, where each marked block of an
+// Anthropic prompt ends in it, and when it was sent.
 type cacheEntry struct {
 	key    string
 	prompt []byte
+	marks  []int
 	at     time.Time
 }
 
 // cached is the usage of a request of api's prompt against the cache: for each API, model and key,
-// the prompts of the last ttl, which key names. A prompt's cached tokens are those of its longest
-// common prefix with one of them, where that prefix holds the prompt's whole head, its tools and
-// output format: a change there reads nothing from the cache, as each provider documents. On
-// Anthropic it counts up to the last cache_control mark, as cache_read_input_tokens, with the rest
-// up to that mark written to the cache (cache_creation_input_tokens) and the rest of the prompt
-// plain input, and nothing cached without a mark; on the two OpenAI APIs, as their cached tokens,
-// the rest plain input. With no cache (ttl not positive) the whole prompt is plain input.
+// the prompts of the last ttl, which key names. With no cache (ttl not positive) the whole prompt is
+// plain input.
+//
+// Anthropic writes the cache and reads it only at a breakpoint: each earlier request wrote its
+// prompt up to the end of each of its marked blocks, and a request reads the longest such segment
+// its prompt starts with that ends at or before its own last mark, as cache_read_input_tokens; the
+// rest up to that mark is written (cache_creation_input_tokens) and the rest of the prompt is plain
+// input. Without a mark nothing is cached.
+//
+// On the two OpenAI APIs a prompt's cached tokens are those of its longest common prefix with an
+// earlier one, where that prefix holds the prompt's whole head, its tools and output format: a
+// change there reads nothing, as OpenAI documents. The rest is plain input.
 func cached(entries []cacheEntry, api API, key string, p parsed, ttl time.Duration, now time.Time) Usage {
 	total := tokens(string(p.prompt))
 	if ttl <= 0 {
 		return Usage{Input: total}
 	}
+	fresh := func(e cacheEntry) bool { return e.key == key && now.Sub(e.at) <= ttl }
+	if api == Anthropic {
+		if len(p.marks) == 0 {
+			return Usage{Input: total}
+		}
+		last := p.marks[len(p.marks)-1]
+		written := 0
+		for _, e := range entries {
+			if !fresh(e) {
+				continue
+			}
+			for _, m := range e.marks {
+				if m > written && m <= last && bytes.HasPrefix(p.prompt, e.prompt[:m]) {
+					written = m
+				}
+			}
+		}
+		read, marked := tokens(string(p.prompt[:written])), tokens(string(p.prompt[:last]))
+		return Usage{Input: total - marked, CacheRead: read, CacheWrite: marked - read}
+	}
 	common := 0
 	for _, e := range entries {
-		if e.key != key || now.Sub(e.at) > ttl {
+		if !fresh(e) {
 			continue
 		}
 		n := 0
@@ -190,14 +214,51 @@ func cached(entries []cacheEntry, api API, key string, p parsed, ttl time.Durati
 		}
 		common = max(common, n)
 	}
-	if api != Anthropic {
-		read := tokens(string(p.prompt[:common]))
-		return Usage{Input: total - read, CacheRead: read}
+	read := tokens(string(p.prompt[:common]))
+	return Usage{Input: total - read, CacheRead: read}
+}
+
+// cacheControl matches an Anthropic block's cache_control member, with the comma that joins it to
+// the block's other members.
+var cacheControl = regexp.MustCompile(`,\s*"cache_control"\s*:\s*\{[^{}]*\}|"cache_control"\s*:\s*\{[^{}]*\}\s*,?`)
+
+// unmarked is an Anthropic prompt without its cache_control members, and where each block that held
+// one ends in it, in order: the cache compares what a prompt says, so a mark that moves to a later
+// block, as it does from turn to turn, changes none of it.
+func unmarked(prompt []byte) ([]byte, []int) {
+	var out []byte
+	var marks []int
+	last := 0
+	for _, m := range cacheControl.FindAllIndex(prompt, -1) {
+		out = append(out, prompt[last:m[0]]...)
+		marks, last = append(marks, len(out)), m[1]
 	}
-	if p.mark < 0 {
-		return Usage{Input: total}
+	out = append(out, prompt[last:]...)
+	for i, at := range marks {
+		marks[i] = blockEnd(out, at)
 	}
-	read := tokens(string(p.prompt[:min(common, p.mark)]))
-	marked := tokens(string(p.prompt[:p.mark]))
-	return Usage{Input: total - marked, CacheRead: read, CacheWrite: marked - read}
+	return out, marks
+}
+
+// blockEnd is where the JSON object open at from ends in text: just past its closing brace.
+func blockEnd(text []byte, from int) int {
+	depth, inString := 0, false
+	for i := from; i < len(text); i++ {
+		switch c := text[i]; {
+		case inString && c == '\\':
+			i++
+		case inString:
+			inString = c != '"'
+		case c == '"':
+			inString = true
+		case c == '{':
+			depth++
+		case c == '}':
+			if depth == 0 {
+				return i + 1
+			}
+			depth--
+		}
+	}
+	return len(text)
 }
