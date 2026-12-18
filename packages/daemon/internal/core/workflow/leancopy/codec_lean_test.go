@@ -172,7 +172,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Key: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {

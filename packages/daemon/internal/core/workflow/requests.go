@@ -165,13 +165,13 @@ func backwardReturnRefusal(issue string, t Task, stands Phase, n int64) string {
 		return backwardReturnNoPlanWords(n, issue)
 	}
 	if _, ok := stepAt(t, t.At); !ok {
-		var roles []string
+		var words []string
 		for i, step := range t.Line {
 			if isStepPlace(t, int64(i)+1) {
-				roles = append(roles, stepWord(step))
+				words = append(words, stepListWord(step))
 			}
 		}
-		return backwardReturnNoStepWords(n, t.ID, issue, stands, strings.Join(roles, " "))
+		return backwardReturnNoStepWords(n, t.ID, issue, stands, strings.Join(words, " "))
 	}
 	site := t.At
 	here, _ := stepAt(t, site)

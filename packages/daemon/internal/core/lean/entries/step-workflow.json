@@ -74,7 +74,8 @@
       "Cores.Workflow.Faults.S6RetryStartsHeld",
       "Cores.Workflow.Faults.S6FreshDropped",
       "Cores.Workflow.Faults.S6LostWorkerSilent",
-      "Cores.Workflow.Faults.S6CountedTwice"
+      "Cores.Workflow.Faults.S6CountedTwice",
+      "Cores.Workflow.Faults.S6StepNamedByRole"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5482,6 +5483,16 @@
       "test": "TestLean_S6Cases_worker_lost_owes"
     },
     {
+      "name": "Workflow.S6Cases.owner_names_acceptance",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_owner_names_acceptance"
+    },
+    {
+      "name": "Workflow.S6Cases.keyed_steps_listed",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_keyed_steps_listed"
+    },
+    {
       "name": "Workflow.Faults.S6OnMainMovesBack.fires",
       "module": "Cores.Workflow.Faults.S6OnMainMovesBack",
       "test": "TestLean_Faults_S6OnMainMovesBack_fires"
@@ -5505,6 +5516,11 @@
       "name": "Workflow.Faults.S6CountedTwice.fires",
       "module": "Cores.Workflow.Faults.S6CountedTwice",
       "test": "TestLean_Faults_S6CountedTwice_fires"
+    },
+    {
+      "name": "Workflow.Faults.S6StepNamedByRole.fires",
+      "module": "Cores.Workflow.Faults.S6StepNamedByRole",
+      "test": "TestLean_Faults_S6StepNamedByRole_fires"
     }
   ],
   "faults": [
@@ -7094,6 +7110,16 @@
       "test": "TestLean_Faults_S6CountedTwice_refutes",
       "valid": "Workflow.Faults.S6CountedTwice.control",
       "valid_test": "TestLean_Faults_S6CountedTwice_control"
+    },
+    {
+      "id": "s6-step-named-by-role",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.S6StepNamedByRole",
+      "refutes": "Workflow.S6Cases.owner_names_acceptance",
+      "witness": "Workflow.Faults.S6StepNamedByRole.refutes",
+      "test": "TestLean_Faults_S6StepNamedByRole_refutes",
+      "valid": "Workflow.Faults.S6StepNamedByRole.control",
+      "valid_test": "TestLean_Faults_S6StepNamedByRole_control"
     }
   ]
 }

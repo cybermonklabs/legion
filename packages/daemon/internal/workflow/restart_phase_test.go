@@ -29,8 +29,11 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 
 // The operator's retry of a phase worker (`legion claims retry`) is the workflow core's retry
 // (INFRA-3570 S6): the entry the worker's step stands on is owed again to its worker, raising no
-// entry, so the start is that entry's own re-sent; with `--fresh-session` it starts the claim in a
-// session of its own. It moves nothing.
+// entry, so the start is that entry's own re-sent (record.SuperviseRequest.ResendEntry), which the
+// claim takes though it was given that entry already; with `--fresh-session` it starts the claim in
+// a session of its own. The move's start has not run yet, so the retry's start takes it out
+// (record.Store.EnqueueStart: one start per wait): the implementer still has one start, the
+// retry's. It moves nothing.
 func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -38,10 +41,10 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 			engine := returnEngine()
 			pool, root := implementingRoot(t, engine)
 			before := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-			if len(before) == 0 || before[len(before)-1].Entry == 0 {
-				t.Fatalf("premise: the move into implementing started the implementer %+v, want a start of an entry", before)
+			if len(before) != 1 || before[0].Entry == 0 || before[0].ResendEntry {
+				t.Fatalf("premise: the move into implementing started the implementer %+v, want one start of an entry, no resend", before)
 			}
-			entry := before[len(before)-1].Entry
+			entry := before[0].Entry
 
 			result := applyFacts(t, pool, engine)("operator-retry", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, FreshSession: fresh})
 
@@ -49,8 +52,8 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 				t.Fatalf("the operator's retry was refused: %+v", result.Refusal)
 			}
 			after := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-			if len(after) != len(before)+1 {
-				t.Fatalf("the retry queued %d starts of the implementer, want one", len(after)-len(before))
+			if len(after) != 1 {
+				t.Fatalf("the implementer's starts after the retry = %+v, want one: the retry's takes out the move's", after)
 			}
 			if got := after[len(after)-1]; got.Entry != entry || !got.ResendEntry || got.FreshSession != fresh {
 				t.Fatalf("the retry's start = entry %d, re-sent %t, fresh %t; want entry %d re-sent, fresh %t", got.Entry, got.ResendEntry, got.FreshSession, entry, fresh)

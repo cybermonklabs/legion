@@ -375,7 +375,8 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+				// The merger's failed claim held the issue as an earlier release held it (heldByFailure).
+				heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			}
@@ -509,11 +510,13 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The merger's claim fails while the retro beside the merge runs: the issue is held from merging,
-// and the retro goes on. The start of its task that the sign-off queued is still deliverable
-// (record.RetroTaskHolds over the issue as stored), and its report is taken and rates the plan,
-// with the issue still held. The architect's retry then starts the merger again and opens no
-// second retro: no start of one, no retro step row and one record of the run, ended by the report.
+// The merger's claim failed while the retro beside the merge runs, and the issue is held from
+// merging, as an earlier release held it (heldByFailure; no release makes this hold now,
+// INFRA-3570 S6), and the retro goes on. The start of its task that the sign-off queued is still
+// deliverable (record.RetroTaskHolds over the issue as stored), and its report is taken and rates
+// the plan, with the issue still held. The architect's retry then starts the merger again and opens
+// no second retro: no start of one, no retro step row and one record of the run, ended by the
+// report.
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -524,7 +527,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", starts)
 	}
 
-	r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+	heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
 	held := issueRecord(t, r.pool, key)
 	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
 		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
@@ -573,9 +576,10 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 // workflow beneath it: it is held before its merge and its retro, from merging for its children,
 // its task at its merge's place, with no merger and no retro started, and its owner is told once,
 // naming the child. When the child leaves, one transition (StartHeldRetro) moves the parent into
-// merging, starts its merger with the reviewer's handoff and opens the retro beside it. A parent
-// whose run's retro ended at a merger's return, and which its next pass holds for a child, starts
-// its merger alone when the child is done, and no second retro opens.
+// merging, starts its merger with the reviewer's handoff and opens the retro beside it. A merger's
+// move back ends no retro (LEGION's Q9 of INFRA-3570 S6): a parent whose retro beside the merge is
+// still open after that return, and which its next pass holds for a child, starts its merger alone
+// when the child is done, and no second retro opens.
 func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	t.Parallel()
 	t.Run("first pass held for a child starts the merger and the retro together", func(t *testing.T) {
@@ -631,7 +635,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 	})
 
-	t.Run("after a merger's return ended the run's retro, the release starts the merger alone", func(t *testing.T) {
+	t.Run("after a merger's return, which ends no retro, the release starts the merger alone", func(t *testing.T) {
 		t.Parallel()
 		const key = "LEGION-208"
 		r := newRetroRig(t)
@@ -651,8 +655,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 			t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 		}
 		issueStandsIn(t, r.pool, key, phase.Implementing)
-		if row, _ := runRetroOf(t, r.pool, key, 1); row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-			t.Fatalf("the run_retros row after the return = %+v, want ended stopped by %q", row, record.RetroEndReturn)
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+			t.Fatalf("the run_retros row after the return = %+v, want the retro beside the merge still open: a merger's move back ends no retro", row)
 		}
 		stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 		move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -663,8 +667,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(r.engine.now())}) {
 			t.Fatalf("%s after the second pass stands in %s with hold %+v, want held from merging for its children since %s", key, held.Phase, held.Hold, r.engine.now())
 		}
-		if row, _ := runRetroOf(t, r.pool, key, 1); row.open() {
-			t.Fatalf("the run_retros row while the parent is held for its children after the return = %+v, want no open retro", row)
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+			t.Fatalf("the run_retros row while the parent is held for its children after the return = %+v, want the run's retro still open", row)
 		}
 
 		mark := lastOutboxID(t, r.pool)
@@ -683,8 +687,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
 			t.Fatalf("retro_bound rows at the release = %+v, want none", bounds)
 		}
-		if rows := runRetrosOf(t, r.pool, key); len(rows) != 1 || rows[0].open() || rows[0].outcome != record.RetroOutcomeStopped || rows[0].endedBy != record.RetroEndReturn {
-			t.Fatalf("the run_retros rows after the release = %+v, want one, stopped by %q", rows, record.RetroEndReturn)
+		if rows := runRetrosOf(t, r.pool, key); len(rows) != 1 || !rows[0].open() {
+			t.Fatalf("the run_retros rows after the release = %+v, want the run's one retro, still open", rows)
 		}
 	})
 }

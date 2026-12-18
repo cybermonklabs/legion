@@ -71,7 +71,8 @@ var s6Cases = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Cases",
 	"Workflow.S6Cases.merger_carries_defects", "Workflow.S6Cases.stale_generation_refused",
 	"Workflow.S6Cases.retry_owes_entry", "Workflow.S6Cases.retry_other_claim_refused",
 	"Workflow.S6Cases.retry_lingering_refused", "Workflow.S6Cases.retry_holds_fresh",
-	"Workflow.S6Cases.worker_lost_owes")
+	"Workflow.S6Cases.worker_lost_owes", "Workflow.S6Cases.owner_names_acceptance",
+	"Workflow.S6Cases.keyed_steps_listed")
 
 func TestLean_S6Cases_merged_refused(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.merged_refused")
@@ -111,6 +112,12 @@ func TestLean_S6Cases_retry_holds_fresh(t *testing.T) {
 }
 func TestLean_S6Cases_worker_lost_owes(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.worker_lost_owes")
+}
+func TestLean_S6Cases_owner_names_acceptance(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.owner_names_acceptance")
+}
+func TestLean_S6Cases_keyed_steps_listed(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.keyed_steps_listed")
 }
 
 var s6OnMainMovesBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6OnMainMovesBack",
@@ -181,4 +188,18 @@ func TestLean_Faults_S6CountedTwice_control(t *testing.T) {
 }
 func TestLean_Faults_S6CountedTwice_refutes(t *testing.T) {
 	s6CountedTwice.Check(t, "Workflow.Faults.S6CountedTwice.refutes")
+}
+
+var s6StepNamedByRole = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6StepNamedByRole",
+	"Workflow.Faults.S6StepNamedByRole.fires", "Workflow.Faults.S6StepNamedByRole.control",
+	"Workflow.Faults.S6StepNamedByRole.refutes")
+
+func TestLean_Faults_S6StepNamedByRole_fires(t *testing.T) {
+	s6StepNamedByRole.Check(t, "Workflow.Faults.S6StepNamedByRole.fires")
+}
+func TestLean_Faults_S6StepNamedByRole_control(t *testing.T) {
+	s6StepNamedByRole.Check(t, "Workflow.Faults.S6StepNamedByRole.control")
+}
+func TestLean_Faults_S6StepNamedByRole_refutes(t *testing.T) {
+	s6StepNamedByRole.Check(t, "Workflow.Faults.S6StepNamedByRole.refutes")
 }

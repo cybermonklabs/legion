@@ -192,6 +192,100 @@ func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 	}
 }
 
+// ownerLine is the steps of deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo,
+// `implementer checker linter acceptance:owner`, each role the deployment defines a step that runs
+// as step, with the checker's step keyed k where keyed: `implementer checker:k linter
+// acceptance:owner` (the copy's S6Cases.ownerLine).
+func ownerLine(keyed bool) []LineStep {
+	checker := LineStep{Phase: StepPhase, Role: "checker", Claim: "c"}
+	if keyed {
+		checker.Key = "k"
+	}
+	return []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
+		checker,
+		{Phase: StepPhase, Role: "linter", Claim: "l"},
+		{Phase: Accepting, Role: Architect, Claim: "L-1/architect", Type: "acceptance", Owner: true, Key: "owner"},
+	}
+}
+
+// ownerAt is task a of ownerLine(keyed) running at place, its owner's acceptance at place 4.
+func ownerAt(keyed bool, place int64) State {
+	s := s6At(4)
+	s.Tasks, s.Runs = []Task{{ID: "a", Line: ownerLine(keyed), At: place, State: TaskRunning}}, nil
+	return s
+}
+
+func ownerBack(to Phase, n int64) Backward {
+	return Backward{Role: Architect, To: to, ReturnTo: n, Reason: "the check missed a case"}
+}
+
+// The engine's refusals of a move back name a step by its plan's word (record.PlanStep.Role,
+// stepWord): the owner's acceptance, whose line role is its architect, is `acceptance`. At the
+// owner's acceptance of `implementer checker linter acceptance:owner`, the owner's move to step with
+// returnTo 2 goes to the checker's step and with returnTo 3 to the linter's; a to that is not the
+// phase the named step runs as is refused, and so is returnTo 4, the step that moves back, each in
+// the engine's words; a refused move moves no task (the copy's S6Cases.owner_names_acceptance).
+func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		n  int64
+		to Phase
+		at int64
+	}{{2, StepPhase, 2}, {3, StepPhase, 3}} {
+		if next, _ := backAt(ownerAt(false, 4), ownerBack(c.to, c.n)); next.Tasks[0].At != c.at {
+			t.Errorf("the owner's move back to step with returnTo %d left task a at %d, want %d", c.n, next.Tasks[0].At, c.at)
+		}
+	}
+	for _, c := range []struct {
+		to   Phase
+		n    int64
+		want string
+	}{
+		{Implementing, 2, "returnTo 2 names step 2 (checker) of task a, which runs as step, and to names implementing; this move changed nothing."},
+		{StepPhase, 4, "returnTo is 4, and step 4 (acceptance) of task a of L-7 is not before step 4 (acceptance), the step that moves " +
+			"back; send the move again naming an earlier step, or without returnTo; nothing was recorded"},
+	} {
+		next, effects := backAt(ownerAt(false, 4), ownerBack(c.to, c.n))
+		if got := refusalWords(effects); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("the owner's move to %s with returnTo %d is refused %q, want %q", c.to, c.n, got, c.want)
+		}
+		if !reflect.DeepEqual(next.Tasks, ownerAt(false, 4).Tasks) {
+			t.Errorf("the refused move to %s with returnTo %d moved task a to %d", c.to, c.n, next.Tasks[0].At)
+		}
+	}
+}
+
+// The list of a task's steps writes each step as its plan does, role:key where the step has a key
+// and the role alone where it has none (plan.Words): task a, standing at place 5, past its line, is
+// refused a move that names a step, in a list that writes the checker's key k where the plan keys
+// it and the owner's key always; a refusal that names one step names it by its plan's word alone,
+// `checker`, with no key (the copy's S6Cases.keyed_steps_listed).
+func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
+	t.Parallel()
+	list := func(checker string) string {
+		return "returnTo is 1, and task a of L-7 has no step that runs as admitted now (its steps are implementer " + checker +
+			" linter acceptance:owner), so this move names no step of the task to return to; send the move again without returnTo; nothing was recorded"
+	}
+	for _, c := range []struct {
+		name  string
+		keyed bool
+		at    int64
+		to    Phase
+		n     int64
+		want  string
+	}{
+		{"the keyed checker listed with its key", true, 5, Implementing, 1, list("checker:k")},
+		{"the unkeyed checker listed by its role", false, 5, Implementing, 1, list("checker")},
+		{"one step named by its word, no key", true, 4, Implementing, 2,
+			"returnTo 2 names step 2 (checker) of task a, which runs as step, and to names implementing; this move changed nothing."},
+	} {
+		if _, effects := backAt(ownerAt(c.keyed, c.at), ownerBack(c.to, c.n)); !slices.Equal(refusalWords(effects), []string{c.want}) {
+			t.Errorf("%s: the refusal says %q, want %q", c.name, refusalWords(effects), c.want)
+		}
+	}
+}
+
 func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again"} }
 
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }

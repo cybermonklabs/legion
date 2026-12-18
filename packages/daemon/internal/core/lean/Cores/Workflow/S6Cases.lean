@@ -77,6 +77,75 @@ theorem return_to_planning :
     (backAt (at_ 3) { testerBack with returnTo := 3, to := Testing }).2.map (·.refuse.code) = ["BACKWARD_REFUSED"] := by
   decide +kernel
 
+/-! ## Each step named as its plan names it
+
+The engine's refusals of a move back name a step by its plan's word (`record.PlanStep.Role`, the copy's `stepWord`), and
+list a task's steps as its plan writes them (`plan.Words`, `role:key`, the copy's `stepListWord`). The owner's
+acceptance is a step whose line role is its architect, and the plan names it `acceptance:owner`. -/
+
+/-- The steps of `deployment_step_test.go:1338` `TestABackwardMoveNamesItsPlaceWithReturnTo`, `implementer checker linter
+acceptance:owner`, each role the deployment defines a step that runs as step, with the checker's step keyed `k` where
+`keyed`: `implementer checker:k linter acceptance:owner`. -/
+def ownerLine (keyed : Bool) : List LineStep :=
+  [ { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
+    { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", key := if keyed then "k" else "" },
+    { (default : LineStep) with phase := StepPhase, role := "linter", claim := "l" },
+    { (default : LineStep) with
+      phase := Accepting, role := Architect, claim := "L-1/architect", type := "acceptance", owner := true,
+      key := "owner" } ]
+
+/-- Task `a` of `ownerLine keyed` running at `place`, its owner's acceptance at place 4. -/
+def ownerAt (keyed : Bool) (place : Int64) : State :=
+  { at_ 4 with
+    tasks := [{ (default : Task) with id := "a", line := ownerLine keyed, «at» := place, state := TaskRunning }],
+    runs := [] }
+
+/-- The owner's move back of the task it accepts to `to`, naming step `n` with returnTo. -/
+def ownerBack (to : Phase) (n : Int64) : Backward :=
+  { (default : Backward) with role := Architect, to, returnTo := n, reason := "the check missed a case" }
+
+/-- The engine's refusal of the owner's move that names its own step, returnTo 4, word for word
+(`deployment_step_test.go:1351-1353`, on the issue `L-7`). -/
+def acceptanceNotBeforeWords : String :=
+  "returnTo is 4, and step 4 (acceptance) of task a of L-7 is not before step 4 (acceptance), the step that moves " ++
+    "back; send the move again naming an earlier step, or without returnTo; nothing was recorded"
+
+/-- The engine's refusal of a move that names returnTo 1 for task `a` of `implementer checker:k linter
+acceptance:owner` at no step of its line, its steps listed as the plan writes them (`plan.Words`). -/
+def keyedListWords : String :=
+  "returnTo is 1, and task a of L-7 has no step that runs as admitted now (its steps are implementer checker:k " ++
+    "linter acceptance:owner), so this move names no step of the task to return to; send the move again without " ++
+    "returnTo; nothing was recorded"
+
+/-- `deployment_step_test.go:1338` `TestABackwardMoveNamesItsPlaceWithReturnTo`, each of its rows: at the owner's
+acceptance of `implementer checker linter acceptance:owner`, the owner's move to step with returnTo 2 goes to the
+checker's step and with returnTo 3 to the linter's; a to that is not the phase the named step runs as is refused, and
+so is returnTo 4, the step that moves back, each in the engine's words, which name the owner's acceptance `acceptance`,
+its plan's word, and not `architect`, its line's role; a refused move moves no task. -/
+theorem owner_names_acceptance :
+    (backAt (ownerAt false 4) (ownerBack StepPhase 2)).1.tasks.map (·.«at») = [2] ∧
+    (backAt (ownerAt false 4) (ownerBack StepPhase 3)).1.tasks.map (·.«at») = [3] ∧
+    (backAt (ownerAt false 4) (ownerBack Implementing 2)).2.map (·.refuse.words) =
+      ["returnTo 2 names step 2 (checker) of task a, which runs as step, and to names implementing; this move changed nothing."] ∧
+    (backAt (ownerAt false 4) (ownerBack Implementing 2)).1.tasks = (ownerAt false 4).tasks ∧
+    (backAt (ownerAt false 4) (ownerBack StepPhase 4)).2.map (·.refuse.words) = [acceptanceNotBeforeWords] ∧
+    (backAt (ownerAt false 4) (ownerBack StepPhase 4)).1.tasks = (ownerAt false 4).tasks := by
+  decide +kernel
+
+/-- The list of a task's steps writes each step as its plan does, `role:key` where the step has a key, and the role
+alone where it has none (`plan/plan.go:58-63`): task `a`, standing at place 5, past its line, at no step of it, is
+refused a move that names a step, in a list that writes the checker's key `k` where the plan keys it, and the owner's
+key always; a refusal that names one step names it by its plan's word alone, `checker`, with no key. -/
+theorem keyed_steps_listed :
+    (backAt (ownerAt true 5) (ownerBack Implementing 1)).2.map (·.refuse.words) = [keyedListWords] ∧
+    (backAt (ownerAt false 5) (ownerBack Implementing 1)).2.map (·.refuse.words) =
+      ["returnTo is 1, and task a of L-7 has no step that runs as admitted now (its steps are implementer checker " ++
+        "linter acceptance:owner), so this move names no step of the task to return to; send the move again without " ++
+        "returnTo; nothing was recorded"] ∧
+    (backAt (ownerAt true 4) (ownerBack Implementing 2)).2.map (·.refuse.words) =
+      ["returnTo 2 names step 2 (checker) of task a, which runs as step, and to names implementing; this move changed nothing."] := by
+  decide +kernel
+
 /-- `deployment_step_test.go:611` `TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo`: the merger's move
 back out of the merge carries the open defects first (`carry_defects`), and ends no retro beside the merge. -/
 theorem merger_carries_defects :
@@ -156,5 +225,9 @@ theorem worker_lost_owes :
 #guard_msgs in #print axioms retry_holds_fresh
 /-- info: 'Workflow.S6Cases.worker_lost_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms worker_lost_owes
+/-- info: 'Workflow.S6Cases.owner_names_acceptance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owner_names_acceptance
+/-- info: 'Workflow.S6Cases.keyed_steps_listed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms keyed_steps_listed
 
 end Workflow.S6Cases

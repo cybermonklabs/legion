@@ -19,6 +19,16 @@ func stepWord(step LineStep) string {
 	return step.Role
 }
 
+// stepListWord is step as the engine's list of a task's steps writes it (plan.Words,
+// plan.Step.String): its plan word (stepWord), then a colon and its key where it has one, so the
+// owner's acceptance is `acceptance:owner`.
+func stepListWord(step LineStep) string {
+	if step.Key == "" {
+		return stepWord(step)
+	}
+	return stepWord(step) + ":" + step.Key
+}
+
 // taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
 	if stands == "" {

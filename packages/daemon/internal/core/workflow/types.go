@@ -188,6 +188,10 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
+	// Key is the plan's key of the step (record.PlanStep.AgentKey), "" for a step with no key and
+	// for a place no plan step works (the retro, the merge, a run with no plan rows): the move
+	// back's words list a task's steps as its plan writes them, role:key (stepListWord, plan.Words).
+	Key string
 }
 
 type Run struct {
