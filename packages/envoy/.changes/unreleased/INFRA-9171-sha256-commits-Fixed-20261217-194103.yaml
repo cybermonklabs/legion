@@ -11,8 +11,9 @@ body: |-
   `20261217191408` to `20261217191411` widen the checks of `check_results`, `spec_check_results`,
   `deploys` and `spec_check_run_reads` to 40 or 64 digits, one table each; the one rule is the
   package `commitid`. The merge window's conflict worker makes its clone of a repository in the
-  object format its commits are named in, so it answers a SHA-256 repository's questions, and the
-  forward-merge read and the merge bot's acceptance carry send it either length.
+  object format its commits are named in, so it answers a SHA-256 repository's questions, and
+  replaces an empty clone a request that named no commit made in SHA-1; the forward-merge read and
+  the merge bot's acceptance carry send it either length.
 time: 2026-12-17T19:41:03Z
 custom:
   Issue: INFRA-9171

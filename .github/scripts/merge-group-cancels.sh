@@ -26,7 +26,7 @@
 #   * its actor is github-actions[bot], the account of a dispatch that a verdict job's
 #     GITHUB_TOKEN makes;
 #   * its whole displayTitle matches
-#       ^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40})$
+#       ^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40}|[0-9a-f]{64})$
 #     where `$` is the title's end, so a title that ends in a newline does not match;
 #   * the title's head is the run's own headSha;
 #   * the run the title names is a merge-group run of RUNS on the replacement's own headBranch, at
