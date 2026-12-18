@@ -8,6 +8,8 @@ go_library(
         "github.go",
         "github_groups.go",
         "github_stack.go",
+        "github_stack_check.go",
+        "github_stack_record.go",
         "goal.go",
         "goal_runs.go",
         "main.go",
