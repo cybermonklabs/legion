@@ -17,13 +17,13 @@ import (
 )
 
 // TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock is the service level of
-// TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound, read on the machine's clock
-// as that row once read it: behind a transaction of this build that holds the owner lock gate
-// shared, an earlier build's registration is refused with 55P03 lock_not_available inside
-// owner_lock_legacy_registration within registrationGateBound and three seconds more of the
-// registration's start. That reading is a shared runner's load as much as the function's bound,
-// so the row runs only in benchtime's timing lane (benchtime.Timing), which CI never opens; every
-// run reads the bound off the function itself and holds that the refusal is the function's.
+// TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound, on the machine's clock:
+// behind a transaction of this build that holds the owner lock gate shared, an earlier build's
+// registration is refused with 55P03 lock_not_available inside owner_lock_legacy_registration
+// within registrationGateBound and three seconds more of the registration's start. That reading
+// is a shared runner's load as much as the function's bound, so the row runs only in benchtime's
+// timing lane (benchtime.Timing), which CI never opens; every run reads the bound off the function
+// itself and holds that the refusal is the function's.
 //
 // It is a test of store_test, not of store, because benchtime imports store and this package's
 // own tests cannot import benchtime; it reaches the scene's helpers through export_test.go.

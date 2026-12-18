@@ -8,9 +8,8 @@ import (
 )
 
 // export_test.go lends the external test package store_test the parts of this package's tests
-// its rows read. store_test holds the tests that import packages which import this one, and so
-// cannot be tests of this package: graphcensus, whose census reads what a migration wrote, and
-// benchtime, whose timing lane holds a row over a scene of this package's.
+// its rows read. store_test holds the tests that import packages which import this one, such as
+// api and benchtime, and so cannot be tests of this package.
 
 // The helpers this package's own tests migrate a database with.
 var (

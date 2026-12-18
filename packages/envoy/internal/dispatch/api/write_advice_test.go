@@ -901,12 +901,10 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 // TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the service level of the row above,
 // in benchtime's timing lane (benchtime.Timing): the session's write on the issue of 5,000 events
 // answers, advice and all, in under two seconds on the machine's clock. It times the write as a
-// deployment makes it. The count runs under the 500 ms statement_timeout writeAdvice sets, which
+// deployment makes it: the count runs under the 500 ms statement_timeout writeAdvice sets, which
 // the hook only reads, so a count past that bound costs the write its advice and fails here. The
-// row above lifts that bound and explains the count inside the write to read its plan, work that
-// this reading would count as the write's own. The reading is a shared runner's load as much as
-// the advice's own work, so only this twin holds it; the cap and the count's plan are the row
-// above's, which every run proves.
+// reading is a shared runner's load as much as the advice's own work, so only this twin holds it;
+// the cap and the count's plan are the row above's, which every run checks.
 func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
 	// Not parallel: it holds the write's time on the machine's clock to two seconds, which the
 	// load of the package's parallel tests could push past.

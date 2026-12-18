@@ -14,19 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
-// priority_speed_timing_test.go is the timing lane of priority_speed_test.go's readings
-// (benchtime.TimingEnv): the times of the three requests the priorities read is held by, taken
-// over the one corpus (timeSpeedOperations) once its counts of work are in and before
-// growSpeedPriorities writes more relations into it, the plan counts that say which plans the
-// timed runs ran (assertSpeedPlansSettled), and TestPrioritiesReadTimeOnTheClock, which holds the
-// times. measureSpeedCorpus takes them only when the lane is open, so every run outside it counts
-// what it counts and times nothing.
+// priority_speed_timing_test.go is the priorities read in benchtime's timing lane
+// (benchtime.TimingEnv): TestPrioritiesReadTimeOnTheClock builds a corpus of its own, times the
+// three requests the priorities read is held by over it (timeSpeedOperations), reads which plans
+// the timed runs ran (assertSpeedPlansSettled), and holds the times.
 
-// The figures TestPrioritiesReadTimeOnTheClock holds the times to, the issue's own checks written
-// in time: the whole priorities body under two seconds and under five times the paged listing of
-// every open issue, and the summary the navigation rail draws on every page under 300 ms. The
-// counts TestPrioritiesReadSpeed holds each read's work to are fixed ceilings of their own
-// (speedBodyCustomBuffers and the rest), not these.
+// The figures TestPrioritiesReadTimeOnTheClock holds the times to: the whole priorities body under
+// two seconds and at most five times the paged listing of every open issue, and the summary the
+// navigation rail draws on every page under 300 ms.
 const (
 	speedPrioritiesBound = 2 * time.Second
 	speedPrioritiesRatio = 5.0
@@ -35,17 +30,12 @@ const (
 
 // speedRuns is how many times each priorities operation is run and timed after its warm-up runs
 // (speedWarmups), interleaved with the other two: how many runs a load that slows one operation
-// and spares another has to reach before the least of each reads it as cost. Twenty-one was sized
-// when the relation read was timed too, on that read's ratio to the page without it (2026-11-16):
-// groups of 5 passes drawn from five runs of 61 put that ratio over its bound in 31 of 100,000,
-// and groups of 11 or more in none.
+// and spares another has to reach before the least of each reads it as cost.
 const speedRuns = 21
 
 // speedWarmups is how many times each timed operation runs before any run is timed: past the
 // runs Postgres plans for their own arguments, so every timed run runs the plan a deployment's
-// connections run from then on. With one warm-up run, the first three timed runs of the whole
-// priorities body read 22.2 to 23.0 ms and every later one 43.9 to 83.3 ms (2026-11-20): the
-// least of the runs was a reading of the plan a connection runs five times and then leaves.
+// connections run from then on.
 const speedWarmups = speedCustomPlans
 
 // speedTiming is one operation's readings: every run, in the order they were taken, so a number
@@ -78,22 +68,21 @@ type speedTimings struct {
 	unsettledRuns  []string
 }
 
-// TestPrioritiesReadTimeOnTheClock is TestPrioritiesReadSpeed's check in time, benchtime's timing
-// lane's (benchtime.TimingEnv): over the same corpus, the whole body under two seconds and under
-// five times the paged listing of every open issue, and the summary the navigation rail reads
-// under 300 ms, since it is drawn on every page, each the least of speedRuns runs. Every timed run
-// runs the plans a deployment's connections run (speedWarmups), or the times are of nothing it
-// runs. The times are the machine's as much as the read's, so CI never opens the lane; the work
-// each read costs is TestPrioritiesReadSpeed's, which every run holds.
+// TestPrioritiesReadTimeOnTheClock is TestPrioritiesReadSpeed's check in time, in benchtime's
+// timing lane (benchtime.TimingEnv): over a corpus of its own, built as TestPrioritiesReadSpeed's
+// is (seedSpeedCorpus), the whole body under two seconds and at most five times the paged listing
+// of every open issue, and the summary the navigation rail reads under 300 ms, since it is drawn
+// on every page, each the least of speedRuns runs. Every timed run runs the plans a deployment's
+// connections run (speedWarmups). The times are the machine's as much as the read's, so CI never
+// opens the lane; the work each read costs is TestPrioritiesReadSpeed's, which every run holds.
 func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 	// Not parallel: it holds readings of the machine's clock to their bounds, which the load of the
-	// package's parallel tests could push past, and reads the memo measuredSpeedReadings, which
-	// speedCorpusReadings writes with no lock.
+	// package's parallel tests could push past.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
-	readings := speedCorpusReadings(t).timings
-	if readings == nil {
-		t.Fatal("the run that built the corpus took no times, though the timing lane is open")
-	}
+	corpus := seedSpeedCorpus(t)
+	// A time of a request that answered the wrong thing is worth nothing.
+	assertSpeedPriorities(t, corpus)
+	readings := timeSpeedOperations(t, corpus)
 	t.Log(readings.pagedIssues.String())
 	t.Log(readings.prioritiesFull.String())
 	t.Log(readings.prioritiesLite.String())
@@ -104,7 +93,7 @@ func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 	paged, full, summary := readings.pagedIssues.least(), readings.prioritiesFull.least(), readings.prioritiesLite.least()
 	ratio := float64(full) / float64(paged)
 	t.Logf("%s costs %.2fx the paged listing of every open issue in time, at most %.2fx", speedPriorityFullName, ratio, speedPrioritiesRatio)
-	if full > speedPrioritiesBound {
+	if full >= speedPrioritiesBound {
 		t.Errorf("%s took %.1f ms over %d issues and %d priorities at the least of %d runs, want under %v",
 			speedPriorityFullName, msOf(full), speedCorpusIssues, speedCorpusPriorities, speedRuns, speedPrioritiesBound)
 	}
@@ -112,7 +101,7 @@ func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 		t.Errorf("%s took %.1f ms against the paged listing's %.1f ms, the least of %d runs each (%.2fx), want at most %.2fx",
 			speedPriorityFullName, msOf(full), msOf(paged), speedRuns, ratio, speedPrioritiesRatio)
 	}
-	if summary > speedPrioritySummary {
+	if summary >= speedPrioritySummary {
 		t.Errorf("the priorities summary took %.1f ms at the least of %d runs, want under %v", msOf(summary), speedRuns, speedPrioritySummary)
 	}
 }
@@ -122,7 +111,7 @@ func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 // that slows in the middle of the run slows each of them alike, every other pass in the reverse
 // order, so no operation always runs on what the one before it warmed. The pool's plan counts
 // before and after the timed passes say which plans the timed runs ran (assertSpeedPlansSettled).
-func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) *speedTimings {
+func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) speedTimings {
 	t.Helper()
 	ctx := context.Background()
 	timings := speedTimings{
@@ -156,7 +145,7 @@ func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) *speedTimings {
 		}
 	}
 	timings.unsettledRuns = assertSpeedPlansSettled(before, speedPlanRuns(t, corpus))
-	return &timings
+	return timings
 }
 
 // speedPrepared is one statement prepared on one connection: the connection's server process and
@@ -212,8 +201,8 @@ func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]spee
 // assertSpeedPlansSettled answers each statement the timed passes ran (its runs grew between
 // before and after) whose runs before them were fewer than speedCustomPlans: one of its timed
 // runs ran a plan made for its own arguments that a connection runs for those first runs alone.
-// A timed pass that ran no prepared statement at all is answered too, since the plans it ran
-// could not be read.
+// If the timed passes together ran no prepared statement, that is answered too, since the plans
+// they ran could not be read.
 func assertSpeedPlansSettled(before, after map[speedPrepared]speedPreparedRuns) []string {
 	unsettled := []string{}
 	ran := 0

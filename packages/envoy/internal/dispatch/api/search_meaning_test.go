@@ -1646,11 +1646,9 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 
 // TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
 // benchtime's timing lane (benchtime.TimedRow): the scoped search behind the ACCESS EXCLUSIVE lock
-// answers within 5 s on the machine's clock. That bound is far looser than the lock bound and far
-// tighter than the statement bound it replaces: a search that answers inside it is one that gave
-// up waiting, and a search that waits the 15 s statement bound out cannot pass it. It is a reading
-// of the machine's clock, which a shared runner's load moves as much as the search's own work, so
-// only this twin holds it; which bound ended the read is the row above's, which every run proves.
+// answers within 5 s on the machine's clock, which a search that waits out the 15 s statement
+// bound cannot. That reading is a shared runner's load as much as the search's own work, so only
+// this twin holds it; which bound ended the read is the row above's, which every run checks.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
 	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
 	// package's parallel tests could push past.
@@ -1684,7 +1682,7 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	took := time.Since(searched)
 	t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
 	if lane == benchtime.OnTheClock && took > 5*time.Second {
-		t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s, far less than the 15 s the server allows a meaning statement: the read waits out the statement bound instead of its own lock bound",
+		t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
 			took.Round(time.Millisecond))
 	}
 	var ended []string
