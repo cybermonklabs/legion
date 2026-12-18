@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The new key `runtime.kubernetes.warm_volumes`, off by default, makes each new issue pod's own
+  volume from the newest ready VolumeSnapshot in the namespace labelled
+  `legion.dev/warm-repository=<owner>.<name>` for its repository whose restore size fits
+  `issue_volume`, so its workspace-init adopts the warm workspace a warm fill left there and writes
+  only the files that differ. With no such snapshot, or when the daemon cannot list VolumeSnapshots,
+  the volume starts empty as before. A kept microVM volume and the controller's pod never take one.
+  The daemon's ServiceAccount needs `get` and `list` on `volumesnapshots.snapshot.storage.k8s.io` in
+  its namespace. An earlier release refuses the key, so take it out of `legion.yaml` before a
+  rollback to such a release.
+time: 2026-12-18T22:30:30Z
+custom:
+    Issue: INFRA-759

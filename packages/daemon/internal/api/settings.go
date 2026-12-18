@@ -253,8 +253,12 @@ type KubernetesSettings struct {
 	// none and the cluster stays on the pod's emptyDir. It is no credential, and a role reads it to
 	// know whether a test database it fills counts against its pod's disk limit, so every pod may
 	// read it.
-	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
-	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
+	TestPostgresDisk string `json:"test_postgres_disk,omitempty"`
+	// WarmVolumes is whether each new issue pod's volume is made from its repository's warm
+	// snapshot, absent while false. It is no credential, and a role reads it to know whether its
+	// pod's disk may have started as a copy of a warm fill's, so every pod may read it.
+	WarmVolumes     bool                    `json:"warm_volumes,omitempty"`
+	RepositoryCache RepositoryCacheSettings `json:"repository_cache"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
 	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
@@ -789,6 +793,7 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		Setup:            stringsOf(block.Setup),
 		TestPostgres:     block.TestPostgres,
 		TestPostgresDisk: block.TestPostgresDisk,
+		WarmVolumes:      block.WarmVolumes,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

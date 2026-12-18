@@ -38,6 +38,7 @@ runtime:
     setup: [/bin/sh, -c, '<command>']   # optional: run in every role's namespace before each start of its Oh My Pi (below)
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (docs/kubernetes/a-test-database-in-the-pod.md)
+    warm_volumes: true          # optional, default false: each new issue pod's own volume is made from its repository's newest ready warm snapshot (below)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, docs/kubernetes/the-memory-guard-in-the-controllers-pod.md, and docs/kubernetes/memory-in-a-microvm-pod.md)
       issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
@@ -101,6 +102,13 @@ the volume this change was written on reached **17 GiB of its 20, 3.0 GiB free**
 A disk that dies with its pod fills no slower than one that outlived it:
 the same clone, the same caches, the same size, and a single pod's life is long enough to fill 50 GiB, since a pod lives as long as the issue runs without being stopped or replaced.
 A kept volume outlives the issue's pods, so what each pod writes outside the trimmer's caches stays on it for the issue's whole time in the workflow ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+
+With `warm_volumes: true`, each new issue pod's own volume is made from a snapshot rather than empty, where one fits: the newest VolumeSnapshot of the daemon's namespace labelled `legion.dev/warm-repository=<owner>.<name>` for the launch's repository, as the repository is recorded, that reads `readyToUse: true` and whose `restoreSize` is at most `issue_volume` (`warmVolumeSource`, `packages/daemon/internal/runtime/sandbox/warmvolume.go`).
+The pod's ephemeral claim then names that snapshot as its `dataSourceRef`, and the pod's workspace-init finds the warm workspace a warm fill left on it — the clone, its jj store and every file of the default branch, provisioned as `legion workspace-init provision --issue LEGIONWARM-0` — and adopts it, fetching only the delta and writing only the files that differ (`packages/daemon/internal/workspace/warm.go`).
+A warm fill is a claim of `storage_class` at `issue_volume`, filled by a pod whose init container is the issue pod's workspace-init for that issue, then snapshotted and labelled (`sandbox.Runtime.NewWarmFill`); `scripts/e2e/warm-wake-kind.sh` makes one, and the daemon makes none itself.
+With no such snapshot, or when the daemon cannot list VolumeSnapshots, the volume starts empty and the pod provisions as before;
+a kept volume and the controller's pod never take one, and the key is no part of the pod's shape, so a running pod keeps its volume until it is replaced.
+The daemon's ServiceAccount needs `get` and `list` on `volumesnapshots.snapshot.storage.k8s.io` in its namespace, and the cluster the CSI snapshot API with a driver for `storage_class` that takes snapshots.
 
 A cache trimmer in each issue pod's launcher process deletes the oldest entries of four of those directories when the volume reaches a mark, and leaves everything else on the volume alone; the controller's pod trims nothing.
 Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form and builds a trimmer, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`).

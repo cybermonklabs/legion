@@ -123,6 +123,12 @@ type Kubernetes struct {
 	// size is no part of the shape the daemon compares a running pod with (sandbox's
 	// podShapeRecord), so setting the key opens no update round.
 	TestPostgresDisk string
+	// WarmVolumes is `runtime.kubernetes.warm_volumes`: each new issue pod whose disk is its own
+	// ephemeral volume gets that volume made from the newest ready VolumeSnapshot of a warm fill of
+	// its repository (sandbox's warmVolumeSource), whose warm workspace its workspace-init adopts.
+	// False when the file sets none. Like TestPostgresDisk it is no part of the pod shape, so
+	// setting it opens no update round.
+	WarmVolumes bool
 	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
 	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
@@ -911,7 +917,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.Setup, err = readSetup(fields["setup"]); err != nil {
 		return nil, err
 	}
-	if block.TestPostgres, err = readTestPostgres(fields["test_postgres"]); err != nil {
+	if block.TestPostgres, err = readOn(fields["test_postgres"], kubernetesKey+".test_postgres"); err != nil {
+		return nil, err
+	}
+	if block.WarmVolumes, err = readOn(fields["warm_volumes"], kubernetesKey+".warm_volumes"); err != nil {
 		return nil, err
 	}
 	if block.TestPostgresDisk, err = readTestPostgresDisk(fields["test_postgres_disk"], block.TestPostgres); err != nil {
@@ -941,11 +950,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	return block, nil
 }
 
-// readTestPostgres reads `runtime.kubernetes.test_postgres`, false when absent: whether every
-// issue pod serves its own PostgreSQL for tests. Only true or false, since the key turns one
-// thing on, and `false` reads as the default so an operator can write the key out.
-func readTestPostgres(value *yaml.Node) (bool, error) {
-	const key = kubernetesKey + ".test_postgres"
+// readOn reads a key of the block that turns one thing on, `runtime.kubernetes.test_postgres` and
+// `runtime.kubernetes.warm_volumes`, false when absent. Only true or false, and `false` reads as
+// the default so an operator can write the key out.
+func readOn(value *yaml.Node, key string) (bool, error) {
 	if value == nil {
 		return false, nil
 	}
@@ -1277,7 +1285,7 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 // refuses and that must be a RuntimeClass's name (a DNS-1123 subdomain),
 // defaultMicroVMRuntimeClass when absent; its default_memory, a positive whole number of MiB,
 // defaultMicroVMMemory when absent; its storage_class, storageClass when the block names none;
-// its keep_volume, false when absent and otherwise only true or false, as readTestPostgres reads
+// its keep_volume, false when absent and otherwise only true or false, as readOn reads
 // test_postgres; and its metadata block, nil when absent.
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
 	if value.Kind != yaml.MappingNode {
@@ -1589,7 +1597,7 @@ func controllerPodGuardMembers(value *yaml.Node, key string) (map[string]*yaml.N
 // readVolumeTrim reads `runtime.kubernetes.volume_trim`, settled: each member the file sets and
 // the default (DefaultVolumeTrim) for each it leaves out, so the trimmer runs wherever the file
 // says nothing. `enabled` is read from the settled default rather than from the key's presence,
-// as every number of the block is and unlike `test_postgres` (readTestPostgres), because this
+// as every number of the block is and unlike `test_postgres` (readOn), because this
 // block's default is on: an operator writing `enabled: true` back must get the trimmer, and a
 // value that is no YAML boolean — `off` and `yes` among them, which this loader's reader tags
 // as strings, as `production_check`'s `off` reaches readProject as one — is refused rather than

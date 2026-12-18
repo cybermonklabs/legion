@@ -368,6 +368,13 @@ type Options struct {
 	// is set gets the disk, and a running pod keeps its emptyDir until something else replaces it,
 	// so setting it opens no update round of every pod.
 	TestPostgresDisk *resource.Quantity
+	// WarmVolumes is runtime.kubernetes.warm_volumes: a new issue pod whose disk is its own
+	// ephemeral volume gets that volume made from the newest ready VolumeSnapshot of its
+	// repository's warm fill (warmVolumeSource), whose warm workspace its workspace-init then
+	// adopts; with no such snapshot, a failed read, a kept volume or the key off, the volume starts
+	// empty as it always did. It is no part of the pod shape (podShapeRecord), so setting it opens
+	// no update round: a pod created after it is set gets the snapshot.
+	WarmVolumes bool
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
 	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a

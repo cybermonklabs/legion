@@ -368,6 +368,9 @@ func (issuePod) labels(project string, l launch) map[string]string {
 // The claim outlives the pod and goes with the Sandbox.
 //
 // Either claim is on the launch's class (diskSpec: a microVM issue pod's is the microVM block's).
+// An ephemeral claim names the launch's warm snapshot as its data source where provision found one
+// (launch.warmSnapshot, warmVolumeSource), so the volume starts as that snapshot's copy of the
+// warm fill's volume rather than empty; a kept volume never does.
 func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
@@ -375,7 +378,13 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}
 	}
-	return nil, ephemeralDisk(r.diskSpec(l))
+	spec := r.diskSpec(l)
+	if l.warmSnapshot != "" {
+		spec.DataSourceRef = &corev1.TypedObjectReference{
+			APIGroup: new(volumeSnapshotGVR.Group), Kind: volumeSnapshotKind, Name: l.warmSnapshot,
+		}
+	}
+	return nil, ephemeralDisk(spec)
 }
 
 // ephemeralDisk is a generic ephemeral volume whose claim is spec: the kubelet creates the claim
@@ -745,45 +754,57 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 	}
 }
 
-// provision is what a new issue pod needs before it starts: it mints the provisioning token for
-// the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep has
-// not made yet is made now), waits until the cache's Service is its own (awaitCacheService), and
-// writes the token to the pod's init-only provisioning Secret with the cache's bearer token.
-// Workspace-init waits for the cache to be ready itself and fills the clone from it. Provision
-// waits on no other pod, the cache included, and the issue's clone lives on the pod's own disk,
-// which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
-// boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
-// safely.
-//
-// The repository the token is minted for is the one the launch names, and the token source is what
-// reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
-// and workspace-init's `--repo` — stays this recorded repository.
+// provision is what a new issue pod needs before it starts: the data of its init-only provisioning
+// Secret (provisioningData), written to that Secret, and, under warm_volumes, the warm snapshot its
+// ephemeral volume is made from (warmVolumeSource). Workspace-init waits for the cache to be ready
+// itself and fills the clone from it. Provision waits on no other pod, the cache included, and the
+// issue's clone lives on the pod's own disk, which no other pod mounts. A cache that cannot be
+// made, or whose Service is not its own by the boot timeout, fails the launch, with nothing
+// written: workspace-init cannot use the cache safely.
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
-	minting, cancel := call(ctx)
-	token, err := r.tokens.Token(minting, l.spec.Repository)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
-	}
-	cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
+	data, err := r.provisioningData(ctx, l.spec.Repository)
 	if err != nil {
 		return err
-	}
-	if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
-		return err
-	}
-	bearer := r.cacheBearer(cache.Name)
-	if bearer == "" {
-		return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
 	}
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       r.provisionData(token, bearer),
+		Data:       data,
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}
+	l.warmSnapshot = r.warmVolumeSource(ctx, *l)
 	return nil
+}
+
+// provisioningData is the data of the provisioning Secret of a pod that provisions repository, an
+// issue pod's (issuePod.provision) or a warm fill's (NewWarmFill): it mints the provisioning token
+// for the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep
+// has not made yet is made now), waits until the cache's Service is its own (awaitCacheService),
+// and answers the token with the cache's bearer token (provisionData).
+//
+// The repository the token is minted for is the one the caller names, and the token source is
+// what reads a configured rename off it (ProvisionTokens): every address below — the cache, its
+// Service and workspace-init's `--repo` — stays this recorded repository.
+func (r *Runtime) provisioningData(ctx context.Context, repository ghrepo.Repository) (map[string][]byte, error) {
+	minting, cancel := call(ctx)
+	token, err := r.tokens.Token(minting, repository)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("mint the provisioning token for %s: %w", repository, err)
+	}
+	cache, err := r.ensureRepositoryCache(ctx, repository)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.awaitCacheService(ctx, repository, cache); err != nil {
+		return nil, err
+	}
+	bearer := r.cacheBearer(cache.Name)
+	if bearer == "" {
+		return nil, fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, repository)
+	}
+	return r.provisionData(token, bearer), nil
 }
 
 // controllerPod is the project controller's pod (`controller: daemon`): the controller's launcher

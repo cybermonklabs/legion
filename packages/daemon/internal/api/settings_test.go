@@ -127,6 +127,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
 	"Kubernetes.TestPostgresDisk":                    "runtime.kubernetes.test_postgres_disk (absent while the file sets none)",
+	"Kubernetes.WarmVolumes":                         "runtime.kubernetes.warm_volumes (absent while false)",
 	"Kubernetes.RepositoryCache":                     "runtime.kubernetes.repository_cache",
 	"Kubernetes.IdleRelease":                         "runtime.kubernetes.idle_release",
 	"IdleReleaseConfig.IdleMinutes":                  "runtime.kubernetes.idle_release.idle_minutes",
@@ -1377,6 +1378,32 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 			raw, present := keysOf(t, encoded)["dispatch_token_broker"]
 			if got := string(raw); present != (tc.want != "") || got != tc.want {
 				t.Fatalf("settings.dispatch_token_broker = %q (present %t), want %q", got, present, tc.want)
+			}
+		})
+	}
+}
+
+// runtime.kubernetes.warm_volumes reaches the settings as `true` where the file turns it on, and is
+// absent where it is off, so a deployment that never set it reads byte for byte as before the key
+// existed.
+func TestSettingsOfNamesWarmVolumesOnlyWhereTheyAreOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on   bool
+		want string
+	}{
+		"on":  {true, "true"},
+		"off": {false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := settingsFixtureConfig(t)
+			cfg.Runtime.Kubernetes.WarmVolumes = tc.on
+			encoded, err := json.Marshal(SettingsOf(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, present := keysOf(t, keysOf(t, keysOf(t, encoded)["runtime"])["kubernetes"])["warm_volumes"]
+			if got := string(raw); present != (tc.want != "") || got != tc.want {
+				t.Fatalf("settings.runtime.kubernetes.warm_volumes = %q (present %t), want %q", got, present, tc.want)
 			}
 		})
 	}

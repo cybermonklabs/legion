@@ -313,6 +313,10 @@ type launch struct {
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
 	// pod but the controller's), which workspace-init is told.
 	cacheURL string
+	// warmSnapshot is the VolumeSnapshot the new issue pod's ephemeral volume is made from under
+	// warm_volumes (warmVolumeSource, which issuePod.provision asks), "" for a volume that starts
+	// empty.
+	warmSnapshot string
 	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
 	// gitHubDefault is the owner whose directory every role holds and is every agent's
 	// GH_CONFIG_DIR.
@@ -885,20 +889,14 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		AutomountServiceAccountToken:  new(false),
 		ServiceAccountName:            l.kind.serviceAccount(r),
 		EnableServiceLinks:            new(false),
-		// OnRootMismatch: every file on the pod's disk is already the pod user's, so the kubelet
-		// skips re-owning the whole volume at each mount; on a full volume that walk takes about
-		// 35 s.
-		SecurityContext: &corev1.PodSecurityContext{
-			RunAsNonRoot: new(true), RunAsUser: new(int64(podUser)), RunAsGroup: new(int64(podUser)), FSGroup: new(int64(podUser)),
-			FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
-		},
-		RuntimeClassName:  new(runtimeClass),
-		NodeSelector:      selector,
-		Tolerations:       tolerations,
-		PriorityClassName: r.scheduling.PriorityClass,
-		Volumes:           r.volumes(l),
-		InitContainers:    l.kind.initContainers(r, l),
-		Containers:        []corev1.Container{r.launcherContainer(l, providersMounts)},
+		SecurityContext:               podSecurityContext(),
+		RuntimeClassName:              new(runtimeClass),
+		NodeSelector:                  selector,
+		Tolerations:                   tolerations,
+		PriorityClassName:             r.scheduling.PriorityClass,
+		Volumes:                       r.volumes(l),
+		InitContainers:                l.kind.initContainers(r, l),
+		Containers:                    []corev1.Container{r.launcherContainer(l, providersMounts)},
 	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
@@ -928,6 +926,17 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	return podTemplate{
 		Metadata: podMetadata{Labels: labels, Annotations: annotations},
 		Spec:     spec,
+	}
+}
+
+// podSecurityContext is every Legion pod's own security context: the pod user, and its group
+// owning the pod's disk. OnRootMismatch: every file on the pod's disk is already the pod user's,
+// so the kubelet skips re-owning the whole volume at each mount; on a full volume that walk takes
+// about 35 s.
+func podSecurityContext() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot: new(true), RunAsUser: new(int64(podUser)), RunAsGroup: new(int64(podUser)), FSGroup: new(int64(podUser)),
+		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 	}
 }
 

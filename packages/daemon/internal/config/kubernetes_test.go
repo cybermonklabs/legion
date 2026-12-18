@@ -342,6 +342,7 @@ func TestLoadForValidationDefaultsTheKubernetesBlock(t *testing.T) {
 		{"session_store", block.SessionStore, ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}},
 		{"setup", block.Setup, []string(nil)},
 		{"test_postgres", block.TestPostgres, false},
+		{"warm_volumes", block.WarmVolumes, false},
 		{"repository_cache", block.RepositoryCache, RepositoryCacheConfig{
 			Volume: "20Gi", RefreshMinutes: 10, RetainHours: 168,
 			Resources: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
@@ -1047,6 +1048,16 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			name: "test_postgres a mapping",
 			body: kubernetesFile + "    test_postgres: {on: true}\n",
 			want: "runtime.kubernetes.test_postgres must be true or false",
+		},
+		{
+			name: "warm_volumes a string",
+			body: kubernetesFile + "    warm_volumes: yes please\n",
+			want: "runtime.kubernetes.warm_volumes must be true or false",
+		},
+		{
+			name: "warm_volumes a mapping",
+			body: kubernetesFile + "    warm_volumes: {on: true}\n",
+			want: "runtime.kubernetes.warm_volumes must be true or false",
 		},
 		{
 			name: "repository_cache volume zero",
@@ -2620,5 +2631,19 @@ func TestTestPostgresSettlesFromTheFile(t *testing.T) {
 	}
 	if !cfg.Runtime.Kubernetes.TestPostgres {
 		t.Error("test_postgres: true settled false")
+	}
+}
+
+// warm_volumes settles from the file, true and false alike, so the runtime makes each new issue
+// pod's volume from its repository's warm snapshot only where the operator turned it on.
+func TestWarmVolumesSettleFromTheFile(t *testing.T) {
+	for block, want := range map[string]bool{"    warm_volumes: true\n": true, "    warm_volumes: false\n": false, "": false} {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Runtime.Kubernetes.WarmVolumes; got != want {
+			t.Errorf("%q settled warm_volumes %v, want %v", block, got, want)
+		}
 	}
 }
