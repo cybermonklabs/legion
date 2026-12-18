@@ -328,7 +328,11 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 				break
 			}
 			seqs = append(seqs, msg.StreamSeq)
-			_ = msg.Ack()
+			if plantLateAcks > 0 {
+				go func(m SessionMessage) { time.Sleep(plantLateAcks); _ = m.Ack() }(msg)
+			} else {
+				_ = msg.Ack()
+			}
 		}
 		p.Stop()
 		p = nil

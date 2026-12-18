@@ -315,6 +315,7 @@ go_test(
         "window_request_life_test.go",
         "window_request_test.go",
         "write_deadline_test.go",
+        "zz_plant_full_cap_test.go",
     ],
     data = glob(["testdata/**"]) + [
         # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
