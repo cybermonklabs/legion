@@ -71,7 +71,8 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
-      "Cores.Workflow.Faults.FirstStartRejoin"
+      "Cores.Workflow.Faults.FirstStartRejoin",
+      "Cores.Workflow.Faults.OnMainStaleJoinSkips"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5541,14 +5542,24 @@
       "test": "TestLean_Faults_MergedSentBack_copy_keeps_own"
     },
     {
-      "name": "Workflow.Faults.MergedSentBack.rejoins_fires",
+      "name": "Workflow.Faults.MergedSentBack.rejoins_control",
       "module": "Cores.Workflow.Faults.MergedSentBack",
-      "test": "TestLean_Faults_MergedSentBack_rejoins_fires"
+      "test": "TestLean_Faults_MergedSentBack_rejoins_control"
     },
     {
-      "name": "Workflow.Faults.MergedSentBack.copy_keeps_stale",
-      "module": "Cores.Workflow.Faults.MergedSentBack",
-      "test": "TestLean_Faults_MergedSentBack_copy_keeps_stale"
+      "name": "Workflow.Faults.MergedStands.site1_control",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "test": "TestLean_Faults_MergedStands_site1_control"
+    },
+    {
+      "name": "Workflow.OnMainRejoin.rejoins_on_main",
+      "module": "Cores.Workflow.OnMainRejoin",
+      "test": "TestLean_OnMainRejoin_rejoins_on_main"
+    },
+    {
+      "name": "Workflow.Faults.OnMainStaleJoinSkips.facts",
+      "module": "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+      "test": "TestLean_Faults_OnMainStaleJoinSkips_facts"
     },
     {
       "name": "Workflow.Faults.MergedSentBack.drops_fires",
@@ -7552,14 +7563,24 @@
       "valid_test": "TestLean_Faults_MergedRejection_controls"
     },
     {
-      "id": "merged-stale-join-rejoins",
+      "id": "onmain-stale-join-skips",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.MergedStands",
-      "refutes": "Workflow.settle_moves",
-      "witness": "Workflow.Faults.MergedStands.refutes_settle",
-      "test": "TestLean_Faults_MergedStands_refutes_settle",
-      "valid": "Workflow.Faults.MergedStands.controls",
-      "valid_test": "TestLean_Faults_MergedStands_controls"
+      "module": "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+      "refutes": "Workflow.OnMainRejoin.rejoins_on_main",
+      "witness": "Workflow.Faults.OnMainStaleJoinSkips.refutes_skip",
+      "test": "TestLean_Faults_OnMainStaleJoinSkips_refutes_skip",
+      "valid": "Workflow.Faults.OnMainStaleJoinSkips.controls",
+      "valid_test": "TestLean_Faults_OnMainStaleJoinSkips_controls"
+    },
+    {
+      "id": "onmain-rejoin-changes-merged-work",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+      "refutes": "Workflow.OnMainRejoin.rejoins_on_main",
+      "witness": "Workflow.Faults.OnMainStaleJoinSkips.refutes_fields",
+      "test": "TestLean_Faults_OnMainStaleJoinSkips_refutes_fields",
+      "valid": "Workflow.Faults.OnMainStaleJoinSkips.controls",
+      "valid_test": "TestLean_Faults_OnMainStaleJoinSkips_controls"
     },
     {
       "id": "merged-passed-pull-request-moves",
@@ -7588,16 +7609,6 @@
       "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
       "witness": "Workflow.Faults.MergedSentBack.returns_refuted",
       "test": "TestLean_Faults_MergedSentBack_returns_refuted",
-      "valid": "Workflow.Faults.MergedSentBack.control",
-      "valid_test": "TestLean_Faults_MergedSentBack_control"
-    },
-    {
-      "id": "rejoins-merged",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.MergedSentBack",
-      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
-      "witness": "Workflow.Faults.MergedSentBack.rejoins_refuted",
-      "test": "TestLean_Faults_MergedSentBack_rejoins_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
     },

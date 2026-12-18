@@ -468,11 +468,12 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
-    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A first start is a start, not a
-    -- return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step (`«at» = 0`) waits for
-    -- the engine's start (`workflow.startReady`), and this clause leaves it.
-    if !implements t && !onMain t && ready &&
+    -- A stale join rejoins an attester whose own work is on main too, as main's engine does
+    -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
+    -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
+    -- start is a start, not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step
+    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti

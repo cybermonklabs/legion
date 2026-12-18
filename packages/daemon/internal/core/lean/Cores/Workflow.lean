@@ -159,6 +159,8 @@ import Cores.Workflow.Faults.MergedSentBack
 import Cores.Workflow.Faults.LateReportTaken
 import Cores.Workflow.Faults.FirstStartRejoin
 import Cores.Workflow.Faults.FlagOutlivesHead
+import Cores.Workflow.OnMainRejoin
+import Cores.Workflow.Faults.OnMainStaleJoinSkips
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

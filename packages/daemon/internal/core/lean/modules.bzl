@@ -522,6 +522,7 @@ MODULES = {
         "Cores.Workflow.Faults.OnMainHolds",
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
+        "Cores.Workflow.Faults.OnMainStaleJoinSkips",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
@@ -577,6 +578,7 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackStep",
         "Cores.Workflow.MergedNeverBackWalk",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
@@ -866,6 +868,9 @@ MODULES = {
     "Cores.Workflow.Faults.OnMainRefusalSpends": [
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
+    "Cores.Workflow.Faults.OnMainStaleJoinSkips": [
+        "Cores.Workflow.OnMainRejoin",
+    ],
     "Cores.Workflow.Faults.OpenOnResend": [
         "Cores.Workflow.C5",
     ],
@@ -1057,12 +1062,16 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.Rows.Inputs",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.MergedRejectionRules": [
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.OnMainRejoin": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
@@ -1406,6 +1415,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.MergedSentBack",
+            "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
