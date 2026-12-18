@@ -34,10 +34,12 @@ func wantRevoked(t *testing.T, got State, effects []Effect, id string) {
 	}
 }
 
+// wantWaiting is each row's attester after its failure: it waits for the inputs it returned
+// (WaitReturned), at its own place, and runs no step again until they pass.
 func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int64) {
 	t.Helper()
-	if x := taskIn(t, got, id); x.Wait != WaitAttestation || x.At != place || x.Pass != 0 {
-		t.Errorf("attester %s waits for %q at place %d, pass %d; want the attestation wait at place %d, pass 0", id, x.Wait, x.At, x.Pass, place)
+	if x := taskIn(t, got, id); x.Wait != WaitReturned || x.At != place || x.Pass != 0 {
+		t.Errorf("attester %s waits for %q at place %d, pass %d; want the returned wait at place %d, pass 0", id, x.Wait, x.At, x.Pass, place)
 	}
 	if owed, ended := owedAt(effects, id, place); owed || ended {
 		t.Errorf("attester %s is owed a start %t, its run ends returning to its place %t; want neither: it does not run again", id, owed, ended)

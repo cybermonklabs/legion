@@ -109,8 +109,8 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("input a is %s at place %d, pass %d, waiting for %q; want it running at its implementation step, pass 1, with no wait",
 			a.State, a.At, a.Pass, a.Wait)
 	}
-	if c.State != TaskRunning || c.At != 1 || c.Pass != 0 || c.Wait != WaitAttestation {
-		t.Fatalf("task c is %s at place %d, pass %d, waiting for %q; want it at its tester, pass 0, waiting for attestation",
+	if c.State != TaskRunning || c.At != 1 || c.Pass != 0 || c.Wait != WaitReturned {
+		t.Fatalf("task c is %s at place %d, pass %d, waiting for %q; want it at its tester, pass 0, waiting for the input it returned",
 			c.State, c.At, c.Pass, c.Wait)
 	}
 	if b := taskIn(t, got, "b"); b.State != TaskDone {
@@ -178,8 +178,8 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	t.Parallel()
 	report := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"c"})
 	got, effects := Step(integrationOverDone(TaskPassed), NewReport(200, report))
-	if task := taskIn(t, got, "t"); task.Wait != WaitAttestation || task.Pass != 0 {
-		t.Errorf("task t waits for %q at pass %d after the failure, want the attestation wait at pass 0", task.Wait, task.Pass)
+	if task := taskIn(t, got, "t"); task.Wait != WaitReturned || task.Pass != 0 {
+		t.Errorf("task t waits for %q at pass %d after the failure, want the returned wait at pass 0", task.Wait, task.Pass)
 	}
 	if c := taskIn(t, got, "c"); c.State != TaskRunning || c.At != 1 || c.Pass != 1 {
 		t.Errorf("input c is %s at place %d, pass %d; want it running at its implementation step, pass 1", c.State, c.At, c.Pass)
@@ -234,8 +234,8 @@ func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 	if b := taskIn(t, got, "b"); b.State != TaskRunning || b.At != 1 || b.Pass != 1 {
 		t.Errorf("input b is %s at place %d, pass %d; want it running at its implementation step, pass 1", b.State, b.At, b.Pass)
 	}
-	if c := taskIn(t, got, "c"); c.Wait != WaitAttestation || c.Pass != 0 {
-		t.Errorf("task c waits for %q at pass %d, want the attestation wait at pass 0", c.Wait, c.Pass)
+	if c := taskIn(t, got, "c"); c.Wait != WaitReturned || c.Pass != 0 {
+		t.Errorf("task c waits for %q at pass %d, want the returned wait at pass 0", c.Wait, c.Pass)
 	}
 	if owed := owedTasks(effects); !slices.Equal(owed, []string{"b"}) {
 		t.Errorf("the failure owes the tasks %v, want b alone", owed)

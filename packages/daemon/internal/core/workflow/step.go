@@ -302,7 +302,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
-	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	waited := waitsAttestation(st.s.Tasks[ti])
 	if st.passAttested(ti) {
 		if !waited {
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -333,7 +333,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
-	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	waited := waitsAttestation(st.s.Tasks[ti])
 	if st.returnAttested(ti, carried) {
 		if !waited {
 			worked.Result = ResultFailed

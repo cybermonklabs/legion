@@ -236,11 +236,11 @@ func attestSequences() []sequence {
 	})
 
 	// repaired is attesting after the tester's failure of a returned a's work: a runs its
-	// implementation on entry 3, owed by effect 2, and c waits for attestation.
+	// implementation on entry 3, owed by effect 2, and c waits for the input it returned.
 	repaired := with(attesting(), func(s *State) {
 		s.PullRequest = PullRequest{State: PullRequestOpen, Head: "a2", Number: 11, Task: "a"}
 		s.Tasks[0].State, s.Tasks[0].Pass, s.Tasks[0].PullState, s.Tasks[0].PullHead = TaskRunning, 1, PullRequestOpen, "a2"
-		s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
+		s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitReturned, "c1", bothInputs
 		s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2]}
 		s.Rows = []Row{{Task: "a", Place: 1, Role: Implementer, Claim: cImplA}, cRow(failA, 200)}
 		s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
@@ -272,7 +272,7 @@ func attestSequences() []sequence {
 				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
 			}
 			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
-			s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
+			s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitReturned, "c1", bothInputs
 			s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2]}
 			s.Owed = []Owed{{Effect: 1, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 3}}
 			s.LastEffect = 3
@@ -474,7 +474,7 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
 				s.Told = []Told{{Kind: ToldInputHead, Key: "LEG-7:3:d:a:a1:failed:c1"}}
 				s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
-				s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
+				s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitReturned, "c1", bothInputs
 				s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 4, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2], s.Runs[3]}
 				s.Owed = []Owed{{Effect: 2, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 4}}
 				s.LastEffect = 4

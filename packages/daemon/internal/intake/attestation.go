@@ -15,7 +15,7 @@ func LateAttestationReport(stored *record.StoredPlan, task string, position int,
 	at, ok := stored.TaskOf(task)
 	if !ok || run.Ref == (record.StepRef{}) || run.Ref.Task() != at.ID ||
 		run.Ref.Place() != (record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}) ||
-		row.StepTask != task || row.StepPlace != position || at.StepWait != record.StepWaitAttestation ||
+		row.StepTask != task || row.StepPlace != position || !at.StepWait.WaitsAttestation() ||
 		!lateAttestationPlace(stored.Steps[task], at.Place, position) {
 		return false
 	}

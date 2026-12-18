@@ -262,7 +262,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(failedOrder) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
-	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
+	if err := e.waitAttestation(ctx, tx, s, trigger, row, record.StepWaitReturned); err != nil {
 		return err
 	}
 	var joinedText string
@@ -336,18 +336,22 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	return nil
 }
 
-func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
-	if s.walk.Wait == record.StepWaitAttestation {
+// waitAttestation holds the task of s in the attestation wait w: record.StepWaitAttestation at its
+// merge's gate (the move after its last step) and record.StepWaitReturned while the inputs its
+// failure returned are corrected. Its step's agent is free either way; only the gate's wait counts
+// the task passed for the tasks that read it (record.StoredPlan.GatedPassed).
+func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, w record.StepWait) error {
+	if s.walk.Wait == w {
 		return nil
 	}
 	if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
 		return err
 	}
 	since := e.now()
-	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitAttestation, &since); err != nil {
+	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, w, &since); err != nil {
 		return err
 	}
-	s.walk.Wait, s.walk.WaitSince = record.StepWaitAttestation, &since
+	s.walk.Wait, s.walk.WaitSince = w, &since
 	_, err := e.putScope(ctx, tx, &s)
 	return err
 }
@@ -486,7 +490,7 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, fact intake.TaskJoined) (intake.Result, error) {
 	if !stored.TaskAttestations || task.JoinAttempt != fact.Attempt || task.BranchOf(issue.Key) != fact.Branch ||
 		!slices.Equal(task.Needs, fact.Needs) || fact.Head == "" ||
-		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
+		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait.WaitsAttestation()) {
 		return intake.Result{}, nil
 	}
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
@@ -570,7 +574,7 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 			continue
 		}
 		place := task.Place
-		if task.State == record.TaskPassed || task.StepWait == record.StepWaitAttestation {
+		if task.State == record.TaskPassed || task.StepWait.WaitsAttestation() {
 			step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
 			if !ok {
 				return fmt.Errorf("notify task %s: no recorded implementation agent", id)

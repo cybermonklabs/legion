@@ -23,7 +23,7 @@ import (
 // (wait.ErrWaiting), not failures: each ends once that input passes or the task's agent merges.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
-		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
+		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait.WaitsAttestation()) {
 		return nil
 	}
 	inputs, ready := stored.JoinInputs(task.Task)

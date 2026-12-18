@@ -178,3 +178,51 @@ func TestAnAttesterCoversAndReturnsAnInputAtItsMergesGate(t *testing.T) {
 		}
 	})
 }
+
+// mergingAttester is an attesting plan of a, which implements and passed at a1, and m, which merges
+// by itself, implements nothing and runs `tester`, so it attests a: m's join of attempt 1 holds a1,
+// its tester's run is given at entry 1, and a's own pull request is open at a1.
+func mergingAttester() State {
+	return State{
+		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
+		MovedAt: 100,
+		Tasks: []Task{
+			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestOpen, PullHead: "a1"},
+			{ID: "m", Needs: []string{"a"}, Line: []LineStep{
+				{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+				{Phase: Merging, Role: Merger, Claim: cMerger},
+			}, At: 1, State: TaskRunning, JoinedHead: "m1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1},
+		},
+		Runs: []Run{
+			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
+			{Task: "m", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true},
+		},
+	}
+}
+
+// A task's wait says which of the two it waits for: a merging task at its merge's gate waits with
+// WaitAttestation (passAttested), and an attester that returned the inputs it failed waits with
+// WaitReturned (returnAttested). Only the gate's wait makes a merging task count as passed for its
+// readers (gatedPassed): m, which merges and attests a, fails a, so a goes back to its implementer
+// and m waits returned, read as passed by nothing.
+//
+// The fault is the one wait value of the release before: m, waiting with the gate's own value,
+// reads as a task at its gate, so a task that needs m joins its unfinished work (the model's fault
+// ReturnedWait, with Faults/GatedInputJoin).
+func TestAnAttesterThatReturnedItsInputsWaitsReturnedAndIsNotPassed(t *testing.T) {
+	t.Parallel()
+	fails := mReport(false)
+	fails.Verdict, fails.FailedTasks, fails.Summary = VerdictFail, []string{"a"}, "a fails."
+	failed, effects := Step(mergingAttester(), NewReport(200, fails))
+	a, _ := taskOf(failed.Tasks, "a")
+	m, _ := taskOf(failed.Tasks, "m")
+	switch {
+	case a.At != 1 || a.State != TaskRunning:
+		t.Fatalf("a after m's failure of it stands at place %d %s, want place 1, its implementation, running; effects = %+v", a.At, a.State, effects)
+	case m.Wait != WaitReturned:
+		t.Fatalf("m after its failure waits %q, want %q: it waits for the inputs it returned, not at its merge's gate", m.Wait, WaitReturned)
+	case gatedPassed(m):
+		t.Fatal("m, waiting for the inputs it returned, reads as passed at its merge's gate: a task that needs it would join its unfinished work")
+	}
+}

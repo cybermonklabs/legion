@@ -99,10 +99,21 @@ const (
 	StepWaitJoin StepWait = "join"
 	// StepWaitAgent is a step that waits for its agent, which runs a step of another task.
 	StepWaitAgent StepWait = "agent"
-	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
-	// while the task's last pass waits for the run's final attestation barrier.
+	// StepWaitAttestation is a task at its merge's gate: its last step passed and the gate holds
+	// its move into its merge. It is the only wait a task that merges counts as passed at
+	// (GatedPassed).
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitReturned releases the step's agent of an attester while the inputs its failure
+	// returned are corrected. Its own work is unfinished, so no reader counts it passed.
+	StepWaitReturned StepWait = "returned"
 )
+
+// WaitsAttestation says whether w is one of the two attestation waits: at a merge's gate
+// (StepWaitAttestation) or for the inputs a failure returned (StepWaitReturned). Each reader of
+// the wait but GatedPassed reads both.
+func (w StepWait) WaitsAttestation() bool {
+	return w == StepWaitAttestation || w == StepWaitReturned
+}
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
 // a place by (StepPlace.Kind) and a step record names: a step of the task, from place 1, and the

@@ -82,10 +82,23 @@ const VerdictRead = "read"
 
 // What a running task's step waits for before its start is delivered (record.StepWait).
 const (
-	WaitJoin        = "join"
-	WaitAgent       = "agent"
+	WaitJoin  = "join"
+	WaitAgent = "agent"
+	// WaitAttestation is a task at its merge's gate: its steps passed and the gate holds its move
+	// into its merge (passAttested, mergeAttested). Only this wait counts a merging task passed for
+	// its readers (gatedPassed).
 	WaitAttestation = "attestation"
+	// WaitReturned is an attester waiting for the inputs its failure returned to pass again
+	// (returnAttested). A merging attester waiting so is at no gate: its own work is unfinished, and
+	// nothing that reads it counts it passed.
+	WaitReturned = "returned"
 )
+
+// waitsAttestation says whether t waits for an attestation of either kind: at its merge's gate, or
+// for the inputs it returned. Each reader of the wait but gatedPassed reads both.
+func waitsAttestation(t Task) bool {
+	return t.Wait == WaitAttestation || t.Wait == WaitReturned
+}
 
 // The effects of attestation.
 const (
@@ -632,7 +645,7 @@ func attestationReport(task string, inputs, failed []string, fails bool) ([]stri
 // row is not completed, and r is at the head the request was made at.
 func lateReviewReport(s State, t Task, row Row, entry Run, r Report) bool {
 	return s.Attests && !implements(t) && entry.Role == Reviewer && entry.Task == t.ID && entry.Place == t.At && entry.Given &&
-		isStepPlace(t, t.At) && t.Wait == WaitAttestation && row.Task == t.ID && row.Place == t.At && row.Completed == 0 &&
+		isStepPlace(t, t.At) && waitsAttestation(t) && row.Task == t.ID && row.Place == t.At && row.Completed == 0 &&
 		row.Decision.State == DecisionChangesRequested && row.Decision.Head == r.Commit && r.Commit != ""
 }
 
@@ -685,7 +698,7 @@ func (st *stepping) passAttested(ti int) bool {
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
 	implemented := t.At == lastImplementation(t)
 	changed := t.Wait != ""
-	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
+	if st.s.Attests && isStepPlace(t, t.At) && !waitsAttestation(t) && (implemented || lastStep) {
 		step := t.Line[t.At-1]
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		head := row.Commit
@@ -703,7 +716,7 @@ func (st *stepping) passAttested(ti int) bool {
 	if st.s.Attests && merges(t) && lastStep && t.At < int64(len(t.Line)) {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		if !st.mergeAttested(ti) {
-			st.waitAttestation(ti)
+			st.waitAttestation(ti, WaitAttestation)
 			return true
 		}
 		t = st.s.Tasks[ti]
@@ -751,10 +764,13 @@ func (st *stepping) mergeAttested(ti int) bool {
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
-func (st *stepping) waitAttestation(ti int) {
-	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
+// waitAttestation holds the task at index ti in the attestation wait w: WaitAttestation at its
+// merge's gate (passAttested) and WaitReturned for the inputs its failure returned
+// (returnAttested). Its agent is forgotten: it works no step while it waits.
+func (st *stepping) waitAttestation(ti int, w string) {
+	if t := st.s.Tasks[ti]; t.Wait != w {
 		st.forgetRunningAgent(t.ID)
-		t.Wait = WaitAttestation
+		t.Wait = w
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 }
@@ -785,7 +801,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	if len(failed) == 0 {
 		return false
 	}
-	st.waitAttestation(ti)
+	st.waitAttestation(ti, WaitReturned)
 	for _, id := range failed {
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
@@ -835,7 +851,7 @@ func (st *stepping) tellInputHead(input, source, verdict, head string) {
 			continue
 		}
 		place := t.At
-		if t.State == TaskPassed || t.Wait == WaitAttestation {
+		if t.State == TaskPassed || waitsAttestation(t) {
 			place = lastImplementation(t)
 		}
 		recipient, ok := inputHeadRecipient(st.s.Runs, t, place)
@@ -926,7 +942,7 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		step, ok := stepAt(t, t.At)
-		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
+		if t.State != TaskRunning || !waitsAttestation(t) || !ready || !ok {
 			continue
 		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
