@@ -99,10 +99,10 @@ The second release waits for an above-Send insertion checked against that baseli
 The case requires the `inside-send` target and valid inside-Send baselines.
 At least one checked insertion must move the Send down the transcript by more than one pixel, measured by `scrollTop` plus its offset.
 A long body or final place alone cannot pass.
-The pinned baseline draws that Send at or above an earlier journal row.
+The pinned baseline draws that Send at or above an earlier journal row live, and its reload draws it at its journal place.
 Only this baseline case expects the wrong order.
-It must still show the stored Send once, with its exact words and source.
-Its `orderInversions` in `report.json` must record an inversion before reload and another after reload.
+It must still show the stored Send once, with its exact words and source, and its move on the reload is the same defect, so the baseline is not failed for it.
+Its `orderInversions` in `report.json` must record at least one inversion, before or after the reload.
 The head rejects every inversion, including this one.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.

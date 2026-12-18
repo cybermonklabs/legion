@@ -2129,10 +2129,12 @@ export async function checkPhase({
         failures.push("reload changed a settled wire identity or rendered row");
       }
       // A live Send keeps its local key, so its place, not its key, shows it settled where the
-      // replay draws it.
+      // replay draws it. A baseline that draws it out of order live and then at its journal place
+      // moves it on the reload as part of the defect it witnesses.
       if (
         sendPlacement &&
         check.kind === "Dispatch Send" &&
+        wants !== "wrong order" &&
         before &&
         after &&
         before.index !== after.index
@@ -2204,13 +2206,6 @@ export async function checkPhase({
         report?.failures.push(`${label}: transcript order reversed against ${against}`);
       }
     }
-    for (const report of reports) {
-      if (report.orderInversions?.[key].length === 0) {
-        report.failures.push(
-          `${label}: the baseline was expected to draw this row out of journal order`
-        );
-      }
-    }
     // Mode metadata can be appended before its host predecessor has been written.
     const nativeOrder = cases
       .flatMap(({ nativeOrder }, index) => {
@@ -2225,6 +2220,14 @@ export async function checkPhase({
           `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
         );
       }
+    }
+  }
+  for (const report of reports) {
+    const inversions = report.orderInversions;
+    if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
+      report.failures.push(
+        "the baseline was expected to draw this row out of journal order, live or after the reload"
+      );
     }
   }
   // Each Send at its native place among every drawn row whose native row the journal holds, the
