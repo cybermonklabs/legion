@@ -3004,7 +3004,8 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
+// a failure a phase owns holds nothing (the workflow core's worker_lost, INFRA-3570 S6).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3078,12 +3079,14 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a served phase with no pending delivery", want: phase.Held,
+		// A failure the served phase owns holds nothing: the workflow core takes it (worker_lost,
+		// INFRA-3570 S6) and the issue stays in testing.
+		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return nil
 			}},
-		{name: "a pending phase delivery", want: phase.Held,
+		{name: "a pending phase delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}
