@@ -138,9 +138,10 @@ binary when a caller needs to distinguish exit 3 from exit 1.
 - Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
 - Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
 - Has a recorded positive check-response timeout.
-- Requires `pr-title` and `merge-bot`.
+- Requires `pr-title` and `merge-bot`, in a ruleset whose enforcement is `active`.
 
-The recording must retain all these settings. An absent setting gives UNKNOWN.
+The recording must retain all these settings. An absent setting, or a ruleset that is not
+active, gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
 For each pull request, retain the head check made with that same enqueue token.
@@ -158,14 +159,20 @@ go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --l
 go run ./cmd/merge-bot-check github-groups --from-file different.json --last-group-differs
 ```
 
-The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
+Before any write the command reads the repository's own name and id from GitHub
+(`scratch_repository.go`, the guard every scratch check shares). It refuses
+`cybermonklabs/legion` by name or by id, any name GitHub answers as another repository (a
+renamed repository's old name, such as `sjawhar/legion`, resolves to its new one), and a
+default branch other than `main`. It never follows a redirect of a write, since a 307 would
+re-send the write to the repository the old name now names. It creates one-file pull requests,
 posts checks and enqueues them. It records the merge groups, their trees, check
 results, merge times and queue timeline. Every earlier prefix group must have a
 recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
-needs every pull request to merge together after the final group's check. The
-different-tree control keeps failing every newly formed merge group, including rebuilt groups,
-until every entry has left the queue, and passes only when none merged. Its recording includes
-the final queue; an unreadable or missing final queue gives UNKNOWN.
+needs every pull request to merge together after the final group's check, at most 5 minutes
+after the last entry: the latest `AddedToMergeQueueEvent` of the timeline. An entry with no
+recorded time gives UNKNOWN. The different-tree control keeps failing every newly formed merge
+group, including rebuilt groups, until every entry has left the queue, and passes only when none
+merged. Its recording includes the final queue; an unreadable or missing final queue gives UNKNOWN.
 If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
 an in-flight GitHub request is interrupted.
 On every exit the command dequeues its own entries still queued, including after a timeout or

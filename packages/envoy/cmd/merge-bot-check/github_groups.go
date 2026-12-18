@@ -17,6 +17,11 @@ import (
 
 const queueWriterAppID int64 = 5341240
 
+// lastEntryToMerge bounds the time from a tested group's last queue entry to its merge (spec,
+// "Measured GitHub behavior and the remaining proof"): a longer time adds more than a tenth to a
+// 48-minute group run.
+const lastEntryToMerge = 5 * time.Minute
+
 // The measurement's bounds and poll interval; tests shorten them for a local stand-in.
 var (
 	// githubGroupsWait bounds the wait for the queue to build, merge or empty.
@@ -33,60 +38,21 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 }
 
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
-	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
-		return fmt.Errorf("github-groups refuses the production repository")
-	}
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+o.repo+"/rulesets", "")
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
+		return err
+	}
+	var err error
+	r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings)
 	if err != nil {
 		return err
 	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, summary.ID), &rules); err != nil {
-			return err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if r.Ruleset.ID != 0 {
-					return fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				r.Ruleset = rules
-				settings := checkMergeQueueSettings(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if r.Ruleset.ID == 0 {
-		return fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	var repo struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo, &repo); err != nil {
-		return err
-	}
-	if repo.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
-	}
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/main", &ref); err != nil {
-		return err
-	}
-	baseTree, err := c.tree(ctx, o.repo, ref.Object.SHA)
+	base, baseTree, err := c.mainHead(ctx, o.repo)
 	if err != nil {
 		return err
 	}
@@ -108,7 +74,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		var commit struct {
 			SHA string `json:"sha"`
 		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{ref.Object.SHA}}, &commit); err != nil {
+		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{base}}, &commit); err != nil {
 			return err
 		}
 		branch := fmt.Sprintf("%s/%d", prefix, n)
@@ -462,6 +428,7 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 			}
 		}
 	}
+	checkScratchEnforcement(r.Ruleset, &out)
 	settings := checkMergeQueueSettings(r.Ruleset)
 	out.unknown = append(out.unknown, settings.unknown...)
 	out.failures = append(out.failures, settings.failures...)
@@ -514,14 +481,24 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 		}
 	}
 	var mergedAt *time.Time
+	var lastEntry, lastMerge time.Time
+	entriesTimed := true
 	for _, pr := range r.PullRequests {
 		added := false
 		for _, event := range r.Timeline {
-			if event.Number == pr.Number && event.Action == "add" {
-				added = true
+			if event.Number != pr.Number || event.Action != "add" {
+				continue
+			}
+			added = true
+			if event.At.IsZero() {
+				entriesTimed = false
+				out.unread("#%d has an AddedToMergeQueueEvent with no time", pr.Number)
+			} else if event.At.After(lastEntry) {
+				lastEntry = event.At
 			}
 		}
 		if !added {
+			entriesTimed = false
 			out.unread("#%d has no AddedToMergeQueueEvent", pr.Number)
 		}
 		if r.LastGroupDiffers {
@@ -541,8 +518,16 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 			out.fail("#%d merged separately from the group", pr.Number)
 		}
 		mergedAt = pr.MergedAt
+		if pr.MergedAt.After(lastMerge) {
+			lastMerge = *pr.MergedAt
+		}
 		if final != nil && !slices.Contains(final.Members, pr.Number) {
 			out.fail("#%d is absent from the final merge group", pr.Number)
+		}
+	}
+	if !r.LastGroupDiffers && entriesTimed && !lastMerge.IsZero() {
+		if wait := lastMerge.Sub(lastEntry); wait > lastEntryToMerge {
+			out.fail("the group merged %s from the last entry at %s, more than %s", wait, lastEntry.Format(time.RFC3339), lastEntryToMerge)
 		}
 	}
 	if final != nil {

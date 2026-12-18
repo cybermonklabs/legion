@@ -249,7 +249,7 @@
       "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "action": "add",
       "reason": "",
-      "at": "2026-12-09T01:00:00Z"
+      "at": "2026-12-09T01:06:00Z"
     }
   ],
   "ruleset": {
@@ -281,6 +281,7 @@
           "check_response_timeout_minutes": 180
         }
       }
-    ]
+    ],
+    "enforcement": "active"
   }
 }

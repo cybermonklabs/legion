@@ -14,6 +14,11 @@ func TestGithubGroupsFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []fixtureCase{
 		{"all-merge", 0, ""},
+		{"last-entry-6m", 1, "6m0s from the last entry"},
+		{"untimed-entry", 3, "#10 has an AddedToMergeQueueEvent with no time"},
+		{"ruleset-disabled", 3, "enforcement is disabled, not active"},
+		{"ruleset-no-enforcement", 3, "records no enforcement"},
+		{"ruleset-evaluate", 3, "enforcement is evaluate, not active"},
 		{"one-left-out", 1, "#10"},
 		{"control-nothing-merged", 0, ""},
 		{"control-one-merged", 1, "#1"},

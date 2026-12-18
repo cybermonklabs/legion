@@ -133,9 +133,15 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
 	r.Repo, r.Layers, r.LastGroupDiffers, r.NoWait = o.repo, o.layers, o.lastGroupDiffers, o.noWait
-	var base, baseTree string
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
+		return err
+	}
 	var err error
-	if r.Ruleset, base, baseTree, err = c.scratchRepository(ctx, o.repo); err != nil {
+	if r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings); err != nil {
+		return err
+	}
+	base, baseTree, err := c.mainHead(ctx, o.repo)
+	if err != nil {
 		return err
 	}
 	var nonce [8]byte
@@ -369,7 +375,7 @@ func (c *apiClient) landStackEntries(ctx context.Context, repo string, entries [
 // measurePushedStack opens a second stack, pushes a commit to its layer 2 once its required checks
 // passed, and enters it at its top layer's tested head. No layer of it may merge.
 func (c *apiClient) measurePushedStack(ctx context.Context, o options, rules ruleset, prefix string, p *pushedStackRecord) (retErr error) {
-	base, baseTree, err := c.scratchMainHead(ctx, o.repo)
+	base, baseTree, err := c.mainHead(ctx, o.repo)
 	if err != nil {
 		return err
 	}
@@ -695,13 +701,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 			}
 		}
 	}
-	switch r.Ruleset.Enforcement {
-	case "active":
-	case "":
-		out.unread("ruleset %d records no enforcement", r.Ruleset.ID)
-	default:
-		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", r.Ruleset.ID, r.Ruleset.Enforcement)
-	}
+	checkScratchEnforcement(r.Ruleset, &out)
 	settings := checkMergeQueueSettings(r.Ruleset)
 	out.unknown = append(out.unknown, settings.unknown...)
 	out.failures = append(out.failures, settings.failures...)
@@ -779,6 +779,14 @@ func checkStackEntry(out *result, r *githubStackRecord) bool {
 		fail("merge-async request for the stack was refused or failed: HTTP %d, status %s, result %s %s", call.HTTPStatus, call.Status, call.Result, strings.TrimSpace(call.Message+" "+call.ResultMessage))
 	}
 	layers := pullNumbers(layerPulls(r.Stack))
+	// Once the group of every entry passed, GitHub merges the layers bottom first, so a later read
+	// may hold the upper layers without the merged ones below them.
+	var passedAt time.Time
+	for _, g := range r.Groups {
+		if len(g.Members) == len(layers)+1 && g.CheckConclusion == "success" && (passedAt.IsZero() || g.CheckAt.Before(passedAt)) {
+			passedAt = g.CheckAt
+		}
+	}
 	var whole, inOrder *queueOrder
 	var seen []int
 	readBeforeCall := false
@@ -789,6 +797,10 @@ func checkStackEntry(out *result, r *githubStackRecord) bool {
 			return true
 		}
 		held := slices.DeleteFunc(slices.Clone(layers), func(n int) bool { return !slices.Contains(read.Entries, n) })
+		low := 0
+		for !passedAt.IsZero() && !read.At.Before(passedAt) && low < len(layers) && !slices.Contains(read.Entries, layers[low]) && r.Stack[low].MergedAt != nil {
+			low++
+		}
 		seen = append(seen, held...)
 		if read.At.Before(call.CalledAt) {
 			readBeforeCall = true
@@ -797,7 +809,7 @@ func checkStackEntry(out *result, r *githubStackRecord) bool {
 			}
 		}
 		// GitHub queues a layer only behind every layer below it.
-		if !slices.Equal(held, layers[:len(held)]) || !stackQueuedInOrder(read.Entries, held) {
+		if !slices.Equal(held, layers[low:low+len(held)]) || !stackQueuedInOrder(read.Entries, held) {
 			failOnce("layers queued out of stack order: the queue read at %s holds %v, the stack is %v", read.At.Format(time.RFC3339Nano), read.Entries, layers)
 		}
 		if whole == nil && len(held) == len(layers) {

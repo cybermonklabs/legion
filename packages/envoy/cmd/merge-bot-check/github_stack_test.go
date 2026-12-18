@@ -179,9 +179,23 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"replayed with --layers 4", func(*githubStackRecord) {}, []string{"--layers", "4"}, 1, "does not match --layers"},
 		{"a record of cybermonklabs/legion", func(r *githubStackRecord) { r.Repo = "CyberMonkLabs/Legion" }, nil, 1, "not a scratch repository"},
 		{"a record that names no repository", func(r *githubStackRecord) { r.Repo = "" }, nil, 3, "names no repository"},
-		{"a disabled ruleset", func(r *githubStackRecord) { r.Ruleset.Enforcement = "disabled" }, nil, 1, "enforcement is disabled"},
-		{"a ruleset that only evaluates", func(r *githubStackRecord) { r.Ruleset.Enforcement = "evaluate" }, nil, 1, "enforcement is evaluate"},
+		{"a disabled ruleset", func(r *githubStackRecord) { r.Ruleset.Enforcement = "disabled" }, nil, 3, "enforcement is disabled"},
+		{"a ruleset that only evaluates", func(r *githubStackRecord) { r.Ruleset.Enforcement = "evaluate" }, nil, 3, "enforcement is evaluate"},
 		{"a ruleset that records no enforcement", func(r *githubStackRecord) { r.Ruleset.Enforcement = "" }, nil, 3, "records no enforcement"},
+		{"reads during the merge that hold the layers not yet merged", func(r *githubStackRecord) {
+			r.QueueReads = append(r.QueueReads,
+				queueOrder{At: stackAt("10:01:40.500"), Entries: []int{2, 3, 4}},
+				queueOrder{At: stackAt("10:01:41.500"), Entries: []int{3, 4}},
+				queueOrder{At: stackAt("10:01:42.500"), Entries: []int{4}},
+				queueOrder{At: stackAt("10:01:44"), Entries: []int{}})
+		}, nil, 0, ""},
+		{"a read during the merge with the layers out of order", func(r *githubStackRecord) {
+			r.QueueReads = append(r.QueueReads, queueOrder{At: stackAt("10:01:40.500"), Entries: []int{3, 2, 4}})
+		}, nil, 1, "out of stack order"},
+		{"a read during the merge without a layer that never merged", func(r *githubStackRecord) {
+			r.Stack[1].MergedAt = nil
+			r.QueueReads = append(r.QueueReads, queueOrder{At: stackAt("10:01:41.500"), Entries: []int{3, 4}})
+		}, nil, 1, "out of stack order"},
 		{"the pushed stack's request still pending", func(r *githubStackRecord) {
 			r.Pushed.MergeAsync.Result, r.Pushed.MergeAsync.ResultMessage = "pending", ""
 		}, nil, 3, "never ended"},
@@ -302,23 +316,6 @@ func TestGithubStackRefusesTheProductionRepository(t *testing.T) {
 				t.Fatalf("exit=%d, want 2 naming %q: %s%s", code, tc.want, &stdout, &stderr)
 			}
 		})
-	}
-}
-
-// run refuses the name cybermonklabs/legion before any collector starts; the scratch guard refuses
-// it as well, for a caller that reaches the guard another way.
-func TestGithubStackScratchGuardRefusesTheProductionRepository(t *testing.T) {
-	t.Parallel()
-	var requests []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		_, _ = fmt.Fprint(w, `{"full_name":"cybermonklabs/legion","default_branch":"main"}`)
-	}))
-	c := &apiClient{http: server.Client(), github: server.URL, githubToken: "test-installation-token"}
-	_, _, _, err := c.scratchRepository(t.Context(), "CyberMonkLabs/Legion")
-	server.Close()
-	if err == nil || !strings.Contains(err.Error(), "not a scratch repository") || !slices.Equal(requests, []string{"GET /repos/CyberMonkLabs/Legion"}) {
-		t.Fatalf("error %v after requests %v", err, requests)
 	}
 }
 
@@ -517,7 +514,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			if name == "" {
 				name = "acme/spike"
 			}
-			answer(map[string]string{"full_name": name, "default_branch": "main"})
+			answer(map[string]any{"id": 4242, "full_name": name, "default_branch": "main"})
 		case path == "/rulesets":
 			answer([]map[string]int{{"id": 12331919}})
 		case path == "/rulesets/12331919":
@@ -852,13 +849,16 @@ func TestGithubStackStandIn(t *testing.T) {
 	})
 	// GitHub answers a renamed repository's old name with the repository it now names, and re-sends
 	// a write there, so the run must refuse by the name GitHub answers before it reads anything else.
-	for label, name := range map[string]string{"the production repository": "cybermonklabs/legion", "another repository": "acme/renamed"} {
-		t.Run("a --repo that GitHub answers as "+label+" is refused before any other request", func(t *testing.T) {
+	for _, tc := range []struct{ label, name, refusal string }{
+		{"the production repository", "cybermonklabs/legion", "the production repository is refused"},
+		{"another repository", "acme/renamed", "name the scratch repository as GitHub does"},
+	} {
+		t.Run("a --repo that GitHub answers as "+tc.label+" is refused before any other request", func(t *testing.T) {
 			fastStackBounds(t)
 			s := newStackStandIn(t)
-			s.fullName = name
+			s.fullName = tc.name
 			code, out, _ := runStackAgainst(t, s)
-			if code != 3 || !strings.Contains(out, "not a scratch repository") || !slices.Equal(s.requests, []string{"GET /repos/acme/spike"}) {
+			if code != 3 || !strings.Contains(out, tc.refusal) || !slices.Equal(s.requests, []string{"GET /repos/acme/spike"}) {
 				t.Fatalf("live exit %d, requests %v: %s", code, s.requests, out)
 			}
 		})
