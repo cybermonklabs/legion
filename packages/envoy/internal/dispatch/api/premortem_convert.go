@@ -1022,7 +1022,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, events...)
+	s.publish(ctx, s.deps.Events.Now(), events...)
 	// The report reads its lens's verdict and its risks' texts where they stand, as a write's own
 	// answer does. A conversion that wrote them then stores their trees behind its commit, so for a
 	// caller that asked for the trees the store finds those readings in the process's cache

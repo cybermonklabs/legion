@@ -14,17 +14,17 @@ import (
 // process records what NATS accepted, and a send still unanswered when ctx ends answers ctx's
 // error. The fallback pass (publishFallbackCopies) and the expiry pass (keepExpiredCopiesAgain)
 // both read their sends through it.
-func awaitAnswer(ctx context.Context, answer <-chan error) error {
+func awaitAnswer(ctx context.Context, answer <-chan bus.Answer) bus.Answer {
 	select {
-	case err := <-answer:
-		return err
+	case got := <-answer:
+		return got
 	default:
 	}
 	select {
-	case err := <-answer:
-		return err
+	case got := <-answer:
+		return got
 	case <-ctx.Done():
-		return ctx.Err()
+		return bus.Answer{Err: ctx.Err(), At: time.Now()}
 	}
 }
 

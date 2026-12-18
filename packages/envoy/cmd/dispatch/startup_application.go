@@ -47,8 +47,8 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
-	// project without an owner.
-	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	// project without an owner. Its events are counted and stamped on the server's broker.
+	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject(broker)); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}

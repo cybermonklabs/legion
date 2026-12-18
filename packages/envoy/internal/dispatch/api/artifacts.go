@@ -1267,7 +1267,7 @@ func (s *server) storeArtifact(
 		// document's ask blocks are indexed and its block ids repaired.
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(published...)...)
 	var blocks *documentBlocks
 	if kind == "doc" {
 		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
@@ -2029,7 +2029,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), ledger.CommittedAt(), *event)
 	WriteJSON(w, http.StatusCreated, version)
 }
 
@@ -2308,7 +2308,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if edit.Applied > 0 {
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
 	if unchanged == nil {
 		unchanged = []int{}

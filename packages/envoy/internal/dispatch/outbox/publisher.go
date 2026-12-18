@@ -130,6 +130,12 @@ type Deps struct {
 	// rather than paging whoever alerts on publish failures.
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	// SendTimes observes each send that reached a destination, from its event's commit
+	// (SendTimeMetric, observeSend), and EventsPublished counts each event a batch's record
+	// closed (EventsPublishedMetric, recordBatch). cmd/dispatch registers both; nil observes and
+	// counts nothing.
+	SendTimes       *SendTimes
+	EventsPublished *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -234,9 +240,10 @@ type fence interface {
 	Deadline() time.Time
 }
 
-func failedAnswer(err error) <-chan error {
-	answer := make(chan error, 1)
-	answer <- err
+// failedAnswer is the answer of a send that fails with err before anything is sent.
+func failedAnswer(err error) <-chan bus.Answer {
+	answer := make(chan bus.Answer, 1)
+	answer <- bus.Answer{Err: err, At: time.Now()}
 	return answer
 }
 
@@ -978,6 +985,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
+//
+// The events whose published_at it moved from null to set are added to Deps.EventsPublished once
+// the statement returns, whether or not holder still held the hold.
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
 	if len(outcomes) == 0 {
 		return true, nil
@@ -1043,6 +1053,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
+	var closed int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
 		with hold as (
@@ -1100,12 +1111,18 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			returning o.state = 'published' as closed
 		)`+arms+`
-		select mine from hold
-	`, args...).Scan(&holds)
+		select (select mine from hold), (select count(*) from recorded where closed)
+	`, args...).Scan(&holds, &closed)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	// Each row the record moved from unpublished to published, whoever holds the hold: the
+	// published arm needs no hold, and the update's guard on published_at is read again on the row
+	// it locks, so two records of one event cannot both move it. Added only once the statement has
+	// returned, so a record that failed or rolled back counts nothing.
+	deps.EventsPublished.Add(closed)
 	return holds, nil
 }
 

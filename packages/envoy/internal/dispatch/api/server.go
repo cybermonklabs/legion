@@ -3056,15 +3056,17 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands the events of one committed write to the broker, in one call, which stamps their
-// commit time for live delivery's series (events.Broker.Publish), and then the store of the
-// display trees of the stored texts their payloads carry to the server's background work
-// (storeEventDisplayTrees). ctx is the caller's own: a route's request context, which by here has
-// committed and holds no connection of the pool, or a background writer's. A caller that
-// publishes while its transaction is still open stores nothing, and loses no tree by it: such an
-// event carries a text its own write already stored.
-func (s *server) publish(ctx context.Context, committed ...model.Event) {
-	s.deps.Events.Publish(committed...)
+// publish hands the events of one committed write to the broker, in one call, with at, the moment
+// the write's commit returned (events.Broker.Publish): a caller that committed its transaction
+// itself reads it (events.Broker.Now) on the line after its Commit returned, and one whose
+// transaction a document ledger committed passes the ledger's (docs.Ledger.CommittedAt). It then
+// hands the store of the display trees of the stored texts their payloads carry to the server's
+// background work (storeEventDisplayTrees). ctx is the caller's own: a route's request context,
+// which by here has committed and holds no connection of the pool, or a background writer's. A
+// caller that publishes while its transaction is still open stores nothing, and loses no tree by
+// it: such an event carries a text its own write already stored.
+func (s *server) publish(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.deps.Events.Publish(at, committed...)
 	events.ObserveCommitted(ctx, committed...)
 	s.storeEventDisplayTrees(ctx, committed)
 }

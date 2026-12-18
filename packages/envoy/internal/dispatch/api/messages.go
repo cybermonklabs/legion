@@ -693,7 +693,7 @@ func (s *server) createStoredMessage(
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	// Publishing stores the event's body tree. Store the full body only if the event cut it.
 	if event.Payload.(model.MessageEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)

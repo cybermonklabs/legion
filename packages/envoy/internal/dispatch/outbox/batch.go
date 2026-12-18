@@ -198,7 +198,7 @@ const (
 type chainSend struct {
 	event              *batchEvent
 	dest               destination
-	answer             <-chan error
+	answer             <-chan bus.Answer
 	state              sendState
 	err                error
 	fenced, connection bool
@@ -525,11 +525,11 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer = publishAt(deps, sender, routed)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
-			send.answer = forward.send(ctx, deps, sender, routed, handed)
+			send.answer = forward.send(ctx, deps, sender, routed, send.event.event.ID, handed)
 		}
 		inflight = append(inflight, c)
 	}
@@ -557,16 +557,22 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			}
 		}
 	}
-	settle := func(index int, err error) {
+	settle := func(index int, answer bus.Answer) {
 		// Every answer may be the one a parked chain waits for, or the one that stopped the batch.
 		defer unpark()
 		c := inflight[index]
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
+		err := answer.Err
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline)
 		switch {
 		case err == nil:
+			// A role forward and a keep observe their own sends where each is answered
+			// (roleForward.forward, roleForward.keep), a keep's handover among them.
+			if send.dest.forward == nil {
+				deps.observeSend(plainSendKind(send.dest.subject), send.event.event.ID, answer.At)
+			}
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
@@ -661,13 +667,13 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 	for len(inflight) > 0 {
 		// An answer already in is taken first, in the order the chains were planned, so a batch
 		// whose answers are all in proceeds the same way every time.
-		if index, err, ok := firstAnswered(inflight); ok {
-			settle(index, err)
+		if index, answer, ok := firstAnswered(inflight); ok {
+			settle(index, answer)
 			continue
 		}
 		if ctx.Err() != nil {
 			for len(inflight) > 0 {
-				settle(0, ctx.Err())
+				settle(0, bus.Answer{Err: ctx.Err(), At: time.Now()})
 			}
 			break
 		}
@@ -680,11 +686,8 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		if chosen == len(inflight) {
 			continue
 		}
-		var err error
-		if !value.IsNil() {
-			err = value.Interface().(error)
-		}
-		settle(chosen, err)
+		answer := value.Interface().(bus.Answer)
+		settle(chosen, answer)
 	}
 }
 
@@ -702,15 +705,15 @@ func forwardUnanswered(forward bool, err error) bool {
 
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that
 // answer.
-func firstAnswered(inflight []*chain) (int, error, bool) {
+func firstAnswered(inflight []*chain) (int, bus.Answer, bool) {
 	for index, c := range inflight {
 		select {
-		case err := <-c.sends[c.next].answer:
-			return index, err, true
+		case answer := <-c.sends[c.next].answer:
+			return index, answer, true
 		default:
 		}
 	}
-	return 0, nil, false
+	return 0, bus.Answer{}, false
 }
 
 // standInPayloadFieldBytes is the most one top-level field of an event's payload may encode to

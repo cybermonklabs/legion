@@ -600,7 +600,7 @@ func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 	if event != nil {
-		s.publish(r.Context(), *event)
+		s.publish(r.Context(), s.deps.Events.Now(), *event)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -659,6 +659,10 @@ func (s *server) unsubscribeSession(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A new request is committed here, and only the removal that completes it is published
+	// (completeSubscriptionRemoval), so the request is recorded as committed and sent to no
+	// subscriber (events.Broker.Committed).
+	var requested []model.Event
 	if requestID == nil {
 		request, err := s.appendEvent(r.Context(), tx, own.event(
 			"subscription.remove_requested",
@@ -670,11 +674,13 @@ func (s *server) unsubscribeSession(
 			return
 		}
 		requestID = &request.ID
+		requested = append(requested, request)
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.deps.Events.Committed(s.deps.Events.Now(), requested...)
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
 		return
@@ -685,7 +691,7 @@ func (s *server) unsubscribeSession(
 		return
 	}
 	if event != nil {
-		s.publish(r.Context(), *event)
+		s.publish(r.Context(), s.deps.Events.Now(), *event)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

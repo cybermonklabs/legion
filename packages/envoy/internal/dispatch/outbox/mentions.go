@@ -1112,6 +1112,7 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 		}
 	}()
 	var receipts []model.Event
+	var committedAt time.Time
 	if err := deps.lanes.statement(func() error {
 		tx, err := deps.Store.Pool.Begin(ctx)
 		if err != nil {
@@ -1167,13 +1168,14 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
+		committedAt = deps.Broker.Now()
 		state = mentionStateOf(sent, resending, pending, false)
 		return nil
 	}); err != nil {
 		return 0, err
 	}
-	for _, receipt := range receipts {
-		deps.Broker.Publish(receipt)
+	if len(receipts) > 0 {
+		deps.Broker.Publish(committedAt, receipts...)
 	}
 	return state, nil
 }
@@ -1443,7 +1445,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
-		answer <-chan error
+		answer <-chan bus.Answer
 	}
 	// changed is taken before the window's first send, as a batch takes it (publishBatch), so a
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
@@ -1472,7 +1474,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			slog.Error("dispatch outbox: decide fallback copy", "comment_id", held.commentID, "destination", held.destination, "error", err)
 			fail(held)
 		case decision == fallbackPublishes:
-			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, handed)})
+			sent = append(sent, sentCopy{held: held, out: out, answer: out.send(ctx, deps, sender, held.eventID, handed)})
 		case decision == fallbackSettles:
 			records = append(records, fallbackRecord{held: held, settled: true})
 		case decision == fallbackWithdrawn:
@@ -1496,10 +1498,14 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 	}
 	for _, item := range sent {
-		err := awaitAnswer(ctx, item.answer)
+		answer := awaitAnswer(ctx, item.answer)
+		err := answer.Err
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
 		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
 			"comment_id", item.held.commentID, "destination", item.held.destination)
+		if verdict.outcome == sendReached && item.out.forward == nil {
+			deps.observeSend(plainSendKind(item.held.destination), item.held.eventID, answer.At)
+		}
 		switch verdict.outcome {
 		case sendReached:
 		case sendRefused:
@@ -1566,14 +1572,14 @@ type fallbackSend struct {
 // forward's prefixed key, standing for the role's copy rather than that session's mention. A keep
 // stores the copy under the row's own key and every settled mention's key beside it, for the
 // role's next holder, where whoever forwards it on applies the same rule.
-func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
+func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, eventID int64, handed *keptHandovers) <-chan bus.Answer {
 	switch {
 	case s.forward == nil:
-		return sender.PublishAsync(s.item)
+		return publishAt(deps, sender, s.item)
 	case s.forward.err != nil:
 		return failedAnswer(s.forward.err)
 	}
-	return s.forward.send(ctx, deps, sender, s.item, handed)
+	return s.forward.send(ctx, deps, sender, s.item, eventID, handed)
 }
 
 // decideFallbackCopy decides one claimed row by its key's attempts (publishFallbackCopies), and

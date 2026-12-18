@@ -217,7 +217,7 @@ func (s *server) commitAskSnooze(ctx context.Context, tx pgx.Tx, event *model.Ev
 	if err != nil {
 		return err
 	}
-	s.publish(ctx, written)
+	s.publish(ctx, s.deps.Events.Now(), written)
 	return nil
 }
 

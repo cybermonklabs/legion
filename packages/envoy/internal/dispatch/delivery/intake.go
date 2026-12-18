@@ -102,6 +102,9 @@ type Intake struct {
 	// from (keepMergedHeadCI, newMergedHeadRecords); nil where newIntake was given no client,
 	// which keeps none.
 	mergedHeadRecords CIRecords
+	// projections observes each projection write a message's handling commits
+	// (WebhookProjectionMetric, projectionsFor): StartIntakes sets it, and nil observes nothing.
+	projections *ProjectionTimer
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -283,6 +286,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	ctx = in.projectionsFor(ctx, kind)
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
@@ -310,9 +314,13 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
+		recorded, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields)
+		switch {
+		case windowErr != nil:
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
+		case recorded:
+			projectionCommitted(ctx, projectionWindowFacts, time.Now())
 		}
 	}
 	switch {
@@ -347,6 +355,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", err)
 	case left > 0:
+		projectionCommitted(ctx, projectionClosedHeadsUnread, time.Now())
 		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
 			"repo", payload["repo"], "branch", branch, "heads", left)
 	}
@@ -702,6 +711,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
 	defer cancel()
+	if stored, ok := messageStored(msg); ok {
+		ctx = withMessageStored(ctx, stored)
+	}
 
 	envelope := message.envelope
 	if envelope == nil {
@@ -1002,6 +1014,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		if err := ForgetAttributionInputs(ctx, in.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
 		}
+		projectionCommitted(ctx, projectionAttributionForget, time.Now())
 	}
 	// The commit messages the head write read, when it needed them, so the merge below pages
 	// the same commits once rather than twice.
@@ -1056,12 +1069,17 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
+		if err := DeletePullRequest(ctx, in.pool, repoFull, number); err != nil {
+			return false, err
+		}
+		projectionCommitted(ctx, projectionPullRequestDelete, time.Now())
+		return false, nil
 	}
 
 	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
 		return false, err
 	}
+	projectionCommitted(ctx, projectionPullRequest, time.Now())
 	return true, nil
 }
 
@@ -1166,6 +1184,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if err := UpsertRun(ctx, in.pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
+	projectionCommitted(ctx, projectionRun, time.Now())
 
 	if fetched.CompletedAt == nil {
 		return true, nil
@@ -1177,7 +1196,11 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	if err := UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs)); err != nil {
+		return true, err
+	}
+	projectionCommitted(ctx, projectionRunJobs, time.Now())
+	return true, nil
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull

@@ -586,7 +586,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(appended...)...)
 	// The reason the review gave, which every read of the document's reviews is shown
 	// (artifactReviewReads). A review that gave none - an approval with nothing written beside
 	// it - stores nothing, as an empty text has no tree.
@@ -911,7 +911,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
 	// A /api/v2 route reads its answer between the write phase, which writes the request it
 	// reads, and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	committedAt, err := readBack.commit(r.Context(), ledger, ask.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -919,7 +920,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		// The id of the event that opened the request is known once the write phase has run.
 		ask.OpenedEventID = &opened.ID
 	}
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publish(r.Context(), committedAt, appendedEvents(appended...)...)
 	// The question this request wrote: the one it opened the approval ask with, or the rewording
 	// a renewal left on the open ask (renewApprovalAsk).
 	if ask != nil {
@@ -1445,6 +1446,6 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *reviewEvent)
+	s.publish(r.Context(), ledger.CommittedAt(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
 }

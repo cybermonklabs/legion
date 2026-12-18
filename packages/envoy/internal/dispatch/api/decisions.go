@@ -303,7 +303,7 @@ func (s *server) writeDecisionKeep(
 	if err := tx.Commit(ctx); err != nil {
 		return model.DecisionKeep{}, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	return keep, nil
 }
 

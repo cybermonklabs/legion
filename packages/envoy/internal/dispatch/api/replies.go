@@ -1126,7 +1126,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), written)
+		s.publish(r.Context(), s.deps.Events.Now(), written)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -286,8 +286,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
-	for _, event := range st.published {
-		s.events.Publish(event)
+	if len(st.published) > 0 {
+		s.events.Publish(ledger.CommittedAt(), st.published...)
 	}
 	st.reconciliation.logCopiedBlocks(s.logger, room)
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which

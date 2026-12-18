@@ -349,13 +349,14 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committedAt := s.deps.Events.Now()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
 	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.deliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.publish(ctx, appended)
+	s.publish(ctx, committedAt, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
@@ -650,7 +651,7 @@ func (s *server) recordPendingMessageDelivery(
 		return pendingMessageDelivery{}, err
 	}
 	if superseded != nil {
-		s.publish(ctx, *superseded)
+		s.publish(ctx, s.deps.Events.Now(), *superseded)
 	}
 	return pending, nil
 }
@@ -1563,7 +1564,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), s.deps.Events.Now(), events...)
 	WriteJSON(w, status, response)
 }
 

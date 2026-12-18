@@ -97,7 +97,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.gate.arm(0)
 	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{Kind: "user", ID: "alice"}, kept)
 	for _, event := range routed {
-		row.held.broker.Publish(event)
+		row.held.broker.Publish(row.held.broker.Now(), event)
 	}
 	testwait.Receive(t, "the handover behind the first keep reaching its read of the role's kept lane", row.gate.reached)
 	if err := testwait.Receive(t, "the claim made under the first keep", claimed); err != nil {

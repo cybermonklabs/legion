@@ -55,14 +55,14 @@ const UnstampedMessage = "dispatch: live delivery unstamped"
 var unstampedSeconds = math.Nextafter(StampWait.Seconds(), math.Inf(1))
 
 // LiveDelivery times every live delivery this process makes, from the commit time of its event,
-// which the committing process stamps (Broker.Publish, after the commit returned) and sends to
-// every process on store.CommitsChannel (SendCommits), so an event committed on one process is timed on
-// each process that frames or publishes it, on the framing process's clock less the committing
-// process's: the pods' clocks are assumed to agree. A delivery made before its stamp arrives waits
-// for it, by event id, so a late notification changes nothing; one whose stamp has not come within
-// StampWait is observed in the top bucket and counted in the UnstampedMessage line, written within
-// a second of each change and at most once a second. It keeps each stamp an hour, or the newest
-// stampKeepEvents of them.
+// which the committing process stamps (Broker.Committed, with the moment its commit returned) and
+// sends to every process on store.CommitsChannel (SendCommits), so an event committed on one
+// process is timed on each process that frames or publishes it, on the framing process's clock
+// less the committing process's: the pods' clocks are assumed to agree. A delivery made before its
+// stamp arrives waits for it, by event id, so a late notification changes nothing; one whose stamp
+// has not come within StampWait is observed in the top bucket and counted in the UnstampedMessage
+// line, written within a second of each change and at most once a second. It keeps each stamp an
+// hour from its arrival, or the newest stampKeepEvents of them.
 //
 // Every method of a nil *LiveDelivery does nothing, so a Broker built without one times nothing.
 type LiveDelivery struct {
@@ -93,12 +93,13 @@ type keptStamp struct {
 	arrived time.Time
 }
 
-// waitingDelivery is a delivery made before its event's commit time arrived.
+// waitingDelivery is a delivery made before its event's commit time arrived, and the series it is
+// observed on once it does.
 type waitingDelivery struct {
-	id   int64
-	path DeliveryPath
-	at   time.Time
-	done bool
+	id     int64
+	series *metrics.HistogramSeries
+	at     time.Time
+	done   bool
 }
 
 // commitStamp is one commit of this process, its events and when its Commit returned.
@@ -137,18 +138,18 @@ func (d *LiveDelivery) Now() time.Time {
 	return d.clock.Now()
 }
 
-// committed stamps ids, the events of one write this process committed just now, and queues the
-// stamp for every other process (SendCommits).
-func (d *LiveDelivery) committed(ids []int64) {
+// committed stamps ids, the events of one write this process committed, with at, the moment its
+// commit returned, and queues the stamp for every other process (SendCommits).
+func (d *LiveDelivery) committed(at time.Time, ids []int64) {
 	if d == nil || len(ids) == 0 {
 		return
 	}
 	now := d.clock.Now()
 	d.mu.Lock()
 	for _, id := range ids {
-		d.stampLocked(id, now, now)
+		d.stampLocked(id, at, now)
 	}
-	d.outgoing = append(d.outgoing, commitStamp{at: now, ids: ids})
+	d.outgoing = append(d.outgoing, commitStamp{at: at, ids: ids})
 	d.mu.Unlock()
 	select {
 	case d.outgoingSignal <- struct{}{}:
@@ -163,13 +164,25 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, at time.Time) {
 	if d == nil {
 		return
 	}
+	d.DeliveredOn(d.series(path), id, at)
+}
+
+// DeliveredOn observes the delivery of event id, made at at, on series, a series of another
+// histogram of the time from an event's commit, by Delivered's rule: from the event's commit when
+// its stamp is here, once the stamp comes, or as unstampedSeconds, counted in the UnstampedMessage
+// line, when none comes within StampWait. series's histogram has LimitBuckets' last bound, so that
+// last case lands in its +Inf bucket alone, as it does in LiveDeliveryMetric.
+func (d *LiveDelivery) DeliveredOn(series *metrics.HistogramSeries, id int64, at time.Time) {
+	if d == nil {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if commit, ok := d.stamps[id]; ok {
-		d.observeLocked(path, at.Sub(commit))
+		observeFrom(series, at.Sub(commit))
 		return
 	}
-	waiting := &waitingDelivery{id: id, path: path, at: at}
+	waiting := &waitingDelivery{id: id, series: series, at: at}
 	d.waiting[id] = append(d.waiting[id], waiting)
 	d.order = append(d.order, waiting)
 	if d.expiry == nil {
@@ -185,10 +198,10 @@ func (d *LiveDelivery) series(path DeliveryPath) *metrics.HistogramSeries {
 	return d.socket
 }
 
-// observeLocked observes one delivery that took took, a negative time (the two clocks a step
-// apart) as none.
-func (d *LiveDelivery) observeLocked(path DeliveryPath, took time.Duration) {
-	d.series(path).Observe(max(took, 0).Seconds())
+// observeFrom observes on series one delivery that took took, a negative time (the two clocks a
+// step apart) as none.
+func observeFrom(series *metrics.HistogramSeries, took time.Duration) {
+	series.Observe(max(took, 0).Seconds())
 }
 
 // stampLocked keeps commit as id's commit time, arrived at arrived, unless one is kept already,
@@ -214,7 +227,7 @@ func (d *LiveDelivery) stampLocked(id int64, commit, arrived time.Time) {
 	delete(d.waiting, id)
 	for _, delivery := range waited {
 		delivery.done = true
-		d.observeLocked(delivery.path, delivery.at.Sub(commit))
+		observeFrom(delivery.series, delivery.at.Sub(commit))
 	}
 	close(d.resolved)
 	d.resolved = make(chan struct{})
@@ -256,7 +269,7 @@ func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 	} else {
 		d.waiting[delivery.id] = remaining
 	}
-	d.series(delivery.path).Observe(unstampedSeconds)
+	delivery.series.Observe(unstampedSeconds)
 	d.unstamped++
 	d.logUnstampedLocked()
 }
@@ -398,7 +411,7 @@ func (d *LiveDelivery) Heard(_, payload string) {
 	}
 }
 
-// SendCommits sends every stamp this process makes (Broker.Publish) to every process, its own
+// SendCommits sends every stamp this process makes (Broker.Committed) to every process, its own
 // included, with exec, which runs store.NotifyCommits with the payloads (encodeStamps): one statement
 // for every stamp queued since the last, so a burst of commits costs one statement, and an idle
 // process sends none. A send that fails is logged and made again a second later. Once ctx ends it

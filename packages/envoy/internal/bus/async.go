@@ -87,6 +87,27 @@ type Sender interface {
 	Probe(timeout time.Duration) error
 }
 
+// Answer is the outcome of a timed send (TimedSender): Err, as the send's untimed form answers it,
+// and At, the moment the bus took the stream's answer: where the send's wait takes the
+// acknowledgement or the reply that settles it, before any cleanup after it, or, for a send refused
+// before anything waited, the moment it was refused. At is read on the real clock. A caller that
+// reads its answers in the order it issued its sends, rather than in the order they arrived, reads
+// from At when each one came.
+type Answer struct {
+	Err error
+	At  time.Time
+}
+
+// TimedSender is a Sender whose three sends also answer with the moment each was answered
+// (Answer), each otherwise as its untimed form: PublishAsyncAt as PublishAsync,
+// PublishStoredAsyncAt as PublishStoredAsync and RequestAt as Request. A window of
+// Client.WindowUntil is one.
+type TimedSender interface {
+	PublishAsyncAt(item contracts.Envelope) <-chan Answer
+	PublishStoredAsyncAt(subject string, item contracts.Envelope, msgID string) <-chan Answer
+	RequestAt(subject string, item contracts.Envelope, opts RequestOptions) <-chan Answer
+}
+
 // RequestOptions shapes one Request.
 type RequestOptions struct {
 	// MsgID is sent as the request's Nats-Msg-Id header (ForwardMsgID), so the stream that
@@ -181,6 +202,10 @@ type window struct {
 	// replies, before the wait takes any of them. It is nil outside tests: a row sets it to hold a
 	// reconnect's handshake once the stream's answer is waiting in replies.
 	requestWaitBegins atomic.Pointer[func(replies <-chan *nats.Msg)]
+	// requestRepliesEnding, when set, runs as a Request's wait has ended, before the request's
+	// inbox is unsubscribed (endReplies). It is nil outside tests: a row holds the inbox's cleanup
+	// there, after the reply that settled the request, to show the answer's time was read before it.
+	requestRepliesEnding atomic.Pointer[func()]
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -189,16 +214,37 @@ func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	return outcomeOf(w.send(item.Topic, item, envelopeMsgID(item)))
 }
 
+// PublishAsyncAt is PublishAsync whose answer carries the time the stream's answer was recognized.
+func (w *window) PublishAsyncAt(item contracts.Envelope) <-chan Answer {
+	return timedOutcomeOf(w.send(item.Topic, item, envelopeMsgID(item)))
+}
+
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	return outcomeOf(w.send(subject, item, msgID))
 }
 
+func (w *window) PublishStoredAsyncAt(subject string, item contracts.Envelope, msgID string) <-chan Answer {
+	return timedOutcomeOf(w.send(subject, item, msgID))
+}
+
 // outcomeOf is the channel a send's outcome comes in: err at once when the send failed before
-// anything waits, otherwise answer's result once it returns.
-func outcomeOf(answer func() error, err error) <-chan error {
+// anything waits, otherwise answer's error once it returns.
+func outcomeOf(answer func() Answer, err error) <-chan error {
 	outcome := make(chan error, 1)
 	if err != nil {
 		outcome <- err
+		return outcome
+	}
+	go func() { outcome <- answer().Err }()
+	return outcome
+}
+
+// timedOutcomeOf is outcomeOf with the moment of each outcome (Answer): err at once, stamped now,
+// when the send failed before anything waits, otherwise answer's Answer once it returns.
+func timedOutcomeOf(answer func() Answer, err error) <-chan Answer {
+	outcome := make(chan Answer, 1)
+	if err != nil {
+		outcome <- Answer{Err: err, At: time.Now()}
 		return outcome
 	}
 	go func() { outcome <- answer() }()
@@ -208,7 +254,7 @@ func outcomeOf(answer func() error, err error) <-chan error {
 // send writes item to the window's connection on subject, under msgID as its Nats-Msg-Id when
 // that is not empty, and returns what waits for the stream's answer. The envelope is encoded as
 // it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync).
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() Answer, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -402,7 +448,7 @@ var (
 // and notes the send time, so acknowledged can identify a denial of this send alone. A lost
 // connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
-func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
+func (w *window) sendJetStream(subject, msgID string, data []byte) (func() Answer, error) {
 	options := noMsgIDSendOptions
 	if msgID != "" {
 		options = []nats.PubOpt{expectNotificationStream, nats.MsgId(msgID)}
@@ -418,7 +464,10 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
-	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
+	return func() Answer {
+		err := w.acknowledged(future, subject, sentAt, signal)
+		return Answer{Err: err, At: time.Now()}
+	}, nil
 }
 
 // requestReplies is how many replies to one Request wait to be read: it expects the stream's
@@ -464,8 +513,15 @@ func (w *window) Request(subject string, item contracts.Envelope, opts RequestOp
 	return outcomeOf(w.request(subject, item, opts))
 }
 
+// RequestAt is Request with the moment of its outcome (Answer), read where the wait takes the reply
+// that settles it, or the loss, refusal or timeout that ends it, before the inbox's cleanup after it
+// (endReplies), which can wait for nats.go's connection lock.
+func (w *window) RequestAt(subject string, item contracts.Envelope, opts RequestOptions) <-chan Answer {
+	return timedOutcomeOf(w.request(subject, item, opts))
+}
+
 // request sends item as Request describes and returns what waits for its answer.
-func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
+func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() Answer, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -523,7 +579,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return nil, w.unsent(err, msg)
 	}
-	return func() error {
+	return func() Answer {
 		// The inbox ends with the wait, on this goroutine only once the wait took a reply that
 		// answered the request as it arrived, on a connection still current (endReplies). A wait
 		// that ends at the connection's loss, a refusal or the timeout - even with an answer found
@@ -531,7 +587,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// which the unsubscribe waits for, and so may one that took its answer after the
 		// connection was lost.
 		replied := false
-		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		defer func() {
+			if ending := w.requestRepliesEnding.Load(); ending != nil {
+				(*ending)()
+			}
+			endReplies(inboxSub, replied && w.current())
+		}()
 		var ackWait context.Context
 		if w.client.customAcknowledgementClock() {
 			var cancel context.CancelFunc
@@ -652,40 +713,44 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// (refusalSignal), so a refusal the flush could not name is not left to the timeout. The
 		// signal was taken before the message went out, so a violation recorded since closes it,
 		// and it is taken again on each wake before the record is read.
-		for {
-			if sleeping := w.client.beforeRequestWait; sleeping != nil {
-				sleeping(ended)
+		err := func() error {
+			for {
+				if sleeping := w.client.beforeRequestWait; sleeping != nil {
+					sleeping(ended)
+				}
+				select {
+				case <-signal:
+					signal = w.client.refusalSignal()
+					if denial := denied(); denial != nil {
+						return denial
+					}
+				case err := <-flushed:
+					if settled := settleFlush(err); settled != nil {
+						return settled
+					}
+					if flushSettled != nil {
+						flushSettled()
+					}
+				case reply := <-replies:
+					if settled, err := requestOutcome(subject, reply); settled {
+						replied = true
+						return err
+					}
+				case <-ended:
+					// The loss is the answer, though a reply that arrived with it still counts.
+					if settled, err := drained(); settled {
+						return err
+					}
+					return lost()
+				case <-expired:
+					return timedOut()
+				case <-acknowledgementDue:
+					return timedOut()
+				}
 			}
-			select {
-			case <-signal:
-				signal = w.client.refusalSignal()
-				if denial := denied(); denial != nil {
-					return denial
-				}
-			case err := <-flushed:
-				if settled := settleFlush(err); settled != nil {
-					return settled
-				}
-				if flushSettled != nil {
-					flushSettled()
-				}
-			case reply := <-replies:
-				if settled, err := requestOutcome(subject, reply); settled {
-					replied = true
-					return err
-				}
-			case <-ended:
-				// The loss is the answer, though a reply that arrived with it still counts.
-				if settled, err := drained(); settled {
-					return err
-				}
-				return lost()
-			case <-expired:
-				return timedOut()
-			case <-acknowledgementDue:
-				return timedOut()
-			}
-		}
+		}()
+		// Read before the deferred end of the inbox, which runs once this returns.
+		return Answer{Err: err, At: time.Now()}
 	}, nil
 }
 

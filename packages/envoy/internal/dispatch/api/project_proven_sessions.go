@@ -93,7 +93,7 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, *event)
+	s.publish(ctx, s.deps.Events.Now(), *event)
 	return nil
 }
 

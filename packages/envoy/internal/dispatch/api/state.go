@@ -164,7 +164,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	if err := tx.Commit(ctx); err != nil {
 		return userIssueState{}, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	return value, nil
 }
 
@@ -462,7 +462,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		if err := tx.Commit(ctx); err != nil {
 			return userAgentState{}, err
 		}
-		s.publish(ctx, event)
+		s.publish(ctx, s.deps.Events.Now(), event)
 	}
 	states, err := s.loadUserAgentStates(ctx, actor.ID, &sessionID)
 	if err != nil {

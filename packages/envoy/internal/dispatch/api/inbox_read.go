@@ -337,7 +337,7 @@ func (s *server) markInboxReadUnder(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), s.deps.Events.Now(), events...)
 	WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 

@@ -435,6 +435,6 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := tx.Commit(ctx); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
 	}
-	s.publish(ctx, changes...)
+	s.publish(ctx, s.deps.Events.Now(), changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
 }

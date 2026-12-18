@@ -216,7 +216,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err := tx.Commit(ctx); err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	// The run sends the asking session its side question and appends the rewrite's events after
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
@@ -801,7 +801,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	if err := ledger.Commit(ctx); err != nil {
 		return askRewriteWrite{}, "", err
 	}
-	s.publish(ctx, *event)
+	s.publish(ctx, ledger.CommittedAt(), *event)
 	s.storeDisplayTrees(ctx, rewritten.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, rewritten.Question, rewritten.Options), previous.Question, previous.Options)...)
 	return written, "", nil
@@ -958,6 +958,6 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	return nil
 }

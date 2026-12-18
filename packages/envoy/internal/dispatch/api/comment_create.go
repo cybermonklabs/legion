@@ -1230,7 +1230,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(events...)...)
 	// Publishing stores the event's body tree. Store the full body only if the event cut it.
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)

@@ -75,6 +75,8 @@ type Ledger struct {
 	// (backfillBlockIDs).
 	ownTx  bool
 	events []model.Event
+	// committedAt is the moment the transaction's commit returned (CommittedAt).
+	committedAt time.Time
 	// live holds, per document, the writes this transaction made to it; order is the order it
 	// first wrote them in.
 	live     map[string]*liveWrite
@@ -1300,6 +1302,9 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	if hook := l.service.afterCommit.Load(); hook != nil {
+		(*hook)()
+	}
 	l.publish()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
@@ -1310,11 +1315,21 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	return nil
 }
 
+// CommittedAt is the moment the ledger's transaction's commit returned (commitConsuming), on the
+// clock of the broker's timer of live deliveries (events.Broker.Now), and the zero time before it
+// committed: the commit time its own events are published with (publishEvents), and the one a
+// caller whose transaction the ledger committed hands events.Broker.Publish with its events. Such
+// a caller reads no clock of its own, since the ledger does work between its database commit and
+// Commit's return: its room changes, its own events and its version trees.
+func (l *Ledger) CommittedAt() time.Time {
+	return l.committedAt
+}
+
 // publishEvents publishes the events this ledger's document operations appended, in the order
-// they appended them.
+// they appended them, in one call with the moment the transaction committed.
 func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
+	if len(l.events) > 0 {
+		l.service.events.Publish(l.committedAt, l.events...)
 	}
 }
 
@@ -1411,7 +1426,8 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
 	// the instance holding such a cursor is dropped with them.
 	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+	err = l.service.commitConsuming(ctx, l.tx, captures, func(_ error, committedAt time.Time) {
+		l.committedAt = committedAt
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
@@ -1567,10 +1583,11 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // stored marked, or it stores them again, and the write's shadow installed, or it stores a class
 // measured without the write (flushThrough). The states are locked in their documents' sorted
 // order, so two transactions versioning the same two documents cannot deadlock. ended runs once
-// the commit returns, with its error and the states still locked; a capture with no state locks
-// nothing. A commit that fails marks nothing: the room's persistence stores the flushed updates
-// later.
-func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
+// the commit returns, with its error, the moment the commit returned on the clock of the broker's
+// timer of live deliveries (events.Broker.Now), which the writer publishes its events with, and the
+// states still locked; a capture with no state locks nothing. A commit that fails marks nothing:
+// the room's persistence stores the flushed updates later.
+func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(err error, committedAt time.Time)) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -1584,6 +1601,7 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 		}
 	}
 	err := tx.Commit(ctx)
+	committedAt := s.events.Now()
 	var unlanded []*UpdateCredit
 	var dropped []*roomShadow
 	if err == nil {
@@ -1601,7 +1619,7 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 		}
 	}
 	if ended != nil {
-		ended(err)
+		ended(err, committedAt)
 	}
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)

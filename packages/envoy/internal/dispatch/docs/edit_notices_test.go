@@ -552,7 +552,7 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	// delayed while holding the fan-out lock: that earlier publish still reaches this
 	// subscription before the marker.
 	marker := model.Event{Type: "test.edit-notice-sweep-returned"}
-	service.events.Publish(marker)
+	service.events.Publish(service.events.Now(), marker)
 	if event := testwait.Receive(t, "the marker published once the sweep returned", published); event.Type != marker.Type {
 		t.Fatalf("published %s for a notice the sweep did not claim", event.Type)
 	}

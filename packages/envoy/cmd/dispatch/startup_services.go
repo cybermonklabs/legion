@@ -55,11 +55,13 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
 
 	broker := events.NewBroker()
-	// The live delivery timer is attached where the broker is made, before the restoration of
-	// decided wordings, whose settlements commit and publish during the boot, so each of those
-	// commits is stamped too.
+	// The live delivery timer and the count of committed events are attached where the broker is
+	// made, before the restoration of decided wordings, whose settlements commit and publish during
+	// the boot, and before the boot's owner grant (giveOwnerlessProject), so each of those commits
+	// is stamped and counted too.
 	liveDelivery := events.NewLiveDelivery(startup.met, clock.Real())
 	broker.TimeDelivery(liveDelivery)
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,

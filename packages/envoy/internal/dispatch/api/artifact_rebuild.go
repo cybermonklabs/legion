@@ -96,7 +96,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(published...)...)
+	s.publish(r.Context(), ledger.CommittedAt(), appendedEvents(published...)...)
 	WriteJSON(w, http.StatusOK, report)
 }
 

@@ -1216,6 +1216,7 @@ go_test(
         "comment_names_test.go",
         "comment_window_tick_test.go",
         "comments_test.go",
+        "committed_events_test.go",
         "composed_upload_answer_survives_test.go",
         "conditional_reads_test.go",
         "conditional_reads_v1_test.go",

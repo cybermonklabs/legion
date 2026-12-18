@@ -386,6 +386,12 @@ type Service struct {
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
 	beforePublish func(write *liveWrite)
+	// afterCommit runs once a ledger's transaction has committed (Ledger.CommitReading), before
+	// the ledger publishes its room changes and its events. Nil outside tests
+	// (AfterCommitForTest); tests hold a write there, between the commit its events are stamped
+	// with (Ledger.CommittedAt) and their publish. It is atomic because a test sets it once the
+	// service has written the test's own setup, while the service's background writers commit.
+	afterCommit atomic.Pointer[func()]
 	// afterSettleAuthorsTake runs after a settlement has bounded the in-flight credits it lists
 	// and before it reads the tree it will version. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -2350,7 +2356,8 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
 // tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
 // room's state, the last version it appended is noted to the compaction queue
-// (noteStoredUpdates).
+// (noteStoredUpdates). The moment the commit returned is ledger's (Ledger.CommittedAt), which the
+// settlement publishes its events with.
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
@@ -2364,7 +2371,12 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(ctx, tx, captures, func(err error, committedAt time.Time) {
+		ledger.committedAt = committedAt
+		if ended != nil {
+			ended(err)
+		}
+	}); err != nil {
 		return advanced, err
 	}
 	ledger.countRoomSyncSends()

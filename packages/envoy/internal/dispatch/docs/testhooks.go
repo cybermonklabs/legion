@@ -325,6 +325,17 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
 
+// AfterCommitForTest sets the hook every ledger runs once its transaction has committed and before
+// it publishes (afterCommit), nil for none. Tests in package api hold a route's write there, so
+// that the outbox sends its events between their commit and their publish.
+func (s *Service) AfterCommitForTest(hook func()) {
+	if hook == nil {
+		s.afterCommit.Store(nil)
+		return
+	}
+	s.afterCommit.Store(&hook)
+}
+
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
 // name comes back when the transaction ends.

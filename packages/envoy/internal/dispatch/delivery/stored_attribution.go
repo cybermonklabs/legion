@@ -127,8 +127,8 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range moved {
-		broker.Publish(event)
+	if len(moved) > 0 {
+		broker.Publish(broker.Now(), moved...)
 	}
 	return writes.changed, nil
 }

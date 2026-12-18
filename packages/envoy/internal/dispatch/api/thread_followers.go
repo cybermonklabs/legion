@@ -117,7 +117,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	w.WriteHeader(http.StatusNoContent)
 }
 

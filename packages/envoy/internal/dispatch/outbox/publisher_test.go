@@ -170,22 +170,22 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if dest.dedupeKey != "" {
 			routed.DedupeKey = dest.dedupeKey
 		}
-		var answer <-chan error
+		var answer <-chan bus.Answer
 		switch {
 		case dest.forward == nil:
-			answer = sender.PublishAsync(routed)
+			answer = publishAt(deps, sender, routed)
 		case dest.forward.skip != "":
 			continue
 		case dest.forward.err != nil:
 			answer = failedAnswer(dest.forward.err)
 		default:
-			answer = dest.forward.send(ctx, deps, sender, routed, newKeptHandovers())
+			answer = dest.forward.send(ctx, deps, sender, routed, event.ID, newKeptHandovers())
 		}
-		answerErr, err := testwait.ReceiveInHelper("publish", "the answer to "+dest.subject, answer)
+		got, err := testwait.ReceiveInHelper("publish", "the answer to "+dest.subject, answer)
 		if err != nil {
 			return err
 		}
-		if err := answerErr; err != nil && !errors.Is(err, bus.ErrRefused) {
+		if err := got.Err; err != nil && !errors.Is(err, bus.ErrRefused) {
 			failures = append(failures, fmt.Errorf("%s %q: %w", dest.label, dest.id, err))
 		}
 	}
@@ -1087,7 +1087,7 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	if quiet.Notify {
 		t.Fatalf("a targeted answer must not notify")
 	}
-	broker.Publish(quiet)
+	broker.Publish(broker.Now(), quiet)
 	waitFor(t, "targeted answer publication", func() bool {
 		return len(publisher.all()) == 6 && publishedAt(t, database, quiet.ID) != nil
 	})
@@ -2088,7 +2088,7 @@ func TestRunReplacesOverflowedSubscriptionWithoutBusyLoop(t *testing.T) {
 
 	testwait.Receive(t, "the initial outbox scan starting", publisher.started)
 	for range 65 {
-		broker.Publish(model.Event{})
+		broker.Publish(broker.Now(), model.Event{})
 	}
 	close(publisher.release)
 	atRest("the holder to rest after its overflowed subscription is replaced")

@@ -133,7 +133,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	WriteJSON(w, http.StatusOK, source)
 }
 
@@ -211,6 +211,6 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	w.WriteHeader(http.StatusNoContent)
 }

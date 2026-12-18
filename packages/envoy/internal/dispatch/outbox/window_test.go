@@ -461,7 +461,7 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	committed := func(event model.Event) model.Event {
 		t.Helper()
 		event = appendEvent(t, database, broker, event)
-		broker.Publish(event)
+		broker.Publish(broker.Now(), event)
 		return event
 	}
 
@@ -485,7 +485,7 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit Y's first write: %v", err)
 	}
-	broker.Publish(y1)
+	broker.Publish(broker.Now(), y1)
 	y2 := committed(deployed(y, 4))
 	// An owner's events run in one lane, which one batch at a time holds and no other batch reads
 	// into (lanes), and a lane's sends go in id order, so Y's first event is sent and recorded
@@ -684,7 +684,10 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("make the mark fail: %v", err)
 	}
 
-	stop := runOutbox(t, database, client, broker)
+	dyingRegistry, dyingCount := publishedCounter()
+	dying := wiredOutbox(t, database, client, client, broker)
+	dying.deps.EventsPublished = dyingCount
+	stop := runOn(t, dying)
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
 	waitFor(t, "every destination and the kept lane acknowledged", func() bool {
@@ -707,6 +710,8 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 	timers := clocktest.New(time.Time{})
 	standby := wiredOutbox(t, database, client, client, broker)
+	standbyRegistry, standbyCount := publishedCounter()
+	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
 	waits := standbyWaits(standby)
 	stop = runOn(t, standby)
@@ -746,6 +751,11 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 	if firstPublished.Before(lapsedAt) {
 		t.Fatalf("first publication at %s preceded the dead holder's lapse at %s", firstPublished, lapsedAt)
+	}
+	// The dying holder's every record rolled back at the refused mark and counted nothing; the next
+	// holder counted each event once, so the two processes count the backlog exactly once.
+	if dying, next := publishedTotal(t, dyingRegistry), publishedTotal(t, standbyRegistry); dying != 0 || next != count {
+		t.Fatalf("the dying holder counted %v events published and the next holder %v, want 0 and %d", dying, next, count)
 	}
 	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)

@@ -185,9 +185,9 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 // nothing else.
 // The boot's own record of the grant is held by cmd/dispatch's DISPATCH_PROJECT_OWNER_FALLBACK row
 // and access's TestTheBootsGrantIsRecordedAsTheCommandsIs.
-func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) error {
+func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
 	_, err := tx.Exec(ctx, `update projects set owner = $2 where key = $1 and owner is null`, key, owner)
-	return err
+	return nil, err
 }
 
 func projectOwner(t *testing.T, database *store.Store, key string) string {

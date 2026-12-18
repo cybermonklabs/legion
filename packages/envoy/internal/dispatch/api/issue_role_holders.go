@@ -730,7 +730,7 @@ func putIssueRoleHoldersFrom[A any](
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), changed...)
+	s.publish(r.Context(), s.deps.Events.Now(), changed...)
 	WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
 }
 

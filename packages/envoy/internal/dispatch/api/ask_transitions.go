@@ -624,10 +624,11 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+	committedAt, err := readBack.commit(ctx, ledger, ask.ID)
+	if err != nil {
 		return model.Ask{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publish(ctx, committedAt, appendedEvents(events...)...)
 	// Publishing stores the trees of the texts the transition wrote: the ask event carries the
 	// answer's text and the resolution's reason whole, each held to the event's bound before the
 	// transaction opened.
