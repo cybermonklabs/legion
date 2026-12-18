@@ -111,8 +111,8 @@ type issueResults struct {
 }
 
 // resultBody is a well-formed record body with the given check and verdict. It states a negative
-// control, since a pass of a before_merge check that states none is refused (recordCheckResult); a
-// test of a body without one deletes the field or sets it in fields.
+// control, since a pass that states none is refused (refuseMissingNegativeControl); a test of a
+// body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
 		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
@@ -3794,7 +3794,7 @@ func completedRun(id int64, name, conclusion string) map[string]any {
 		"id": id, "name": name, "status": "completed", "conclusion": conclusion,
 		"completed_at": ciRunCompletedAt, "html_url": ciRunURL(id),
 		"output": map[string]any{"title": nil, "summary": nil},
-		"app":    map[string]any{"slug": "github-actions"},
+		"app":    map[string]any{"id": 15368, "slug": "github-actions"},
 	}
 }
 
@@ -3803,7 +3803,7 @@ func pendingRun(id int64, name, status string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": status, "conclusion": nil, "completed_at": nil,
 		"html_url": ciRunURL(id), "output": map[string]any{"title": nil, "summary": nil},
-		"app": map[string]any{"slug": "github-actions"},
+		"app": map[string]any{"id": 15368, "slug": "github-actions"},
 	}
 }
 

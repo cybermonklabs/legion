@@ -1,10 +1,9 @@
-// results_ci_app_test.go holds the results read to R2 of dispatch://INFRA-7388/spec: at each
-// head, a check CI proves counts a run of its `ci_check` name only where the run's App is the one
-// the head repository's CI checks map gives that name (cichecks.Map.AppOf): the App its `apps`
-// names, else its `app_id`, else GitHub Actions, App 15368. A run of the same name by any other
-// App proves nothing. The heads hold the 143 check runs GitHub listed at af56a33c of
-// cybermonklabs/legion (testdata/check-runs-two-apps.jsonl), 142 of GitHub Actions and CodeQL's
-// of App 57789.
+// results_ci_app_test.go holds the results read to the CI App rule: at each head, a check CI proves
+// counts a run of its `ci_check` name only where the run's App is the one the head repository's CI
+// checks map gives that name (cichecks.Map.AppOf): the App its `apps` names, else its `app_id`,
+// else GitHub Actions, App 15368. A run of the same name by any other App proves nothing. The heads
+// hold the 143 check runs GitHub listed at af56a33c of cybermonklabs/legion
+// (testdata/check-runs-two-apps.jsonl), 142 of GitHub Actions and CodeQL's of App 57789.
 package api
 
 import (
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,26 +33,32 @@ const (
 	ciCodeQLAppSlug = "github-advanced-security"
 )
 
-// twoAppsRuns is the 143 check runs of testdata/check-runs-two-apps.jsonl, each as GitHub listed
-// it, followed by more.
-func twoAppsRuns(t *testing.T, more ...map[string]any) []map[string]any {
+// checkRunsFixture is the check runs of testdata/name, one JSON object a line, each as GitHub
+// listed it, which must hold count runs.
+func checkRunsFixture(t *testing.T, name string, count int) []map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "check-runs-two-apps.jsonl"))
+	data, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
-		t.Fatalf("read the check runs of two Apps: %v", err)
+		t.Fatalf("read the check runs of %s: %v", name, err)
 	}
 	var runs []map[string]any
 	for line := range bytes.Lines(data) {
 		var run map[string]any
 		if err := json.Unmarshal(line, &run); err != nil {
-			t.Fatalf("decode the check run %q: %v", line, err)
+			t.Fatalf("decode the check run %q of %s: %v", line, name, err)
 		}
 		runs = append(runs, run)
 	}
-	if len(runs) != 143 {
-		t.Fatalf("testdata/check-runs-two-apps.jsonl holds %d check runs, want the 143 GitHub listed", len(runs))
+	if len(runs) != count {
+		t.Fatalf("testdata/%s holds %d check runs, want the %d GitHub listed", name, len(runs), count)
 	}
-	return append(runs, more...)
+	return runs
+}
+
+// twoAppsRuns is the 143 check runs of testdata/check-runs-two-apps.jsonl, followed by more.
+func twoAppsRuns(t *testing.T, more ...map[string]any) []map[string]any {
+	t.Helper()
+	return append(checkRunsFixture(t, "check-runs-two-apps.jsonl", 143), more...)
 }
 
 // runOfApp is completedRun created by the App app, whose slug is slug, in place of GitHub
@@ -64,11 +70,11 @@ func runOfApp(id int64, name, conclusion string, app int64, slug string) map[str
 }
 
 // TestASameNamedRunOfAnotherAppProvesNoCICheck: at a head holding the 143 runs of af56a33c, a run
-// named as the check's ci_check by another App than GitHub Actions proves nothing (R2). With no
-// run of that name by GitHub Actions there, the check reads absent, and the detail names the App
-// whose run the read left out. A run of that name by GitHub Actions decides the check, though the
-// other App's run of it is newer and failed. Each head is read in the two pages GitHub lists its
-// runs in, as before the rule.
+// named as the check's ci_check by another App than GitHub Actions proves nothing. With no run of
+// that name by GitHub Actions there, the check reads absent, and the detail names the App whose
+// run the read left out. A run of that name by GitHub Actions decides the check, though the other
+// App's run of it is newer and failed. Each head is read in the two pages GitHub lists its runs in,
+// as before the rule.
 func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -100,8 +106,8 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 					t.Errorf("c1 holds %+v and pass_stands %+v, want no result and no pass", check.Results, check.PassStands)
 				}
 			} else {
-				assertCI(t, check, ciCheckRun, test.state, ciConclusionSuccess, ciVerdictLineOf("c1", ciCheckRun, test.state, head))
-				assertDerived(t, check, test.run, ciCheckRun, ciConclusionSuccess, test.state, head)
+				assertCI(t, check, ciCheckRun, test.state, "success", ciVerdictLineOf("c1", ciCheckRun, test.state, head))
+				assertDerived(t, check, test.run, ciCheckRun, "success", test.state, head)
 			}
 			if pages := fake.reads(head); pages != 2 {
 				t.Errorf("the read asked for %d pages of %s's check runs, want the 2 GitHub lists them in", pages, head)
@@ -111,13 +117,13 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 }
 
 // TestTheMapsAppIsTheCIAppOfItsRepository: a run counts for a name only where it is by the App
-// the CI checks map in force for the head's repository gives that name (R2). At a head holding the
-// 143 runs of af56a33c, a check naming CodeQL reads absent while the repository holds no map,
-// naming App 57789, whose run the read left out. Once a map names App 57789 for CodeQL in apps,
-// that App's run proves the check, with that App's slug as its actor, and the check naming
-// go-test still counts GitHub Actions' run. A later map in force whose app_id names App 4242 makes
-// 4242 the CI App of every name its apps does not name: the check naming go-test is then decided
-// by 4242's run, which failed, and the one naming CodeQL still by App 57789's.
+// the CI checks map in force for the head's repository gives that name. At a head holding the 143
+// runs of af56a33c, a check naming CodeQL reads absent while the repository holds no map, naming
+// App 57789, whose run the read left out. Once a map names App 57789 for CodeQL in apps, that
+// App's run proves the check, with that App's slug as its actor, and the check naming go-test
+// still counts GitHub Actions' run. A later map in force whose app_id names App 4242 makes 4242
+// the CI App of every name its apps does not name: the check naming go-test is then decided by
+// 4242's run, which failed, and the one naming CodeQL still by App 57789's.
 func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -134,12 +140,12 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	if app := fmt.Sprintf("App %d (%s)", ciCodeQLAppID, ciCodeQLAppSlug); !strings.Contains(codeQL.CI.Detail, app) {
 		t.Errorf("with no map, q1's detail %q does not name %s, the App whose CodeQL run the read left out", codeQL.CI.Detail, app)
 	}
-	assertDerived(t, checkOf(t, read, "c1"), 990001, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+	assertDerived(t, checkOf(t, read, "c1"), 990001, ciCheckRun, "success", model.CIStatePass, headCommit)
 
 	storeCIChecksMap(t, database, "acme/widgets", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", nil, map[string]int64{"CodeQL": ciCodeQLAppID}, nil)
 	read = readResults(t, handler, issue.Key)
 	assertAppsResult(t, checkOf(t, read, "q1"), ciCodeQLRunID, "CodeQL", model.CIStatePass, ciCodeQLAppSlug)
-	assertDerived(t, checkOf(t, read, "c1"), 990001, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+	assertDerived(t, checkOf(t, read, "c1"), 990001, ciCheckRun, "success", model.CIStatePass, headCommit)
 
 	storeCIChecksMap(t, database, "acme/widgets", "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", new(int64(ciAppID)), map[string]int64{"CodeQL": ciCodeQLAppID}, nil)
 	read = readResults(t, handler, issue.Key)
@@ -149,7 +155,7 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 
 // assertAppsResult asserts that check reads state from the run id named run, and that its one
 // result is the one derived from that run, whose actor is the App slug names.
-func assertAppsResult(t *testing.T, check model.CheckBlock, id int64, run, state, slug string) {
+func assertAppsResult(t *testing.T, check displaymodel.CheckBlock, id int64, run, state, slug string) {
 	t.Helper()
 	want := fmt.Sprintf("ci-run:%d", id)
 	if check.CI == nil || check.CI.State != state || check.CI.Result != want {
