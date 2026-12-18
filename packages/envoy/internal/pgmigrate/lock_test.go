@@ -2352,6 +2352,15 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 // (55P03, RunDeadline false) nor the subtest's give-up can give that error. The lower bounds here
 // are sound under any load, which only makes a span longer: the cut comes no earlier than the
 // run's budget, and in the late subtest no earlier than the statement that holds no lock.
+//
+// Nor does any subtest require the watch to have read the wait before the cut cancelled it. Each
+// cutting reading, its dial included, is bounded by deadlineCancelTimeout (1 s) on the wall clock,
+// and on a database that cannot answer within it every reading fails: the cancel still lands (a
+// reading that fails after its query was sent counts as one), and the error says the watch read no
+// wait and why, as LockTimeoutError documents. requireWaitNamedOrUnread holds each subtest to that:
+// a wait read must be the right one, with its holder's diagnosis, and no wait read must come with
+// the watch's error. That the cut names the wait it read when its own reading fails is
+// TestACutNamesTheWaitWhenTheCuttingScanFails's verdict, on a fake clock.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2394,13 +2403,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",
 				elapsed.Round(time.Millisecond), budget)
 		}
-		if timedOut.Wait == nil || timedOut.Wait.Object != "t" || timedOut.Wait.Mode != "AccessExclusiveLock" {
-			t.Errorf("timedOut.Wait = %+v, want AccessExclusiveLock on t", timedOut.Wait)
-		}
-		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
-		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
-			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
-		}
+		requireWaitNamedOrUnread(t, timedOut, "t", "AccessExclusiveLock", holderConn.PgConn().PID())
 		for _, want := range []string{"past its retry budget", "next start tries"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q lacks %q", err, want)
@@ -2457,9 +2460,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			t.Errorf("failed after %s, before pg_sleep(%s) finished: the watch interrupted work that was not waiting on a lock",
 				elapsed.Round(time.Millisecond), lateSleep)
 		}
-		if timedOut.Wait == nil || timedOut.Wait.Object != "t" {
-			t.Errorf("timedOut.Wait = %+v, want wait on t", timedOut.Wait)
-		}
+		requireWaitNamedOrUnread(t, timedOut, "t", "", 0)
 		var added bool
 		if err := runner.QueryRow(ctx, `select exists(select 1 from information_schema.columns where table_schema = current_schema() and table_name = 't' and column_name = 'c')`).Scan(&added); err != nil {
 			t.Fatal(err)
@@ -2664,13 +2665,7 @@ create table asks (id int primary key)`); err != nil {
 			t.Errorf("failed after %s, before the run's budget of %s was spent: the watch cancelled a wait before its attempt's cut",
 				elapsed.Round(time.Millisecond), budget)
 		}
-		if timedOut.Wait == nil || timedOut.Wait.Object != "graph_nodes" || timedOut.Wait.Mode != "ShareRowExclusiveLock" {
-			t.Errorf("timedOut.Wait = %+v, want ShareRowExclusiveLock on graph_nodes", timedOut.Wait)
-		}
-		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
-		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
-			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
-		}
+		requireWaitNamedOrUnread(t, timedOut, "graph_nodes", "ShareRowExclusiveLock", holderConn.PgConn().PID())
 		var added bool
 		if err := runner.QueryRow(ctx, `select exists(select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'asks' and column_name = 'node_id')`).Scan(&added); err != nil {
 			t.Fatal(err)
@@ -2683,6 +2678,33 @@ create table asks (id int primary key)`); err != nil {
 			t.Errorf("holder's transaction was ended or cancelled: %v", err)
 		}
 	})
+}
+
+// requireWaitNamedOrUnread requires timedOut to name the wait on object (in mode, where mode is not
+// empty), with one diagnosis naming holderPID where it is not zero, when the watch read a wait; and,
+// when it read none, the watch's error, with no diagnosis.
+func requireWaitNamedOrUnread(t *testing.T, timedOut *LockTimeoutError, object, mode string, holderPID uint32) {
+	t.Helper()
+	if timedOut.Wait == nil {
+		if timedOut.WatchErr == nil {
+			t.Errorf("timedOut.Wait = <nil> with no watch error, want the wait on %s, or the error that kept the watch from reading it", object)
+		}
+		if len(timedOut.Diagnoses) != 0 {
+			t.Errorf("timedOut.Diagnoses = %q with no wait read, want none", timedOut.Diagnoses)
+		}
+		t.Logf("the watch read no wait before the cut: %v", timedOut.WatchErr)
+		return
+	}
+	if timedOut.Wait.Object != object || (mode != "" && timedOut.Wait.Mode != mode) {
+		t.Errorf("timedOut.Wait = %+v, want %s on %s", timedOut.Wait, mode, object)
+	}
+	if holderPID == 0 {
+		return
+	}
+	wantDiag := fmt.Sprintf("diagnosis of pid %d", holderPID)
+	if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
+		t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
+	}
 }
 
 // watchQueryTracer calls onStart / onEnd for each query traced on a connection.
