@@ -157,3 +157,22 @@ first, lists every other test the package declares in `daemon_test`'s list, and 
 group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
 Linux's cap. A new eight-slot group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
 index in `daemon_test`'s skip.
+
+## Why the question pipeline's packages run under the race detector
+
+internal/answer, internal/answerloop and internal/ghtool share state across goroutines, so each
+one's `go_test` sets `race = "on"`, as internal/intake's does:
+
+- **internal/answer:** End and Close reach the engine's map of the answer running on each session
+  and its closed flag (Engine.mu) from the daemon's other goroutines; its configuration writes take
+  Engine.configMu one at a time; and an answer's tool calls run on goroutines of their own and hand
+  their outputs back on the run's done channel.
+- **internal/answerloop:** the loop's workers, one goroutine per conversation being answered, up to
+  answers.bounds.concurrent, share its running, waiting and kept state under Loop.mu.
+- **internal/ghtool:** the calls of one model turn run at once and share the gh help they have read
+  (Answer.helpsMu), and the daemon installs the leak check while those calls read it
+  (LeakCheck.mu).
+
+None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
+whose body reads raceEnabled), so none needs a plain part beside its race target, as one of
+internal/launcher's does.

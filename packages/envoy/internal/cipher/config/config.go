@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -150,8 +151,9 @@ type Config struct {
 	EdgeMachineLoginURL string
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
-	// reads one of the broker's access tokens back through, and the grant-log route a quarterly access
-	// review reads the broker's audit trail through — whitespace-separated <caller>=<account> entries.
+	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
+	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
 	// name>…] after it (dispatch=system:serviceaccount:example-ns:example-dispatch=first), or a
@@ -176,20 +178,24 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows three: dispatch
-	// reaches every one of those routes, the ten Dispatch's server relays a person's decisions and
-	// reads through as well as introspection; listener reaches introspection alone, since the Envoy
-	// listener reads a token back and relays no decision; and access-review reaches GET /v1/grant-log
-	// alone, which answers every audit row of a closed period, so whoever runs the quarterly review
-	// reads the whole trail and can decide nothing, release no secret value and write no row.
-	// Dispatch's server is deliberately not given that last one: it already holds approval authority
-	// over every person's secrets, and the review is a reader, so the two stay separate names and
-	// separate accounts. A name the broker does not know refuses the boot naming it and the names it
-	// knows, so a typo never quietly produces a caller that reaches nothing, and a new caller is a
-	// deliberate edit to the broker's own table (api.AccountFor). A listed caller reaching a route its
-	// name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact from an account that
-	// is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default account is refused, as is
-	// an account given twice, since each account names one caller. APIAccounts is keyed by
+	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
+	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
+	// person's decisions and reads through as well as introspection and every App operation;
+	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
+	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
+	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
+	// nothing, release no secret value and write no row; and legion-daemond, the Legion daemons'
+	// service, reaches the App operations that read the App and its installations alone
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// given the grant log: it already holds approval authority over every person's secrets, and the
+	// review is a reader, so the two stay
+	// separate names and separate accounts. A name the broker does not know refuses the boot naming
+	// it and the names it knows, so a typo never quietly produces a caller that reaches nothing, and
+	// a new caller is a deliberate edit to the broker's own table (api.AccountFor). A listed caller
+	// reaching a route its name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact
+	// from an account that is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default
+	// account is refused, as is an account given twice, since each account names one caller; one
+	// caller may be named for several accounts, as each project's daemon is. APIAccounts is keyed by
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
@@ -711,6 +717,28 @@ type Config struct {
 	// dev-<name> account is one person's own, so it may list no registered service among its
 	// requesters.
 	ServiceAccountSecrets map[string]string
+	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
+	// /v1/github/app-operations makes its operations as, and the repositories each account's
+	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
+	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
+	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch or
+	// legion-daemond, each named once. The secret is the stored github-app
+	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
+	// is the App that secret's value must name, a run of digits, so a value rewritten to name
+	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the
+	// deployment's own, never a request's: the body of an operation names no App, secret or
+	// credential. Unset, no caller is bound and every operation is refused 503
+	// APP_OPERATIONS_UNBOUND; the rest of the broker serves as before. Which operations a caller
+	// may make is the broker's own table, not this setting's. BROKER_GITHUB_APP_REPOSITORIES is
+	// whitespace-separated <account>=<pattern>[,<pattern>…] entries, the account written as
+	// BROKER_API_ACCOUNTS writes it and each pattern owner/name or owner/*, such as
+	// system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*. It is the account's and
+	// not the caller name's, since every project's daemon calls as legion-daemond and each may name
+	// only its own project's repositories: an operation naming a repository outside its account's
+	// list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before anything is
+	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
+	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
+	AppOperations map[string]appops.Binding
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -1716,6 +1744,88 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 			bindings = map[string]string{}
 		}
 		bindings[name] = account
+	}
+	return bindings, nil
+}
+
+// scopeAppRepositories reads setting's whitespace-separated <account>=<pattern>[,<pattern>…]
+// entries and gives each account of accounts, written as BROKER_API_ACCOUNTS writes it, the
+// repositories its App operations may name (api.Account.Repositories), each pattern owner/name or
+// owner/* (appops.ValidRepositoryPattern). It is keyed by account and not by caller name because
+// one name, legion-daemond, is every project's daemon, and each may name only its own project's
+// repositories. It refuses, naming setting and the whole entry: an entry not of that form, an
+// account no provider reads (ParseAccount), one BROKER_API_ACCOUNTS does not list, one whose
+// caller makes no App operation, an account named twice, and a pattern of another form, an empty
+// list among them. An account no entry names keeps its operations unscoped.
+func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
+	scoped := map[identity.Account]bool{}
+	for _, text := range strings.Fields(value) {
+		named, list, ok := strings.Cut(text, "=")
+		if !ok {
+			return fmt.Errorf("%s must be <account>=<owner>/<repository>[,…] entries, each repository owner/name or owner/*, such as system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*, got %q", setting, text)
+		}
+		account, err := ParseAccount(setting, text, named)
+		if err != nil {
+			return err
+		}
+		entry, listed := accounts[account]
+		if !listed {
+			return fmt.Errorf("%s names the account %s, which BROKER_API_ACCOUNTS does not list, got %q", setting, named, text)
+		}
+		if len(api.AppOperationsOf(entry.Name)) == 0 {
+			return fmt.Errorf("%s names the account %s, whose caller %s makes no App operation, got %q", setting, named, entry.Name, text)
+		}
+		if scoped[account] {
+			return fmt.Errorf("%s names the account %s twice, got %q; give each account one list", setting, named, text)
+		}
+		patterns := strings.Split(list, ",")
+		for _, pattern := range patterns {
+			if !appops.ValidRepositoryPattern(pattern) {
+				return fmt.Errorf("%s must give each repository as owner/name or owner/*, a GitHub login and a repository's name, got %q in %q", setting, pattern, text)
+			}
+		}
+		scoped[account] = true
+		entry.Repositories = patterns
+		accounts[account] = entry
+	}
+	return nil
+}
+
+// parseAppOperations reads setting's whitespace-separated <caller>=<SECRET NAME>:<App id> entries,
+// the deployment's binding of each caller of the App operations to the stored secret its
+// operations are signed as and the App id that secret must name, keyed by caller. It refuses,
+// naming setting and the whole entry: an entry not of that form; a caller the broker does not know
+// (api.AccountFor) or one that makes no App operation (api.AppOperationsOf), since its binding
+// would be read by nothing; a name that is no agent secret's, quoting policy.NameToSlug's refusal;
+// an App id that is not a run of ASCII digits; and a caller named twice, since each caller makes
+// its operations as one App. No entries answer nil, as an unset setting does.
+func parseAppOperations(setting, value string) (map[string]appops.Binding, error) {
+	var bindings map[string]appops.Binding
+	for _, text := range strings.Fields(value) {
+		caller, bound, ok := strings.Cut(text, "=")
+		source, appID, named := strings.Cut(bound, ":")
+		if !ok || !named {
+			return nil, fmt.Errorf("%s must be <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456, got %q", setting, text)
+		}
+		if _, known := api.AccountFor(caller); !known {
+			return nil, fmt.Errorf("%s names the caller %q, which this broker does not know, got %q: its callers are %s", setting, caller, text, strings.Join(api.KnownCallers(), ", "))
+		}
+		if len(api.AppOperationsOf(caller)) == 0 {
+			return nil, fmt.Errorf("%s names the caller %q, which makes no App operation, got %q", setting, caller, text)
+		}
+		if _, err := policy.NameToSlug(source); err != nil {
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app secret, such as WIDGETS_APP", setting, source, err, text)
+		}
+		if appID == "" || strings.ContainsFunc(appID, func(r rune) bool { return r < '0' || r > '9' }) {
+			return nil, fmt.Errorf("%s must give each caller's App id as a run of digits, got %q", setting, text)
+		}
+		if earlier, twice := bindings[caller]; twice {
+			return nil, fmt.Errorf("%s names the caller %s twice, bound already to %s:%s, got %q; each caller makes its operations as one App, so name it once", setting, caller, earlier.Source, earlier.AppID, text)
+		}
+		if bindings == nil {
+			bindings = map[string]appops.Binding{}
+		}
+		bindings[caller] = appops.Binding{Source: source, AppID: appID}
 	}
 	return bindings, nil
 }
@@ -3201,6 +3311,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return Config{}, err
 	}
+	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
+		return Config{}, err
+	}
 	// Optional, and held to its form when given: a value no call could be made to would boot and
 	// then leave every group unread, and a group read sends the reader account's token to it, so it
 	// is held to the sign-in issuer's rule (signInIssuerOK): https, or http to a loopback host for
@@ -3275,6 +3388,9 @@ func Load(getenv func(string) string) (Config, error) {
 		account.Issuers = entry.issuers
 		cfg.APIAccounts[entry.account] = account
 		callerKinds[entry.account.Kind] = true
+	}
+	if err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES")); err != nil {
+		return Config{}, err
 	}
 	// Each kind of entry needs the issuer whose tokens its callers present, and only that one: a
 	// deployment whose callers are all Google accounts is told about no cluster, and one whose
