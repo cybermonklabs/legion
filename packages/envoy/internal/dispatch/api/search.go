@@ -190,6 +190,15 @@ func (scope searchProjectScope) of(column string) string {
 	return "($2 = '' or " + column + " = $2)"
 }
 
+// parameter is $2 written with the type the scope reads it as: one project's key, empty for every
+// project, or the list of several.
+func (scope searchProjectScope) parameter() string {
+	if scope == searchSeveralProjects {
+		return "$2::text[]"
+	}
+	return "$2::text"
+}
+
 // ofReadable is of beside searchReadable over the same column: the rows of a project the scope
 // names that the caller may read now. The issue, document and message keyword arms narrow their
 // rows by it, and the comment and ask arms, whose rows can belong to no project, by
@@ -658,14 +667,19 @@ const (
 )
 
 // searchQOpener opens search's statements with the query's tsquery, first term, own keys,
-// filters, and the caller's viewer. base is the first of its four parameters. Meaning
-// statements inline q so a custom plan can fold inactive filters before costing vector walks.
+// filters, the caller's viewer and the project it names. base is the first of its four
+// parameters. Meaning statements inline q so a custom plan can fold inactive filters before
+// costing vector walks.
 func searchQOpener(base int, inline bool) string {
-	return searchQOpenerIn(base, searchSince, inline)
+	return searchQOpenerIn(base, searchSince, inline, searchOneProject)
 }
 
-// searchQOpenerIn also binds the date window's end under searchUntil.
-func searchQOpenerIn(base int, window searchWindow, inline bool) string {
+// searchQOpenerIn also binds the date window's end under searchUntil, and names $2 as the scope
+// projects reads it (searchProjectScope.parameter). Every arm reads $2 itself
+// (searchProjectScope.of), and none reads q's column, which is there so the statement gives $2 its
+// type where no arm reads it: in a statement of the present whose kinds run no named-key issue arm,
+// since its capped count is a statement of its own (searchBM25Totals).
+func searchQOpenerIn(base int, window searchWindow, inline bool, projects searchProjectScope) string {
 	until, viewer := "", base+5
 	if window == searchUntil {
 		until = fmt.Sprintf(",\n         $%d::timestamptz as updated_to", base+4)
@@ -679,8 +693,8 @@ func searchQOpenerIn(base int, window searchWindow, inline bool) string {
 with q as %[6]s(select websearch_to_tsquery('english', $1) as tsq,
          $4::text as term, $%[1]d::text[] as own_keys,
          $%[2]d::text as status_filter, $%[3]d::text as author_filter, $%[4]d::timestamptz as updated_since%[5]s,
-         $%[7]d::jsonb as viewer),
-`, base, base+1, base+2, base+3, until, materialization, viewer)
+         $%[7]d::jsonb as viewer, %[8]s as projects),
+`, base, base+1, base+2, base+3, until, materialization, viewer, projects.parameter())
 }
 
 // searchViewer is the caller's viewer as an arm reads it: q's own column, read once for the
@@ -694,8 +708,8 @@ const searchViewer = `(select q.viewer from q)`
 // message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
 // their limit. A search of the present binds its own viewer's form of searchReadable and
 // searchOwnedReadable (ofReadableBy and ofOwnedReadableBy, in searchBM25OwnerFilter) in two
-// places: in every scan of its BM25 read, and in its page statement's count (searchBM25Filters in
-// searchBM25Totals). So unreadable rows take no place in a limit, count or rank. Each is written
+// places: in every scan of its BM25 read, and in its capped count (searchBM25Filters in
+// searchBM25Counted). So unreadable rows take no place in a limit, count or rank. Each is written
 // in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
@@ -970,6 +984,14 @@ type searchStatements struct {
 	bm25ReadSeveralUntil string
 	// bm25ReadNames says the generated reads use the optional name-query argument.
 	bm25ReadNames bool
+	// bm25Count and its several and Until forms are the capped count each statement of the present
+	// binds the answer of (searchBM25CountSQL), run after the read in its transaction
+	// (countBM25), and "" where the count's GIN index is missing and the statement counts inside
+	// itself (searchBM25Totals).
+	bm25Count             string
+	bm25CountSeveral      string
+	bm25CountUntil        string
+	bm25CountSeveralUntil string
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -1023,12 +1045,26 @@ func (p searchParameters) statements() *searchStatements {
 	return p.kinds.statementsAround(p.missingIndexes)
 }
 
+// bm25For is the bm25 read (readBM25) and the capped count (countBM25) a search of parameters
+// runs from s: the forms of its project scope and of its date window.
+func (s *searchStatements) bm25For(parameters searchParameters) (read, count string) {
+	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
+	case several && until:
+		return s.bm25ReadSeveralUntil, s.bm25CountSeveralUntil
+	case several:
+		return s.bm25ReadSeveral, s.bm25CountSeveral
+	case until:
+		return s.bm25ReadUntil, s.bm25CountUntil
+	}
+	return s.bm25Read, s.bm25Count
+}
+
 // build writes every statement of the set k, read around the search indexes missing.
 func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
-		return searchQOpenerIn(9, window, false) +
+		return searchQOpenerIn(9, window, false, projects) +
 			searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window), missing)
 	}
 	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
@@ -1039,9 +1075,19 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
 	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
 	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	count := func(projects searchProjectScope, window searchWindow) string {
+		if missing.Has(searchBM25CountIndex) {
+			return ""
+		}
+		return searchBM25CountSQL(projects, k, searchBM25ReadParams(window))
+	}
+	pair.bm25Count = count(searchOneProject, searchSince)
+	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
+	pair.bm25CountUntil = count(searchOneProject, searchUntil)
+	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
-		return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
+		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
 			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
@@ -1336,31 +1382,39 @@ func (s *server) beginMeaningRead(ctx context.Context, parameters searchParamete
 
 // readScan is scan with what a search adds to it. A search of the present adds the BM25 read's
 // plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
-// search also cover the fill-progress read before the BM25 read; one that names a project or
-// several also adds searchCountWorkMem. A search at a cut adds neither: it runs no BM25 read and
-// counts with a statement of its own.
+// search also cover the fill-progress read before the BM25 read. A search at a cut adds nothing:
+// it runs no BM25 read and counts with a statement of its own.
 func (p searchParameters) readScan(scan []string) []string {
 	if p.versions != nil {
 		return scan
 	}
-	scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
-	if p.namesProjects() {
-		scan = append(scan, searchCountWorkMem)
-	}
-	return scan
+	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-// searchCountWorkMemSize is the work_mem a project-scoped search of the present sets, so the
-// capped count's bitmap of the GIN index (searchBM25Totals) of every project's rows that hold a
-// word of the query stays exact: lossy, it makes the count test the words again on every row of
-// each lossy block. The setting lasts the statement's whole transaction, so it also raises the
-// scan-memory cap of the meaning arms' HNSW walks. cmd/dispatch/README.md's keyword search section
-// holds the measurement, the choice of 16 MB, why a search of every project keeps the default and
-// the memory it can take.
+// countScan is what the capped count of a search of the present runs under (countBM25):
+// searchCountWorkMem where the search names a project or several, else nothing, the server's
+// default.
+func (p searchParameters) countScan() []string {
+	if !p.namesProjects() {
+		return nil
+	}
+	return []string{searchCountWorkMem}
+}
+
+// searchCountWorkMemSize is the work_mem the capped count of a search of the present that names a
+// project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
+// of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
+// exact: lossy, it makes the count test the words again on every row of each lossy block.
+// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
+// search of every project keeps the default and the memory it can take.
 const searchCountWorkMemSize = "16MB"
 
-// searchCountWorkMem is the setting of searchCountWorkMemSize (searchParameters.readScan).
-const searchCountWorkMem = `set local work_mem = '` + searchCountWorkMemSize + `'`
+// searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
+// Both are `set local`, so neither outlasts the transaction, even where the reset never runs.
+const (
+	searchCountWorkMem      = `set local work_mem = '` + searchCountWorkMemSize + `'`
+	searchCountWorkMemReset = `set local work_mem to default`
+)
 
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
@@ -1389,14 +1443,19 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // searchStatementBound (searchBounds), and the same connection check as a search of the present,
 // and pays one round trip for each setting.
 //
-// A search of the present runs two statements in this transaction, the bm25 read and the
-// statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE
-// READ: both read one snapshot, and an item a write moves out of the search's filters between them
-// (an issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the
-// page statement can see a write the read did not, and answer an issue of a status the search
-// leaves out. The transaction writes nothing, so it meets no serialization failure. Its scan holds
-// the read's plan settings after its own (searchParameters.readScan), made in this same Exec. A
-// search at a cut runs one statement and keeps the default.
+// A search of the present runs three statements in this transaction, the bm25 read (readBM25), the
+// capped count (countBM25) and the statement that ranks the page from their answers, so the
+// transaction is REPEATABLE READ: all three read one snapshot, so an item a write moves out of the
+// search's filters between them (an issue's status changed, a comment hidden) is in all of them or
+// in none, and the total the count gave counts the items the page holds. Under READ COMMITTED the
+// page statement can see a write the read or the count did not, and answer an issue of a status
+// the search leaves out, or a total that counts a hit the page no longer holds. The transaction is
+// READ ONLY, since nothing in it writes: not a search's statements, not a related-item check's,
+// whose transaction opens here too, and not the savepoint of the fill-progress read
+// (embeddingProjectKeysFilled). So it meets no serialization failure. Its scan holds the read's
+// plan settings after its own (searchParameters.readScan), made in this same Exec. A search at a
+// cut runs one statement and keeps the default isolation, read only as the store opens every
+// transaction at a cut.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -1412,7 +1471,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
@@ -1494,8 +1553,8 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // and the unscoped form takes every project's through embeddings_cosine (INFRA-988, migration
 // 20261109120000's header holds the four measured plans). The shapes bind the same base
 // parameters. In the unscoped one, at a cut, $2 is read by the keyword legs alone; at the
-// present it is read by the named-key issue arm and by the count (searchBM25Filters in
-// searchBM25Totals), which reads it even where no named-key issue arm runs.
+// present it is read by the named-key issue arm and by the count statement (countBM25), and named
+// by q (searchQOpenerIn), which types it even where no named-key issue arm runs.
 //
 // kinds unions searchKeywordLegs - the same five-arm keyword text searchQueryBody's own kinds CTE
 // uses verbatim, each arm already carrying 'keyword' as list - with the five meaning_* CTEs
@@ -3204,6 +3263,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
@@ -3286,6 +3348,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		read, err := readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
 		if err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
