@@ -1,7 +1,8 @@
 /** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
- *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
+ *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-rewrite-instructions.e2e.ts`,
+ *  `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`, `ask-card-quote.e2e.ts` and
+ *  `ask-card-badge.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project. The question is the shape of a Legion finding: a short first line
@@ -464,6 +465,11 @@ export function rewriteRule(
   }: { chunkMs?: number; contains?: string; delayMs?: number } = {}
 ): FakeModelRule {
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, text } };
+}
+
+/** The stand-in's Rewrite calls since the row began, oldest first. */
+export async function rewriteCalls() {
+  return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
 }
 
 /** The block the model's input holds a Rewrite's instructions in (`reviewer/input.go`), which a
