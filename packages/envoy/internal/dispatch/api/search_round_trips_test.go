@@ -18,9 +18,10 @@ import (
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the names
 // statement (readSearchNames), the transaction's begin, its settings with the bm25 read's plan
 // settings (searchParameters.readScan), the bm25 read, the reset of the plan settings with the
-// bound the read left (readBM25), the page statement, the rollback, the marks of the page's
-// posts, their authors and the search's record.
-const searchPlainRoundTrips = 12
+// bound the read left (readBM25), the capped count's batch and the bound the count left
+// (countBM25), the page statement, the rollback, the marks of the page's posts, their authors and
+// the search's record.
+const searchPlainRoundTrips = 14
 
 // A plain search of the present, by keywords on a server with no embedder as the load test's
 // Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
@@ -29,8 +30,8 @@ const searchPlainRoundTrips = 12
 // no numnode statement of its own, since the query's reading answers it.
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
-// statement the reading replaced), each search made 13 round trips and this test failed.
-func TestAPlainSearchOfThePresentCostsTwelveRoundTrips(t *testing.T) {
+// statement the reading replaced), each search made one round trip more and this test failed.
+func TestAPlainSearchOfThePresentCostsFourteenRoundTrips(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/search?q=outbox+latency"
 	for _, c := range []struct {
