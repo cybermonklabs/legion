@@ -1263,10 +1263,13 @@ skip_faults_filter="$specs_filter"'
 structural_witness_skip_faults_of() {
   jq -nc --slurpfile report "$1" --slurpfile listing "$2" --arg title "$report_row_title" "$skip_faults_filter"
 }
-# structural_witness_rows_of <file>: the count of rows a `--list` report holds, or null.
+# structural_witness_rows_of <file>: the count of rows a `--list` report holds, or null where the
+# file is empty or no JSON. A JSON value of another shape, such as an array, holds no row: it counts
+# 0, which every check of the rows reads as a shortfall.
+rows_filter="$specs_filter"' try ([titles[].expected[]] | length) catch 0'
 structural_witness_rows_of() {
   if [ -s "$1" ]; then
-    jq '[.. | objects | select(has("specs")) | .specs[]? | .tests[]?] | length' "$1" 2> /dev/null || echo null
+    jq "$rows_filter" "$1" 2> /dev/null || echo null
   else
     echo null
   fi
@@ -1542,7 +1545,9 @@ for side in head base; do
     # shard whose rows finished ran exactly that share, whatever its record copy did after; one that
     # ran another count ran other rows than its own, and the rows of a late shard beside it are
     # unknown. Playwright moves a group whole to the shard of its first row, so a group across two
-    # shards' ranges would put a shard off its share too, and one inside them would not.
+    # shards' ranges puts at least two shards off their share: could not run, unless each of them
+    # reached no verdict before its rows finished, which reads as no verdict, never a pass. A group
+    # inside them changes no share.
     off_share=""
     for part in "${group[@]}"; do
       [ -n "${shared_part[$part]:-}" ] || continue
