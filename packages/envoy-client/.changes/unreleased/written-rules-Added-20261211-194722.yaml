@@ -6,7 +6,7 @@ body: |-
   When Dispatch enables the written-rules refusal, show the reader's rules before an
   agent's first write that is an ask, a new issue, a comment or a message in each
   main-context compaction interval, from any command that can make one, `dispatch api`
-  among them. Cache settings for ten minutes and keep AskGate markers for the retry.
+  among them. Cache settings for ten minutes.
   Append compaction records separately from state.json and claim each interval with
   exclusive file creation, including simultaneous CLI processes. Failed settings or rules
   requests let the write proceed. A person's typed call bypasses the refusal without

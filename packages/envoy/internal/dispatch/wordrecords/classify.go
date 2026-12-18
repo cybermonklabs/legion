@@ -37,7 +37,8 @@ func (c Classifier) Classify(ctx context.Context, input string) (Verdict, error)
 	ctx, cancel := cmp.Or[clock.Clock](c.Clock, clock.Real()).WithTimeout(ctx, callTime)
 	defer cancel()
 	if c.Pace != nil {
-		if err := c.Pace.WaitFor(ctx, utf8.RuneCountInString(SelectPrompt)+utf8.RuneCountInString(input), CallOutputTokens); err != nil {
+		// The records group keeps its whole charge: it settles no refund.
+		if _, err := c.Pace.Reserve(ctx, utf8.RuneCountInString(SelectPrompt)+utf8.RuneCountInString(input), CallOutputTokens); err != nil {
 			return Verdict{}, fmt.Errorf("pace the call: %w", err)
 		}
 	}

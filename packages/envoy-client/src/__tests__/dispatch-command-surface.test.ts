@@ -769,7 +769,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
   return recorded;
 }
 
-/** Classify the prose a call sends, without consulting command names or AskGate's classifier. */
+/** Classify the prose a call sends, without consulting command names. */
 function writesInventoriedProse(request: RecordedRequest): boolean {
   const { method, body } = request;
   if (method !== "POST" && method !== "PATCH" && method !== "PUT") return false;

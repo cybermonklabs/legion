@@ -152,7 +152,7 @@ func recordsAnswererQuotaMatchesPacer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = caller.WaitFor(t.Context(), utf8.RuneCountInString(wordrecords.SelectPrompt)+modelpace.CharsPerToken, wordrecords.CallOutputTokens)
+		_, err = caller.Reserve(t.Context(), utf8.RuneCountInString(wordrecords.SelectPrompt)+modelpace.CharsPerToken, wordrecords.CallOutputTokens)
 		if (err != nil) != same {
 			t.Errorf("pacer on shared deployment %t: %v", same, err)
 		}
