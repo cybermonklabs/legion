@@ -268,6 +268,20 @@ const readByTheToolchain: [string, string, string, string][] = [
   ],
   ["a Python # noqa removed", "p.py", "import os  # noqa: F401\n", "import os\n"],
   ["a Python # type: ignore removed", "p.py", "x: int = 'a'  # type: ignore\n", "x: int = 'a'\n"],
+  ["a Python # NOQA removed", "p.py", "import os  # NOQA\n", "import os\n"],
+  [
+    "a Python # noqa after another comment removed",
+    "p.py",
+    "import os  # the API  # noqa: F401\n",
+    "import os  # the API\n",
+  ],
+  [
+    "a Python # pyright: ignore removed",
+    "p.py",
+    "x: int = 'a'  # pyright: ignore[reportAssignmentType]\n",
+    "x: int = 'a'\n",
+  ],
+  ["a stub's # type: ignore removed", "p.pyi", "def f() -> int: ...  # type: ignore\n", "def f() -> int: ...\n"],
   [
     "a TSX {/* @ts-expect-error */} removed",
     "x.tsx",
@@ -352,6 +366,8 @@ const onlyComments: [string, string, string, string][] = [
     "x = 1\ny = 2\n# coding: latin-1\n",
     "x = 1\ny = 2\n",
   ],
+  ["a stub's comment that no tool reads", "p.pyi", "# Stubs for p.\ndef f() -> int: ...\n", "def f() -> int: ...\n"],
+  ["a Python comment that names noqa in its words", "p.py", "import os  # see the noqa docs\n", "import os\n"],
 ];
 
 for (const [name, path, before, after] of onlyComments) {
