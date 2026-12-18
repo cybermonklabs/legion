@@ -26,7 +26,8 @@ import (
 // epochBaseTime is the starting clock reading for holder-epoch store tests.
 var epochBaseTime = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
-// testEpochClock is a thread-safe controllable clock for Registry.now / WithClock. It can also
+// testEpochClock is a thread-safe controllable clock for a Registry's stamps and its epochs alike:
+// a cold registry's now, which its epoch clock follows, or WithClock and WithEpochClock. It can also
 // notify a channel once Now has been read a given number of times, so tests prove a raise waited
 // on a real timer before another goroutine moves the clock past E.
 type testEpochClock struct {
@@ -2012,7 +2013,7 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		t.Helper()
 		conn := bustest.Connect(t, cluster.Servers[member].URL())
 		t.Cleanup(conn.Close)
-		reg, err := Open(t.Context(), conn, WithReplicas(3), WithClock(clk.Now))
+		reg, err := Open(t.Context(), conn, WithReplicas(3), WithClock(clk.Now), WithEpochClock(clk.Now))
 		if err != nil {
 			t.Fatalf("Open on member %d: %v", member, err)
 		}

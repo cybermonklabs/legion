@@ -1,8 +1,8 @@
 // The helpers the listener's tests of the holder epoch share (role_epoch_answers_test.go,
-// role_epoch_routes_test.go, role_epoch_raise_test.go): the registries their rigs open, a read of
-// a role's claim from the role bucket stream's leader, a grant made through a store as a claim or
-// another listener makes one, a claim as the build before the holder epoch writes it, and the
-// topics of a session's interest record as the bucket holds it.
+// role_epoch_routes_test.go, role_epoch_raise_test.go): a read of a role's claim from the role
+// bucket stream's leader, a grant made through a store as a claim or another listener makes one,
+// a claim as the build before the holder epoch writes it, and the topics of a session's interest
+// record as the bucket holds it.
 
 package main
 
@@ -16,21 +16,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-// setupEpochSessions is setupSessionsTest with both registries on a clock that follows the wall
-// clock (clocktest.Held) rather than one that stands still: a grant's raise waits for the
-// interest registry's clock to pass the epoch of the record it replaces, so on a still clock every
-// grant after a role's first waits out its budget and answers 503.
-func setupEpochSessions(t *testing.T) (*store.Registry, *session.SessionRegistry) {
-	t.Helper()
-	return setupSessionsTestAt(t, testnats.URL(t), clocktest.Held(), nil, nil)
-}
 
 // epochLeaderClaim is role's claim as the role bucket stream's leader holds it
 // (store.Registry.RoleClaimFromLeader), at the revision it is stored at, and the zero claim where

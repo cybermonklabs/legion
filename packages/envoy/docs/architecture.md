@@ -273,8 +273,11 @@ the revision its conditional `Update` names (0 only where no message stands, so 
 over a marker), and the floor epoch `E`, which is the standing claim's `RoleClaim.epochFloor` (the
 higher of `HolderEpoch` and `holder_epoch`, so a `holder_epoch` copied from a former holder's claim
 still floors grants, renewals, adoptions and `RaiseHolderEpochs`) or a marker's
-`Envoy-Holder-Epoch`, else 0. A raise reads the clock until it passes `E`, waiting on a timer within
-the write's budget (`raiseHolderEpoch`). One whose budget ends first fails the write with
+`Envoy-Holder-Epoch`, else 0. A raise reads the listener's clock until it passes `E`, waiting on a
+timer within the write's budget (`raiseHolderEpoch`); the claim it writes is stamped from the
+store's own clock, so the store's tests can hold that one still (`store.WithClock`) while each
+change of holder still gets an epoch above the last (`store.WithEpochClock`, the wall clock unless a
+test sets it). One whose budget ends first fails the write with
 `store.ErrRoleEpochAheadOfClock`, which says the record's epoch stayed ahead of this listener's
 clock and nothing was written, and which `errors.Is` matches to `store.ErrRoleClaimContended`, so
 `POST /v1/roles/set` answers it `503` with `Retry-After: 1` and writes no claim, and the claim logs

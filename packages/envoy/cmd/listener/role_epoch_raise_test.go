@@ -197,7 +197,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		t.Parallel()
 		const ahead = "raise-wait-z"
 		client := setupPublishTestClient(t)
-		// The raising registry's clock stands a second behind the moment it is moved to, so the
+		// The raising registry's epoch clock stands a second behind the moment it is moved to, so the
 		// claims it grants are behind that moment and raised at once; a claim another listener
 		// granted an hour ahead of it is the one the raise waits on. Its readings are counted
 		// once the raise starts, and the raise's context ends at raiseWaitReads of them.
@@ -205,7 +205,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		var armed atomic.Bool
 		var reads atomic.Int64
 		waiting := make(chan struct{})
-		registry := openEpochListenerStore(t, client, store.WithClock(func() time.Time {
+		registry := openEpochListenerStore(t, client, store.WithEpochClock(func() time.Time {
 			if armed.Load() && reads.Add(1) == raiseWaitReads {
 				close(waiting)
 			}
@@ -213,7 +213,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		}))
 		before := grantRaiseRoles(t, registry, "raise-wait-a", "raise-wait-b")
 		held.Advance(time.Second)
-		other := openEpochListenerStore(t, client, store.WithClock(func() time.Time { return held.Now().Add(time.Hour) }))
+		other := openEpochListenerStore(t, client, store.WithEpochClock(func() time.Time { return held.Now().Add(time.Hour) }))
 		standing := mustGrantEpochRole(t, other, "ses_raise_wait_ahead", holdingProcess, ahead)
 		if standing.HolderEpoch() <= uint64(held.Now().UnixMicro()) {
 			t.Fatalf("UNKNOWN: the claim of %s carries epoch %d, not one ahead of the raising registry's clock, so the row tests nothing", ahead, standing.HolderEpoch())

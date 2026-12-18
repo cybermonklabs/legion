@@ -13,7 +13,7 @@ import (
 // opens no other bucket, starts no watcher and restores nothing, since the raise runs while no
 // listener serves the bucket (envoy-listener raise-holder-epochs). A bucket the server does not
 // hold ends the open with the error that says so (bus.OpenKeyValue). Of options it reads the
-// clocks (WithClock, WithTimerClock), the logger (WithLogger) and the request wait
+// clocks (WithClock, WithEpochClock, WithTimerClock), the logger (WithLogger) and the request wait
 // (WithRequestWait).
 func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
@@ -25,7 +25,7 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, timers: opts.timers, openedAt: opts.now(), requestWait: opts.requestWait}, nil
+	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, openedAt: opts.now(), requestWait: opts.requestWait}, nil
 }
 
 // HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the

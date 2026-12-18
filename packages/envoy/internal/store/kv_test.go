@@ -776,6 +776,9 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	still := clocktest.New(registryClockStart)
 	r := &Registry{roleKV: roles, now: still.Now, timers: still, index: newSubjectIndex()}
+	// Its epoch clock follows whatever clock a row gives r.now, so a row that steers one steers
+	// both, as each row of this package that reads its epochs expects.
+	r.epochNow = func() time.Time { return r.now() }
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	handle, err := bus.WrapKeyValue(conn, kv)

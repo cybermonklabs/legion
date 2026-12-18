@@ -50,7 +50,7 @@ type epochAnswerRig struct {
 
 func newEpochAnswerRig(t *testing.T) *epochAnswerRig {
 	t.Helper()
-	registry, sessions := setupEpochSessions(t)
+	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
 	deps := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	routes := http.NewServeMux()
@@ -874,9 +874,9 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 // writes nothing: the claim ends with store.ErrRoleEpochAheadOfClock, which errors.Is matches to
 // store.ErrRoleClaimContended, so the route answers it as contention, 503 with Retry-After: 1, in
 // a body naming its own cause and not the contention's, and rolls the claim's role topic back off
-// the claimant's interest record. The standing claim was granted by another listener whose clock
-// reads an hour ahead of this one's, the wall clock this listener's registry reads
-// (store.WithClock's default).
+// the claimant's interest record. The standing claim was granted by another listener whose epoch
+// clock reads an hour ahead of this one's, the wall clock this listener's registry raises on
+// (store.WithEpochClock's default).
 func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const former, claimant, role = "ses_epoch_ahead_holder", "ses_epoch_ahead_claimant", "epoch-answer-ahead"
@@ -885,7 +885,7 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 		t.Fatalf("errors.Is does not match store.ErrRoleEpochAheadOfClock (%v) to store.ErrRoleClaimContended, which the claim route answers 503", store.ErrRoleEpochAheadOfClock)
 	}
 	rig := newEpochAnswerRig(t)
-	ahead := openEpochListenerStore(t, rig.client, store.WithClock(func() time.Time { return time.Now().Add(time.Hour) }))
+	ahead := openEpochListenerStore(t, rig.client, store.WithEpochClock(func() time.Time { return time.Now().Add(time.Hour) }))
 	before := mustGrantEpochRole(t, ahead, former, holdingProcess, role)
 	if past := uint64(time.Now().Add(listenerSendRequestBudget).UnixMicro()); before.HolderEpoch() <= past {
 		t.Fatalf("UNKNOWN: the standing claim's epoch %d is not ahead of the clock past the claim's budget (%d), so the row tests nothing", before.HolderEpoch(), past)
