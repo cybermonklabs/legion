@@ -75,7 +75,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "github-groups", "required-set", "writer", "goal"} {
+			for _, want := range []string{"usage:", "staging", "github-groups", "required-set", "writer", "goal", "success-window"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
@@ -98,6 +98,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
 		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
+		{"success-window", []string{"agent's token", "GH_TOKEN", "GH_AGENT_TOKEN", "App 5341240", "checks write", "known limit", "found done", "merge-async", "new head", "time from each post to each merge", "scratch", "UNKNOWN", "--keep-success", "--old-head"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, helpFlag := range []string{"--help", "-h"} {

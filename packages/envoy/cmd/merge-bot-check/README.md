@@ -222,6 +222,62 @@ too, since the route's own test is then missing.
 The command retains the scratch refs and pull requests as evidence and does not alter a
 repository's rulesets.
 
+## Measure the success window
+
+`success-window` writes, with two installation tokens of App 5341240: `GH_TOKEN` acts as the
+bot and holds checks write, and `GH_AGENT_TOKEN` acts as an agent and holds contents and
+pull-requests write and no checks write (the scratch profile and an agent's own profile). Name the
+scratch repository with `--repo`; the command refuses `cybermonklabs/legion`, and runs the shared
+scratch guard (`scratch_repository.go`) with each token before any write. The repository's one
+ruleset that requires `merge-bot` must be legion's after the cutover (`scratchNoQueueRuleset`):
+`active`, `required_linear_history`, squash as the one merge method,
+`strict_required_status_checks_policy` false and `merge-bot` required from App 5341240 alone,
+with no `merge_queue` rule in it or in any other ruleset. Anything else gives UNKNOWN before any
+write.
+
+```sh
+go run ./cmd/merge-bot-check success-window --repo owner/scratch --record window.json
+go run ./cmd/merge-bot-check success-window --repo owner/scratch --keep-success --record keep-success.json
+go run ./cmd/merge-bot-check success-window --repo owner/scratch --old-head --record old-head.json
+go run ./cmd/merge-bot-check success-window --from-file window.json
+```
+
+It reads each token's identity first. The bot posts a `success-window identity` check run at
+`main`'s head, whose answer must name App 5341240 and its slug; GitHub must refuse the same post
+from the agent's token with 403, as it does a token without checks write; and GitHub must name the
+author of the agent's first pull request as that App's bot, `<slug>[bot]`. A token of another App
+gives UNKNOWN before any case acts. Then it runs five cases, each on pull requests the agent opens
+and pushes:
+
+- `no-success`: with no `merge-bot` from App 5341240 at the head, the agent's merge is refused.
+- `plain-limit`: right after the bot's success, the agent merges at once and GitHub takes it, the
+  known limit. The merge must land at the tested head with one parent, the commit the bot read on
+  `main` before its post, so the bot counts it found done and goes on.
+- `stack`: after the bot's success on both layers of a two-layer GitHub stack and its
+  `merge-async` call on the upper layer (`merge_method` squash, `sha` pinned), the agent merges the
+  lower layer before the call resolves, and the bot counts it found done. If the call then reads
+  `merged`, the upper layer must land on the lower layer's commit; if it reads `failed`, the bot
+  posts failure on the upper layer alone, and the lower layer keeps its success. The output names
+  the outcome GitHub gave.
+- `after-stop`: after the bot's success and then its stop with a failure, the agent's merge is
+  refused.
+- `new-head`: after the bot's success the author pushes a new head, and the bot posts failure on
+  the head it posted on. The agent's merge of the new head is refused; the author then pushes the
+  earlier head back, and the agent's merge of that is refused too.
+
+The agent makes every `PUT .../merge`, squash with the head pinned, after the bot reads every
+`merge-bot` check run at that head. The bot reads `main` before each post, and `main` must be the
+commit the run's own merges left; after each case it must be the commit of the case's last merge.
+The output gives the time from each post to each merge. A merge that goes through where the agent's
+merge must be refused fails the check. A known-limit merge that GitHub refuses gives UNKNOWN,
+since the limit is then not measured, and so does any answer to the agent's merge but 200 merged
+or the pinned rule's 405 naming `merge-bot`, an unreadable check-run, pull-request or merge read, or
+a `merge-async` call still pending after 5 minutes. `--keep-success` leaves the success standing
+after `after-stop`'s stop, and `--old-head` leaves it on `new-head`'s earlier head, which the
+author pushes back: in each, the agent's merge goes through and the check must fail. On every exit
+the run posts failure on each head where its success still stands on a pull request that did not
+merge. It keeps its refs and pull requests as evidence.
+
 ## Local tests
 
 ```sh
@@ -231,5 +287,6 @@ go vet ./cmd/merge-bot-check/
 ```
 
 The fixture tests cover the failing controls. Transport tests collect and replay
-inputs through local HTTP servers, among them a stand-in for GitHub on the no-queue route.
-They do not write to GitHub or prove GitHub's behavior.
+inputs through local HTTP servers, among them a stand-in for GitHub on the no-queue route and one
+for `success-window` (`success_window_standin_test.go`). They do not write to GitHub or prove
+GitHub's behavior.
