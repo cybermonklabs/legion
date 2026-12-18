@@ -700,21 +700,21 @@ const DocumentDeletedCloseCode = 4410
 const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
-// reasons that follow it (too tangled, needs rebuild, update refused, client id refused, answered
-// ask kept), it is to close a browser whose update the document refuses. The server sends the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused, ask block
+// kept), it is to close a browser whose update the document refuses. The server sends the
 // update-refused reason for a page update whose own apply inserts a node, mark or attribute the
 // Proof schema never admits at its place, including the node-depth and decoded attribute-value
 // nesting bounds. It does not send that refusal for a deletion, a child count or order rule, an
 // update that only waits for a predecessor, or a value the decoder could not decode. A later
-// refusal of a parked part closes no page. It sends the answered-ask-kept reason for an update
-// from a socket whose writes are not a person's own that takes an answered ask's block out of the
-// document or retypes it. No server sends the other reasons yet.
+// refusal of a parked part closes no page. It sends the ask-block-kept reason for an update from
+// a socket a broker-issued token opened that takes the block of an ask it may not take out of the
+// document, or retypes it. No server sends the other reasons yet.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
 // Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON, DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
-// DOCUMENT_ANSWERED_ASK_KEPT_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
 // DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
 // reading of them cannot drift apart.
 const DocumentTooLargeCloseCode = 4413
@@ -723,7 +723,7 @@ const DocumentTooTangledCloseReason = "DOC_TOO_TANGLED"
 const DocumentNeedsRebuildCloseReason = "DOC_NEEDS_REBUILD"
 const DocumentUpdateRefusedCloseReason = "DOC_UPDATE_REFUSED"
 const DocumentClientIdRefusedCloseReason = "DOC_CLIENT_ID_REFUSED"
-const DocumentAnsweredAskKeptCloseReason = "DOC_ANSWERED_ASK_KEPT"
+const DocumentAskBlockKeptCloseReason = "DOC_ASK_BLOCK_KEPT"
 const DocumentBusyCloseCode = 4503
 const DocumentBusyCloseReason = "DOC_BUSY"
 

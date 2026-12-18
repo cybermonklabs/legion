@@ -126,7 +126,7 @@ func answeredAskBlocks(ctx context.Context, q store.Queryer, artifactID string, 
 // room's edits no version has listed, which a settlement's version lists. No writer but a
 // person's own editor - a person's browser, or a socket whose broker-issued token holds the person
 // scope, whose edits name its person (versionPerson) - takes an answered ask's block out of a
-// document in the room: the room refuses that update from every other socket (keptAnswersCheck),
+// document in the room: the room refuses that update from every other socket (keptAsksCheck),
 // and every other write comes through a route that refuses it (refuseDroppedAnsweredAsks) and
 // writes a version of its own. So the editor's deletion is that person's removal, as the same
 // deletion over HTTP is at once (answerDroppedAnsweredAsks), and it stays taken: the version's
