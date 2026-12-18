@@ -210,7 +210,10 @@ export function reportRows(report: unknown): readonly ReportRow[] {
         });
       }
     }
-    for (const child of suite.suites ?? []) walk(child, [...titles, child.title ?? ""]);
+    // A describe with no title adds nothing to a row's titles, as Playwright's titlePath() and
+    // main's row readers (e2e/configurations.ts rowsOfListing, e2e/tools/shard-weights.ts) leave it.
+    for (const child of suite.suites ?? [])
+      walk(child, child.title ? [...titles, child.title] : titles);
   };
   // A top-level suite is a file; its title is the file's path, not a describe title.
   for (const file of suites ?? []) walk(file, []);

@@ -460,7 +460,8 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
   ): void => {
     for (const entry of entries) {
       if (entry.entries) {
-        project(name, entry.entries, [...titles, entry.title ?? ""]);
+        // A describe with no title adds nothing to a row's titles, as in row-identity.ts.
+        project(name, entry.entries, entry.title ? [...titles, entry.title] : titles);
       } else if (entry.testId !== undefined) {
         if (rootDir === undefined) {
           throw new Stop(`${path}: a project comes before the config that names its rootDir`);

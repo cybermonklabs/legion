@@ -499,6 +499,29 @@ function bepWith(
   }
 }
 
+// A describe with no title (task-form.e2e.ts puts every row in one) adds nothing to a row's
+// identity, in a blob report as in a merged one, so the two place the same rows.
+test("a blob report's describe with no title adds nothing to a row's identity", () => {
+  const untitled = records((copy) =>
+    blobWith(copy, 2, "e2e_full_shard_2", "report-full-shard-2.jsonl", (text) => {
+      const lines = text.split("\n");
+      const at = lines.findIndex((line) => line.includes('"method":"onProject"'));
+      lines[at] = (lines[at] ?? "")
+        .replace(
+          '"entries":[',
+          '"entries":[{"title":"","location":{"file":"c.stub.e2e.ts","line":2,"column":1},"entries":['
+        )
+        .replace(/\]\}\]\}\}\}$/u, "]}]}]}}}");
+      return lines.join("\n");
+    })
+  );
+  const { out, status } = run(["--population", population, "--records", untitled, "--json"]);
+  const names = (JSON.parse(out.join("\n")).byRow as { name: string }[]).map((row) => row.name);
+  expect(names).toContain("e2e/c.stub.e2e.ts › draws the list › stub › ");
+  expect(names.filter((name) => name.includes("›  ›"))).toEqual([]);
+  expect(status).toBe(0);
+});
+
 // The seed checks read every row that ran: the two chromium rows of a.e2e.ts send three seed calls
 // each, and here they end after 400 and 300 ms, so a reader that skips rows under 500 ms, as
 // setup.py did, would pass them.
