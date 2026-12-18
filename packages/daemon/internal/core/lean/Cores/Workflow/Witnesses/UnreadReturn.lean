@@ -115,8 +115,15 @@ def tTask : Task :=
 def tRun : Run :=
   { (default : Run) with task := "t", place := 1, role := Tester, claim := "tester-t", entry := 1, given := true }
 
+/-- `t`'s tester's pass of `a` at `head-a`, read at `head-t`: the evidence its pass wrote. Without it, `t`'s own evidence
+for `a` would be stale (missing) and the settle would rejoin `t` for that, wherever a run of `t` stands
+(`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
+def tPass : Attestation :=
+  { (default : Attestation) with
+    task := "a", attester := "t", position := 1, sourceHead := "head-a", readHead := "head-t", verdict := VerdictPass }
+
 /-- `a` done and `t` passed, carried into a generation that holds no run of `t`. -/
-def attesterNoRun : State := { (default : State) with attests := true, tasks := [aTask, tTask] }
+def attesterNoRun : State := { (default : State) with attests := true, tasks := [aTask, tTask], evidence := [tPass] }
 
 def attesterNoRunOut : State × List Effect := step attesterNoRun (NewSettle 100)
 

@@ -186,7 +186,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && !onMain t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t then
+      (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -195,7 +195,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
@@ -251,10 +251,12 @@ def ReviewLets (s : State) (t : Task) : Prop :=
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
 /-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready and no longer current, passed or running
-with no wait and an unblocked join. -/
+2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready, passed or running with no wait and an
+unblocked join, and its join no longer current, or, where it passed, its own evidence for an input it reads stale
+(`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMain t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ onMain t = false ∧ JoinReady s t ∧
+    (joinedCurrent s.tasks t = false ∨ t.state = TaskPassed ∧ ownEvidenceStale s t = true) ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
@@ -263,16 +265,18 @@ def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
 /-- doc.go lines 657-658: such a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z), its work failed or requested changes or its join no longer current. -/
+2026-12-17 22:52Z), its work failed or requested changes, its join no longer current, or its own evidence for an input
+it reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ onMain t = false ∧ WaitsSettled s t ∧
-    (WorkRejected s t ∨ joinedCurrent s.tasks t = false)
+    (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)
 
 /-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ onMain t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ¬ (implements t = false ∧ onMain t = false ∧
+      (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)) ∧
     ReviewLets s t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance

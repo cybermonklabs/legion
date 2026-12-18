@@ -467,6 +467,7 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.Codec",
+        "Cores.Workflow.CoverSpec",
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
@@ -545,6 +546,7 @@ MODULES = {
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
         "Cores.Workflow.Faults.StaleJoinUnrejoined",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -574,6 +576,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StaleEvidenceRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -651,6 +654,7 @@ MODULES = {
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.C5Settle",
+        "Cores.Workflow.CoverSpec",
     ],
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.Step",
@@ -658,6 +662,9 @@ MODULES = {
     "Cores.Workflow.Codec": [
         "Cores.Codec",
         "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.CoverSpec": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.DoneOnly": [
         "Cores.Workflow.C5Starts",
@@ -916,6 +923,9 @@ MODULES = {
     "Cores.Workflow.Faults.StaleEntryReowes": [
         "Cores.Workflow.StartAgentStep",
     ],
+    "Cores.Workflow.Faults.StaleEvidenceStalls": [
+        "Cores.Workflow.StaleEvidenceRules",
+    ],
     "Cores.Workflow.Faults.StaleJoinUnrejoined": [
         "Cores.Workflow.Witnesses.SettleAgain",
     ],
@@ -1074,6 +1084,7 @@ MODULES = {
         "Cores.Workflow.Rows.Effects",
     ],
     "Cores.Workflow.SettleAttest": [
+        "Cores.Workflow.CoverSpec",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.Proofs",
     ],
@@ -1110,6 +1121,10 @@ MODULES = {
     "Cores.Workflow.SettleWaits": [
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterFields",
+    ],
+    "Cores.Workflow.StaleEvidenceRules": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",

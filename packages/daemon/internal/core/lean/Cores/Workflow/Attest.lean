@@ -660,6 +660,24 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
     p := p + 1
   return true
 
+/-- `t`'s own evidence for the input `id` at the place `p`, on main or not, is not a pass at `id`'s current passed head,
+or is stale: missing, or of another source head. LEGION's decision of 2026-12-18 07:39Z (INFRA-3570, #10082), which
+widened its 06:36Z rule (a) to every input the attester reads. -/
+def ownEvidenceStaleAt (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
+  !(evidenceOf s.evidence id t.id p).2 ||
+    (evidenceOf s.evidence id t.id p).1.sourceHead != (taskOf s.tasks id).1.passedHead ||
+    (evidenceOf s.evidence id t.id p).1.verdict != VerdictPass
+
+/-- LEGION's decision of 2026-12-18 07:39Z: at an attesting place of `t`'s line, `t`'s own evidence for an input the
+step there reads is stale (`ownEvidenceStaleAt`). The settle of the attestations rejoins such an attester, so its
+attesting step runs again (`settleAttestations`): the stale-evidence rerun R13 allows, not a new step. Its coverage
+(`attesterCovered`) needs a pass there, which only that step run again writes. For an input on main the rerun ends in a
+pass: R7 refuses a failure whose named tasks are all on main, and the step passes ("the failure is main's"). -/
+def ownEvidenceStale (s : State) (t : Task) : Bool :=
+  (List.range t.line.length).any fun k =>
+    isStepPlace t (Int64.ofNat (k + 1)) &&
+      (attestedInputs s t (Int64.ofNat (k + 1))).any (ownEvidenceStaleAt s t (Int64.ofNat (k + 1)))
+
 /-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
 covered, else the ids required gains and whether it grew. -/
 def attestedPass (s : State) (required : List String) : Option (List String × Bool) := Id.run do

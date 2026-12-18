@@ -819,7 +819,9 @@ theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
     (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
   rcases hr with hr | hr
-  · exact finishAttested_keeps x hk hr.2.2.2.1
+  · rcases hr.2.2.2.1 with hc | ⟨-, hs⟩
+    · exact finishAttested_keeps x hk hc
+    · exact finishAttested_keeps_stale x hk hs
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1.1]; decide)
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
@@ -975,9 +977,16 @@ theorem ready_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
   rw [← joinInputs_back hy t h]
   exact h
 
+/-- The stale-evidence read reads alike on the pass's output and on `x`: the finish keeps it, and so does a rejoin. -/
+theorem stale_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task) :
+    ownEvidenceStale y.s t = ownEvidenceStale x.s t := by
+  have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
+  rw [ownEvidenceStale_rej (keeps_rej hF hy), ownEvidenceStale_finishAttested]
+
 theorem idle_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsIdle y.s t) :
     RejoinsIdle x.s t :=
-  ⟨h.1, h.2.1, ready_back hy h.2.2.1, by rw [← joinedCurrent_back hy t h.2.2.1]; exact h.2.2.2.1, h.2.2.2.2⟩
+  ⟨h.1, h.2.1, ready_back hy h.2.2.1,
+    by rw [← joinedCurrent_back hy t h.2.2.1, ← stale_back hy t]; exact h.2.2.2.1, h.2.2.2.2⟩
 
 theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsSettled y.s t) :
     WaitsSettled x.s t := by
@@ -996,7 +1005,7 @@ theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
     rw [← stepRow_back hy t]
     exact hw
   · right
-    rw [← joinedCurrent_back hy t h.2.2.1.2.2.1]
+    rw [← joinedCurrent_back hy t h.2.2.1.2.2.1, ← stale_back hy t]
     exact hw
 
 theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : SettleAttest.MovesOn y.s t) :
@@ -1010,7 +1019,7 @@ theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task}
       rw [hrow]
       exact h3
     · right
-      rw [joinedCurrent_back hy t hr]
+      rw [joinedCurrent_back hy t hr, stale_back hy t]
       exact h3
   · intro h1 h2
     have := h.2.2 h1 h2

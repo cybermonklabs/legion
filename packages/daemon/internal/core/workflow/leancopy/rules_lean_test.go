@@ -2134,3 +2134,79 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
+
+var coverSpec = leanlink.NewTheorems("../../lean", "Cores.Workflow.CoverSpec",
+	"Workflow.DoneOnly.stale_not_covered")
+
+func TestLean_CoverSpec_stale_not_covered(t *testing.T) {
+	coverSpec.Check(t, "Workflow.DoneOnly.stale_not_covered")
+}
+
+var staleEvidenceRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.StaleEvidenceRules",
+	"Workflow.StaleEvidence.ownEvidenceStale_iff",
+	"Workflow.StaleEvidence.pass_rejoins_stale",
+	"Workflow.StaleEvidence.settle_rejoins_stale",
+	"Workflow.StaleEvidence.settle_leaves_no_stale",
+	"Workflow.StaleEvidence.stale_once")
+
+func TestLean_StaleEvidenceRules_ownEvidenceStale_iff(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.ownEvidenceStale_iff")
+}
+
+func TestLean_StaleEvidenceRules_pass_rejoins_stale(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.pass_rejoins_stale")
+}
+
+func TestLean_StaleEvidenceRules_settle_rejoins_stale(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.settle_rejoins_stale")
+}
+
+func TestLean_StaleEvidenceRules_settle_leaves_no_stale(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.settle_leaves_no_stale")
+}
+
+func TestLean_StaleEvidenceRules_stale_once(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.stale_once")
+}
+
+var faultsStaleEvidenceStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleEvidenceStalls",
+	"Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+	"Workflow.Faults.StaleEvidenceStalls.route_open",
+	"Workflow.Faults.StaleEvidenceStalls.route_finished",
+	"Workflow.Faults.StaleEvidenceStalls.facts",
+	"Workflow.Faults.StaleEvidenceStalls.controls",
+	"Workflow.Faults.StaleEvidenceStalls.refutes_open",
+	"Workflow.Faults.StaleEvidenceStalls.refutes_finished",
+	"Workflow.Faults.StaleEvidenceStalls.second_rerun_same_head")
+
+func TestLean_Faults_StaleEvidenceStalls_rejoin_rule(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.rejoin_rule")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_route_open(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.route_open")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_route_finished(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.route_finished")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_facts(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.facts")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_controls(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.controls")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_refutes_open(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.refutes_open")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_refutes_finished(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.refutes_finished")
+}
+
+func TestLean_Faults_StaleEvidenceStalls_second_rerun_same_head(t *testing.T) {
+	faultsStaleEvidenceStalls.Check(t, "Workflow.Faults.StaleEvidenceStalls.second_rerun_same_head")
+}

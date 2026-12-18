@@ -5556,6 +5556,61 @@
       "name": "Workflow.LackingOnce.returnLacking_again",
       "module": "Cores.Workflow.LackingOnce",
       "test": "TestLean_LackingOnce_returnLacking_again"
+    },
+    {
+      "name": "Workflow.DoneOnly.stale_not_covered",
+      "module": "Cores.Workflow.CoverSpec",
+      "test": "TestLean_CoverSpec_stale_not_covered"
+    },
+    {
+      "name": "Workflow.StaleEvidence.ownEvidenceStale_iff",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_ownEvidenceStale_iff"
+    },
+    {
+      "name": "Workflow.StaleEvidence.pass_rejoins_stale",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_pass_rejoins_stale"
+    },
+    {
+      "name": "Workflow.StaleEvidence.settle_rejoins_stale",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_settle_rejoins_stale"
+    },
+    {
+      "name": "Workflow.StaleEvidence.settle_leaves_no_stale",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_settle_leaves_no_stale"
+    },
+    {
+      "name": "Workflow.StaleEvidence.stale_once",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_stale_once"
+    },
+    {
+      "name": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "test": "TestLean_Faults_StaleEvidenceStalls_rejoin_rule"
+    },
+    {
+      "name": "Workflow.Faults.StaleEvidenceStalls.route_open",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "test": "TestLean_Faults_StaleEvidenceStalls_route_open"
+    },
+    {
+      "name": "Workflow.Faults.StaleEvidenceStalls.route_finished",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "test": "TestLean_Faults_StaleEvidenceStalls_route_finished"
+    },
+    {
+      "name": "Workflow.Faults.StaleEvidenceStalls.facts",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "test": "TestLean_Faults_StaleEvidenceStalls_facts"
+    },
+    {
+      "name": "Workflow.Faults.StaleEvidenceStalls.second_rerun_same_head",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "test": "TestLean_Faults_StaleEvidenceStalls_second_rerun_same_head"
     }
   ],
   "faults": [
@@ -7285,6 +7340,26 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "stale-evidence-open-settle-moves-on",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "refutes": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "witness": "Workflow.Faults.StaleEvidenceStalls.refutes_open",
+      "test": "TestLean_Faults_StaleEvidenceStalls_refutes_open",
+      "valid": "Workflow.Faults.StaleEvidenceStalls.controls",
+      "valid_test": "TestLean_Faults_StaleEvidenceStalls_controls"
+    },
+    {
+      "id": "stale-evidence-finished-settle-moves-on",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleEvidenceStalls",
+      "refutes": "Workflow.Faults.StaleEvidenceStalls.rejoin_rule",
+      "witness": "Workflow.Faults.StaleEvidenceStalls.refutes_finished",
+      "test": "TestLean_Faults_StaleEvidenceStalls_refutes_finished",
+      "valid": "Workflow.Faults.StaleEvidenceStalls.controls",
+      "valid_test": "TestLean_Faults_StaleEvidenceStalls_controls"
     }
   ]
 }
