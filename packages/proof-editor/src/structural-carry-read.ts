@@ -518,7 +518,8 @@ export function targetTokens(
     if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
     if (type instanceof Y.XmlText) {
-      offset = targetText(reading, type, offset, tokens, replacer);
+      const written = fresh ? textWritten(reading.transaction, child) : COPIED_TEXT;
+      offset = targetText(reading, type, offset, tokens, replacer, written);
     } else if (type instanceof Y.XmlElement) {
       const live = !child.deleted;
       tokens.push({
@@ -536,6 +537,57 @@ export function targetTokens(
   return tokens;
 }
 
+/** How a fresh text's own item was written, which its letters inherit (`textWritten`). */
+interface TextWritten {
+  readonly later: boolean;
+  readonly appended: boolean;
+}
+
+const COPIED_TEXT: TextWritten = { appended: false, later: false };
+
+/**
+ * How `item`, a fresh text child, was written: `later` as a letter is (`writtenLater`), and
+ * `appended` where it has no right origin and the item its origin names, with its attributes and
+ * content, does not end right before it. A copy writes each child straight after the one before,
+ * its whole subtree included, so a text its writer added after a copy's last inline node, as
+ * y-prosemirror writes one for a letter typed after a trailing break, is no part of the copy,
+ * though its first letter has neither origin nor right origin.
+ */
+function textWritten(transaction: Y.Transaction, item: Y.Item): TextWritten {
+  const later = writtenLater(transaction, item);
+  const { id, origin, rightOrigin } = item;
+  if (rightOrigin !== null || origin === null) return { appended: false, later };
+  if (origin.client !== id.client) return { appended: true, later };
+  const before = Y.getItem(transaction.doc.store, origin);
+  const appended = !(before instanceof Y.Item) || lastClockBelow(before, id) !== id.clock - 1;
+  return { appended, later };
+}
+
+/**
+ * The highest clock of `below`'s client lower than `below`'s own among `item` and, for a type, its
+ * attributes and its content, at any depth; -1 where it holds none.
+ */
+function lastClockBelow(item: Y.Item, below: Y.ID): number {
+  let last = -1;
+  const visit = (struct: Y.Item): void => {
+    carryWork.walked += 1;
+    const { client, clock } = struct.id;
+    if (client === below.client && clock < below.clock) {
+      last = Math.max(last, Math.min(clock + struct.length, below.clock) - 1);
+    }
+    if (!(struct.content instanceof Y.ContentType)) return;
+    const type = struct.content.type;
+    for (let child = type._start; child !== null; child = child.right) visit(child);
+    for (const entry of type._map.values()) {
+      for (let attribute: Y.Item | null = entry; attribute !== null; attribute = attribute.left) {
+        visit(attribute);
+      }
+    }
+  };
+  visit(item);
+  return last;
+}
+
 /**
  * Appends `text`'s characters to `tokens`, each with the marks the live format items before it
  * give it, read as `YText.toDelta` reads formatting, and its marks as the copy wrote them: from
@@ -546,14 +598,16 @@ export function targetTokens(
  * format item of any key, only the keys a readable format item of hers sets again are known: the
  * live value of any other may be her later edit's, another writer's, or the absence of hers that
  * another writer deleted. A token whose live look a format item of another writer than
- * `replacer` sets, one this transaction added or one that stood before it, is `foreign`.
+ * `replacer` sets, one this transaction added or one that stood before it, is `foreign`. Each
+ * item of a fresh text is `later` or `appended` where the text's own item is (`written`).
  */
 function targetText(
   reading: Reading,
   text: Y.XmlText,
   from: number,
   tokens: TargetToken[],
-  replacer: number | undefined
+  replacer: number | undefined,
+  written: TextWritten
 ): number {
   const { transaction } = reading;
   let offset = from;
@@ -583,7 +637,8 @@ function targetText(
     const live = !item.deleted;
     if (!live && !fresh) continue;
     const { client, clock } = item.id;
-    const copied = !fresh || (client === replacer && !writtenLater(transaction, item));
+    const later = written.later || writtenLater(transaction, item);
+    const copied = !fresh || (client === replacer && !later);
     if (content instanceof Y.ContentFormat) {
       const value: unknown = content.value;
       if (copied) {
@@ -598,8 +653,7 @@ function targetText(
       else foreign.delete(content.key);
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
-      const later = writtenLater(transaction, item);
-      const appended = writtenAtEnd(item);
+      const appended = written.appended || writtenAtEnd(transaction, item);
       let at = 0;
       for (const character of content.str) {
         tokens.push({
@@ -649,11 +703,19 @@ function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): 
 /**
  * Whether its writer wrote `item` at a text's end after anything other than her own item right
  * before its clock: another writer's item, or one of hers she did not write just before it
- * (`TargetToken.appended`).
+ * (`TargetToken.appended`). Where that item is a format item of hers, the same holds of it: a
+ * format item she wrote and removed at the text's end, as a bold and an unbold of its last letter
+ * write, stands between her letter and the copy.
  */
-function writtenAtEnd({ id, origin, rightOrigin }: Y.Item): boolean {
-  if (rightOrigin !== null || origin === null) return false;
-  return origin.client !== id.client || origin.clock !== id.clock - 1;
+function writtenAtEnd(transaction: Y.Transaction, item: Y.Item): boolean {
+  let { id, origin, rightOrigin } = item;
+  for (;;) {
+    if (rightOrigin !== null || origin === null) return false;
+    if (origin.client !== id.client || origin.clock !== id.clock - 1) return true;
+    const before = Y.getItem(transaction.doc.store, origin);
+    if (!(before instanceof Y.Item) || !(before.content instanceof Y.ContentFormat)) return false;
+    ({ id, origin, rightOrigin } = before);
+  }
 }
 
 /**

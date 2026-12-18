@@ -109,11 +109,11 @@ export function absentNodes(
     }
   }
   for (const x of asked) {
-    let held = false;
-    for (let i = 0; i < n && !held; i++) {
-      held = holds(x, i) && before[i * width + x] === 1 && after[(i + 1) * width + x + 1] === 1;
+    let wayHolds = false;
+    for (let i = 0; i < n && !wayHolds; i++) {
+      wayHolds = holds(x, i) && before[i * width + x] === 1 && after[(i + 1) * width + x + 1] === 1;
     }
-    if (held) continue;
+    if (wayHolds) continue;
     let place: number | undefined;
     let more = false;
     for (let k = 0; k <= n && !more; k++) {

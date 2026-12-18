@@ -114,9 +114,12 @@ export interface TargetToken {
   readonly later?: boolean;
   /**
    * Whether its writer wrote it at a text's end after anything but her own item right before its
-   * clock: it has no right origin, and its origin is another writer's item or hers at another
-   * clock. The replacer wrote her copy as one run of clocks, so such a letter of hers is no part
-   * of it, though it stands before no item and `later` does not name it.
+   * clock, or wrote its text after anything but the whole child right before it: it, or its text,
+   * has no right origin, and its origin is another writer's item or hers at another clock. A copy
+   * written as new elements is one run of clocks, so such a letter is no part of it, though it
+   * stands before no item and `later` does not name it. In an element y-prosemirror reuses, a
+   * letter of the copy can follow another writer's item or a tombstone and be marked too; marking
+   * only frees a letter, which can withdraw an absence but never show one (`absentNodes`).
    */
   readonly appended?: boolean;
   /**

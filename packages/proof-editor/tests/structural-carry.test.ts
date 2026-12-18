@@ -3676,14 +3676,14 @@ function appendToFirstText(writer: Writer, blockId: string, text: string): void 
   });
 }
 
-/** Runs `run` with `absentNodes` reading the target's tokens without their `appended` marks. */
-function withoutAppended(run: () => void): void {
+/** Runs `run` with `absentNodes` reading each target token as `reading` gives it. */
+function absentNodesReading(
+  reading: (token: alignment.TargetToken) => alignment.TargetToken,
+  run: () => void
+): void {
   const read = absent.absentNodes;
   const spy = spyOn(absent, "absentNodes").mockImplementation((target, ...rest) =>
-    read(
-      target.map((token) => ({ ...token, appended: false })),
-      ...rest
-    )
+    read(target.map(reading), ...rest)
   );
   try {
     run();
@@ -3693,7 +3693,7 @@ function withoutAppended(run: () => void): void {
 }
 
 describe("an inline node of the page's beside a letter the replacer appended to a text after her copy", () => {
-  type Appends = "nothing" | "a" | "a after Carol's c";
+  type Appends = "nothing" | "a" | "a after Carol's c" | "a after a bold and an unbold";
   /**
    * Straight through Yjs, Bob types b after a as a text of its own, then his break between them,
    * so the copy's evidence of what Alice saw of his, her b's match, stays below his break; Alice
@@ -3701,10 +3701,12 @@ describe("an inline node of the page's beside a letter the replacer appended to 
    * log holds the a, and his Undo keeps the break's item, so his members read a, break, a, break,
    * b. Alice Tabs. With `appends` "a" she types a at the end of her copy's first text; with "a
    * after Carol's c", Carol, who has her copy, types c there first, and Alice, who has Carol's c,
-   * types a after it. Bob gets all of it in one frame. Alice's a stands before no item, so it is
-   * not `later`; were it part of the copy, its only way into the members would pair it with Bob's
-   * deleted a, which the carry would then delete, and her break with his deleted one, so his break
-   * would read absent and come back beside hers.
+   * types a after it; with "a after a bold and an unbold", she bolds and unbolds that text's last
+   * letter first, so her a follows her removed format item. Bob gets all of it in one frame, as
+   * the senders wrote it. Alice's a stands before no item, so it is not `later`; were it part of
+   * the copy, its only way into the members would pair it with Bob's deleted a, which the carry
+   * would then delete, and her break with his deleted one, so his break would read absent and
+   * come back beside hers.
    */
   function appendedBesideBreak(appends: Appends) {
     const list = seed("- first\n- a\n");
@@ -3744,6 +3746,15 @@ describe("an inline node of the page's beside a letter the replacer appended to 
       frames.push(...fromCarol);
       alice.receive(fromCarol);
     }
+    if (appends === "a after a bold and an unbold") {
+      for (const strong of [true, null]) {
+        writeRaw(alice, (doc) => {
+          const first = elementById(doc, unit).get(0);
+          if (!(first instanceof Y.XmlText)) throw new Error("the copy's first child is no text");
+          first.format(first.length - 1, 1, { strong });
+        });
+      }
+    }
     if (appends !== "nothing") {
       appendToFirstText(alice, unit, "a");
       frames.push(...alice.flush());
@@ -3756,13 +3767,14 @@ describe("an inline node of the page's beside a letter the replacer appended to 
   for (const [appends, text] of [
     ["a", "aa<hardbreak>b"],
     ["a after Carol's c", "aca<hardbreak>b"],
+    ["a after a bold and an unbold", "aa<hardbreak>b"],
   ] as const) {
     test(`Alice Tabs and appends ${appends} to her copy's first text: every page reads Bob's break once; with the mark that frees her a cleared, his break comes back beside hers`, () => {
       const row = appendedBesideBreak(appends);
       row.deliver();
       expect(row.texts()).toEqual([text, text, text]);
       const control = appendedBesideBreak(appends);
-      withoutAppended(control.deliver);
+      absentNodesReading((token) => ({ ...token, appended: false }), control.deliver);
       expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([
         2, 2, 2,
       ]);
@@ -3777,6 +3789,59 @@ describe("an inline node of the page's beside a letter the replacer appended to 
   });
 
   /**
+   * Straight through Yjs, Bob types his break `before` or after a, which Alice sees. Unseen, he
+   * types a and a break between them, the break next to his first, and deletes both: his log
+   * holds the a, and his Undo keeps the break's item, so his members read his first break, a,
+   * break, a, or the same the other way round. Alice Tabs and types a in a text of its own on the
+   * far side of her copy of his break, as y-prosemirror writes a letter typed beyond a
+   * textblock's last or first inline node: its first letter has neither origin nor right origin.
+   * Were it part of the copy, its only way into the members would pair it with Bob's deleted a
+   * and her break with his deleted one, so his break would read absent and come back.
+   */
+  function newTextBesideBreak(before: boolean) {
+    const list = seed("- first\n- a\n");
+    const unit = textblockId(list.doc, "a");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+      trackedOrigins: new Set([ySyncPluginKey]),
+    });
+    writeRaw(page, (doc) => elementById(doc, unit).insert(before ? 0 : 1, [rawBreak()]));
+    alice.receive(page.flush());
+    const typed = before ? [new Y.XmlText("a"), rawBreak()] : [rawBreak(), new Y.XmlText("a")];
+    writeRaw(page, (doc) => elementById(doc, unit).insert(1, typed));
+    writeRaw(page, (doc) => {
+      const paragraph = elementById(doc, unit);
+      const text = paragraph.get(before ? 1 : 2);
+      if (!(text instanceof Y.XmlText)) throw new Error("Bob's typed a is not where he typed it");
+      text.delete(0, 1);
+      paragraph.delete(before ? 2 : 1, 1);
+    });
+    expect(undo.undoStack.length).toBeGreaterThan(0);
+    page.flush();
+    alice.write(tab(unit));
+    writeRaw(alice, (doc) => {
+      const paragraph = elementById(doc, unit);
+      paragraph.insert(before ? 0 : paragraph.length, [new Y.XmlText("a")]);
+    });
+    const frames = alice.flush();
+    const deliver = () => page.receiveMerged(frames);
+    const texts = () => textsOf(resultDocs(page, watch, [alice]), unit);
+    return { deliver, texts };
+  }
+
+  for (const before of [false, true]) {
+    test(`Alice Tabs and types a in a new text ${before ? "before" : "after"} her copy's break: every page reads Bob's break once; with the marks that keep her a out of the copy cleared, his break comes back`, () => {
+      const row = newTextBesideBreak(before);
+      row.deliver();
+      expect(row.texts()).toEqual(["a<hardbreak>a", "a<hardbreak>a"]);
+      const control = newTextBesideBreak(before);
+      absentNodesReading((token) => ({ ...token, appended: false, later: false }), control.deliver);
+      expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([2, 2]);
+    });
+  }
+
+  /**
    * Straight through Yjs, Bob types b and a break after a, which Alice sees, then deletes both:
    * his log holds the b, and his Undo keeps the break's item. He then types a break after a,
    * which Alice never sees, so his members read a, his new break, b, his first break. Alice Tabs
@@ -3785,7 +3850,7 @@ describe("an inline node of the page's beside a letter the replacer appended to 
    * its a's need his one a. Freed, her a would leave a way, which reads his new break absent with
    * one place, and the carry would write it.
    */
-  test("where the copy has no way into the members while the appended letter is held like the others, freeing it shows no node absent", () => {
+  function noWayCopy() {
     const list = seed("- first\n- a\n");
     const unit = textblockId(list.doc, "a");
     const { page, watch } = bookedPage(list);
@@ -3807,7 +3872,27 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     page.flush();
     alice.write(tab(unit));
     appendToFirstText(alice, unit, "a");
-    page.receiveMerged(alice.flush());
-    expect(watch.plans).toEqual([]);
+    const frames = alice.flush();
+    return { deliver: () => page.receiveMerged(frames), watch };
+  }
+
+  test("where the copy has no way into the members while the appended letter is held like the others, freeing it shows no node absent; with her a read as a wildcard, which stands free in every way, the page writes Bob's new break", () => {
+    const row = noWayCopy();
+    row.deliver();
+    expect(row.watch.plans).toEqual([]);
+    const control = noWayCopy();
+    absentNodesReading(
+      (token) => (token.appended ? { ...token, key: alignment.WILDCARD } : token),
+      control.deliver
+    );
+    const { plan } = onlyPlan(control.watch);
+    expect(plan.units.flatMap(({ runs }) => runs)).toEqual([
+      {
+        content: [
+          { attributes: { isInline: false }, children: [], kind: "element", nodeName: "hardbreak" },
+        ],
+        offset: 1,
+      },
+    ]);
   });
 });
