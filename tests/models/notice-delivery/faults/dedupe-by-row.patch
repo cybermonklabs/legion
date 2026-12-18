@@ -5,7 +5,7 @@
 # controller; violates exactlyOnePair.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -152,3 +152,3 @@ module notice_delivery {
+@@ -164,3 +164,3 @@ module notice_delivery {
      if (a.outcome == OK_REACHED) OK_REACHED
 -    else if (a.outcome == OK_HELD or r.mayHaveKept) OK_HELD
 +    else if (a.outcome == OK_HELD) OK_HELD

@@ -1,36 +1,43 @@
 // -*- mode: Bluespec; -*-
 /// How one notice reaches someone: the daemon's notice core decides it, the outbox executor
 /// publishes each attempt to Envoy, Envoy's listener forwards it to a live session or keeps it for
-/// the role's next session and drops its copy at the keep's end with a dead letter, and the role's
-/// and the controller's holders come and go. Two protocols: today's publish, which asks Envoy to
-/// keep nothing, and the keep-time publish of cybermonklabs/legion#10289, where the core waits on
-/// Envoy's kept copy and moves the notice on at that copy's dead letter. README.md names the Go
-/// and the Lean each action states, and the clock, recovery and delivery assumptions.
+/// the lane's next session, hands that copy over and tells the sender, or drops it at the keep's
+/// end with a dead letter, and the role's and the controller's holders come and go. Two protocols:
+/// today's publish, which asks Envoy to keep nothing, and the keep-time publish of
+/// cybermonklabs/legion#10289, where the core waits on Envoy's kept copy, ends the notice at that
+/// copy's receipt and moves it on at that copy's dead letter. README.md names the Go and the Lean
+/// each action states, and the clock, recovery and delivery assumptions.
 module notice_delivery {
   // ---------------------------------------------------------------------------------------------
-  // Bounds. One time unit stands for the longest of Envoy's sweep interval, a dead letter's
-  // delivery and the stream clock's lead; README.md gives the scale.
+  // Bounds. The protocol's times are parameters, not constants of the code: the deployed keep is
+  // one hour (`roleholder.KeptRoleWindow`), and Envoy's lag is its sweep interval, a dead letter's
+  // or a receipt's delivery and the stream clock's lead. One time unit here stands for the longest
+  // of them, so the model checks the order of the events around the keep's end, not its length.
   // ---------------------------------------------------------------------------------------------
 
   /// The core's keep (Limits.keep, Notice/State.lean:170-176), and the keep time the daemon asks
-  /// Envoy for (keep_for), in time units.
+  /// Envoy for (keep_for).
   pure val KEEP = 1
   /// How far ahead of the listener's clock the stream's clock may stamp a stored copy: Envoy
   /// counts a copy's window from the stream's store time (role_keep.go:68-75) and judges its end
   /// on the listener's clock (keptCopyExpired, role_keep.go:77-83).
   pure val MAX_SKEW = 1
-  /// Envoy's longest expiry lag: a copy past its window is dropped by a walk within SWEEP, and its
-  /// dead letter reaches the daemon within LETTER when the daemon and Envoy are up and not slow.
+  /// Envoy's longest expiry lag: a copy past its window is dropped by a walk within SWEEP, and a
+  /// dead letter or a receipt reaches the daemon within LETTER while both are up and not slow.
   pure val SWEEP = 1
   pure val LETTER = 1
+  /// The executor carries each row it holds within CARRY of the row's ready time.
+  pure val CARRY = 1
   /// The core's own point for a notice waiting on a kept copy, counted from Envoy's held answer:
-  /// the keep plus Envoy's longest expiry lag, so the point comes only after Envoy dropped the copy.
+  /// the keep plus Envoy's longest expiry lag, so the point comes only after Envoy dropped the
+  /// copy, and after any receipt of a copy a later holder took.
   pure val FALLBACK = KEEP + MAX_SKEW + SWEEP + LETTER
   /// The longest a notice waits at its recipient, and at the controller, before a session there
-  /// takes it or it moves on (G6, notice_reaches_someone clauses 6 and 7, with Envoy's lag added).
-  pure val BOUND = FALLBACK + 2
+  /// takes it or it moves on (G6, notice_reaches_someone clauses 6 and 7, with the executor's
+  /// carry and Envoy's lag added).
+  pure val BOUND = FALLBACK + 4
   /// The last time unit a behaviour reaches.
-  pure val TMAX = 2 * BOUND + 1
+  pure val TMAX = 2 * BOUND
 
   /// What the environment may do in one behaviour.
   type Budget = {
@@ -51,7 +58,7 @@ module notice_delivery {
 
   // Envoy's answers to one publish, as the core reads them (Outcome, Notice/State.lean:120-133).
   pure val OK_REACHED = "reached"   // 200: stored for the live holder
-  pure val OK_HELD = "held"         // 202: kept for the role's next live holder
+  pure val OK_HELD = "held"         // 202: kept for the lane's next live holder
   pure val FAILED = "failed"        // 404 with nothing kept, or 504
 
   // ---------------------------------------------------------------------------------------------
@@ -64,17 +71,17 @@ module notice_delivery {
 
   /// The notice the core holds (Notice, Notice/State.lean:79-95): its phase, its current target,
   /// its publishes so far (the attempt a result must name), when the publish to its current target
-  /// went out (sent), when it was raised, and, for the keep-time protocol, whether its current
-  /// attempt is held at Envoy and when the core heard that. outstanding says the current attempt
-  /// has no result yet.
+  /// went out (sent), when it was raised, and whether its current attempt is held at Envoy and
+  /// when the core heard that. outstanding says the current attempt has no result yet.
   type Notice = {
     phase: str, target: str, attempts: int, sent: int, raised: int, held: bool, heldAt: int, outstanding: bool,
   }
 
-  /// One outbox row of the executor: an attempt and its target, how often it was carried, whether
-  /// it waits for the next time unit (a publish again after a failed one is paced), whether a carry
-  /// that asked for a keep lost its answer, so Envoy may keep a copy of it, and whether it is done.
-  type Row = { attempt: int, target: str, carries: int, paced: bool, mayHaveKept: bool, answered: bool }
+  /// One outbox row of the executor: an attempt and its target, the time from which the executor
+  /// may carry it (a publish again after a failure is paced to the next time unit), how often it
+  /// was carried, whether a carry that asked for a keep lost its answer, so Envoy may hold a copy
+  /// of it, and whether it is done.
+  type Row = { attempt: int, target: str, ready: int, carries: int, mayHaveKept: bool, answered: bool }
 
   /// Envoy's answer to a carry of the row of an attempt, on its way to the executor.
   type Answer = { attempt: int, target: str, outcome: str }
@@ -83,16 +90,21 @@ module notice_delivery {
   /// store time on the stream's clock, and whether a session took it or a walk dropped it.
   type Copy = { lane: str, key: int, store: int, state: str }
 
-  /// A dead letter on its way to the daemon: the lane and key of the copy a walk dropped.
-  type Letter = { lane: str, key: int }
+  /// What Envoy tells the sender of a kept copy: the lane and key of the copy, whether a session
+  /// took it (a receipt) or a walk dropped it (a dead letter), and when it is due at the daemon.
+  type Report = { lane: str, key: int, took: bool, due: int }
 
   /// Observations, never decisions.
   type Watch = {
     roleTook: bool,       // a role session took a copy
     ctrlTook: bool,       // a controller session took a copy
     lateRoleTake: bool,   // a role session took a copy after a controller session took one
-    keptTaken: bool,      // a role session took a copy Envoy kept for it
-    lateLetter: bool,     // a dead letter came after the core had moved the notice on
+    lateCtrlTake: bool,   // the controller took a copy after a role session took one
+    atOnceFromRole: bool, // the core moved the notice on from its role at once, its holder no longer taking it
+    keptTaken: bool,      // a session took a copy Envoy kept
+    receipted: bool,      // a receipt of a taken copy ended the notice
+    outageOnLetter: bool, // the controller copy's dead letter wrote the notice into the outage item
+    lateLetter: bool,     // a report came after the core had moved the notice on
     fellBack: bool,       // the core moved a held notice on at its own point
     reachedUntaken: bool, // the core ended a notice as reached that no session took
   }
@@ -114,7 +126,7 @@ module notice_delivery {
   var rows: Set[Row]
   var answers: Set[Answer]
   var copies: Set[Copy]
-  var letters: Set[Letter]
+  var reports: Set[Report]
   var spent: Budget
   var watch: Watch
 
@@ -138,8 +150,8 @@ module notice_delivery {
 
   def viewOf(target: str): Holder = if (target == ROLE) roleView else ctrlView
 
-  /// The dedupe key a publish of attempt carries: the attempt itself, so a dead letter names the
-  /// publish its copy came from (NT-14).
+  /// The dedupe key a publish of attempt carries: the attempt itself, so a report names the publish
+  /// its copy came from (NT-14).
   pure def keyOf(attempt: int): int = attempt
 
   pure def forRow(r: Row, a: Answer): bool = r.attempt == a.attempt and r.target == a.target
@@ -158,58 +170,71 @@ module notice_delivery {
   def answersCurrent(attempt: int, target: str): bool =
     notice.phase == WAITING and notice.attempts == attempt and notice.target == target
 
-  /// Whether a dead letter is of the current attempt's kept copy.
-  def letterCurrent(l: Letter): bool =
-    notice.phase == WAITING and notice.held and notice.target == l.lane and keyOf(notice.attempts) == l.key
+  /// Whether a report is of the copy of the notice's current publish. The core reads it by the
+  /// publish the report names, not by what it recorded of that publish: a receipt of an attempt
+  /// whose answer was lost still says a session took it.
+  def reportCurrent(p: Report): bool =
+    notice.phase == WAITING and notice.target == p.lane and keyOf(notice.attempts) == p.key
 
   /// Whether the core moves the waiting notice on now. A notice whose current attempt has no
   /// result waits for it: Envoy may yet store or keep it. A notice whose current attempt Envoy may
-  /// keep waits for that copy's dead letter (letter, below), or for its own point, which comes only
-  /// after Envoy dropped the copy. Any other notice moves on when its target cannot take it or its
-  /// keep there ended (mustMove, Notice/Step.lean:81-82).
+  /// keep waits for that copy's report (a receipt ends it, a dead letter moves it on), or for its
+  /// own point, which comes only after Envoy dropped the copy. Any notice moves on at once once
+  /// its target no longer takes it, R14's and R42's "the controller gets the notice at once", and a
+  /// notice that is not held moves on when its keep there ended (mustMove, Notice/Step.lean:81-82).
   def mustMove: bool = and {
     notice.phase == WAITING,
     not(notice.outstanding),
-    if (notice.held) now >= notice.heldAt + FALLBACK
-    else not(takes(viewOf(notice.target))) or now >= notice.sent + KEEP,
+    or {
+      not(takes(viewOf(notice.target))),
+      if (notice.held) now >= notice.heldAt + FALLBACK else now >= notice.sent + KEEP,
+    },
   }
 
-  /// A new row for attempt to target.
-  pure def rowOf(attempt: int, target: str, paced: bool): Row =
-    { attempt: attempt, target: target, carries: 0, paced: paced, mayHaveKept: false, answered: false }
+  /// A new row for attempt to target, ready at `ready`.
+  pure def rowOf(attempt: int, target: str, ready: int): Row =
+    { attempt: attempt, target: target, ready: ready, carries: 0, mayHaveKept: false, answered: false }
 
   /// The notice moved on from its target (moveOn, Notice/Step.lean:63-72): from its recipient to
   /// the controller when the controller takes it, else into the outage item; from the controller
-  /// into the outage item.
-  def movedOn: { notice: Notice, rows: Set[Row] } =
+  /// into the outage item. A move on from the role whose holder no longer takes the notice is
+  /// R14's at-once move, which Envoy's copy of it can outlive (atOnceFromRole, exactlyOnePair).
+  def movedOn: { notice: Notice, rows: Set[Row], watch: Watch } = {
+    val atOnce = notice.target == ROLE and not(takes(roleView))
+    val after = { ...watch, atOnceFromRole: watch.atOnceFromRole or atOnce }
     if (notice.target == ROLE and takes(ctrlView))
       {
         notice: { ...notice, target: CTRL, attempts: notice.attempts + 1, sent: now, held: false, heldAt: -1, outstanding: true },
-        rows: rows.union(Set(rowOf(notice.attempts + 1, CTRL, false))),
+        rows: rows.union(Set(rowOf(notice.attempts + 1, CTRL, now))),
+        watch: after,
       }
     else
-      { notice: { ...notice, phase: OUTAGE, held: false, outstanding: false }, rows: rows }
+      { notice: { ...notice, phase: OUTAGE, held: false, outstanding: false }, rows: rows, watch: after }
+  }
 
   /// The core's result for its current publish (onResult, Notice/Step.lean:89-93): reached ends
   /// it; held keeps it, waiting on Envoy's copy; failed publishes it again under the same keep
   /// (paced by the executor), or moves it on where it must move.
-  def resulted(outcome: str): { notice: Notice, rows: Set[Row] } =
+  def resulted(outcome: str): { notice: Notice, rows: Set[Row], watch: Watch } =
     if (outcome == OK_REACHED)
-      { notice: { ...notice, phase: REACHED, outstanding: false }, rows: rows }
+      { notice: { ...notice, phase: REACHED, outstanding: false }, rows: rows, watch: watch }
     else if (outcome == OK_HELD)
-      { notice: { ...notice, held: true, heldAt: now, outstanding: false }, rows: rows }
+      { notice: { ...notice, held: true, heldAt: now, outstanding: false }, rows: rows, watch: watch }
     else if (not(takes(viewOf(notice.target))) or now >= notice.sent + KEEP)
       movedOn
     else
       {
         notice: { ...notice, attempts: notice.attempts + 1, outstanding: true },
-        rows: rows.union(Set(rowOf(notice.attempts + 1, notice.target, true))),
+        rows: rows.union(Set(rowOf(notice.attempts + 1, notice.target, now + 1))),
+        watch: watch,
       }
 
   /// A session of lane takes a copy now: the observations it changes.
   def tookOn(w: Watch, lane: str, kept: bool): Watch =
-    if (lane == ROLE) { ...w, roleTook: true, lateRoleTake: w.lateRoleTake or w.ctrlTook, keptTaken: w.keptTaken or kept }
-    else { ...w, ctrlTook: true }
+    if (lane == ROLE)
+      { ...w, roleTook: true, lateRoleTake: w.lateRoleTake or w.ctrlTook, keptTaken: w.keptTaken or kept }
+    else
+      { ...w, ctrlTook: true, lateCtrlTake: w.lateCtrlTake or w.roleTook, keptTaken: w.keptTaken or kept }
 
   def laneLive(lane: str): bool = if (lane == ROLE) role.live else ctrl.live
 
@@ -236,10 +261,10 @@ module notice_delivery {
     rows' = Set(),
     answers' = Set(),
     copies' = Set(),
-    letters' = Set(),
+    reports' = Set(),
     spent' = { churn: 0, ctrl: 0, losses: 0 },
-    watch' = { roleTook: false, ctrlTook: false, lateRoleTake: false, keptTaken: false, lateLetter: false,
-      fellBack: false, reachedUntaken: false },
+    watch' = { roleTook: false, ctrlTook: false, lateRoleTake: false, lateCtrlTake: false, atOnceFromRole: false,
+      keptTaken: false, receipted: false, outageOnLetter: false, lateLetter: false, fellBack: false, reachedUntaken: false },
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -260,7 +285,7 @@ module notice_delivery {
     },
     spent' = { ...spent, churn: spent.churn + 1 },
     now' = now, skew' = skew, keepFor' = keepFor, ctrl' = ctrl, roleView' = roleView, ctrlView' = ctrlView,
-    notice' = notice, rows' = rows, answers' = answers, copies' = copies, letters' = letters, watch' = watch,
+    notice' = notice, rows' = rows, answers' = answers, copies' = copies, reports' = reports, watch' = watch,
   }
 
   /// The controller's session starts or ends (an operator launches it), or its project is paused or
@@ -275,7 +300,7 @@ module notice_delivery {
     },
     spent' = { ...spent, ctrl: spent.ctrl + 1 },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, roleView' = roleView, ctrlView' = ctrlView,
-    notice' = notice, rows' = rows, answers' = answers, copies' = copies, letters' = letters, watch' = watch,
+    notice' = notice, rows' = rows, answers' = answers, copies' = copies, reports' = reports, watch' = watch,
   }
 
   /// A holder event reaches the core: what the world holds of the role, or of the controller, as
@@ -285,7 +310,7 @@ module notice_delivery {
     if (target == ROLE) all { roleView != roleHolder(role), roleView' = roleHolder(role), ctrlView' = ctrlView }
     else all { ctrlView != ctrlHolder(ctrl), ctrlView' = ctrlHolder(ctrl), roleView' = roleView },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl,
-    notice' = notice, rows' = rows, answers' = answers, copies' = copies, letters' = letters, spent' = spent, watch' = watch,
+    notice' = notice, rows' = rows, answers' = answers, copies' = copies, reports' = reports, spent' = spent, watch' = watch,
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -293,20 +318,20 @@ module notice_delivery {
   // ---------------------------------------------------------------------------------------------
 
   /// A producer raises the notice to the role (Rules.apply's raise, Notice/Step.lean:135-138): the
-  /// core publishes it when the role takes it, and moves it on at once otherwise.
+  /// core publishes it when the role's holder takes it, and moves it on at once otherwise.
   action raise: bool = all {
     notice.phase == NONE,
     roleView.told,
     ctrlView.told,
     val first = { ...notice, phase: WAITING, target: ROLE, attempts: 1, sent: now, raised: now, outstanding: true }
     if (takes(roleView))
-      all { notice' = first, rows' = Set(rowOf(1, ROLE, false)) }
+      all { notice' = first, rows' = Set(rowOf(1, ROLE, now)) }
     else if (takes(ctrlView))
-      all { notice' = { ...first, target: CTRL }, rows' = Set(rowOf(1, CTRL, false)) }
+      all { notice' = { ...first, target: CTRL }, rows' = Set(rowOf(1, CTRL, now)) }
     else
       all { notice' = { ...first, phase: OUTAGE, outstanding: false }, rows' = rows },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
-    ctrlView' = ctrlView, answers' = answers, copies' = copies, letters' = letters, spent' = spent, watch' = watch,
+    ctrlView' = ctrlView, answers' = answers, copies' = copies, reports' = reports, spent' = spent, watch' = watch,
   }
 
   /// The core's settle at an event: a notice that must move moves on (settle, Notice/Step.lean:85-86).
@@ -314,9 +339,9 @@ module notice_delivery {
     mustMove,
     val after = movedOn
     all { notice' = after.notice, rows' = after.rows },
-    watch' = { ...watch, fellBack: watch.fellBack or notice.held },
+    watch' = { ...movedOn.watch, fellBack: watch.fellBack or notice.held and takes(viewOf(notice.target)) },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
-    ctrlView' = ctrlView, answers' = answers, copies' = copies, letters' = letters, spent' = spent,
+    ctrlView' = ctrlView, answers' = answers, copies' = copies, reports' = reports, spent' = spent,
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -328,33 +353,40 @@ module notice_delivery {
   /// stores the message for a live holder (200), or a forward to it fails (504); with no live
   /// holder it keeps the message on the lane under the row's key, or answers a repeat of a key
   /// whose copy is still inside its window with that copy (storeKeptRoleCopy), and answers 202;
-  /// with keep false it keeps nothing and answers 404. The answer may be lost, and the row is then
-  /// carried again: one claimant carries a row at a time.
+  /// with keep false it keeps nothing and answers 404. A repeat of a key the lane's holder already
+  /// took is answered with that copy and forwarded to no one (beforeForward's repeat,
+  /// api.go:770-776; roleSend.deliveredCopy), so a lost 200 costs the message no second delivery
+  /// and no second chance to fail. The answer may be lost, and the row is then carried again: one
+  /// claimant carries a row at a time.
   action carry(r: Row, forwardFails: bool, lose: bool): bool = all {
     rows.contains(r),
     not(r.answered),
-    not(r.paced),
+    now >= r.ready,
     not(answers.exists(a => forRow(r, a))),
     (forwardFails or lose) implies spent.losses < BUDGET.losses,
     val keep = keepFor
     val key = keyOf(r.attempt)
     val live = laneLive(r.target)
     val standing = copies.filter(c => c.lane == r.target and c.key == key and c.state == "kept" and not(expired(c)))
-    val outcome = if (live and not(forwardFails)) OK_REACHED
+    val took = copies.exists(c => c.lane == r.target and c.key == key and (c.state == "stored" or c.state == "taken"))
+    val outcome = if (took or (live and not(forwardFails))) OK_REACHED
       else if (live) FAILED
       else if (keep) OK_HELD
       else FAILED
     all {
-      copies' = if (not(live) and keep and standing == Set())
-        copies.union(Set({ lane: r.target, key: key, store: now + skew, state: "kept" }))
+      copies' = if (took) copies
+        else if (live and not(forwardFails))
+          copies.union(Set({ lane: r.target, key: key, store: now + skew, state: "stored" }))
+        else if (not(live) and keep and standing == Set())
+          copies.union(Set({ lane: r.target, key: key, store: now + skew, state: "kept" }))
         else copies,
       answers' = if (lose) answers else answers.union(Set({ attempt: r.attempt, target: r.target, outcome: outcome })),
-      watch' = if (outcome == OK_REACHED) tookOn(watch, r.target, false) else watch,
+      watch' = if (outcome == OK_REACHED and not(took)) tookOn(watch, r.target, false) else watch,
       rows' = rows.exclude(Set(r)).union(Set({ ...r, carries: r.carries + 1, mayHaveKept: r.mayHaveKept or (lose and keep) })),
     },
     spent' = if (forwardFails or lose) { ...spent, losses: spent.losses + 1 } else spent,
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
-    ctrlView' = ctrlView, notice' = notice, letters' = letters,
+    ctrlView' = ctrlView, notice' = notice, reports' = reports,
   }
 
   /// Envoy's answer reaches the executor, which finishes the attempt's row and gives the core the
@@ -366,33 +398,34 @@ module notice_delivery {
     if (open == Set())
       all { notice' = notice, rows' = rows, watch' = watch }
     else
-      val r = open.fold({ attempt: 0, target: "", carries: 0, paced: false, mayHaveKept: false, answered: false }, (acc, x) => x)
+      val r = open.fold({ attempt: 0, target: "", ready: 0, carries: 0, mayHaveKept: false, answered: false }, (acc, x) => x)
       val outcome = resultOf(r, a)
       if (answersCurrent(a.attempt, a.target))
         val after = resulted(outcome)
         all {
           notice' = after.notice,
           rows' = after.rows.map(x => if (forRow(x, a)) { ...x, answered: true } else x),
-          watch' = { ...watch, reachedUntaken: watch.reachedUntaken or
+          watch' = { ...after.watch, reachedUntaken: after.watch.reachedUntaken or
             (outcome == OK_REACHED and not(if (a.target == ROLE) watch.roleTook else watch.ctrlTook)) },
         }
       else
         all { notice' = notice, rows' = rows.map(x => if (forRow(x, a)) { ...x, answered: true } else x), watch' = watch },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
-    ctrlView' = ctrlView, copies' = copies, letters' = letters, spent' = spent,
+    ctrlView' = ctrlView, copies' = copies, reports' = reports, spent' = spent,
   }
 
   /// Envoy hands a kept copy inside its window to the lane's live session (drainKeptRole,
-  /// role_keep.go:1154-1189).
+  /// role_keep.go:1154-1189) and tells its sender that a session took it.
   action handOver(c: Copy): bool = all {
     copies.contains(c),
     c.state == "kept",
     laneLive(c.lane),
     not(expired(c)),
     copies' = copies.exclude(Set(c)).union(Set({ ...c, state: "taken" })),
+    reports' = reports.union(Set({ lane: c.lane, key: c.key, took: true, due: now + LETTER })),
     watch' = tookOn(watch, c.lane, true),
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
-    ctrlView' = ctrlView, notice' = notice, rows' = rows, answers' = answers, letters' = letters, spent' = spent,
+    ctrlView' = ctrlView, notice' = notice, rows' = rows, answers' = answers, spent' = spent,
   }
 
   /// A walk drops a kept copy past its window and sends its sender a dead letter
@@ -403,22 +436,37 @@ module notice_delivery {
     expired(c),
     lose implies spent.losses < BUDGET.losses,
     copies' = copies.exclude(Set(c)).union(Set({ ...c, state: "dropped" })),
-    letters' = if (lose) letters else letters.union(Set({ lane: c.lane, key: c.key })),
+    reports' = if (lose) reports else reports.union(Set({ lane: c.lane, key: c.key, took: false, due: now + LETTER })),
     spent' = if (lose) { ...spent, losses: spent.losses + 1 } else spent,
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
     ctrlView' = ctrlView, notice' = notice, rows' = rows, answers' = answers, watch' = watch,
   }
 
-  /// A dead letter reaches the daemon, on time or late: the core moves the notice on when it names
-  /// the copy of the current attempt, and changes nothing otherwise.
-  action letter(l: Letter): bool = all {
-    letters.contains(l),
-    letters' = letters.exclude(Set(l)),
-    if (letterCurrent(l))
+  /// A report of a kept copy reaches the daemon: a receipt of the copy of the current publish ends
+  /// the notice, as Envoy's 200 does, and its dead letter moves the notice on, from the role to the
+  /// controller and from the controller into the outage item. A report of another copy changes
+  /// nothing.
+  action report(p: Report): bool = all {
+    reports.contains(p),
+    reports' = reports.exclude(Set(p)),
+    if (reportCurrent(p) and p.took)
+      all {
+        notice' = { ...notice, phase: REACHED, held: false, outstanding: false },
+        rows' = rows,
+        watch' = { ...watch, receipted: true },
+      }
+    else if (reportCurrent(p))
       val after = movedOn
-      all { notice' = after.notice, rows' = after.rows, watch' = watch }
+      all {
+        notice' = after.notice,
+        rows' = after.rows,
+        watch' = { ...after.watch, outageOnLetter: after.watch.outageOnLetter or (notice.target == CTRL) },
+      }
     else
-      all { notice' = notice, rows' = rows, watch' = { ...watch, lateLetter: watch.lateLetter or notice.phase != WAITING or notice.target != l.lane } },
+      all {
+        notice' = notice, rows' = rows,
+        watch' = { ...watch, lateLetter: watch.lateLetter or notice.phase != WAITING or notice.target != p.lane },
+      },
     now' = now, skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView,
     ctrlView' = ctrlView, answers' = answers, copies' = copies, spent' = spent,
   }
@@ -427,14 +475,14 @@ module notice_delivery {
   // Time.
   // ---------------------------------------------------------------------------------------------
 
-  /// Work that must happen before time goes on: a row to carry, an answer to deliver, a copy past
-  /// its window that the walk has not dropped within SWEEP, and the core's settle. Holder events,
-  /// handovers and dead letters may wait any time. A publish again after a failed one waits for the
-  /// next time unit.
+  /// Work that must happen before time goes on: a row the executor must carry by now, an answer to
+  /// deliver, a copy past its window that no walk dropped within SWEEP, a report due at the daemon,
+  /// and the core's settle. Holder events and handovers may wait any time.
   val due: bool = or {
-    rows.exists(r => not(r.answered) and not(r.paced) and not(answers.exists(a => forRow(r, a)))),
+    rows.exists(r => not(r.answered) and now >= r.ready + CARRY and not(answers.exists(a => forRow(r, a)))),
     answers != Set(),
     copies.exists(c => c.state == "kept" and now >= c.store + KEEP + 1 + SWEEP),
+    reports.exists(p => now >= p.due),
     mustMove,
   }
 
@@ -444,9 +492,8 @@ module notice_delivery {
     not(due),
     notice.phase == WAITING or copies.exists(c => c.state == "kept"),
     now' = now + 1,
-    rows' = rows.map(r => { ...r, paced: false }),
     skew' = skew, keepFor' = keepFor, role' = role, ctrl' = ctrl, roleView' = roleView, ctrlView' = ctrlView,
-    notice' = notice, answers' = answers, copies' = copies, letters' = letters, spent' = spent, watch' = watch,
+    notice' = notice, rows' = rows, answers' = answers, copies' = copies, reports' = reports, spent' = spent, watch' = watch,
   }
 
   action step = any {
@@ -461,8 +508,8 @@ module notice_delivery {
     nondet c = copies.oneOf()
     nondet lose = Set(false, true).oneOf()
     any { handOver(c), drop(c, lose) },
-    nondet l = letters.oneOf()
-    letter(l),
+    nondet p = reports.oneOf()
+    report(p),
     roleChanges,
     ctrlChanges,
     nondet t = Set(ROLE, CTRL).oneOf()
@@ -475,7 +522,7 @@ module notice_delivery {
   // ---------------------------------------------------------------------------------------------
 
   /// G6 (notice_reaches_someone, Notice/Spec.lean:196-212): each notice reaches a session of its
-  /// recipient, or the controller within the bound, or the outage item: a notice still waiting at
+  /// recipient, or the controller, or the outage item, within the bound: a notice still waiting at
   /// its recipient BOUND after its raise has a role session that took it, and one still waiting at
   /// the controller BOUND after it went there has a session that took it.
   val reachesSomeone: bool = and {
@@ -483,30 +530,40 @@ module notice_delivery {
     (notice.phase == WAITING and notice.target == CTRL and now > notice.sent + BOUND) implies watch.ctrlTook,
   }
 
-  /// The exactly-one pair: no role session takes a copy of the notice after a controller session
-  /// took one.
-  val exactlyOnePair: bool = not(watch.lateRoleTake)
+  /// The exactly-one pair, both ways: no role session takes a copy of the notice after a controller
+  /// session took one, and the controller takes none after a role session took one. The named
+  /// exception is R14's at-once move: a holder that stops taking the notice sends it to the
+  /// controller at once, while Envoy keeps its copy for the role's next holder to the end of its
+  /// own window, and Envoy's listener has no route by which a sender withdraws that copy.
+  val exactlyOnePair: bool = not(watch.lateRoleTake or watch.lateCtrlTake) or watch.atOnceFromRole
 
   /// Envoy's reached means a session took the publish (NT-12): the core ends no notice as reached
   /// that no session took.
   val reachedMeansTaken: bool = not(watch.reachedUntaken)
 
-  /// Witness: a role session took a copy Envoy kept for it after a held answer (the keep path,
-  /// NT-10): today's keep-false publish cannot reach it.
+  /// Witness: a session took a copy Envoy kept for it after a held answer (the keep path, NT-10):
+  /// today's keep-false publish cannot reach it.
   val keptCopyTaken: bool = watch.keptTaken
+
+  /// Witness: the receipt of a taken copy ended the notice, so the controller got no copy of it.
+  val receiptEndedIt: bool = watch.receipted and not(watch.ctrlTook)
+
+  /// Witness: the named exception: the core moved the notice on from the role at once, the
+  /// controller took it, and the role's next holder then took Envoy's copy of it.
+  val keptCopyAfterAtOnceMove: bool = watch.lateRoleTake and watch.atOnceFromRole
+
+  /// Witness: the dead letter of the controller's own kept copy wrote the notice into the outage
+  /// item, the dead-letter rule at the controller stage.
+  val outageOnControllerLetter: bool = watch.outageOnLetter
 
   /// Witness: a dead letter that is missing or late: the core moved a held notice on at its own
   /// point, and the controller took it.
   val fellBackWithoutLetter: bool = watch.fellBack and watch.ctrlTook
 
-  /// Witness: a dead letter that came late, after the core had moved the notice on.
+  /// Witness: a report that came late, after the core had moved the notice on.
   val lateLetterIgnored: bool = watch.lateLetter
 
   /// Witness: today's protocol delivers by a failed answer and a publish again: a role session
   /// took a later attempt of a notice published with keep false.
   val deliveredOnRepublish: bool = not(keepFor) and watch.roleTook and notice.attempts >= 2 and notice.target == ROLE
-
-  /// Witness: a role session took a kept copy, and the controller was sent the notice too, since
-  /// Envoy tells the daemon of a dropped copy but not of a taken one.
-  val takenAndEscalated: bool = watch.keptTaken and notice.target == CTRL
 }

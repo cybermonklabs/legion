@@ -290,12 +290,22 @@
           "name": "level-re-read-keeps-the-sequence",
           "patch": "tests/models/dispatch-intake/faults/level-re-read-keeps-the-sequence.patch",
           "violates": "appliedOnce"
+        },
+        {
+          "name": "held-level-row",
+          "patch": "tests/models/dispatch-intake/faults/held-level-row.patch",
+          "violates": "appliedOnce"
+        },
+        {
+          "name": "replay-while-held",
+          "patch": "tests/models/dispatch-intake/faults/replay-while-held.patch",
+          "violates": "appliedOnce"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 30 },
+          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 35 },
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
         "deep": {
@@ -324,10 +334,12 @@
         { "name": "exactlyOnePair", "kind": "hold" },
         { "name": "reachedMeansTaken", "kind": "hold" },
         { "name": "keptCopyTaken", "kind": "witness" },
+        { "name": "receiptEndedIt", "kind": "witness" },
+        { "name": "keptCopyAfterAtOnceMove", "kind": "witness" },
+        { "name": "outageOnControllerLetter", "kind": "witness" },
         { "name": "fellBackWithoutLetter", "kind": "witness" },
         { "name": "lateLetterIgnored", "kind": "witness" },
-        { "name": "deliveredOnRepublish", "kind": "witness" },
-        { "name": "takenAndEscalated", "kind": "witness" }
+        { "name": "deliveredOnRepublish", "kind": "witness" }
       ],
       "faults": [
         {
@@ -351,8 +363,8 @@
           "violates": "exactlyOnePair"
         },
         {
-          "name": "held-moved-early",
-          "patch": "tests/models/notice-delivery/faults/held-moved-early.patch",
+          "name": "no-receipt",
+          "patch": "tests/models/notice-delivery/faults/no-receipt.patch",
           "violates": "exactlyOnePair"
         },
         {
@@ -364,7 +376,7 @@
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 60 },
+          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 70 },
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
         "deep": {

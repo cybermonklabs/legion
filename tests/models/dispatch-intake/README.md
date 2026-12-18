@@ -20,13 +20,14 @@ how many give-ups an operator replays.
 
 | Depth | Bounds | What it takes |
 | --- | --- | --- |
-| `ci` | 3 writes, 1 failed handling, 1 consumer loss; no second copy, retention deletion, restart or replay | 33 s wall (TLC over 89,944 states) |
-| `deep` | the same, with a second copy of one event, one retention deletion, one restart and one replay | the `deep` profile's own bounds |
+| `ci` | 3 writes, 1 failed handling, 1 consumer loss, 1 replay; no second copy, retention deletion or restart | 39 s wall (TLC over 106,054 states) |
+| `deep` | the same, with a second copy of one event, one retention deletion and one restart | the `deep` profile's own bounds |
 
 The `ci` bounds hold each planted fault's counterexample: the give-up and the gap each need one
-failed handling or one consumer loss, the reopen needs three writes, and the level re-read needs two
-writes of one issue. The second copy, the retention deletion, the restart and the replay make the
-state space too large for the five-minute `ci` limit, so `deep` checks them.
+failed handling or one consumer loss, the reopen needs three writes, the level re-read needs two
+writes of one issue, and the two hold faults need a replay or a late delivery after a held read.
+The second copy, the retention deletion and the restart make the state space too large for the
+five-minute `ci` limit, so `deep` checks them.
 
 ## What the model states
 
@@ -42,37 +43,41 @@ Each model action is one step of one process.
 | `handlingFails` | A failed handling is recorded as an open failure (`recordFailure`, `intake/giveup.go:423`) and the message is naked. |
 | `giveUp` | A message that failed to the bound is given up (`consumerRun.failed`, `giveup.go:371`), its position recorded, and the issue reconcile is told its issue (`wakeOnGiveUps`, `giveup.go:524-548`; the daemon's `wakeIssueReconcile`, `daemon/issue_reconcile.go:56-64`). |
 | `sweep` | The failure sweep gives up an open failure the consumer moved past (`failureSweep`, `giveup.go:584-700`) and tells the reconcile its issue. |
-| `replay` | The operator's or the controller's replay of a give-up (`legion intake replay`, `GiveUps.Replay`, `intake/replay.go:131`), through the same read-back and apply. |
+| `replay` | The operator's or the controller's replay of a give-up (`legion intake replay`, `GiveUps.Replay`, `intake/replay.go:131`), through the same read-back and apply. A replay of an issue admission holds a row of waits for that row's release (`replayWaits`): `GiveUps.Replay` answers it failed with `intake.ReplayHeldError` and leaves the give-up open (cybermonklabs/legion#10366). |
 | `dropConsumer`, `createConsumer` | The consumer goes from the server and is made again (`createConsumer`, `consume.go:622-659`): at the stored position, or at the next message when the daemon stores none. A consumer made at the next message, or at a position the stream deleted, tells the reconcile to read every issue (`toldOfGap`, `consume.go:632` and `:656`; `wakeIssueRelist`, `issue_reconcile.go:69-74`). |
 | `expire` | The stream's retention deletes its oldest message while no consumer reads it. |
-| `reconcile`, `release` | One pass of the issue reconcile (`reconcileOwed`, `issue_reconcile.go:98-135`, and `reconcileIssues`, `:248-367`) reads each owed issue's row, or every issue's, and applies each row the reading has run past through the listing. Admission applies such a row at once when the Dispatch consumer has reached the stream's last message, and otherwise holds it for the consumer to catch up (`admit.go:1590`, `:1773-1775` and `holdDeferred`), which `release` then applies. |
-| `restart` | A daemon restart: what the reconcile owed was in memory and is lost, and the boot listing reads every issue (`relistCovered`, `issue_reconcile.go:79-83`). The server keeps the consumer and its unacknowledged messages. |
+| `reconcile`, `release` | One pass of the issue reconcile (`reconcileOwed`, `issue_reconcile.go:98-135`, and `reconcileIssues`) reads each owed issue's row, or every issue's, and applies each row the reading has run past through the listing. Admission applies such a row at once when the Dispatch consumer has reached the stream's last message. Otherwise it applies a level row at once (`summaryLevel`) and holds a row that moves the copy's status for the consumer to catch up (`applySummary` with hold set, and `holdDeferred`), which `release` then applies. The Go also keeps a level row's key in its hold, for the decisions that wait on the consumer (a promotion, an adoption); the model has no such decision, so it keeps no held row for a level read. The daemon has seen every row it read, held or not. |
+| `restart` | A daemon restart: what the reconcile owed and admission held was in memory and is lost, and the boot listing reads every issue (`relistCovered`, `issue_reconcile.go:79-83`). The server keeps the consumer and its unacknowledged messages. What the daemon has seen of an issue is then what its record holds. |
 
 ## Properties
 
 | Property | Kind | Claim |
 | --- | --- | --- |
 | `everyChangeReaches` | hold | Every status change Dispatch commits, a reopen's ancestors included, reaches the daemon: once nothing is left to read, the daemon's copy of each issue shows Dispatch's status. |
-| `appliedOnce` | hold | No event changes the daemon's copy twice, and no event changes it after the daemon has seen Dispatch hold a later sequence of that issue. |
+| `appliedOnce` | hold | No event changes the daemon's copy twice, and no event changes it after the daemon has seen Dispatch hold a later sequence of that issue, unless the stream delivers it while admission holds a row of that issue that moves the copy: that hold waits for those events, which carry the move's author, and they apply in their order before the row. A level row supersedes the events behind it, so an event applied behind one moves the copy back through a state Dispatch has left. The model's record has no phase; in the Go such an event can stop a running root that no later event starts again, which is why it counts. |
 | `reopenReached` | witness | A reopen under a closed parent moved both rows, and both copies show them open again. |
 | `giveUpRepaired` | witness | After a give-up, the reconcile made each copy level with Dispatch's row. |
 
 "Nothing is left to read" (`quiet`) means: Dispatch published its whole log, the consumer exists and delivered every message, none is unacknowledged, no open failure waits for the sweep, and the reconcile owes no read.
 A given-up message that waits for a replay nobody owes does not count.
 
-## Planted faults and today's defect
+## Planted faults and the defects found
 
 | Fault | What it removes | Property it breaks |
 | --- | --- | --- |
 | `give-up-without-re-read` | A give-up tells the reconcile nothing. | `everyChangeReaches` |
 | `gap-without-re-read` | A consumer made past a gap tells the reconcile nothing. | `everyChangeReaches` |
 | `ancestor-without-event` | A reopen under a closed parent moves the parent with no event of its own. | `everyChangeReaches` |
-| `level-re-read-keeps-the-sequence` | Today's reconcile: a row past the record with the same status, label and parent is not stale (`issueStale`, `issue_reconcile.go:147-153`), so nothing is written (`:307-316`) and the record keeps its old sequence. | `appliedOnce` |
+| `level-re-read-keeps-the-sequence` | The reconcile on `main`: a row past the record with the same status, label and parent is not stale (`issueStale`, `issue_reconcile.go:147-153`), so nothing is written and the record keeps its old sequence. | `appliedOnce` |
+| `held-level-row` | Admission holds a level row for the Dispatch consumer, unapplied, as it holds a row that moves the copy: the window of cybermonklabs/legion#10366's first head, which DeepAudit10366's probe 1 found. | `appliedOnce` |
+| `replay-while-held` | A replay applies while admission holds a newer row of its issue, as `GiveUps.Replay` did on `main`: it passes the handlers' fence of the record's sequence alone (`engine_dispatch.go:108`). | `appliedOnce` |
 
-`level-re-read-keeps-the-sequence` is the code on `main`, not a planted fault.
-Its counterexample: a person moves `P` to backlog and back to todo; the reconcile reads `P` as todo at sequence 3, finds it level and writes nothing; the backlog event, delivered late or replayed from its give-up, is above the record's sequence 1, applies, and stops the issue while Dispatch shows todo.
-The model's rule, which the checks pass, moves a level record's sequence up to the row's, and takes the row's title, rank and priority with it.
-The fix, with this counterexample replayed as Go tests against the real reconcile, the real give-up replay and a Dispatch stand-in, is in the pull request this one's body names.
+`level-re-read-keeps-the-sequence`, `held-level-row` and `replay-while-held` are each the Go as this model found it, not only planted faults.
+Each is fixed in cybermonklabs/legion#10366, and each counterexample is replayed there as a Go test against the real reconcile, the real give-up replay and a Dispatch stand-in; here each fault is the regression check of its fix.
+
+- `level-re-read-keeps-the-sequence`: a person moves `P` to backlog and back to todo; the reconcile reads `P` as todo at sequence 3, finds it level and writes nothing; the backlog event, delivered late or replayed from its give-up, is above the record's sequence 1, applies, and stops the issue while Dispatch shows todo. The rule the checks pass moves a level record's sequence up to the row's, with the row's title, rank and priority.
+- `held-level-row`: the same, with the Dispatch consumer behind its stream, so admission holds the level row and the record keeps sequence 1 until the release. The rule the checks pass applies a level row at once.
+- `replay-while-held`: a row that moves the copy (a person's done and then their todo, both given up) is held while the consumer is behind its stream, and the operator replays the done's give-up meanwhile; the done applies above the record's old sequence and closes the issue, and the release then applies the todo to a closed issue. The rule the checks pass has the replay wait for the release.
 
 ## Assumptions
 
@@ -116,6 +121,6 @@ With `MODELS_JAVA=1`, the run checks each property and fault in TLC as well.
 ## Results
 
 `models run dispatch-intake --depth ci --enforce-limit` with `MODELS_JAVA=1`, at the bounds above:
-33.0 s of wall time against the five-minute limit, every check passing.
-TLC decides both holds over 89,944 states in 19.9 s, simulation reaches both witnesses in 14.3 s,
-and each of the four faults is caught in simulation within 3.5 s.
+38.7 s of wall time against the five-minute limit, all 13 checks passing.
+TLC decides both holds over 106,054 states in 24.6 s, simulation reaches both witnesses, and
+each of the six faults is caught in simulation within 4.4 s.

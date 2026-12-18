@@ -3,7 +3,7 @@
 # keptCopyTaken becomes unreachable.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -338,3 +338,3 @@ module notice_delivery {
+@@ -366,3 +366,3 @@ module notice_delivery {
      (forwardFails or lose) implies spent.losses < BUDGET.losses,
 -    val keep = keepFor
 +    val keep = false

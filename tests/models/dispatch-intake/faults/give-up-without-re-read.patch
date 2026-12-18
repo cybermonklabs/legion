@@ -2,7 +2,7 @@
 # the status change its message carried never reaches the daemon; violates everyChangeReaches.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
-@@ -134,3 +134,3 @@ module dispatch_intake {
+@@ -154,3 +154,3 @@ module dispatch_intake {
    /// ConsumerSpec.DispatchGivenUp, the daemon's wakeIssueReconcile, issue_reconcile.go:56-64).
 -  pure def oweOnGiveUp(o: Owed, issue: str): Owed = { ...o, issues: o.issues.union(Set(issue)) }
 +  pure def oweOnGiveUp(o: Owed, issue: str): Owed = o

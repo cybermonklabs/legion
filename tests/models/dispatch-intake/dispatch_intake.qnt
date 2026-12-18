@@ -62,8 +62,11 @@ module dispatch_intake {
   type Intake = { position: int, processed: Set[int], open: Set[int], givenUp: Set[int] }
 
   /// A row of Dispatch the listing held for the consumer to catch up (admit's applySummary with
-  /// hold set, and holdDeferred): the issue, the row, and the stream index the consumer must reach.
-  type Held = { issue: str, row: Row, target: int }
+  /// hold set, and holdDeferred): the issue, the row, the stream index the consumer must reach, and
+  /// whether the row moved the copy's status when it was held (moves). Only a row that moves the
+  /// copy waits for the events behind it: those events carry the move's author. A level row
+  /// supersedes the events behind it, which carry no move it needs.
+  type Held = { issue: str, row: Row, target: int, moves: bool }
 
   /// What the issue reconcile owes (the daemon's issueReconcileOwed, kept in memory): every issue,
   /// or these; and the rows admission holds for the consumer to catch up, in memory too.
@@ -111,8 +114,12 @@ module dispatch_intake {
 
   /// The daemon applies event id (readDispatchFact, consume.go:1573-1638, then the engine's
   /// Outdates check, engine_dispatch.go:108): an event applied before is a duplicate; one at or
-  /// below the copy's sequence is outdated and changes nothing; any other moves the copy.
-  def applied(id: int): { records: str -> Row, processed: Set[int], watch: Watch } = {
+  /// below the copy's sequence is outdated and changes nothing; any other moves the copy. waited
+  /// says the stream delivers the event while admission holds a row of its issue for the consumer to
+  /// reach it, which is what the hold waits for: such an event may apply below a row the daemon
+  /// read. Any other event that applies below a row the daemon has read of its issue moves the copy
+  /// back to a state Dispatch has left (Watch.regressed).
+  def applied(id: int, waited: bool): { records: str -> Row, processed: Set[int], watch: Watch } = {
     val e = eventOf(id)
     if (intake.processed.contains(id))
       { records: records, processed: intake.processed, watch: watch }
@@ -125,10 +132,23 @@ module dispatch_intake {
         watch: {
           known: watch.known.set(e.issue, max(watch.known.get(e.issue), e.seq)),
           applied: watch.applied.set(id, watch.applied.get(id) + 1),
-          regressed: watch.regressed or e.seq < watch.known.get(e.issue),
+          regressed: watch.regressed or (e.seq < watch.known.get(e.issue) and not(waited)),
         },
       }
   }
+
+  /// Whether the stream delivers the message at index at while admission holds a row of its issue
+  /// that moves the copy: the hold waits for the events the stream delivers of that issue, which
+  /// then apply in their order before the row.
+  def holdWaitsFor(at: int): bool = owed.held.exists(h => h.issue == issueAt(at) and h.moves)
+
+  /// Whether a replay of the given-up message at index at may apply now: no row of its issue is held.
+  def replayWaits(at: int): bool = not(owed.held.exists(h => h.issue == issueAt(at)))
+
+  /// Whether admission holds a row the reconcile read for the consumer, rather than applying it at
+  /// once: a row that moves the copy's status is held; a level row, which moves nothing an event
+  /// would move, is applied at once (admit's summaryLevel), so the copy takes its sequence.
+  pure def holdsRow(copy: Row, row: Row): bool = row.seq > copy.seq and row.status != copy.status
 
   /// The give-up's wake of the issue reconcile (wakeOnGiveUps, giveup.go:524-548, which calls
   /// ConsumerSpec.DispatchGivenUp, the daemon's wakeIssueReconcile, issue_reconcile.go:56-64).
@@ -273,7 +293,7 @@ module dispatch_intake {
   /// message, and acknowledges it.
   action handle(d: Delivery): bool = all {
     deliveries.contains(d),
-    val after = applied(stream[d.at].event)
+    val after = applied(stream[d.at].event, holdWaitsFor(d.at))
     all {
       records' = after.records,
       watch' = after.watch,
@@ -329,11 +349,15 @@ module dispatch_intake {
   }
 
   /// An operator's or the controller's replay of a given-up message (GiveUps.Replay): the same
-  /// read-back and apply as a delivery's.
+  /// read-back and apply as a delivery's. A replay of a message whose issue admission holds a row of
+  /// waits for that row's release (replayWaits): the held row is newer than the replayed event, and
+  /// the hold waits only for what the stream delivers. GiveUps.Replay answers such a replay failed
+  /// with intake.ReplayHeldError and leaves the give-up open (cybermonklabs/legion#10366).
   action replay(at: int): bool = all {
     intake.givenUp.contains(at),
     spent.replays < BUDGET.replays,
-    val after = applied(stream[at].event)
+    replayWaits(at),
+    val after = applied(stream[at].event, false)
     all {
       records' = after.records,
       watch' = after.watch,
@@ -361,29 +385,25 @@ module dispatch_intake {
   /// One pass of the issue reconcile over what it owes (reconcileOwed, issue_reconcile.go:98-135):
   /// it reads each owed issue's row from Dispatch, or every issue's, and applies each row past the
   /// copy through the listing (reconcileListing, workflow.go:832). Admission applies a row at once
-  /// where the consumer has caught up to the stream's last message (DispatchTarget), and otherwise
-  /// holds it until the consumer catches up (admit's reconcile and applySummary with hold set,
-  /// admit.go:1590 and :1773-1775), so the events the stream holds apply first.
+  /// where the consumer has caught up to the stream's last message (DispatchTarget). Otherwise it
+  /// applies a level row at once and holds a row that moves the copy's status until the consumer
+  /// catches up (admit's applySummary with hold set, and summaryLevel), so the events the stream
+  /// holds of that issue apply first. The daemon has read every row it read, held or not.
   action reconcile: bool = all {
     owed.every or owed.issues != Set(),
     consumer.exists,
     val read = if (owed.every) ISSUES else owed.issues
     val target = stream.length()
-    if (caughtUpTo(target))
-      all {
-        records' = records.keys().mapBy(i =>
-          if (read.contains(i)) reread(records.get(i), dispatch.get(i)) else records.get(i)),
-        watch' = { ...watch, known: watch.known.keys().mapBy(i =>
-          if (read.contains(i)) max(watch.known.get(i), dispatch.get(i).seq) else watch.known.get(i)) },
-        owed' = { ...NONE_OWED, held: owed.held },
-      }
-    else
-      all {
-        records' = records,
-        watch' = watch,
-        owed' = { ...NONE_OWED, held: owed.held.union(read.filter(i => dispatch.get(i).seq > records.get(i).seq)
-          .map(i => { issue: i, row: dispatch.get(i), target: target })) },
-      },
+    val caught = caughtUpTo(target)
+    val held = read.filter(i => not(caught) and holdsRow(records.get(i), dispatch.get(i)))
+    all {
+      records' = records.keys().mapBy(i =>
+        if (read.contains(i) and not(held.contains(i))) reread(records.get(i), dispatch.get(i)) else records.get(i)),
+      watch' = { ...watch, known: watch.known.keys().mapBy(i =>
+        if (read.contains(i)) max(watch.known.get(i), dispatch.get(i).seq) else watch.known.get(i)) },
+      owed' = { ...NONE_OWED, held: owed.held.union(held.map(i =>
+        { issue: i, row: dispatch.get(i), target: target, moves: dispatch.get(i).status != records.get(i).status })) },
+    },
     dispatch' = dispatch, log' = log, published' = published, stream' = stream,
     consumer' = consumer, deliveries' = deliveries, intake' = intake, spent' = spent,
   }
@@ -403,13 +423,15 @@ module dispatch_intake {
   /// A daemon restart: what the reconcile owed and admission held was in memory and is lost, and
   /// the boot's own listing reads every issue (relistCovered, issue_reconcile.go:79-83), which the
   /// model states as a read of every issue owed. The server keeps the consumer and its
-  /// unacknowledged deliveries.
+  /// unacknowledged deliveries. What the daemon has seen of each issue is what its record holds: a
+  /// row it read and held was in memory, and the restarted daemon has not seen it.
   action restart: bool = all {
     spent.restarts < BUDGET.restarts,
     owed' = { every: true, issues: Set(), held: Set() },
     spent' = { ...spent, restarts: spent.restarts + 1 },
+    watch' = { ...watch, known: records.keys().mapBy(i => records.get(i).seq) },
     dispatch' = dispatch, log' = log, published' = published, stream' = stream,
-    consumer' = consumer, deliveries' = deliveries, intake' = intake, records' = records, watch' = watch,
+    consumer' = consumer, deliveries' = deliveries, intake' = intake, records' = records,
   }
 
   action environment = any {
