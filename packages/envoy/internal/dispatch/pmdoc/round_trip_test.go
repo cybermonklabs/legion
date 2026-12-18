@@ -633,3 +633,21 @@ func TestItemCountBoundsWhatUpdateInserts(t *testing.T) {
 		}
 	}
 }
+
+// LossyAsBaseBytes writes a node no markdown spells as the release before wrote it and every other
+// node as Render writes it: beside a title whose blank line Render spells, an HTML value `~~~` alone
+// in a paragraph is written as it stands, where Render writes its nearest spelling.
+func TestLossyAsBaseBytesWritesOnlyTheLossyNodeAsTheBaseDid(t *testing.T) {
+	t.Parallel()
+	tree := roundTripDoc(
+		roundTripParagraph(roundTripHTML("~~~")),
+		roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")),
+	)
+	const spellable = "see [x](https://u.test \"a\n&#10;b\")\n"
+	if rendered, err := Render(tree); err != nil || rendered != "\\~~~\n\n"+spellable {
+		t.Fatalf("Render() = %q, %v, want the HTML value's nearest spelling beside the title's faithful one", rendered, err)
+	}
+	if lossy, err := LossyAsBaseBytes(tree); err != nil || lossy != "~~~\n\n"+spellable {
+		t.Fatalf("LossyAsBaseBytes() = %q, %v, want the HTML value as it stands beside the title's faithful spelling", lossy, err)
+	}
+}

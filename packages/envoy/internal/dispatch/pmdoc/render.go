@@ -169,9 +169,10 @@ func Render(doc *Node) (string, error) {
 // at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
 // budget for each render would let a write across many tables add maxSpanCells cells for every one
 // of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
+// spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
+// the release before wrote it, so a write that leaves one is refused where that release refuses it.
 func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+	r, err := renderDocumentWith(doc, 0, true, false, renderOptions{spelled: true})
 	if err != nil {
 		return "", err
 	}

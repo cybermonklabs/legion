@@ -36,13 +36,6 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 			reason:   `with "<div>x</div>" is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block`,
 		},
 		{
-			name:     "a line break that reshapes the block it lands in",
-			document: "# Body.\n",
-			op:       model.EditOp{Op: "replace", Find: "Body.", With: "a `x\ny` b"},
-			field:    "with",
-			reason:   "with \"a `x\\ny` b\" is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
-		},
-		{
 			name:     "code holding a pipe in a table cell",
 			document: "| h |\n| --- |\n| Body. |\n",
 			tableID:  "table-1",
@@ -67,13 +60,15 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 
 // The positive control for those refusals: a replacement that leaves the block readable, in its
 // own shape, and its code writable in a cell is applied, so none of them refuses a write by
-// reading blocks the write never changed.
+// reading blocks the write never changed. A code span's line break in a level-one heading is
+// written setext, so the heading reads back as itself and the replace is taken.
 func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, document, with, want string }{
 		{"html inside a line", "Intro.\n\nfoo Body. bar\n", "<div>x</div>", "Intro.\n\nfoo <div>x</div> bar\n"},
 		{"code without a pipe in a cell", "| h |\n| --- |\n| Body. |\n", "`a b`", "| h |\n| --- |\n| `a b` |\n"},
 		{"plain text over a heading", "# Body.\n", "Other", "# Other\n"},
+		{"a code span's line break in a level-one heading", "# Body.\n", "a `x\ny` b", "a `x\ny` b\n===\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree := refusalTree(t, test.document, "")

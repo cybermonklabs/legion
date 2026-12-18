@@ -189,6 +189,20 @@ func BaseBytes(tree *Node) (string, error) {
 	return r.b.String(), nil
 }
 
+// LossyAsBaseBytes is the markdown tree is written as with no shape replaced by its nearest
+// spelling: each node of the five writers that no markdown spells is written as the release before
+// wrote it, which the parser refuses or reads back as another tree, and every other node as this
+// build writes it, a linked image's link and each faithful spelling among them. It is only ever
+// judged (docs' stored-text check of an edit), never stored: a write that leaves a node no markdown
+// spells is refused where, and in the words in which, that release refuses it.
+func LossyAsBaseBytes(tree *Node) (string, error) {
+	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderOptions{spelled: true})
+	if err != nil {
+		return "", err
+	}
+	return r.b.String(), nil
+}
+
 // ItemCount is the clocks a fresh write of block takes: the sum of the state vector of a new
 // document once block alone is written into its fragment (Update). pmdoc.Update's diff, writing a
 // tree whose block replaces another, inserts no more than that for it

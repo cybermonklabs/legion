@@ -575,8 +575,25 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
 	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
 	// refuses logs none of them.
+	//
+	// It judges the tree as written, not its spelling: a shape markdown spells reads back in its
+	// faithful spelling and is taken, and a node no markdown spells is judged in the bytes the
+	// release before writes it in (pmdoc.LossyAsBaseBytes), the text before it too, so the write is
+	// refused exactly where, and in the words in which, that release refuses it.
 	if opts.refuse != nil && !unchanged {
-		excused, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
+		judged, stored, previous := tree.Node(), markdown, beforeMarkdown
+		if spelled := write.spelled; spelled.changed() {
+			judged = spelled.written
+			if stored, err = pmdoc.LossyAsBaseBytes(judged); err != nil {
+				return err
+			}
+		}
+		if weighedFrom != nil && len(pmdoc.NearestLosses(weighedFrom)) > 0 {
+			if previous, err = pmdoc.LossyAsBaseBytes(weighedFrom); err != nil {
+				return err
+			}
+		}
+		excused, err := opts.refuse.judgeStored(weighedFrom != nil, previous, judged, stored)
 		if err != nil {
 			return err
 		}

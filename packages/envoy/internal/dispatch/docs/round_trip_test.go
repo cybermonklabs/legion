@@ -243,7 +243,9 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		}
 	})
 
-	t.Run("an inline delete that brings an HTML block's tag to a line's start", func(t *testing.T) {
+	// The line a hard break opens is written four columns in, so HTML that the delete brings to
+	// its start stays inline HTML: the tree reads back as written, and nothing is lost.
+	t.Run("an inline delete that brings an HTML tag to the line a hard break opens", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
@@ -259,8 +261,8 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		requireStored(t, service, artifactID, "lead\\\n\\<div> tail\n", nil)
-		requireLossLines(t, logs, "edit", "nearest-spelling", "writer=html shape=not-one-construct")
+		requireStored(t, service, artifactID, "lead\\\n    <div> tail\n", nil)
+		requireLossLines(t, logs, "edit", "")
 	})
 
 	t.Run("a suggestion accepted over the unsettled room", func(t *testing.T) {
@@ -582,8 +584,8 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if stored := latestVersionMarkdown(t, service, artifactID); stored != want || !strings.Contains(stored, "\\~~~") {
-					t.Fatalf("the version stores %q, want the written tree's rendering %q, its HTML values written \\~~~", stored, want)
+				if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
+					t.Fatalf("the version stores %q, want the written tree's rendering %q", stored, want)
 				}
 				room := liveTree(t, service, artifactID)
 				if !holdsHTML(room, "~~~") || !holdsHTML(nearCapStoredTree(t, service, artifactID), "~~~") {
@@ -654,24 +656,27 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 	})
 }
 
-// nearCapHTML is how many paragraphs, each an HTML value `~~~`, the last tree of a history
-// nearCapHistory builds holds: each one's spelling rewrites its paragraph, so the rewrite of them
-// all adds that many structs or more.
+// nearCapHTML is how many paragraphs, each the text x and an HTML value `~~~`, the last tree of a
+// history nearCapHistory builds holds: each one's spelling rewrites its paragraph, so the rewrite of
+// them all adds that many structs or more. The value follows text so that the release before reads
+// it back inside its own paragraph: an API write beside it is then judged as that release judges
+// it, and taken. Alone in its paragraph, `~~~` would open a fence there, and that release refuses
+// every write that changes the blocks after it.
 const nearCapHTML = 20
 
 // nearCapHistory stores a history of artifactID whose state holds maxUpdateItems structs less what
 // room answers for its last tree (none for a nil room). It is built as
 // TestAnUploadPastTheDecodeCapRebuildsTheDocument builds one - versions of letter paragraphs each
 // written over the last in a scratch document (pmdoc.Update), stored as one update - with a last
-// tree of nearCapHTML paragraphs each an HTML value `~~~`, then a paragraph, a paragraph of padding
-// text, and filler paragraphs and the deletions of characters of the padding that bring the state
-// to the count, one struct at a time at the end. It returns that last tree.
+// tree of nearCapHTML paragraphs each the text x and an HTML value `~~~`, then a paragraph, a
+// paragraph of padding text, and filler paragraphs and the deletions of characters of the padding
+// that bring the state to the count, one struct at a time at the end. It returns that last tree.
 func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(last *pmdoc.Node) int) *pmdoc.Node {
 	t.Helper()
 	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
 	var fixed []*pmdoc.Node
 	for range nearCapHTML {
-		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}})
+		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}, htmlNode("~~~")}})
 	}
 	fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
 	padding := []byte("p" + strings.Repeat("abcdefghij", 10))

@@ -189,10 +189,14 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 					editLiveTree(t, service, artifactID, damage)
 				}
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
-					t.Fatalf("the browser's text %q has no refused block", before)
-				}
 				tree := liveTree(t, service, artifactID)
+				// The room's text writes the old block-HTML paragraph in its nearest spelling, its
+				// value as text; the release before wrote it as it stands, which the parser refuses.
+				if base, err := pmdoc.LossyAsBaseBytes(tree); err != nil {
+					t.Fatal(err)
+				} else if _, err := pmdoc.ParseForWrite(base, nil); err == nil {
+					t.Fatalf("the browser's text as the release before writes it, %q, has no refused block", base)
+				}
 				var precondition *model.EditPrecondition
 				if conditional {
 					token, err := nodeToken(tree)
@@ -204,7 +208,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
 					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
 				}
-				want := strings.Replace(before, "<div>x</div> bar\n\n", "", 1)
+				want := strings.Replace(before, "\\<div>x</div> bar\n\n", "", 1)
 				if got := documentText(t, service, artifactID); want == before || got != want {
 					t.Fatalf("the delete stored %q, want %q", got, want)
 				}

@@ -1638,6 +1638,34 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
+		{name: "settlement's spelling repair", exercises: []string{"settlement.repairSpellings", "settlement.repairSpelling", "Service.applySuppressed", "Service.applyCaptured"}, run: func(t *testing.T) classifiedRow {
+			fixture := identifiedFixture(t, classifiedProse)
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
+			room.load(t)
+			from, _ := room.marks(t)
+			// A browser leaves an HTML value `~~~` alone in the third block, which no markdown
+			// spells: settlement writes its nearest spelling, the value as text, into the room.
+			editLiveTree(t, room.service, room.artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].Children = []*pmdoc.Node{htmlNode("~~~")}
+				return tree
+			})
+			settleCurrentGeneration(t, room.service, room.artifactID)
+			waitForLandedAppends(t, room.service, room.artifactID)
+			room.stream.take(t)
+			stored := len(room.stream.entries)
+			// The browser's edit and settlement's repair each rewrite the third block in place.
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}, {{ID: ids[2], Kind: "changed"}}}, both: func(t *testing.T) {
+				if repairs := room.stream.entriesFrom(from, originRepair); len(repairs) != 1 {
+					t.Errorf("the settlement made %d repairs, want one: its spelling repair", len(repairs))
+				}
+				waitForLandedAppends(t, room.service, room.artifactID)
+				room.stream.take(t)
+				if len(room.stream.entries) != stored {
+					t.Errorf("the room logged %d more commits once storeRepair had stored the repair, want none", len(room.stream.entries)-stored)
+				}
+			}}
+		}},
 		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
@@ -2314,14 +2342,14 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 // that is no room's, with the document and where it comes from. A function named here that the
 // tree lacks is no failure: the production commits change the list.
 var nonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":         "a document of the stored history it folds",
-	"stateTree":                  "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"Service.rebuildFork":        "the write's fork it rebuilds",
-	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
-	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation": "the write's fork",
-	"Service.applyMargin":        "the margin write's fork",
+	"storedHistoryHolds":           "a document of the stored history it folds",
+	"stateTree":                    "a fresh copy of a read point's encoded state",
+	"refuseUndecodable":            "a fresh copy of the write's fork's encoded state",
+	"Service.rebuildFork":          "the write's fork it rebuilds",
+	"lostWithSharedUpdates":        "a scratch document of the write's base and the answers",
+	"Service.mergedSinceRead":      "a scratch document merging the write's fork with the stored state",
+	"Service.applyLiveOperationIn": "the write's fork",
+	"Service.applyMargin":          "the margin write's fork",
 	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
 	// hands their callback; the room takes the write's publish (publishLiveWrite).
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
@@ -2342,6 +2370,7 @@ var nonRoomCommitSites = map[string]string{
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
+	"repairBound":                                 "a settlement's probe of its spelling repair, a copy of the room's encoded state (newDocumentCopy)",
 }
 
 // commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
