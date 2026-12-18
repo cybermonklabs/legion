@@ -154,6 +154,10 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 
 /-! ## M7 and M8 -/
 
+/-- The kind of the engine's notice to the architect at the close of the issue's own pull request unmerged
+(`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
+def NoticePullRequestClosed : String := "pr-closed-unmerged"
+
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
 in. Each configuration names its notice by recipient, kind, task and place. -/
 inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
@@ -178,6 +182,12 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | closeHeld : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = false → s.closeHeld = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
+  /-- R13 (LEGION 2026-12-18 08:34Z, decision 7): the task stands at its merge and the issue's own pull request closed
+  unmerged: the engine tells the architect once at the close (`pr-closed-unmerged`, or `pr-closed-others-open` where
+  another open pull request holds the close; `workflow/pullrequest.go:1663-1687, 1937-1938` at daemon-cutover
+  3e5132c7), whose decision it is to reopen, reassign or cancel (`:1616-1618`). -/
+  | pullRequestClosed : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestClosed →
+      NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
   /-- R13, R34: the reviewer's completion left the round at the reviewing step. The core opens the round
   (`openRound`, `Review.lean`, LEGION 2026-12-17 23:07Z): it emits the round effect to the reviewer where the task runs,
   waits for nothing and is owed to no one, and the composed route opens its `round` obligation, which tells the issue's
@@ -344,10 +354,14 @@ steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
 attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
 ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
-only in such a list). -/
+only in such a list). Every occupant, one held for its children too (LEGION 2026-12-18 08:34Z, decision 11): the
+loader drops every running step of the task the children wait holds before it marks a step held for children
+(`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
+`corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
+children. -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
-  ∀ a ∈ s.runningAgents, a.childrenHeld = false →
+  ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
       (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
 
