@@ -244,15 +244,17 @@ func (r *storeHoldRig) integratedAndParkedEdit(t *testing.T, paragraphText, park
 	return mixed
 }
 
-// requireParked fails the test unless the room parked something, without which a row of parked
-// bytes tests nothing.
+// requireParked fails the test unless the room parked or guarded something, without which a row
+// of parked bytes tests nothing. A page's update that waits for an edit the room lacks is guarded
+// (#8370's judged apply), and its bytes are queued and stored as parked bytes are (classifyDrained,
+// storeParkedEntry), so both count.
 func (r *storeHoldRig) requireParked(t *testing.T) {
 	t.Helper()
 	live := r.service.srv.GetDoc(r.artifactID)
 	if live == nil {
 		t.Fatal("the room is not resident")
 	}
-	if pending := live.PendingStats(); pending.Items == 0 {
+	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing (%+v), so nothing here is tested", pending)
 	}
 }
@@ -519,13 +521,14 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 				}
 			})
 			// readPoint's drain waits once it has taken the frame's commit off the log, before it
-			// classifies it.
+			// classifies it. A page's bytes that wait for an edit the room lacks are guarded
+			// (#8370's judged apply), so the drain is held for a commit that parked or guarded.
 			inDrain, leaveDrain := make(chan struct{}), make(chan struct{})
 			var drainHeld, drainGone sync.Once
 			letDrainGo := func() { drainGone.Do(func() { close(leaveDrain) }) }
 			testcleanup.Add(t, letDrainGo)
 			delivered := func(room string, _ *roomCursor, _ uint64, logged crdt.LoggedUpdate, _ *commitNote) {
-				if room == rig.artifactID && len(logged.Parked) > 0 {
+				if room == rig.artifactID && (len(logged.Parked) > 0 || len(logged.Guarded) > 0) {
 					drainHeld.Do(func() { close(inDrain); <-leaveDrain })
 				}
 			}
