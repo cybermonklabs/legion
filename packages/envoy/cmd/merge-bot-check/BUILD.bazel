@@ -7,6 +7,7 @@ go_library(
         "failed_targets.go",
         "github.go",
         "github_groups.go",
+        "github_groups_check.go",
         "github_stack.go",
         "github_stack_check.go",
         "github_stack_record.go",

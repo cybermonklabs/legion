@@ -55,12 +55,12 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	// author shares the run's HTTP client, so the record holds its writes too.
 	author := *c
 	author.githubToken = authorToken
-	rules, err := pageList[stackRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
+	rules, err := pageList[branchRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
 	if err != nil {
 		return err
 	}
 	if rules == nil {
-		rules = []stackRule{}
+		rules = []branchRule{}
 	}
 	r.MainRules = &rules
 	var unmet result
@@ -68,10 +68,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
 	}
-	required, err := requiredRuleset(rules)
-	if err != nil {
-		return err
-	}
+	required := requiredChecks(rules)
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -109,20 +106,21 @@ func (w *writeRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// requiredRuleset answers main's rules in the shape awaitRequiredChecks reads.
-func requiredRuleset(rules []stackRule) (ruleset, error) {
-	var out ruleset
-	b, err := json.Marshal(map[string]any{"rules": rules})
-	if err == nil {
-		err = json.Unmarshal(b, &out)
+// requiredChecks answers every check main's rules require.
+func requiredChecks(rules []branchRule) []requiredCheck {
+	var checks []requiredCheck
+	for _, rule := range rules {
+		if rule.Type == "required_status_checks" {
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		}
 	}
-	return out, err
+	return checks
 }
 
 // landGroup opens the group with the author's client, stages it, then merges it as the route does:
 // the plain pull request with PUT .../merge, then the stack with one squash merge-async call on its
 // top layer.
-func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options, prefix string, required ruleset, reviewToken string, r *githubStackRecord) error {
+func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options, prefix string, required []requiredCheck, reviewToken string, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -196,7 +194,7 @@ func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options,
 
 // runNegative runs one negative case on a fresh two-layer stack on main, opened with the author's
 // client: the route's approvals, posts and call with the one change the case names.
-func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, prefix string, required ruleset, reviewToken string, n *negativeCase) error {
+func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, prefix string, required []requiredCheck, reviewToken string, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err

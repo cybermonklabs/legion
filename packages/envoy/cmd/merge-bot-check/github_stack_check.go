@@ -59,7 +59,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 // merge-bot required from App 5341240. A measurement under other rules proves nothing about the
 // route, so a record of them is UNKNOWN. Other required checks may stand, since the run waits for
 // them as github-groups does, and so may an approving-review rule, since the run approves.
-func checkStackRules(out *result, rules *[]stackRule) {
+func checkStackRules(out *result, rules *[]branchRule) {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
 		return
@@ -99,7 +99,7 @@ func checkStackRules(out *result, rules *[]stackRule) {
 	if !linear {
 		out.unread("main's rules do not require linear history")
 	}
-	if !squashOnly && !slices.ContainsFunc(*rules, func(rule stackRule) bool { return rule.Type == "pull_request" }) {
+	if !squashOnly && !slices.ContainsFunc(*rules, func(rule branchRule) bool { return rule.Type == "pull_request" }) {
 		out.unread("main's rules hold no pull_request rule that allows squash as their one merge method")
 	}
 	if !mergeBot {

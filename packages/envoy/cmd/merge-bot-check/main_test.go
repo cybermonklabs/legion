@@ -17,9 +17,6 @@ type fixtureCase struct {
 func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	t.Helper()
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
-	if strings.HasPrefix(tc.name, "control-") {
-		args = append(args, "--last-group-differs")
-	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
 	text := stdout.String() + stderr.String()
@@ -54,7 +51,7 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	for _, sub := range []string{"staging", "github-groups", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "synthetic-pass", "github-groups": "all-merge", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
+			names := map[string]string{"staging": "synthetic-pass", "github-groups": "pass", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)
@@ -97,7 +94,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		facts []string
 	}{
 		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
-		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times", "5 minutes after its last entry"}},
+		{"github-groups", []string{"staging ref", "ci-ok", "scratch", "reads main", "squash", "App 5341240", "one parent", "staging tree", "no merge group", "5 minutes", "staging run's pass", "workflow-run list", "UNKNOWN", "other-app-success", "untested-order"}},
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
 		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},

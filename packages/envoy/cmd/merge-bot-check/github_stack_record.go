@@ -35,18 +35,6 @@ type stackPull struct {
 	Stack    *pullRequestStack `json:"stack,omitempty"`
 }
 
-// stackRule is one rule GitHub applies to main, with the parameters the route needs.
-type stackRule struct {
-	Type       string `json:"type"`
-	RulesetID  int64  `json:"ruleset_id"`
-	Parameters struct {
-		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
-		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
-		// StrictRequiredStatusChecksPolicy is whether a branch must be up to date with main to merge.
-		StrictRequiredStatusChecksPolicy bool `json:"strict_required_status_checks_policy,omitempty"`
-	} `json:"parameters"`
-}
-
 // appIdentity is the App that posted the run's first check, as that check run names it. GitHub
 // names a merge by the App as its bot login, <slug>[bot].
 type appIdentity struct {
@@ -204,7 +192,7 @@ type githubStackRecord struct {
 	Repo   string `json:"repo"`
 	Layers int    `json:"layers"`
 	// MainRules are the rules GitHub applies to main. Nil means unread.
-	MainRules *[]stackRule   `json:"main_rules"`
+	MainRules *[]branchRule  `json:"main_rules"`
 	App       *appIdentity   `json:"app"`
 	Group     *stackGroup    `json:"group"`
 	Negatives []negativeCase `json:"negatives"`
