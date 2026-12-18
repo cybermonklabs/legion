@@ -512,14 +512,6 @@
       "uncached_seconds": 4.5,
       "uncached_runs": ["49384048764"]
     },
-    "//bazel:cache_fill_test": {
-      "uncached_seconds": 0.9,
-      "uncached_runs": ["49384048764"]
-    },
-    "//bazel:coverage_list_test": {
-      "uncached_seconds": 3.6,
-      "uncached_runs": ["49384048764"]
-    },
     "//bazel:test_inventory_test": {
       "uncached_seconds": 4.6,
       "uncached_runs": ["49384048764"]
@@ -964,24 +956,12 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/testdoc:testdoc_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/daemon/internal/testenvoy:testenvoy_test": {
       "uncached_seconds": 20.1,
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/testfifo:testfifo_test": {
       "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testgolden:testgolden_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testkernel:testkernel_test": {
-      "uncached_seconds": 0,
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/testnats:testnats_test": {
@@ -1005,10 +985,6 @@
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/testtmp:testtmp_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testtypes:testtypes_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
     },
@@ -1732,10 +1708,6 @@
       "uncached_seconds": 13,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/envoy/internal/textcheck:textcheck_packages_walk_test": {
-      "uncached_seconds": 3.8,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/textcheck:textcheck_test": {
       "uncached_seconds": 18.4,
       "uncached_runs": ["49384048764"]
@@ -1758,18 +1730,6 @@
     },
     "//packages/envoy/loadtest:cluster_test": {
       "uncached_seconds": 276.6,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/loadtest:loadtest_alone_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/loadtest:run_step_test": {
-      "uncached_seconds": 29.5,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/loadtest:sample_test": {
-      "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
     },
     "//packages/envoy/loadtest:vm_test": {
@@ -1887,10 +1847,6 @@
     "//packages/envoy/scripts:e2e_refill": {
       "uncached_seconds": 572.2,
       "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/scripts:forced_order_daemon_test": {
-      "uncached_seconds": 40.9,
-      "uncached_runs": ["49384059347"]
     },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 274.8,
@@ -2104,10 +2060,6 @@
       "uncached_seconds": 3.4,
       "uncached_runs": ["49384048764"]
     },
-    "//scripts/conflicts:bun_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//scripts/conflicts:lint": {
       "uncached_seconds": 0.3,
       "uncached_runs": ["49384048764"]
@@ -2248,10 +2200,6 @@
       "uncached_seconds": 12.3,
       "uncached_runs": ["49384048764"]
     },
-    "//tools/models/internal/checker:checker_test": {
-      "uncached_seconds": 5.3,
-      "uncached_runs": ["49384048764"]
-    },
     "//tools/models/internal/manifest:manifest_test": {
       "uncached_seconds": 11.5,
       "uncached_runs": ["49384048764"]
@@ -2270,10 +2218,6 @@
     },
     "//tools/models/internal/runner:runner_test": {
       "uncached_seconds": 23.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/selection:selection_test": {
-      "uncached_seconds": 2.7,
       "uncached_runs": ["49384048764"]
     },
     "//tools/models/internal/verdict:verdict_test": {
@@ -2324,15 +2268,7 @@
       "uncached_seconds": 37.4,
       "uncached_runs": ["49384048764"]
     },
-    "//tools/quality/internal/busy:busy_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
     "//tools/quality/internal/census:census_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/quality/internal/diag:diag_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
     },
@@ -2346,14 +2282,6 @@
     },
     "//tools/quality/internal/process:process_test": {
       "uncached_seconds": 3.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/quality/internal/replay:replay_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/quality/internal/report:report_test": {
-      "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
     },
     "//tools/quality/internal/run:run_test": {
