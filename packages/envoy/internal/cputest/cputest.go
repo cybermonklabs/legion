@@ -75,22 +75,11 @@ const windowSteps = 50
 // which runs them all on the calling goroutine. MeasureThread calls prepare with more runs until
 // a window lasts windowSteps steps of the thread clock's resolution, then divides by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
-		return OnThread(prepare(runs)), nil
-	})
-	return took
-}
-
-// measure sizes MeasureThread's windows on a clock whose resolution is resolution.
-func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	want := windowSteps * resolution
+	want := windowSteps * threadResolution()
 	for runs := 1; ; {
-		took, err := batch(runs)
-		if err != nil {
-			return took / time.Duration(runs), err
-		}
+		took := OnThread(prepare(runs))
 		if took >= want {
-			return took / time.Duration(runs), nil
+			return took / time.Duration(runs)
 		}
 		if took <= 0 {
 			runs *= 10
@@ -113,14 +102,13 @@ func measure(resolution time.Duration, batch func(runs int) (time.Duration, erro
 //
 // small and large each build the input of one run, which is not the code under test, and return
 // the run, which does its work on the calling goroutine. A run that changes its input, as a write
-// into a document does, gets a fresh input from each call, and Again is the small or large of a run
-// that changes nothing. A unit of small is scale runs of it and a unit of large one run, so that for
-// work in proportion to the input the two windows last about as long, and a load of the machine
-// that comes and goes reaches both alike. MeasureThread builds every run of a window before the
-// window opens, and Growth collects the heap then (runtime.GC), so that neither window pays for the
-// garbage of the other. Each side is measured samples times, the two in turn; a busy machine only
-// adds to a side's time, so the least of each is its work. smallWork is the work of scale runs of
-// small, and largeWork of one run of large.
+// into a document does, gets a fresh input from each call. A unit of small is scale runs of it and
+// a unit of large one run, so that for work in proportion to the input the two windows last about
+// as long, and a load of the machine that comes and goes reaches both alike. MeasureThread builds
+// every run of a window before the window opens, and Growth collects the heap then (runtime.GC), so
+// that neither window pays for the garbage of the other. Each side is measured samples times, the
+// two in turn; a busy machine only adds to a side's time, so the least of each is its work.
+// smallWork is the work of scale runs of small, and largeWork of one run of large.
 func Growth(samples, scale int, small, large func() (run func())) (growth float64, smallWork, largeWork time.Duration) {
 	var least [2]time.Duration
 	for sample := range samples {
@@ -146,10 +134,4 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 		}
 	}
 	return float64(scale) * float64(least[1]) / float64(least[0]), least[0], least[1]
-}
-
-// Again is the small or large of Growth for run, a run that changes nothing that it reads: each
-// run of a window is run itself.
-func Again(run func()) func() func() {
-	return func() func() { return run }
 }

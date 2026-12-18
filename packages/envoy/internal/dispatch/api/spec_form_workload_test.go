@@ -43,22 +43,44 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 // of texts about sixteen.
 const levelTwoWorkGrowth = 6
 
+// levelTwoJudgment is what one judgment of a level-two document found: its findings, and the
+// statements it sent to the database.
+type levelTwoJudgment struct{ findings, statements int }
+
+// String is the judgment as the counted run writes it, which the parent's own must equal.
+func (j levelTwoJudgment) String() string {
+	return fmt.Sprintf("findings=%d statements=%d", j.findings, j.statements)
+}
+
+// judgeLevelTwo judges version 1 of artifact's spec.md under roots, with this test server's one
+// origin (testServerURL), counting the statements the judgment sends through q. The test and its
+// counted run both judge through it.
+func judgeLevelTwo(t *testing.T, q queryer, roots []string, artifact string) levelTwoJudgment {
+	t.Helper()
+	served := SpecForm{roots: roots, origins: text.ServerOrigins(testServerURL, nil, nil)}
+	counter := &countingQueryer{q: q}
+	documents := []model.AskApprovalDocument{{ArtifactID: artifact, Name: "spec.md", Version: 1}}
+	result, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest)
+	if err != nil {
+		t.Fatalf("judge %s: %v", artifact, err)
+	}
+	return levelTwoJudgment{findings: len(result.refusing()), statements: counter.statements}
+}
+
 // A document of the size of level two, 301 statements that all break the form, and the same
 // document with every statement clean, is judged in work in proportion to its statements. The
 // judgment (specFormOf) of a document of four times as many statements sends as many statements to
 // the database, so it reads the database once for the document and not once for each text, and
-// its counted work grows less than levelTwoWorkGrowth times, in total and in each counted package
-// (requireLinearCount), so it does no counted work for each pair of texts.
+// its counted work grows less than levelTwoWorkGrowth times (requireLinearCount), so it does no
+// counted work for each pair of texts.
 // The work is the statements the judgment executes in the API, in the text package and in the
 // standard-library helpers countedWalkPackages names (slices, sort, maps, strings, bytes, regexp),
 // counted in the walks' counted test binary; work under them that holds no statement, an assembly
-// scan of strings or bytes, counts as the one call that reaches it. Each package is judged by itself
-// as well as in the total, since the linear work of one package would hide a quadratic in another.
-// The form's own work table counts its parsing
-// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
-// counted run opens the parent's settled database without a document service or background
-// workers, and the run that only opens its input is subtracted from the run that also judges; no
-// clock decides the result. The SQL count bounds database work.
+// scan of strings or bytes, counts as the one call that reaches it. The form's own work table
+// counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each counted
+// run opens the parent's settled database without a document service or background workers, and
+// the run that only opens its input is subtracted from the run that also judges; no clock decides
+// the result. The SQL count bounds database work.
 // Both sizes stand under the root before either is judged. The race build counts no work, as the
 // walks of the list of terms do (raceEnabled): the plain run that api_norace_counted_test makes of
 // it does.
@@ -74,7 +96,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 	served := tree.deps.SpecForm
 	if !slices.Equal(served.roots, []string{tree.root}) ||
 		!reflect.DeepEqual(served.origins, text.ServerOrigins(testServerURL, nil, nil)) {
-		t.Fatalf("the counted fixture must use root %q and only origin %q", tree.root, testServerURL)
+		t.Fatalf("the server's form must be the one judgeLevelTwo judges with: root %q and only origin %q", tree.root, testServerURL)
 	}
 	const scale = 4
 	sizes := []int{301, scale * 301}
@@ -96,52 +118,32 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 				issues[count] = createFormIssue(t, tree.handler, tree.root, fmt.Sprintf("Level two sized, %d statements: %s", count, test.name), spec.String())
 				awaitSettled(t, tree.database, issues[count].PrimaryArtifactID)
 			}
-			statements := map[int]int{}
-			findings := map[int]int{}
+			judged := map[int]levelTwoJudgment{}
 			for _, count := range sizes {
-				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
-				counter := &countingQueryer{q: tree.database.Pool}
-				result, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest)
-				if err != nil {
-					t.Fatalf("judge %d statements: %v", count, err)
+				judged[count] = judgeLevelTwo(t, tree.database.Pool, served.roots, issues[count].PrimaryArtifactID)
+				if want := map[bool]int{true: count, false: 0}[test.broken]; judged[count].findings != want {
+					t.Fatalf("the judgment of %d statements has %d findings, want %d", count, judged[count].findings, want)
 				}
-				findings[count] = len(result.refusing())
-				if want := map[bool]int{true: count, false: 0}[test.broken]; findings[count] != want {
-					t.Fatalf("the judgment of %d statements has %d findings, want %d", count, findings[count], want)
-				}
-				statements[count] = counter.statements
 			}
 			small, large := sizes[0], sizes[1]
-			if statements[small] == 0 {
+			if judged[small].statements == 0 {
 				t.Fatal("the judgment sent no statement to the database, so this test counts nothing")
 			}
-			if statements[large] != statements[small] {
+			if judged[large].statements != judged[small].statements {
 				t.Errorf("the judgment sent %d statements for %d statements and %d for %d, want the same count",
-					statements[large], large, statements[small], small)
+					judged[large].statements, large, judged[small].statements, small)
 			}
 			if raceEnabled {
-				t.Logf("the judgment sent %d statements at both sizes; the race build counts no work, the plain run does", statements[small])
+				t.Logf("the judgment sent %d statements at both sizes; the race build counts no work, the plain run does", judged[small].statements)
 			} else {
 				work := make([]countedWork, len(sizes))
 				for i, count := range sizes {
-					fixture := []string{
-						countedWalkDBEnv + "=" + tree.database.Pool.Config().ConnString(),
-						countedWalkRootsEnv + "=" + strings.Join(served.roots, ","),
-						countedJudgmentOriginsEnv + "=" + served.origins.Canonical(),
-						countedJudgmentArtifactEnv + "=" + issues[count].PrimaryArtifactID,
-						countedJudgmentVersionEnv + "=1",
-						countedJudgmentNameEnv + "=spec.md",
-					}
-					want := fmt.Sprintf("findings=%d statements=%d", findings[count], statements[count])
-					built := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, false, "built", fixture)
-					judged := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, true, want, fixture)
-					if judged.total() <= built.total() {
-						t.Fatalf("the counted judgment of %d statements executed %d statements, no more than the %d of the run that only opened its input",
-							count, judged.total(), built.total())
-					}
-					work[i] = judged.less(built)
+					work[i] = countedWalk(t, binary, levelTwoJudgmentWalk, count, judged[count].String(),
+						countedWalkDBEnv+"="+tree.database.Pool.Config().ConnString(),
+						countedWalkRootsEnv+"="+strings.Join(served.roots, ","),
+						countedJudgmentArtifactEnv+"="+issues[count].PrimaryArtifactID)
 				}
-				t.Logf("the judgment sent %d statements to the database at both sizes", statements[small])
+				t.Logf("the judgment sent %d statements to the database at both sizes", judged[small].statements)
 				requireLinearCount(t, "the judgment", sizes, work)
 			}
 			want := map[bool]int{true: http.StatusConflict, false: http.StatusCreated}[test.broken]

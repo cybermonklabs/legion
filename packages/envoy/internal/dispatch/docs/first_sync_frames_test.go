@@ -225,45 +225,50 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 	readToPong(t, connection, artifactID)
 	answer := answerFrames(t, askForTheDocument(t, connection, artifactID))
 
+	sizes := requireAnswerRebuildsRoom(t, "the answer", service.srv.GetDoc(artifactID), answer)
+	t.Logf("the answer is %d frames of %v bytes, the last a SyncStep2", len(answer), sizes)
+}
+
+// requireAnswerRebuildsRoom fails t unless answer, the frames of room's answer to a SyncStep1
+// (answerFrames), is Updates and then one SyncStep2, last, each within the frame cap, which a fresh
+// document applies one at a time with nothing left parked into room's state and rendering. what
+// names the answer in each failure. It returns the frames' sizes.
+func requireAnswerRebuildsRoom(t *testing.T, what string, room *crdt.Doc, answer []roomFrame) []int {
+	t.Helper()
 	sizes := make([]int, len(answer))
 	for i, frame := range answer {
 		sizes[i] = frame.bytes
 	}
 	if len(answer) < 2 {
-		t.Fatalf("the room answered in %d frame(s) of %v bytes, want a document of this size cut into several", len(answer), sizes)
+		t.Fatalf("%s is %d frame(s) of %v bytes, want a document of this size cut into several", what, len(answer), sizes)
 	}
+	rebuilt := newDocumentCopy()
 	for i, frame := range answer {
 		want := ygsync.MsgUpdate
 		if i == len(answer)-1 {
 			want = ygsync.MsgSyncStep2
 		}
 		if frame.sync != want {
-			t.Errorf("frame %d of %d is sync message type %d, want %d: the answer is Updates and then one SyncStep2, last", i+1, len(answer), frame.sync, want)
+			t.Errorf("frame %d of %d of %s is sync message type %d, want %d: the answer is Updates and then one SyncStep2, last", i+1, len(answer), what, frame.sync, want)
 		}
 		if frame.bytes > stateFrameBytes {
-			t.Errorf("frame %d of %d is %d bytes, want at most %d: a browser applies one frame in one task (frames %v)", i+1, len(answer), frame.bytes, stateFrameBytes, sizes)
+			t.Errorf("frame %d of %d of %s is %d bytes, want at most %d: a browser applies one frame in one task (frames %v)", i+1, len(answer), what, frame.bytes, stateFrameBytes, sizes)
 		}
-	}
-
-	rebuilt := newDocumentCopy()
-	for i, frame := range answer {
 		if _, err := ygsync.ApplySyncMessage(rebuilt, frame.message, nil); err != nil {
-			t.Fatalf("apply frame %d of %d: %v", i+1, len(answer), err)
+			t.Fatalf("apply frame %d of %d of %s: %v", i+1, len(answer), what, err)
 		}
 		if pending := rebuilt.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
-			t.Fatalf("frame %d of %d left %d struct(s) and %d delete range(s) parked, want none: a frame of the answer integrates on its own",
-				i+1, len(answer), pending.Items, pending.DeleteRanges)
+			t.Fatalf("frame %d of %d of %s left %d struct(s) and %d delete range(s) parked, want none: a frame of the answer integrates on its own",
+				i+1, len(answer), what, pending.Items, pending.DeleteRanges)
 		}
 	}
-
-	room := service.srv.GetDoc(artifactID)
 	if got, want := rebuilt.StateVector(), room.StateVector(); !maps.Equal(got, want) {
-		t.Errorf("the document rebuilt from the answer holds %v, want the room's %v", got, want)
+		t.Errorf("the document rebuilt from %s holds %v, want the room's %v", what, got, want)
 	}
 	if got, want := renderedBy(t, rebuilt), renderedBy(t, room); got != want {
-		t.Errorf("the document rebuilt from the answer renders %d bytes, want the room's %d", len(got), len(want))
+		t.Errorf("the document rebuilt from %s renders %d bytes, want the room's %d", what, len(got), len(want))
 	}
-	t.Logf("the answer is %d frames of %v bytes, the last a SyncStep2", len(answer), sizes)
+	return sizes
 }
 
 // A test peer reads the whole of an answer, not its last frame. A room answers a SyncStep1 for a
@@ -399,11 +404,6 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		checks  int
 		frames  []roomFrame
 	}{{room: small, clients: chainedClientsSmall}, {room: large, clients: chainedClientsLarge}}
-	testcleanup.Add(t, func() {
-		for i := range rungs {
-			rungs[i].frames = nil
-		}
-	})
 	for _, rung := range rungs {
 		seedServiceText(t, service, rung.room, "# A room people append to\n")
 	}
@@ -492,40 +492,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	}
 
 	for _, rung := range rungs {
-		for i, frame := range rung.frames {
-			if frame.bytes > stateFrameBytes {
-				t.Errorf("frame %d at %d chained clients is %d bytes, want at most %d", i+1, rung.clients, frame.bytes, stateFrameBytes)
-			}
-		}
-		answer := answerFrames(t, rung.frames)
-		if len(answer) < 2 {
-			t.Fatalf("the answer at %d chained clients has %d frame(s), want Updates followed by one final SyncStep2", rung.clients, len(answer))
-		}
-		rebuilt := newDocumentCopy()
-		for i, frame := range answer {
-			want := ygsync.MsgUpdate
-			if i == len(answer)-1 {
-				want = ygsync.MsgSyncStep2
-			}
-			if frame.sync != want {
-				t.Fatalf("frame %d of %d at %d chained clients is sync message type %d, want %d: Updates followed by one final SyncStep2",
-					i+1, len(answer), rung.clients, frame.sync, want)
-			}
-			if _, err := ygsync.ApplySyncMessage(rebuilt, frame.message, nil); err != nil {
-				t.Fatalf("apply frame %d of %d at %d chained clients: %v", i+1, len(answer), rung.clients, err)
-			}
-			if pending := rebuilt.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
-				t.Fatalf("frame %d of %d at %d chained clients left %d struct(s) and %d delete range(s) parked, want none",
-					i+1, len(answer), rung.clients, pending.Items, pending.DeleteRanges)
-			}
-		}
-		room := service.srv.GetDoc(rung.room)
-		if got, want := rebuilt.StateVector(), room.StateVector(); !maps.Equal(got, want) {
-			t.Errorf("the document rebuilt at %d chained clients holds %v, want the room's %v", rung.clients, got, want)
-		}
-		if got, want := renderedBy(t, rebuilt), renderedBy(t, room); got != want {
-			t.Errorf("the document rebuilt at %d chained clients renders %d bytes, want the room's %d", rung.clients, len(got), len(want))
-		}
+		requireAnswerRebuildsRoom(t, fmt.Sprintf("the answer at %d chained clients", rung.clients), service.srv.GetDoc(rung.room), answerFrames(t, rung.frames))
 	}
 }
 

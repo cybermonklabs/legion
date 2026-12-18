@@ -4,20 +4,19 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
+	"runtime/coverage"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -38,15 +37,11 @@ const (
 // twoDocumentsWalk selects the read over the parent's two approved documents.
 const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
 
-// levelTwoJudgmentWalk selects one judgment over a settled document in the parent's database.
+// levelTwoJudgmentWalk selects one judgment of a settled document in the parent's database
+// (judgeLevelTwo), whose artifact countedJudgmentArtifactEnv names.
 const levelTwoJudgmentWalk = "the judgment of a level two sized document"
 
-const (
-	countedJudgmentOriginsEnv  = "DISPATCH_COUNTED_JUDGMENT_ORIGINS"
-	countedJudgmentArtifactEnv = "DISPATCH_COUNTED_JUDGMENT_ARTIFACT"
-	countedJudgmentVersionEnv  = "DISPATCH_COUNTED_JUDGMENT_VERSION"
-	countedJudgmentNameEnv     = "DISPATCH_COUNTED_JUDGMENT_NAME"
-)
+const countedJudgmentArtifactEnv = "DISPATCH_COUNTED_JUDGMENT_ARTIFACT"
 
 // countedWalkMark begins the line a counted run writes once it has run: the walk, its n, whether
 // it walked, and what the walk found, or "built" for a run that walked nothing. A run that writes
@@ -74,8 +69,8 @@ var countedWalkPackages = []string{
 
 // countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
 // that counts builds it, into a directory of the process's own that TestMain removes once every
-// test has ended (removeCountedWalkBuild), and each test that counts runs in it: the walks of the
-// list of terms and the level-two judgment (levelTwoJudgmentWalk).
+// test has ended (removeCountedWalkBuild), and each test that counts runs in it (BUILD.bazel's
+// NORACE_COUNTED lists them).
 var countedWalkBuild struct {
 	once   sync.Once
 	dir    string
@@ -184,16 +179,54 @@ func (work countedWork) less(built countedWork) countedWork {
 
 // countedWalk counts walk at n in the counted test binary, binary: the run that builds its input
 // and walks it, less the run that only builds it, by package. want is what this build's own walk of
-// the same input found, which the counted build's must be.
-func countedWalk(t *testing.T, binary, walk string, n, want int, fixture ...string) countedWork {
+// the same input found, as the counted run writes it, which the counted build's must be.
+func countedWalk(t *testing.T, binary, walk string, n int, want string, fixture ...string) countedWork {
 	t.Helper()
 	built := countedWalkRun(t, binary, walk, n, false, "built", fixture)
-	walked := countedWalkRun(t, binary, walk, n, true, strconv.Itoa(want), fixture)
+	walked := countedWalkRun(t, binary, walk, n, true, want, fixture)
 	if walked.total() <= built.total() {
 		t.Fatalf("the counted run that walked %q at %d units executed %d statements, no more than the %d of the run that only built its input",
 			walk, n, walked.total(), built.total())
 	}
 	return walked.less(built)
+}
+
+// packageNoise is how many statements a package may run past levelTwoWorkGrowth times its count
+// at the smaller size before requireLinearCount fails it: what a package a walk barely touches
+// can differ by between the run that walks and the run that only builds its input.
+const packageNoise = 1000
+
+// requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
+// levelTwoWorkGrowth times or more over its work at the smaller, in total and in each counted
+// package the smaller size runs, the latter past packageNoise. Each package is judged by itself
+// so that a quadratic in one package fails however much linear work the others do: regexp holds
+// nearly all of a judgment's statements, and beside it a pair loop of the API grows the total by
+// less than the bound. A package the smaller size never runs is judged in the total alone. A total
+// of none at the smaller size fails, since a growth from nothing says nothing and a counter that
+// sees nothing of the work passes any growth, and so does a larger total below the smaller, which
+// is a counter that wrapped.
+func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
+	t.Helper()
+	if small, large := counts[0].total(), counts[1].total(); small == 0 || large < small {
+		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
+			what, sizes[0], small, sizes[1], large)
+	}
+	requireGrowth(t, what, sizes, counts[0].total(), counts[1].total(), 0)
+	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
+		requireGrowth(t, what+" in "+pkg, sizes, counts[0][pkg], counts[1][pkg], packageNoise)
+	}
+}
+
+// requireGrowth fails t when the statements of what at the larger size, large, reach
+// levelTwoWorkGrowth times those at the smaller, small, plus noise.
+func requireGrowth(t *testing.T, what string, sizes []int, small, large, noise uint64) {
+	t.Helper()
+	grows := float64(large) / float64(small)
+	t.Logf("%s: %d units: %d statements; %d units: %d statements; %.3f times", what, sizes[0], small, sizes[1], large, grows)
+	if large >= levelTwoWorkGrowth*small+noise {
+		t.Errorf("the work of %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times (with %d statements of noise)",
+			what, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth, noise)
+	}
 }
 
 // countedWalkRun runs walk at n in the counted test binary, binary, walking it when walking is set
@@ -272,18 +305,27 @@ func profileStatements(path string) (countedWork, error) {
 // when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
 // named it skips, as it does in every run of the package's tests but the counted build's
 // (database-skips.sh's EXPECTED_SKIPS names it).
+//
+// The counters count from the moment the input is built (coverage.ClearCounters). Before it, the
+// process does work that is not the walk's and not the same from run to run: the package's
+// TestMain finds or makes Open's template on the test server (storetest.Main), through strings,
+// bytes and slices, which this build counts. Counting from process start, one unplanted run of
+// the unread list's walk counted 8 statements of bytes at 1,000 units and 5,339 at 4,000, none of
+// them the walk's. Cleared here, the run that walks and the run that only builds count the same
+// statements but the walk's.
 func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()
 	name := os.Getenv(countedWalkEnv)
 	if name == "" {
-		t.Skipf("%s is unset: the walks of the list of terms and the level-two judgment run this test in their counted test binary", countedWalkEnv)
+		t.Skipf("%s is unset: countedWalkBinary's walks run this test in their counted test binary", countedWalkEnv)
 	}
 	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
 	if err != nil || n < 1 {
 		t.Fatalf("%s = %q, want an n", countedWalkSizeEnv, os.Getenv(countedWalkSizeEnv))
 	}
 	var walk func() string
-	if name == levelTwoJudgmentWalk {
+	switch name {
+	case levelTwoJudgmentWalk, twoDocumentsWalk:
 		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
 		if err != nil {
 			t.Fatalf("open the parent's test database: %v", err)
@@ -291,42 +333,22 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		testcleanup.Add(t, db.Pool.Close)
 		roots, err := parseSpecRoots(os.Getenv(countedWalkRootsEnv))
 		if err != nil || len(roots) == 0 {
-			t.Fatalf("the counted judgment needs the parent's roots: %v", err)
+			t.Fatalf("%s = %q, want the parent's roots: %v", countedWalkRootsEnv, os.Getenv(countedWalkRootsEnv), err)
 		}
-		origin := os.Getenv(countedJudgmentOriginsEnv)
-		origins := text.ServerOrigins(origin, nil, nil)
-		if origin == "" || origins.Canonical() != origin {
-			t.Fatalf("the counted judgment has an invalid origin %q", origin)
-		}
-		artifact := os.Getenv(countedJudgmentArtifactEnv)
-		version, err := strconv.Atoi(os.Getenv(countedJudgmentVersionEnv))
-		documentName := os.Getenv(countedJudgmentNameEnv)
-		if artifact == "" || err != nil || version < 1 || documentName != "spec.md" {
-			t.Fatal("the counted judgment needs the parent's artifact, version and spec.md name")
-		}
-		served := SpecForm{roots: roots, origins: origins}
-		documents := []model.AskApprovalDocument{{ArtifactID: artifact, Version: version, Name: documentName}}
-		walk = func() string {
-			counter := &countingQueryer{q: db.Pool}
-			result, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest)
-			if err != nil {
-				t.Fatalf("the counted judgment: %v", err)
+		if name == levelTwoJudgmentWalk {
+			artifact := os.Getenv(countedJudgmentArtifactEnv)
+			if artifact == "" {
+				t.Fatalf("%s is unset, want the artifact the parent judged", countedJudgmentArtifactEnv)
 			}
-			return fmt.Sprintf("findings=%d statements=%d", len(result.refusing()), counter.statements)
+			walk = func() string { return judgeLevelTwo(t, db.Pool, roots, artifact).String() }
+			break
 		}
-	} else if name == twoDocumentsWalk {
-		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
-		if err != nil {
-			t.Fatalf("open the parent's test database: %v", err)
-		}
-		testcleanup.Add(t, db.Pool.Close)
-		roots := strings.Split(os.Getenv(countedWalkRootsEnv), ",")
 		root := os.Getenv(countedWalkRootEnv)
-		if root == "" || !slices.Contains(roots, root) {
+		if !slices.Contains(roots, root) {
 			t.Fatalf("counted root %q is missing from the test fixture", root)
 		}
 		walk = func() string { return strconv.Itoa(readTwoDocumentList(t, db, roots, root)) }
-	} else {
+	default:
 		walks := termListWalks()
 		index := slices.IndexFunc(walks, func(row termListWalk) bool { return row.name == name })
 		if index < 0 {
@@ -334,6 +356,9 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		}
 		read := walks[index].walk(t, n)
 		walk = func() string { return strconv.Itoa(read()) }
+	}
+	if err := coverage.ClearCounters(); err != nil {
+		t.Fatalf("clear the coverage counters before the walk: %v", err)
 	}
 	judge := os.Getenv(countedWalkJudgeEnv)
 	answer := "built"

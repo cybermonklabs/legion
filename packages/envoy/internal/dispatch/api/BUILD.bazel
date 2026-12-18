@@ -950,10 +950,10 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms and the judgment of a level-two document, whose plain build
-# counts each one's statements in the counted test binary the declared go builds in the tree of the
-# files its part declares (spec_form_terms_counted_test.go, source_tree): they run in
-# api_norace_counted_test, in the sandbox.
+# The tests that count their statements in the counted test binary (countedWalkBinary,
+# spec_form_terms_counted_test.go), which the declared go builds in the tree of the files its part
+# declares (source_tree): they run in api_norace_counted_test, in the sandbox. This list is the one
+# place that names them.
 NORACE_COUNTED = [
     "TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
@@ -2475,9 +2475,9 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms and the level-two judgment in the plain build (NORACE_COUNTED), on
-# api_test's Postgres: each counts its work in the counted test binary that the declared go and
-# module proxy build (spec_form_terms_counted_test.go)
+# The counted tests in the plain build (NORACE_COUNTED), on api_test's Postgres: each counts its
+# work in the counted test binary that the declared go and module proxy build (countedWalkBinary,
+# spec_form_terms_counted_test.go)
 # in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
 # the cipher-refgen api_test's env names (CIPHER_REFGEN).
 # keep

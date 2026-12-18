@@ -3,8 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,47 +20,6 @@ import (
 // countedWalkPackages names: a scan inside slices.Contains costs one comparison per element, not
 // one per call. The race build still runs the same inputs and checks the answers; the plain run
 // measures the work.
-
-// packageNoise is how many statements a package may run past levelTwoWorkGrowth times its count
-// at the smaller size before requireLinearCount fails it: the counts of a package a walk barely
-// touches move from run to run by the work the process does beside the walk (the pool's and the
-// runtime's own calls into slices, sort and bytes), which the subtraction of the run that only
-// builds its input does not cancel. The most measured was 77 statements, in a package the larger
-// size then ran none of; a quadratic the row exists for adds hundreds of thousands.
-const packageNoise = 1000
-
-// requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
-// levelTwoWorkGrowth times or more over its work at the smaller: in total, and in each counted
-// package the smaller size runs, past packageNoise. Each package is judged by itself so that a
-// quadratic in one package fails however much linear work the others do: regexp holds nearly all
-// of a judgment's statements, and beside it a pair loop of the API grows the total by less than
-// the bound. A package the smaller size never runs is judged in the total alone. A total of none at
-// the smaller size fails, since a growth from nothing says nothing and a counter that sees nothing
-// of the work passes any growth, and so does a larger total below the smaller, which is a counter
-// that wrapped.
-func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
-	t.Helper()
-	small, large := counts[0].total(), counts[1].total()
-	if small == 0 || large < small {
-		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
-			what, sizes[0], small, sizes[1], large)
-	}
-	grows := float64(large) / float64(small)
-	t.Logf("%s: %d units: %d statements; %d units: %d statements; %.3f times", what, sizes[0], small, sizes[1], large, grows)
-	if grows >= levelTwoWorkGrowth {
-		t.Errorf("the work of %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times",
-			what, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth)
-	}
-	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
-		small, large := counts[0][pkg], counts[1][pkg]
-		grows := float64(large) / float64(small)
-		t.Logf("%s, %s: %d statements; %d statements; %.3f times", what, pkg, small, large, grows)
-		if large >= levelTwoWorkGrowth*small+packageNoise {
-			t.Errorf("the work of %s in %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times (or within %d statements of it)",
-				what, pkg, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth, packageNoise)
-		}
-	}
-}
 
 // noRows is a queryer whose every read finds no row, so that the work of a walk that reads the
 // database is its own work alone.
@@ -194,8 +152,8 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				return
 			}
 			requireLinearCount(t, "the walk "+row.name, sizes, []countedWork{
-				countedWalk(t, binary, row.name, sizes[0], found[0]),
-				countedWalk(t, binary, row.name, sizes[1], found[1]),
+				countedWalk(t, binary, row.name, sizes[0], strconv.Itoa(found[0])),
+				countedWalk(t, binary, row.name, sizes[1], strconv.Itoa(found[1])),
 			})
 		})
 	}
@@ -256,7 +214,7 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 	counts := make([]countedWork, len(sizes))
 	rootList := strings.Join(roots, ",")
 	for i, n := range sizes {
-		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, listed[i],
+		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, strconv.Itoa(listed[i]),
 			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
 	}
 	requireLinearCount(t, "the read of the list of two documents", sizes, counts)
