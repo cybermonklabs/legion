@@ -1,0 +1,140 @@
+{
+  "repo": "cybermonklabs/merge-queue-spike",
+  "layers": 2,
+  "top_layer_only": false,
+  "main_moves": false,
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": false,
+        "dismissal_restriction": { "enabled": false, "allowed_actors": [] },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["merge", "squash", "rebase"]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [{ "context": "merge-bot", "integration_id": 5341240 }]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    }
+  ],
+  "tested_main": "07747f89ebc5f206bf567e9b61119bfc70b0cab2",
+  "tested_tree": "ae3b2d777f79c876b2acde496ebfdf7b17b2ba11",
+  "stack": [
+    {
+      "number": 37,
+      "node_id": "PR_kwDOWKcZqs8AAAABX677lQ",
+      "head": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+      "created_at": "2026-12-18T03:43:03Z",
+      "merged_at": "2026-12-18T03:43:50Z",
+      "merge_commit_sha": "1061f9ce32a544a8b8a8f19e6824e8bd36fe7c16",
+      "stack": { "number": 39, "position": 1, "size": 2, "base": { "ref": "main" } }
+    },
+    {
+      "number": 38,
+      "node_id": "PR_kwDOWKcZqs8AAAABX67_Tg",
+      "head": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+      "created_at": "2026-12-18T03:43:09Z",
+      "merged_at": "2026-12-18T03:43:51Z",
+      "merge_commit_sha": "a64b691486d77a1e1811c9a577a52936d35d5f80",
+      "stack": { "number": 39, "position": 2, "size": 2, "base": { "ref": "main" } }
+    }
+  ],
+  "main_reads": [
+    { "at": "2026-12-18T03:42:56.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" },
+    { "at": "2026-12-18T03:43:39.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" },
+    { "at": "2026-12-18T03:43:42.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" },
+    { "at": "2026-12-18T03:43:44.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" }
+  ],
+  "posts": [
+    {
+      "number": 37,
+      "posted_at": "2026-12-18T03:43:40.100Z",
+      "check": {
+        "id": 154882750864,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T03:43:40Z",
+        "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+        "app": { "id": 5341240 }
+      }
+    },
+    {
+      "number": 38,
+      "posted_at": "2026-12-18T03:43:43.100Z",
+      "check": {
+        "id": 154882770289,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T03:43:43Z",
+        "head_sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+        "app": { "id": 5341240 }
+      }
+    }
+  ],
+  "merge_async": {
+    "number": 38,
+    "sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+    "merge_method": "",
+    "called_at": "2026-12-18T03:43:44.900Z",
+    "answered_at": "2026-12-18T03:43:45.300Z",
+    "http_status": 202,
+    "status": "pending",
+    "uuid": "7931c0f5-a02e-4e6e-9460-a83b80b23a12",
+    "message": "Merge request enqueued.",
+    "answered_merge_method": "default",
+    "result": "merged",
+    "result_message": "Pull request was merged.",
+    "result_sha": "a64b691486d77a1e1811c9a577a52936d35d5f80",
+    "result_at": "2026-12-18T03:43:56Z"
+  },
+  "merge_commits": [
+    {
+      "sha": "1061f9ce32a544a8b8a8f19e6824e8bd36fe7c16",
+      "tree": "6bbe63470b398dfaba35601ee4462dc576a0b3ba",
+      "parents": [
+        "07747f89ebc5f206bf567e9b61119bfc70b0cab2",
+        "25e034ca814a0f9f84d72d70508ef23b580f3e33"
+      ]
+    },
+    {
+      "sha": "a64b691486d77a1e1811c9a577a52936d35d5f80",
+      "tree": "ae3b2d777f79c876b2acde496ebfdf7b17b2ba11",
+      "parents": [
+        "1061f9ce32a544a8b8a8f19e6824e8bd36fe7c16",
+        "1a0fef4375e5e72acb4845bb799ed6c5853e2605"
+      ]
+    }
+  ],
+  "final_main": {
+    "sha": "a64b691486d77a1e1811c9a577a52936d35d5f80",
+    "tree": "ae3b2d777f79c876b2acde496ebfdf7b17b2ba11",
+    "parents": [
+      "1061f9ce32a544a8b8a8f19e6824e8bd36fe7c16",
+      "1a0fef4375e5e72acb4845bb799ed6c5853e2605"
+    ]
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "repo": "cybermonklabs/merge-queue-spike",
+  "layers": 2,
+  "top_layer_only": false,
+  "main_moves": false,
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": false,
+        "dismissal_restriction": { "enabled": false, "allowed_actors": [] },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["merge", "squash", "rebase"]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [{ "context": "merge-bot", "integration_id": 5341240 }]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    }
+  ],
+  "tested_main": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+  "tested_tree": "61da54f64d03e2c2f0f2712d942ce40e69997052",
+  "stack": [
+    {
+      "number": 44,
+      "node_id": "PR_kwDOWKcZqs8AAAABX6-kUQ",
+      "head": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+      "created_at": "2026-12-18T03:47:00Z",
+      "merged_at": null,
+      "merge_commit_sha": null,
+      "stack": { "number": 46, "position": 1, "size": 2, "base": { "ref": "main" } }
+    },
+    {
+      "number": 45,
+      "node_id": "PR_kwDOWKcZqs8AAAABX6-prA",
+      "head": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+      "created_at": "2026-12-18T03:47:07Z",
+      "merged_at": null,
+      "merge_commit_sha": null,
+      "stack": { "number": 46, "position": 2, "size": 2, "base": { "ref": "main" } }
+    }
+  ],
+  "main_reads": [
+    { "at": "2026-12-18T03:46:47.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+    { "at": "2026-12-18T03:48:44.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+    { "at": "2026-12-18T03:49:22.800Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+    { "at": "2026-12-18T03:49:24.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" }
+  ],
+  "posts": [
+    {
+      "number": 44,
+      "posted_at": "2026-12-18T03:48:44.800Z",
+      "check": {
+        "id": 154884135282,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T03:48:45Z",
+        "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+        "app": { "id": 15368 }
+      }
+    },
+    {
+      "number": 45,
+      "posted_at": "2026-12-18T03:49:23.100Z",
+      "check": {
+        "id": 154885066265,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T03:49:23Z",
+        "head_sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+        "app": { "id": 5341240 }
+      }
+    }
+  ],
+  "merge_async": {
+    "number": 45,
+    "sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+    "merge_method": "squash",
+    "called_at": "2026-12-18T03:49:24.900Z",
+    "answered_at": "2026-12-18T03:49:25.300Z",
+    "http_status": 202,
+    "status": "pending",
+    "uuid": "6d73e8a7-83f0-4d6b-94c6-da959563ef03",
+    "message": "Merge request enqueued.",
+    "answered_merge_method": "squash",
+    "result": "failed",
+    "result_message": "Required status check \"merge-bot\" was not set by the expected GitHub app.",
+    "result_sha": "",
+    "result_at": "2026-12-18T03:49:35Z"
+  },
+  "merge_commits": [],
+  "final_main": {
+    "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+    "tree": "d48a66d6435215b366be2de1ed65e59285cc5996",
+    "parents": ["a7dbe73812bb9989d58271be53de2ccacb574837"]
+  }
+}
