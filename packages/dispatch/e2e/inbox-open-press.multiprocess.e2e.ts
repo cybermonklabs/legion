@@ -802,18 +802,25 @@ async function press(
         : route.fallback()
     );
   }
+  if (where.kind === "issue-comment" && where.sequence === "first" && where.index === 2) {
+    // Armed in the page, so the hide comes 30 ms after the press's input in the page's own time,
+    // not after Playwright's click returns.
+    await page.evaluate(() => {
+      const hide = () => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      };
+      document.addEventListener("pointerdown", () => window.setTimeout(hide, 30), {
+        capture: true,
+        once: true,
+      });
+    });
+  }
   const clickedAt = Date.now();
   if (input.kind === "pointer") {
     await page.locator(`[data-inbox-row="${row.row}"]`).locator("time").first().click();
   } else {
     for (const key of input.keys) await page.keyboard.press(key);
-  }
-  if (where.kind === "issue-comment" && where.sequence === "first" && where.index === 2) {
-    await page.waitForTimeout(30);
-    await page.evaluate(() => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-    });
   }
   // The press's own mark: the first the page made for an open that started at or after the
   // press's last input (a step the keys passed over may have marked an open of its own).
