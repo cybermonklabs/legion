@@ -2947,6 +2947,12 @@ func stepCases() []stepCase {
 		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Own: true, Tells: true})
 	}
 
+	noPull := caseAt(2, false)
+	noPull.PullRequest = workflow.PullRequest{}
+	closedPull := caseAt(2, false)
+	closedPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: genRepo, Number: 42}
+	implemented := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
+
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	busy := caseAt(3, false)
@@ -3177,6 +3183,42 @@ func stepCases() []stepCase {
 					states[2].MovedAt != 400 {
 					t.Fatalf("the held completion stood at %d after the other head and %d after its own, told %q, moved at %d; want 2, 3, pull-request-missing and 400",
 						states[1].Tasks[0].At, states[2].Tasks[0].At, effects[1][0].Notice.Kind, states[2].MovedAt)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 09:36Z, the copy's HeldCompletion.Cases.held_then_applied: the implementer's
+			// completion with no pull request known yet is held, not refused, and the pull request's webhook at
+			// its commit moves it on.
+			name:   "held_completion_no_pull_request",
+			start:  noPull,
+			events: []workflow.Event{workflow.NewReport(200, implemented), pullAt(300, "h2")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion with no pull request known yet", effects[0])
+				wantKinds(t, "the pull request at the completion's commit", effects[1], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				if states[0].Tasks[0].At != 2 || states[0].MovedAt != 200 || len(states[0].Rows) != 2 || states[0].Rows[1].Commit != "h2" ||
+					states[1].Tasks[0].At != 3 {
+					t.Fatalf("the completion left a at %d, moved at %d, with rows %+v, and the pull request left a at %d; want 2, 200, the implementer's row at h2, and 3",
+						states[0].Tasks[0].At, states[0].MovedAt, states[0].Rows, states[1].Tasks[0].At)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 09:36Z, the copy's HeldCompletion.Cases.closed_refused: the implementer's completion
+			// on a pull request closed without merging is refused with that reason and records nothing.
+			name:   "closed_pull_request_refused",
+			start:  closedPull,
+			events: []workflow.Event{workflow.NewReport(200, implemented)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion on a closed pull request", effects[0], workflow.EffectRefuse)
+				want := closedPull
+				want.LastEffect = 1
+				words := "pull request " + genRepo + "#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
+					"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
+					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
+						r, states[0], words)
 				}
 			},
 		},

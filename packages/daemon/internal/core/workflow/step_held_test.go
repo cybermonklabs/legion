@@ -190,15 +190,17 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
-			// so the refusal is the implementer's next move.
-			name:    "the implementer's completion on a pull request merged into another issue's branch is refused and records nothing",
-			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is taken and moves nothing",
+			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a pull request closed without merging refuses the
+			// completion; one merged into another issue's branch holds it, as no pull request does.
+			name:    "the implementer's completion on a pull request merged into another issue's branch is recorded and moves nothing",
+			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), stacked),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) { s.LastEffect = 1 }),
-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is merged into another issue's branch, "+
-						"so this completion cannot move the task; nothing was recorded. Open a pull request of the task's branch to its base and complete again.")}},
+				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) {
+					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
+					s.Rows = append(s.Rows, implementerRow(200))
+					s.MovedAt = 200
+				}), nil},
 			},
 		},
 	}

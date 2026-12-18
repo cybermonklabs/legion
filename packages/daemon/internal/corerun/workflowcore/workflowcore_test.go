@@ -272,8 +272,7 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 
 // A report of the owed step taken before its task's delivery closes the task's wait as advanced,
 // and the close settles the owed task the runner kept. The task's pull request stands open at the
-// report's commit, since an implementer's completion that no pull request lets move is refused
-// (HANDOFF_NO_PULL_REQUEST), so the task moves on and its tester's start is the one owed after it.
+// report's commit, so the task moves on and its tester's start is the one owed after it.
 func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

@@ -251,15 +251,17 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 	return onMain(t) && returnsTask(t, row, r)
 }
 
-// implementsWithNoPullRequest says whether the current report is the completion of t's
-// implementation while the state's pull request lets no implementation move (letsImplementationMove:
-// open, or merged other than into another issue's branch): it is missing, closed, or merged into
-// another issue's branch. Taken, it would move nothing and tell no one, so it is refused, and the
-// refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its
-// 22:48Z ruling that a refusal is the agent's next move, INFRA-3570; the completion route already
-// refuses it as HANDOFF_NO_PULL_REQUEST, api/handoff.go).
-func implementsWithNoPullRequest(s State, t Task) bool {
-	return standing(t) == Implementing && !letsImplementationMove(s.PullRequest)
+// implementsOnClosedPullRequest says whether the current report is the completion of t's
+// implementation while t's own pull request, as the state holds it, is closed without merging
+// (PullRequestClosed: a merged pull request's state is merged). Such a completion is refused, with
+// its reason, and the issue stays in implementing (LEGION's ruling of 2026-12-18 09:36Z on its
+// progress decision of 2026-12-17 23:07Z, INFRA-3570; the completion route refuses it as
+// HANDOFF_NO_PULL_REQUEST too). A completion with no pull request known yet, or one merged into
+// another issue's branch, is not refused: it is taken and held, as on main, where the implementer's
+// row records it, t stays in implementing, and the pull request event that brings a pull request to
+// the commit it reports moves t on (report, pullRequestEvent).
+func implementsOnClosedPullRequest(s State, t Task) bool {
+	return standing(t) == Implementing && s.PullRequest.State == PullRequestClosed
 }
 
 // implementationInputs is each task that implements whose work t reads: t's needs, through each
@@ -572,14 +574,14 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // attestationOf judges the inputs a report r of t attests (rules 14b and 14c): the evidence its
 // taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
 // current report that would send back a task whose own pull request merged to main is refused
-// (ownOnMainFailure), and so is a current completion of an implementation that no pull request lets
-// move (implementsWithNoPullRequest).
+// (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
+// closed without merging (implementsOnClosedPullRequest).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
 	if current && ownOnMainFailure(t, row, r) {
 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
 	}
-	if current && implementsWithNoPullRequest(s, t) {
-		return nil, "HANDOFF_NO_PULL_REQUEST", noPullRequestWords(t.ID, s.PullRequest)
+	if current && implementsOnClosedPullRequest(s, t) {
+		return nil, "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords(t.ID, s.PullRequest)
 	}
 	if !current || !s.Attests || !isStepPlace(t, t.At) {
 		if len(r.FailedTasks) > 0 {

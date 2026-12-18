@@ -52,18 +52,12 @@ func linkedUndecidedWords(pull, head, task string) string {
 		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)
 }
 
-// noPullRequestWords is the words of implementsWithNoPullRequest's refusal of task's completion, pr
-// the pull request as the state holds it.
-func noPullRequestWords(task string, pr PullRequest) string {
-	if pr.State == "" {
-		return fmt.Sprintf("no pull request of task %s's branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again.", task)
-	}
-	into := ""
-	if pr.MergedIntoIssueBase {
-		into = " into another issue's branch"
-	}
-	return fmt.Sprintf("pull request %s of task %s is %s%s, so this completion cannot move the task; nothing was recorded. "+
-		"Open a pull request of the task's branch to its base and complete again.", prName(pr.Repo, pr.Number), task, pr.State, into)
+// closedPullRequestWords is the words of implementsOnClosedPullRequest's refusal of task's
+// completion, pr the closed pull request as the state holds it: the route's words, with the reason.
+func closedPullRequestWords(task string, pr PullRequest) string {
+	return fmt.Sprintf("pull request %s of task %s is closed without merging, so this completion cannot move the task; nothing was recorded. "+
+		"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.",
+		prName(pr.Repo, pr.Number), task)
 }
 
 func inputHeadWords(input, issue, verdict, head, source, task string) string {

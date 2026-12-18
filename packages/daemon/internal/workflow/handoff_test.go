@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"errors"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -369,11 +367,10 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 }
 
 // The implementer's completion never moves its issue on a pull request closed without merging: it
-// is no pull request a tester can test. Such a completion is no pull request's to let move, so it
-// is refused 409 HANDOFF_NO_PULL_REQUEST, unspent, and records nothing: the issue stays where it is,
-// with no worker started, the status unchanged and no handoff recorded (LEGION's decision of
-// 2026-12-17 23:07Z, case (i), INFRA-3570).
-func TestAnImplementerCompletionOnAPullRequestClosedWithoutMergingIsRefused(t *testing.T) {
+// is no pull request a tester can test, so the completion is refused HANDOFF_NO_PULL_REQUEST with
+// that reason, records nothing, and leaves the issue where it is, with no worker started and the
+// status unchanged.
+func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInImplementing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -384,17 +381,18 @@ func TestAnImplementerCompletionOnAPullRequestClosedWithoutMergingIsRefused(t *t
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
-	if result.Refusal == nil || result.Refusal.Status != http.StatusConflict || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
-		t.Fatalf("handoff refusal = %+v, want 409 HANDOFF_NO_PULL_REQUEST: a closed pull request lets no completion move", result.Refusal)
+	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" ||
+		!strings.Contains(result.Refusal.Message, "sjawhar/legion#42") || !strings.Contains(result.Refusal.Message, "is closed without merging") {
+		t.Fatalf("handoff answered %+v, want 409 HANDOFF_NO_PULL_REQUEST naming sjawhar/legion#42 closed without merging", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Implementing)
 	assertOutboxKinds(t, pool, []string{})
-	var commit string
-	if err := pool.QueryRow(ctx, "select coalesce(handoff_commit, '') from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var recorded int
+	if err := pool.QueryRow(ctx, "select count(*) from phases where issue = 'LEGION-208' and role = 'implementer' and handoff_commit <> ''").Scan(&recorded); err != nil {
 		t.Fatalf("read the implementer's handoff: %v", err)
 	}
-	if commit != "" {
-		t.Fatalf("implementer handoff commit = %q, want none recorded by a refused completion", commit)
+	if recorded != 0 {
+		t.Fatalf("implementer rows with a handoff commit = %d, want none: the refusal records nothing", recorded)
 	}
 }
 

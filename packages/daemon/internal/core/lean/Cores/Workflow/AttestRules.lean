@@ -89,13 +89,6 @@ def OwnOnMain (t : Task) (row : Row) (r : Report) : Prop :=
 
 instance (t : Task) (row : Row) (r : Report) : Decidable (OwnOnMain t row r) := by unfold OwnOnMain; infer_instance
 
-/-- doc.go:533-534: the pull request "lets an implementation move (open, or merged other than into another issue's
-branch)". -/
-def LetsMove (pr : PullRequest) : Prop :=
-  (pr.state = PullRequestOpen ∨ pr.state = PullRequestMerged) ∧ pr.mergedIntoIssueBase = false
-
-instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; infer_instance
-
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
@@ -104,12 +97,14 @@ to close it, and a failure that would send it back is refused (2026-12-17 22:52Z
 not the plan attests, also for an integration task whose failure names inputs not merged, their work being on main
 through its merged head (confirmed 2026-12-18 00:00Z); and any failure that names only work on main by its own pull
 request is refused (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the late review and the
-no-input case, so whatever evidence it would keep. HANDOFF_NO_PULL_REQUEST is LEGION's progress decision of 23:07Z:
-an implementer's completion while `T`'s pull request lets no implementation move would move nothing and tell no one,
-so it is refused, and the refusal is the implementer's next move. Each records nothing. -/
+no-input case, so whatever evidence it would keep. HANDOFF_NO_PULL_REQUEST is LEGION's ruling of 2026-12-18 09:36Z
+on its progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull request is closed
+without merging is refused, with its reason, and the issue stays in implementing; one with no pull request known yet
+is held, as on main, and not refused. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ standing t = Implementing ∧ ¬ LetsMove s.pullRequest then "HANDOFF_NO_PULL_REQUEST"
+  else if current = true ∧ standing t = Implementing ∧ s.pullRequest.state = PullRequestClosed then
+    "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
@@ -424,11 +419,10 @@ theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s f
   unfold onMainFailure AllOnMain
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
 
-theorem implementsWithNoPullRequest_iff (s : State) (t : Task) :
-    implementsWithNoPullRequest s t = true ↔ standing t = Implementing ∧ ¬ LetsMove s.pullRequest := by
-  unfold implementsWithNoPullRequest letsImplementationMove LetsMove
-  cases h : s.pullRequest.mergedIntoIssueBase <;>
-    simp [h, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+theorem implementsOnClosedPullRequest_iff (s : State) (t : Task) :
+    implementsOnClosedPullRequest s t = true ↔ standing t = Implementing ∧ s.pullRequest.state = PullRequestClosed := by
+  unfold implementsOnClosedPullRequest
+  simp [Bool.and_eq_true, beq_iff_eq]
 
 /-- The copy's `attestationOf` refuses with the code doc.go rule 14c and LEGION's rule give. -/
 theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
@@ -445,15 +439,15 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     simp only [Bool.and_eq_true] at h
     exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
   rw [ite_f hb, ite_f hO]
-  by_cases hP : current = true ∧ standing t = Implementing ∧ ¬ LetsMove s.pullRequest
-  · have hb2 : (current && implementsWithNoPullRequest s t) = true := by
+  by_cases hP : current = true ∧ standing t = Implementing ∧ s.pullRequest.state = PullRequestClosed
+  · have hb2 : (current && implementsOnClosedPullRequest s t) = true := by
       simp only [Bool.and_eq_true]
-      exact ⟨hP.1, (implementsWithNoPullRequest_iff s t).mpr hP.2⟩
+      exact ⟨hP.1, (implementsOnClosedPullRequest_iff s t).mpr hP.2⟩
     rw [ite_t hb2, ite_t hP]
-  have hb2 : ¬ ((current && implementsWithNoPullRequest s t) = true) := by
+  have hb2 : ¬ ((current && implementsOnClosedPullRequest s t) = true) := by
     intro h
     simp only [Bool.and_eq_true] at h
-    exact hP ⟨h.1, (implementsWithNoPullRequest_iff s t).mp h.2⟩
+    exact hP ⟨h.1, (implementsOnClosedPullRequest_iff s t).mp h.2⟩
   rw [ite_f hb2, ite_f hP]
   by_cases h0 : current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true
   rotate_left

@@ -3,10 +3,10 @@ package workflow
 import "github.com/sjawhar/legion/daemon/internal/core"
 
 // pullRequestEvent resumes an implementation its completion left held: the completion was taken
-// while the record's pull request stood open at another head than its commit (a completion while no
-// pull request lets an implementation move is refused, attestationOf), so only a pull request that
-// reaches the completion's commit moves the task on, and each one that comes to stand open at another
-// head is told to the owner.
+// while the record held no pull request it moves on (none, one merged into another issue's branch,
+// or one open at another head than its commit; a completion on a pull request closed without merging
+// is refused, attestationOf), so only a pull request that reaches the completion's commit moves the
+// task on, and each one that comes to stand open at another head is told to the owner.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil

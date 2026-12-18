@@ -460,21 +460,19 @@ func TestMergedStandsTable(t *testing.T) {
 				"task b: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
 				"evidence b<-c fail", "effect late_review to=ib task=b", "effect report_step"}},
-		// Site (i), LEGION 23:07Z, Go only: an implementer's completion while its pull request is closed, or
-		// none is recorded, is refused and records nothing.
+		// Site (i), LEGION 2026-12-18 09:36Z, Go only: an implementer's completion while its own pull request
+		// is closed without merging is refused, with its reason, and records nothing; one with no pull request
+		// recorded is taken and held, moving nothing.
 		{name: "site_i_go_only_closed_pull_request",
 			start: msImplementer(msOwnPull(PullRequestClosed, "m", "m1"), PullRequestClosed),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=1 state=running wait= pass=0 pull=closed joinAttempt=0",
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
-			also: msRefusedUnchanged("pull request o/r#12 of task m is closed, so this completion cannot move the task; nothing was recorded. " +
-				"Open a pull request of the task's branch to its base and complete again.")},
-		{name: "site_i_go_only_missing_pull_request", start: msImplementer(PullRequest{}, ""),
+			also: msRefusedUnchanged("pull request o/r#12 of task m is closed without merging, so this completion cannot move the task; nothing was recorded. " +
+				"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.")},
+		{name: "site_i_go_only_missing_pull_request_held", start: msImplementer(PullRequest{}, ""),
 			event: NewReport(200, msImplementerReport()),
-			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
-				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
-			also: msRefusedUnchanged("no pull request of task m's branch is recorded, so this completion cannot move the task; nothing was recorded. " +
-				"Open the pull request and complete again.")},
+			want:  []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0"}},
 		{name: "site_i_go_only_control_open", start: msImplementer(msOwnPull(PullRequestOpen, "m", "m1"), PullRequestOpen),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",

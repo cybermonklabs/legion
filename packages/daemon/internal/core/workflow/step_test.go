@@ -1566,15 +1566,31 @@ func sequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
-			// so the refusal is the implementer's next move.
-			name:    "the implementer's completion with no pull request recorded is refused and records nothing",
-			control: "the implementer's completion moves on with no pull request recorded; or it is taken and moves nothing",
+			// LEGION 2026-12-18 09:36Z (INFRA-3570): a completion with no pull request known yet is held as on
+			// main, and waits for a pull request at its own head.
+			name:    "the implementer's completion with no pull request recorded is held: recorded, and moves nothing",
+			control: "the implementer's completion moves on with no pull request recorded; or it is refused",
 			start:   atImplementing(PullRequest{}),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) { s.LastEffect = 1 }),
-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a's branch is recorded, so this completion cannot move the task; "+
-						"nothing was recorded. Open the pull request and complete again.")}},
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
+					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
+					s.Rows = append(s.Rows, implementerRow(200))
+					s.MovedAt = 200
+				}), nil},
+			},
+		},
+		{
+			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a completion whose own pull request is closed without
+			// merging is refused, with its reason, and the issue stays in implementing.
+			name:    "the implementer's completion on a pull request closed without merging is refused and records nothing",
+			control: "the completion on a closed pull request is taken and held; or its refusal does not say the pull request closed without merging",
+			start:   atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
+			steps: []step{
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
+					func(s *State) { s.LastEffect = 1 }),
+					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; "+
+						"nothing was recorded. Your architect was told of the close and decides this issue's phase. "+
+						"Open a pull request of the task's branch to its base and complete again.")}},
 			},
 		},
 		{

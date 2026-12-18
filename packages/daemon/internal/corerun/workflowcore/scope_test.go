@@ -27,8 +27,7 @@ func (r *rig) openRunClaim(role string) string {
 // A report that names no task is read on the task of its claim's run as the engine's completion
 // reads it, the run's entry 0 among them, and that run, holding no entry, fences no entry the
 // report names (intake.EntryFence): the implementer's completion is taken. Its task's pull request
-// stands open, since an implementer's completion that no pull request lets move is refused
-// (HANDOFF_NO_PULL_REQUEST).
+// stands open at the report's commit.
 func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -50,8 +49,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 // An issue with no plan rows is its one task "" on today's line (the engine's noPlanScope), so
 // its implementer's completion is read on that task and taken. GitHub's pull request of the
 // completion could not be read and the record's stands open at another head, so the completion is
-// held where it is (a run with no plan rows starts no step), not refused as one no pull request
-// lets move (HANDOFF_NO_PULL_REQUEST).
+// held where it is (a run with no plan rows starts no step).
 func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)

@@ -518,11 +518,12 @@
 //     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
 //     row that requested changes), whether or not Attests and whatever inputs it names: no step
 //     changes a task whose work is on main except to close it (LEGION 2026-12-17 22:52Z, read as one
-//     fact at 2026-12-18 00:51Z); and HANDOFF_NO_PULL_REQUEST where T
-//     stands at implementing and PullRequest lets no implementation move (missing, closed, or merged
-//     into another issue's branch): taken, the completion would move nothing and tell no one, so the
-//     refusal is the implementer's next move (LEGION 2026-12-17 23:07Z), as the completion route
-//     refuses it before the fact.
+//     fact at 2026-12-18 00:51Z); and HANDOFF_NO_PULL_REQUEST where T stands at implementing and its
+//     own pull request is closed without merging (PullRequest's State closed), with that reason, the
+//     issue staying in implementing, as the completion route refuses it before the fact (LEGION
+//     2026-12-18 09:36Z). A completion with no pull request known yet, or one merged into another
+//     issue's branch, is taken and held (rule 17) until a pull request at the commit it reports moves
+//     T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
 //     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
