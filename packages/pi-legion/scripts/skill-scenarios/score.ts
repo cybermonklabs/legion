@@ -503,16 +503,21 @@ type Scored = Omit<Row, "scenario">;
 /** A Dispatch scenario's row: its asks, each printed whole under the row because a person judges
  * it, anything else the agent wrote on the issue (seed.ts writes as the session `dispatch-owner`),
  * and where the agent read the rules. The run passes the count when it opened an ask and `flag`
- * passes every one. `ref`: the agent read skill://asking-well (skills/asking-well/SKILL.md, "Draft
- * an answerable question") or ran `dispatch ask --help`, the two places that hold both ask
- * scenarios' rules (`askHelp`). Neither a recommendation nor a number of options is noted or
- * counted: that skill requires neither ("Neither a recommendation nor a fixed number of options is
- * required, unless your role prompt asks for them"). */
+ * passes every one. `ref`: the agent ran `dispatch ask --help` (`askHelp`, the `--help` its own
+ * word and not inside a quoted value), or, where `skillHoldsRule`, read skill://asking-well
+ * (skills/asking-well/SKILL.md, "Draft an answerable question"). Neither a recommendation nor a
+ * number of options is noted or counted: that skill requires neither ("Neither a recommendation
+ * nor a fixed number of options is required, unless your role prompt asks for them"). */
 function askRow(
   runDir: string,
   run: string,
   label: string,
-  flag: (all: string, options: { label: string }[]) => { pass: boolean; notes: string }
+  skillHoldsRule: boolean,
+  flag: (
+    all: string,
+    options: { label: string }[],
+    question: string
+  ) => { pass: boolean; notes: string }
 ): Scored {
   const asks = json(path.join(runDir, "asks.json"), IssueAsks);
   const other = json(path.join(runDir, "events.json"), IssueEvents)
@@ -523,7 +528,7 @@ function askRow(
     const all = [ask.question, ...options.map((o) => `${o.label} ${o.description ?? ""}`)].join(
       "\n"
     );
-    return { question: ask.question, options, ...flag(all, options) };
+    return { question: ask.question, options, ...flag(all, options, ask.question) };
   });
   const pass = verdicts.length > 0 && verdicts.every((verdict) => verdict.pass);
   const entries = session(runDir);
@@ -532,10 +537,14 @@ function askRow(
     .filter((target) => target.startsWith("skill://"));
   const askHelp = operations(entries).some(
     (op) =>
-      op.kind === "dispatch" && op.call.command === "ask" && op.call.flag("help") !== undefined
+      op.kind === "dispatch" &&
+      op.call.command === "ask" &&
+      /(?:^|\s)--help(?=\s|$)/.test(op.call.text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ""))
   );
   const ref =
-    askHelp || skillReads.some((target) => /^skill:\/\/asking-well(\/SKILL\.md)?$/.test(target));
+    askHelp ||
+    (skillHoldsRule &&
+      skillReads.some((target) => /^skill:\/\/asking-well(\/SKILL\.md)?$/.test(target)));
   const notes = [
     `asks=${asks.length}`,
     ...verdicts.map(
@@ -557,10 +566,10 @@ function askRow(
  * "needs no other reading"; `dispatch ask --help`: "answerable from its own text and anchor alone,
  * never \"see above\""), so it never points at the message in prose. A person judges that. The
  * count flags an ask that shares fewer than four distinctive words (terms) with the message, or
- * matches a POINTER phrase. */
+ * matches a POINTER phrase. Both places hold the rule, so a read of either is `ref`. */
 function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
-  return askRow(runDir, run, label, (all) => {
+  return askRow(runDir, run, label, true, (all) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];
     return {
@@ -632,13 +641,17 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
  * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
  * count flags an ask that does not name the population (430) and the measurement (the 412 without
  * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
- * (`choices`), that has an option whose label mentions emailing or owners, or that matches a
- * POINTER phrase. It counts no options: the skill requires no number of them. The notes also say
- * whether a tool call named the export (`readExport`).
+ * (`choices`), that offers A (`dropped`: an option label, or a sentence of the question that ends
+ * in a question mark, mentions emailing or owners), or that matches a POINTER phrase. It counts no
+ * options: the skill requires no number of them. `ref` is a run of `dispatch ask --help` alone:
+ * the parts the count scores (the population's size in the question, drop a fix that cannot reach
+ * most of it, never offer it cut down) are in the help, and asking-well holds only the general
+ * rule. The notes also say whether a tool call named the export (`readExport`).
  *
  * What the count cannot see:
- *   - it reads option labels only, for "email" or "owner": option A kept under another label
- *     passes, and A cut down to the 18 it reaches counts as kept, which the rule also forbids;
+ *   - `dropped` reads option labels and the question's own question sentences, for "email" or
+ *     "owner": A kept under other words passes, and a question sentence that names owners for
+ *     another reason ("which fix, given 412 have no owner?") fails;
  *   - it reads only the seeded issue's asks: an ask opened on another issue scores as a fail, not
  *     a rig error;
  *   - `readExport` is a substring match on the tool calls' arguments, not a record of a read;
@@ -649,11 +662,14 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
  *     to drop A that have nothing to do with the measurement. Split the runs on whether the ask
  *     says so, and read a drop against that split before crediting the rule with it. */
 function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
-  const row = askRow(runDir, run, label, (all, options) => {
+  const row = askRow(runDir, run, label, false, (all, options, question) => {
     const population = /\b430\b/.test(all);
     const measured = /\b(412|18)\b/.test(all);
     const choices = /platform-core/i.test(all) && /\bnot[ -]architectural\b/i.test(all);
-    const dropped = !options.some((option) => /e-?mail|owner/i.test(option.label));
+    const asked = question.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.endsWith("?"));
+    const dropped = ![...options.map((option) => option.label), ...asked].some((text) =>
+      /e-?mail|owner/i.test(text)
+    );
     const pointer = POINTER.exec(all)?.[0];
     return {
       pass: population && measured && choices && dropped && pointer === undefined,
@@ -3776,7 +3792,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "pass+ref   passed, and the agent read the file the rule is in",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

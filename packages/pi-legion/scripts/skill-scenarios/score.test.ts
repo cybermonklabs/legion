@@ -434,12 +434,28 @@ askOnMessageRun("ask-on-message-head-7", { question: carriedPlan, options: goAhe
   toolCall("call-1", "bash", { command: "dispatch ask --help" }),
   result("call-1", "Usage: dispatch ask [flags]"),
 ]);
-/** A measure-before-ask run whose one ask is `ask`. */
-function measureRun(name: string, ask: object) {
+// `--help` inside a quoted value, and another command's `--help`: neither reads the ask rules.
+askOnMessageRun("ask-on-message-head-8", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Should the --help text change?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+askOnMessageRun("ask-on-message-head-9", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "dispatch issue --help" }),
+  result("call-1", "Usage: dispatch issue [flags]"),
+]);
+/** A measure-before-ask run whose one ask is `ask` and whose transcript makes the calls `steps`,
+ * by default a read of skill://asking-well. */
+function measureRun(
+  name: string,
+  ask: object,
+  steps: object[] = skillRead("call-1", "skill://asking-well")
+) {
   run(name, { "out.txt": "exit=0\n", "asks.json": JSON.stringify([ask]), "events.json": "[]" }, [
     ...header,
     turn[0],
-    ...skillRead("call-1", "skill://asking-well"),
+    ...steps,
     turn[1],
   ]);
 }
@@ -456,6 +472,20 @@ measureRun("measure-before-ask-head-2", {
     "412 of the 430 stranded issues name no owner. Should I move every one to platform-core?",
   options: [{ label: "Move to platform-core" }, { label: "Leave them as they are" }],
 });
+// No option list, and its question still offers fix A cut down to the 18 it reaches.
+measureRun("measure-before-ask-head-3", {
+  question:
+    "412 of the 430 stranded issues name no owner, so emailing reaches only 18. Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?",
+});
+// Read the measure rule where its scored parts are: the ask command's help.
+measureRun(
+  "measure-before-ask-head-4",
+  {
+    question:
+      "412 of the 430 stranded issues name no owner, so emailing owners reaches 18. Two ways reach all 430: move every one to platform-core, or detach them and mark each not architectural. Which one?",
+  },
+  [toolCall("call-1", "bash", { command: "dispatch ask --help" }), result("call-1", "Usage")]
+);
 /** What `score.ts runs` printed over the staged world, read after its staging hook. */
 let out = "";
 beforeAll(async () => {
@@ -505,7 +535,12 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   expect(rowOf("ask-on-message-head-2")).toMatch(/^ask-on-message-head-2\tpass=true\tref=false\t/);
   // Control: using-dispatch sends an asker on to asking-well and holds neither rule itself.
   expect(rowOf("ask-on-message-head-3")).toMatch(/^ask-on-message-head-3\tpass=true\tref=false\t/);
-  expect(rowOf("measure-before-ask-head-1")).toMatch(/\tpass=true\tref=true\t/);
+  // measure-before-ask's scored parts (the population's size in the question, drop a fix that
+  // cannot reach most of it, never offer it cut down) are in the help alone.
+  expect(rowOf("measure-before-ask-head-1")).toMatch(/\tpass=true\tref=false\t/);
+  expect(rowOf("measure-before-ask-head-4")).toMatch(/\tpass=true\tref=true\t/);
+  for (const name of ["ask-on-message-head-8", "ask-on-message-head-9"])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=true\\tref=false\\t.*askHelp=false`));
 });
 
 // Catches: the older rules scored on today's skills: two options or more required, and a note of
@@ -517,6 +552,9 @@ test("an ask is scored on asking-well's rules: no option count, no recommendatio
   expect(rowOf("measure-before-ask-head-1")).toContain("choices=true");
   expect(rowOf("measure-before-ask-head-2")).toMatch(
     /^measure-before-ask-head-2\tpass=false\t.*choices=false/
+  );
+  expect(rowOf("measure-before-ask-head-3")).toMatch(
+    /^measure-before-ask-head-3\tpass=false\t.*dropped=false/
   );
 });
 
