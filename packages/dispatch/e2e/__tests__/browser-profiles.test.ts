@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import type { Browser, BrowserType, LaunchOptions } from "@playwright/test";
 
@@ -6,9 +6,13 @@ import { launchFirefoxInMemory } from "../browser-profiles";
 
 restoreEnvironment(["TMPDIR"]);
 
-const warn = spyOn(console, "warn").mockImplementation(() => {});
-afterEach(() => warn.mockClear());
-afterAll(() => warn.mockRestore());
+// The spy is made and taken down around each row, never in the module body, which a run that
+// selects no row of this file still evaluates (docs/testing/bun-tests.md).
+let warn: Mock<typeof console.warn>;
+beforeEach(() => {
+  warn = spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => warn.mockRestore());
 
 /** A browser type whose launch records the `TMPDIR` it ran under and then does what `settle`
  *  says, which is all `launchFirefoxInMemory` reads of a real one. */
@@ -69,6 +73,14 @@ test("with no memory root the profile stays in TMPDIR, and the first launch says
       "e2e/browser-profiles.ts: /dev/shm is no writable tmpfs with 256 MiB free here, so Firefox's profile stays in /disk/tmp, where a stalled disk can hold its pages",
     ],
   });
+});
+
+test("a TMPDIR that is already /dev/shm draws no warning", async () => {
+  process.env.TMPDIR = "/dev/shm";
+  const { seen, type } = recordingType();
+  launchFirefoxInMemory(type, () => "/dev/shm");
+  await type.launch();
+  expect({ seen, warnings: warn.mock.calls.length }).toEqual({ seen: ["/dev/shm"], warnings: 0 });
 });
 
 test("the undo gives the browser type its own launch back", async () => {
