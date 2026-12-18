@@ -38,13 +38,13 @@ go_test(
         "sessionanswers_test.go",
         "statement_timing_test.go",
     ],
-    data = [
-        "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
-    ],
     args = [
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    data = [
+        "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
+    ],
     embed = [":sessionanswers"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
