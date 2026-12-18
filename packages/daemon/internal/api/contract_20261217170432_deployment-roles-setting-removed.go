@@ -29,10 +29,11 @@ package api
 //
 // `POST /legion/v1/plans/register` (register_plan) judges a plan's own causes before it reads any
 // role file, and takes a step whose role neither Legion nor the plan defines where the issue's
-// repository defines it in a role file, `.legion/roles/<role>.md`, every file of one give read at
-// one commit of its default branch, and records that role with the plan as a role the plan
-// defines; a file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text
-// with no NUL byte or one whose front matter's type is missing or empty, is a `409 PLAN_REFUSED`
+// repository defines it in a role file, `.legion/roles/<role>.md`, listed once and read at one
+// commit of its default branch, and records that role with the plan as a role the plan defines; a
+// file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text with no
+// NUL byte or one whose front matter's type is missing, empty or outside the role grammar, is a
+// `409 PLAN_REFUSED`
 // reason naming the file, the commit and what is wrong, answered with the plan's other reasons and
 // bounded as they are (`Legion leaves out <n> more of the role files of the issue's repository that
 // define no role: this answer names the first 20.`), a read of the file that fails is
@@ -40,7 +41,7 @@ package api
 // of task <id> names the role <role>, which neither Legion, the plan nor the repository's
 // .legion/roles defines.`, where it read `… which neither the deployment nor the plan defines.`. A
 // later version keeps the definition the plan in force records for a role a file defined, and
-// reads the file again only for a version whose plan in force defines no role of that name. A
+// reads the file again only for a version whose plan in force holds no role of that name from a role file. A
 // role's type is a label: a block's or a file's is refused only outside the record's form, as
 // before. A project's `default_steps` naming a role none of Legion's is refused at load with `…
 // which is none of the roles of Legion's a project's default steps may name (planner, implementer,

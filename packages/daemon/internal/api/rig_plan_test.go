@@ -143,12 +143,12 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 // rolesDirReader is the route's reader of the roles a repository defines (Options.RepositoryRoles)
 // over dir, a checkout's `.legion/roles`, as the daemon reads them from GitHub
 // (internal/daemon's repositoryRoles.definitions): each name's file read as the role it defines; a
-// name with no file defines nothing, and a file that defines none is a refusal naming it, its name
-// answered as a role of no type, model or prompt.
-func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.PlanRole, []plan.Refusal, error) {
-	return func(_ context.Context, _ string, names []string) ([]plan.PlanRole, []plan.Refusal, error) {
+// name with no file defines nothing, and a file that defines none is a refusal naming it, keyed by
+// its name.
+func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
+	return func(_ context.Context, _ string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
 		var defined []plan.PlanRole
-		var refused []plan.Refusal
+		refused := map[string]plan.Refusal{}
 		for _, name := range names {
 			text, err := os.ReadFile(filepath.Join(dir, name+".md"))
 			switch {
@@ -159,8 +159,7 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 			}
 			role, err := prompts.ParseRepositoryRoleDefinition(name, string(text))
 			if err != nil {
-				refused = append(refused, plan.Refusal{Reason: fmt.Sprintf("the file .legion/roles/%s.md defines no role: %v.", name, err)})
-				defined = append(defined, plan.PlanRole{Name: name})
+				refused[name] = plan.Refusal{Reason: fmt.Sprintf("the file .legion/roles/%s.md defines no role: %v.", name, err)}
 				continue
 			}
 			defined = append(defined, role)

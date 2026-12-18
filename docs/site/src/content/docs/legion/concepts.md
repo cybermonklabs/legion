@@ -324,7 +324,7 @@ the plan defines, `register_plan` reads that file from the issue's repository, e
 give at one commit of its default branch, and records the role with that version of the plan, as a
 role the plan defines: every later reader of the plan takes it as one. A later version keeps the
 definition that the plan in force records for a role a file defined; the file is read again only
-for a version whose plan in force defines no role of that name. `register_plan` judges the plan's
+for a version whose plan in force holds no role of that name from a role file. `register_plan` judges the plan's
 own causes before it reads any file. A file that defines no role, such as one with no front matter,
 no type or no prompt, refuses the plan with `PLAN_REFUSED`, naming the file, the commit and what is
 wrong, beside the plan's other reasons; a read of GitHub that fails is answered

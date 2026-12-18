@@ -98,9 +98,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
 	// register_plan reads the roles an issue's repository defines through the workflow's reader of
-	// role files, after the daemon's one read of a plan's role, which pins a role the plan in force
-	// defines already; a daemon with no workflow records no issue's repository and reads none.
-	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error)
+	// role files, for each name the plan in force holds no role of a role file for (register_plan
+	// pins those); a daemon with no workflow records no issue's repository and reads none.
+	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants

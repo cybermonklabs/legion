@@ -143,7 +143,8 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
 // the task it names (planAt, through plan.FromBlocks), judges it with each step role no role of it
-// defines as a role of no type and no model before it reads any role file (withUnreadRoles), adds to the
+// defines as a role whose type and model are unknown before it reads any role file
+// (plan.Deployment.Unread), adds to the
 // roles the plan defines each role its issue's repository defines for a step that names no other
 // role (withRepositoryRoles), and refuses with one reason for each cause of a plan this release
 // does not carry out or no release can, each role file that defines no role among them
@@ -222,24 +223,23 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
 	// role of Legion's, or one the plan itself defines, a role of its repository's among them, is a
-	// role a step names. The plan is judged first with each role file still unread as a role of no
-	// type and no model (withUnreadRoles), whose model is unknown (plan.Deployment.Unread), so a
-	// cause of the plan's own is answered before GitHub is read and no key is judged on a model no
-	// file was read for.
+	// role a step names. The plan is judged first with each role file still unread as a role whose
+	// type and model are unknown (plan.Deployment.Unread), so a cause of the plan's own is answered
+	// before GitHub is read and no check reads a model no file was read for; then again with the
+	// roles the files define, each file that defines none still unread beside its own reason.
 	unreadJudged := s.deployment
-	unreadJudged.Unread = make(map[string]bool, len(unread))
-	for _, name := range unread {
-		unreadJudged.Unread[name] = true
-	}
-	if refusals := plan.Refusals(withUnreadRoles(given, unread), unreadJudged); len(refusals) > 0 {
+	unreadJudged.Unread = unread
+	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	var roleFiles []plan.Refusal
-	if given, roleFiles, ok = s.withRepositoryRoles(w, r, req.Issue, given, unread); !ok {
+	given, roleFiles, unresolved, ok := s.withRepositoryRoles(w, r, req.Issue, given, unread)
+	if !ok {
 		return
 	}
-	if refusals := plan.Refusals(given, s.deployment, roleFiles...); len(refusals) > 0 {
+	readJudged := s.deployment
+	readJudged.Unread = unresolved
+	if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -283,42 +283,37 @@ func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Pla
 	return given, unread
 }
 
-// withUnreadRoles is given with a role of each of names that has no type, no model and no prompt, the
-// role a role file may define judged before the file is read: the plan's other causes are judged
-// as they would be once it is, and no reason says a role nobody defines.
-func withUnreadRoles(given plan.Plan, names []string) plan.Plan {
-	if len(names) == 0 {
-		return given
-	}
-	given.Roles = slices.Clone(given.Roles)
-	for _, name := range names {
-		given.Roles = append(given.Roles, plan.PlanRole{Name: name})
-	}
-	return given
-}
-
 // withRepositoryRoles is given with each role its issue's repository defines for names, the step
 // roles no role of given defines (withPinnedRoles), added to the roles the plan defines: the
 // daemon's answer (Options.RepositoryRoles), one read of at most one file for each name, so the
 // plan's distinct step roles bound the reads. The fact records such a role as one of the plan's,
 // so every later reader of the plan in force — a launch's prompt, model and App, the harness, a
 // pod's slots — takes it as a role the plan defines, judged as one by plan.Refusals. roleFiles is
-// the daemon's reason for each file that defines no role, whose name it answers as a role of no
-// type, model or prompt, so the plan's refusal names the file and not a role nobody defines. A
-// read that fails is answered 502 REPOSITORY_READ_FAILED and records nothing. No name reads none.
-func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, bool) {
+// the daemon's reason for each file that defines no role, in the order of names, and unresolved is
+// each such name, which the plan's judgment takes as a role it has not read
+// (plan.Deployment.Unread), so the refusal names the file and no role nobody defines. A read that
+// fails is answered 502 REPOSITORY_READ_FAILED and records nothing. No name reads none.
+func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, []string, bool) {
 	if len(names) == 0 {
-		return given, nil, true
+		return given, nil, nil, true
 	}
-	roles, roleFiles, err := s.repositoryRoles(r.Context(), issue, names)
+	roles, refused, err := s.repositoryRoles(r.Context(), issue, names)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
 		s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf(
 			"could not read the role files of %s's repository (%v); nothing was recorded: retry register_plan", issue, err))
-		return plan.Plan{}, nil, false
+		return plan.Plan{}, nil, nil, false
+	}
+	var roleFiles []plan.Refusal
+	var unresolved []string
+	for _, name := range names {
+		if refusal, ok := refused[name]; ok {
+			roleFiles = append(roleFiles, refusal)
+			unresolved = append(unresolved, name)
+		}
 	}
 	given.Roles = append(given.Roles, roles...)
-	return given, roleFiles, true
+	return given, roleFiles, unresolved, true
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact

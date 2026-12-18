@@ -188,6 +188,6 @@ When the issue's owner gives a plan whose step names the role, and the plan defi
 name, `register_plan` reads the file, every file of one give at one commit of the default branch,
 and records the role with that version of the plan. A later version keeps the definition that the
 plan in force records for a role a file defined; the file is read again only for a version whose
-plan in force defines no role of that name. A file holds at most 64 KiB, and a file that defines no
+plan in force holds no role of that name from a role file. A file holds at most 64 KiB, and a file that defines no
 role refuses the plan, naming the file and what is wrong
 ([Concepts](/legion/legion/concepts/#the-plan-of-an-issue)).

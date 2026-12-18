@@ -458,10 +458,13 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 // (repositoryRoles.definitions): every file of one read is read at one commit, the head of the
 // branch given, read once before any file, so a push during the read cannot mix two commits in one
 // plan; and read as the role it defines (prompts.ParseRepositoryRoleDefinition): its type, its
-// model and its prompt. A name the repository holds no file for defines nothing. A file that
-// defines no role — text that is not UTF-8, no type, or a mode — is a refusal naming the file, the
-// repository, the commit and what is wrong, with the name answered as a role of no type, model or
-// prompt beside it, never a role of its file and never a read that fails. A read that fails is the
+// model and its prompt. The directory `.legion/roles` is listed once at that commit, and only a
+// name the listing holds is read, so the files a repository holds bound the reads however many
+// names a plan gives: a name the listing lacks defines nothing and costs no read, and a file the
+// listing gives more than prompts.MostRoleFileBytes is refused unread. A file that
+// defines no role — text that is not UTF-8, no type, or a mode — is a refusal keyed by its name,
+// naming the file, the repository, the commit and what is wrong, and no role at all: never a role
+// of its file, never a role of no type, and never a read that fails. A read that fails is the
 // error, naming the file and the repository, whether or not an earlier read of the file is kept:
 // the plan records the role, so a copy GitHub did not answer for this read would pin the plan to a
 // file the repository may have changed since. The control is the mode: a read that judged the file
@@ -470,48 +473,59 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	t.Parallel()
 	const roles = "/repos/acme/widgets/contents/.legion/roles/"
+	huge := "---\ntype: testing\n---\n" + strings.Repeat("p", 70000)
 	github := newRoleFileGitHub(t, map[string]string{
+		strings.TrimSuffix(roles, "/"): `[{"name":"fuzzer.md","type":"file","size":63},{"name":"binary.md","type":"file","size":31},` +
+			`{"name":"untyped.md","type":"file","size":33},{"name":"merged.md","type":"file","size":42},{"name":"huge.md","type":"file","size":70022}]`,
 		roles + "fuzzer.md":  "---\ntype: testing\nmodel: fuzz-model\n---\n\n# Fuzzer\n\nFuzz the parser.\n",
 		roles + "binary.md":  "---\ntype: testing\n---\n# Binary \xff\n",
 		roles + "untyped.md": "---\nmodel: fuzz-model\n---\n# Untyped\n",
 		roles + "merged.md":  "---\nmode: merge\ntype: testing\n---\n# Merged\n",
+		roles + "huge.md":    huge,
 	})
 	var logs bytes.Buffer
 	files := newTestRoleFiles(github, nil, &logs)
 	widgets := ghrepo.MustParse("acme/widgets")
 	ctx := context.Background()
 
-	defined, refused, err := files.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent"})
+	defined, refused, err := files.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent", "ghost", "huge"})
 	want := []stepplan.PlanRole{{Name: "fuzzer", Type: stepplan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}}
-	if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, want) {
-		t.Fatalf("definitions of fuzzer and absent = %+v, %+v, %v; want %+v alone", defined, refused, err, want)
+	if err != nil || len(refused) != 1 || !reflect.DeepEqual(defined, want) {
+		t.Fatalf("definitions of fuzzer, absent, ghost and huge = %+v, %+v, %v; want %+v and huge's refusal", defined, refused, err, want)
 	}
+	if reason := refused["huge"].Reason; !strings.Contains(reason, ".legion/roles/huge.md") || !strings.Contains(reason, "70022") || !strings.Contains(reason, "65536") {
+		t.Errorf("huge's refusal = %q, want it to name the file, its 70022 bytes and the 65536 a role file may hold", reason)
+	}
+	var paths []string
 	for _, read := range github.contentsReads() {
+		paths = append(paths, read.path)
 		if read.ref != releaseHead {
 			t.Errorf("a read asked %+v, want ref %s, the head commit of release/v7.1", read, releaseHead)
 		}
 	}
+	if wantPaths := []string{strings.TrimSuffix(roles, "/"), roles + "fuzzer.md"}; !reflect.DeepEqual(paths, wantPaths) {
+		t.Fatalf("definitions of four names read %v, want the listing and fuzzer's file alone: %v", paths, wantPaths)
+	}
 	if heads := github.branchReads(); len(heads) != 1 {
-		t.Fatalf("definitions of two names read the head of release/v7.1 %d times (%v), want once for both files", len(heads), heads)
+		t.Fatalf("definitions of four names read the head of release/v7.1 %d times (%v), want once for all", len(heads), heads)
 	}
 
 	defined, refused, err = files.definitions(ctx, widgets, "release/v7.1", []string{"binary", "untyped", "merged"})
-	standIns := []stepplan.PlanRole{{Name: "binary"}, {Name: "untyped"}, {Name: "merged"}}
-	if err != nil || !reflect.DeepEqual(defined, standIns) || len(refused) != 3 {
-		t.Fatalf("definitions of binary, untyped and merged = %+v, %+v, %v; want three refusals beside %+v", defined, refused, err, standIns)
+	if err != nil || len(defined) != 0 || len(refused) != 3 {
+		t.Fatalf("definitions of binary, untyped and merged = %+v, %+v, %v; want three refusals and no role", defined, refused, err)
 	}
-	for i, names := range [][]string{
-		{".legion/roles/binary.md", "UTF-8"},
-		{".legion/roles/untyped.md", "no type"},
-		{".legion/roles/merged.md", "mode"},
+	for name, words := range map[string][]string{
+		"binary":  {".legion/roles/binary.md", "UTF-8"},
+		"untyped": {".legion/roles/untyped.md", "no type"},
+		"merged":  {".legion/roles/merged.md", "mode"},
 	} {
-		reason := refused[i]
-		if reason.Task != "" || !strings.HasSuffix(reason.Reason, ".") {
-			t.Errorf("refusal %d = %+v, want a reason of the whole plan that ends its sentence", i+1, reason)
+		reason, ok := refused[name]
+		if !ok || reason.Task != "" || !strings.HasSuffix(reason.Reason, ".") {
+			t.Errorf("refusal of %s = %+v (%t), want a reason of the whole plan that ends its sentence", name, reason, ok)
 		}
-		for _, name := range append(names, "acme/widgets", releaseHead) {
-			if !strings.Contains(reason.Reason, name) {
-				t.Errorf("refusal %d = %q, want it to name %q", i+1, reason.Reason, name)
+		for _, word := range append(words, "acme/widgets", releaseHead) {
+			if !strings.Contains(reason.Reason, word) {
+				t.Errorf("refusal of %s = %q, want it to name %q", name, reason.Reason, word)
 			}
 		}
 	}

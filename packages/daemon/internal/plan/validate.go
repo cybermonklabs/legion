@@ -295,12 +295,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 	roleReasons(p, &found)
 	numberedRoleRefusals(p, d, &found)
 	if d.PodSlots || len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
-		agents := planAgents(p)
+		agents := planAgents(p, d)
 		slotReasons(agents, d, &found)
 		ghReasons(p, d, agents, &found)
 	}
 	modelReasons(p, d, roles, &found)
-	agentReasons(p, d, roles, &found)
+	agentReasons(p, roles, &found)
 	for _, task := range p.Tasks {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
@@ -351,7 +351,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 						i+1, task.ID, quoted(step.Key), MostKeyBytes)
 				})
 			}
-			if _, ok := roles[step.Role]; ok || refused[step.Role] {
+			if _, ok := roles[step.Role]; ok || refused[step.Role] || d.unread(step.Role) {
 				continue
 			}
 			refused[step.Role] = true
@@ -370,31 +370,52 @@ func Validate(p Plan, d Deployment) []Refusal {
 	return found.refusals()
 }
 
-// numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
-// role blocks, whose name is the name Legion gives a second or later agent of another role
-// (claim.NumberedAgentRole): of Legion's (claim.Roles, and d's roles of a step) or of the plan's
-// own. An agent of each role would hold one claim token, and so one slot and one session.
+// numberedRoleRefusals adds to found a refusal for each role the plan defines or names unread
+// (roleNames), in that order, whose name is the name Legion gives a second or later agent of
+// another role (claim.NumberedAgentRole): of Legion's (claim.Roles, and d's roles of a step) or of
+// the plan's own. An agent of each role would hold one claim token, and so one slot and one session.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
-	if len(p.Roles) == 0 {
+	own := roleNames(p, d)
+	if len(own) == 0 {
 		return
 	}
 	stepRoles := slices.Sorted(maps.Keys(d.Roles))
-	names := make([]claim.Role, 0, len(claim.Roles)+len(stepRoles)+len(p.Roles))
+	names := make([]claim.Role, 0, len(claim.Roles)+len(stepRoles)+len(own))
 	names = append(names, claim.Roles...)
 	for _, name := range stepRoles {
 		names = append(names, claim.Role(name))
 	}
-	for _, role := range p.Roles {
-		names = append(names, claim.Role(role.Name))
+	for _, name := range own {
+		names = append(names, claim.Role(name))
 	}
-	for _, role := range p.Roles {
-		if of, ok := claim.NumberedAgentRole(role.Name, names); ok {
+	for _, name := range own {
+		if of, ok := claim.NumberedAgentRole(name, names); ok {
 			found.add(numberedRole, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s, the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim.",
-					quoted(role.Name), quoted(string(of)))
+				return fmt.Sprintf("%s, the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim.",
+					planRole(d, name), quoted(string(of)))
 			})
 		}
 	}
+}
+
+// roleNames is the name of each role p defines, in the order of its role blocks, then each role d
+// has not read yet (Deployment.Unread), in the order the steps name them: the roles whose names the
+// checks of a name judge.
+func roleNames(p Plan, d Deployment) []string {
+	names := make([]string, 0, len(p.Roles)+len(d.Unread))
+	for _, role := range p.Roles {
+		names = append(names, role.Name)
+	}
+	return append(names, d.Unread...)
+}
+
+// planRole is how a reason names the role name: one the plan defines, or one a step names that d
+// has not read yet (Deployment.Unread), for which no reason claims a definition.
+func planRole(d Deployment, name string) string {
+	if d.unread(name) {
+		return "the plan names the role " + quoted(name)
+	}
+	return "the plan defines the role " + quoted(name)
 }
 
 // planAgent is an agent a plan gives: the role it is an agent of, and its name.
@@ -403,13 +424,14 @@ type planAgent struct {
 	name claim.Agent
 }
 
-// planAgents is the first, role-named slot of each role p defines, in role-block order.
+// planAgents is the first, role-named slot of each role p defines or names unread (roleNames).
 // Pure validation cannot see the lasting names NameAgents reserves. The workflow checks the
 // actual effective slots after assigning names with AssignedSlotRefusals.
-func planAgents(p Plan) []planAgent {
-	agents := make([]planAgent, 0, len(p.Roles))
-	for _, role := range p.Roles {
-		agents = append(agents, planAgent{role: role.Name, name: claim.Agent(role.Name)})
+func planAgents(p Plan, d Deployment) []planAgent {
+	names := roleNames(p, d)
+	agents := make([]planAgent, 0, len(names))
+	for _, name := range names {
+		agents = append(agents, planAgent{role: name, name: claim.Agent(name)})
 	}
 	return agents
 }
@@ -459,11 +481,11 @@ func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	for _, agent := range agents {
 		others[string(agent.name)] = true
 	}
-	for _, role := range p.Roles {
-		if n, ok := strings.CutSuffix(role.Name, claim.GHDirSuffix); ok && others[n] {
+	for _, name := range roleNames(p, d) {
+		if n, ok := strings.CutSuffix(name, claim.GHDirSuffix); ok && others[n] {
 			found.add(ghDirectory, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files: "+
-					"the claim of that role would write its file where the directory is, and the later of the two to launch fails.", quoted(role.Name), quoted(n))
+				return fmt.Sprintf("%s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files: "+
+					"the claim of that role would write its file where the directory is, and the later of the two to launch fails.", planRole(d, name), quoted(n))
 			})
 		}
 	}
@@ -584,25 +606,18 @@ func (m keyMismatch) reason() string {
 
 // agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
 // refuses each key's first model mismatch once, and each task owner's first step of
-// each role on a model other than the owner's default. Undefined roles are refused separately, and
-// a key that names a role d has not read yet (Deployment.Unread), or an owner's step of one, is
-// judged when it has: its model is unknown.
-func agentReasons(p Plan, d Deployment, roles map[string]RoleDef, found *reasons) {
+// each role on a model other than the owner's default. A step of a role roles lacks is passed over:
+// an undefined role is refused separately, and a role not read yet (Deployment.Unread) has a model
+// no one knows, so a key's steps of known roles are compared among themselves.
+func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 	first := map[string]keyStep{}
 	refused := map[string]bool{}
-	for _, task := range p.Tasks {
-		for _, step := range task.Steps {
-			if step.Key != "" && d.Unread[step.Role] {
-				refused[step.Key] = true
-			}
-		}
-	}
 	for _, task := range p.Tasks {
 		ownersRefused := map[string]bool{}
 		for i, step := range task.Steps {
 			role, ok := roles[step.Role]
 			switch {
-			case !ok || d.Unread[step.Role]:
+			case !ok:
 			case AgentOf(task.ID, i+1, step).Owner():
 				if role.Model == "" || ownersRefused[step.Role] {
 					continue

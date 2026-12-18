@@ -281,11 +281,19 @@ type Deployment struct {
 	// which name Legion's roles alone: no plan and no repository role file adds a role to them, so
 	// a step of a role Roles lacks is refused as none of Legion's.
 	DefaultSteps bool
-	// Unread names the roles of the plan judged whose definition register_plan has not read yet: a
-	// repository's role file, judged before the read as a role of no type and no model. Their model
-	// is unknown, so agentReasons judges no key that names one of them and no owner's step of one;
-	// register_plan judges them in full once the files are read.
-	Unread map[string]bool
+	// Unread names the roles that steps of the plan judged name and that the plan does not define
+	// yet, in the order the steps first name them: register_plan's roles of a repository's role
+	// files, before it reads the files, or whose file defines no role. Validate takes each as a role
+	// of the plan whose type and model are unknown (unread): no step of one is refused as naming a
+	// role nobody defines, the checks of a role's name (numbered agents, slots, GitHub directories)
+	// judge it, and no check of a role's model judges it (agentReasons). The checks of a role's type
+	// already take an unknown type.
+	Unread []string
+}
+
+// unread is whether name is one of d's unread roles (Deployment.Unread).
+func (d Deployment) unread(name string) bool {
+	return slices.Contains(d.Unread, name)
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).

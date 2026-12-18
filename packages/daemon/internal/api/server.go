@@ -135,9 +135,9 @@ type Options struct {
 	// file `.legion/roles/<name>.md`, every file of one read at one commit of the issue's default
 	// branch, read as the role it defines (the daemon's repositoryRoles.definitions). A name the
 	// repository holds no file for defines nothing. A file that defines no role is one refusal,
-	// naming the file and what is wrong, with its name answered as a role of no type, model or
-	// prompt; a read that fails is the error. Nil reads none.
-	RepositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, []plan.Refusal, error)
+	// naming the file and what is wrong, keyed by its name; a read that fails is the error. Nil
+	// reads none.
+	RepositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
@@ -472,7 +472,7 @@ type server struct {
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
 	// repositoryRoles is Options.RepositoryRoles.
-	repositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, []plan.Refusal, error)
+	repositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile

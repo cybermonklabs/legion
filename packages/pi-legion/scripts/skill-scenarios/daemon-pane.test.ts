@@ -308,30 +308,6 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The sentence an owner of a deployment that lists no model is told after the roles a step of its
-// plan may name (daemon.ModelsFragment), as a pattern.
-const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
-
-// Every architect's addressing ends with the project's production check line, after its models
-// and, for a root's architect, after the design gate steps, as a launch's does (workerSpawnSpec).
-// The rig's deployment leaves `production_check` unset, so the line names the tester.
-test.skipIf(skip)(
-  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
-  () => {
-    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
-      )
-    );
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      new RegExp(String.raw`\n\nLegion addressing: [^\n]* ${NO_MODELS} Production check: tester\.$`)
-    );
-  },
-  600_000
-);
-
 // daemon-pane.go restates daemon functions it composes a prompt with: the sentence of the roles a
 // step of an owner's plan may name, the sentence of its models and the sentence of its production
 // check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its

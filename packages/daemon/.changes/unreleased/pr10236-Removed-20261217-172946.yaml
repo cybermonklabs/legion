@@ -11,15 +11,16 @@ body: |-
     verdict`.
     A repository's role file for a name none of Legion's defines a role of its own, whose front
     matter names its `type`, any word of the role grammar, and may name its `model`, and whose text
-    is its prompt: `register_plan` judges the plan's own causes first, then reads every role file
-    of one give at one commit of the issue's repository's default branch, for each step whose role
-    neither Legion nor the plan defines, records each with that version of the plan, refuses a file
-    that defines no role (one of more than 64 KiB, one that is not UTF-8 text with no NUL byte, or
-    one whose front matter's type is missing or empty, among them) with `409 PLAN_REFUSED` naming
+    is its prompt: `register_plan` judges the plan's own causes first, then lists `.legion/roles`
+    once at one commit of the issue's repository's default branch and reads, at that commit, the
+    listed file of each step whose role neither Legion nor the plan defines, records each with that
+    version of the plan, refuses a file that defines no role (one of more than 64 KiB, which it does
+    not read, one that is not UTF-8 text with no NUL byte, or one whose front matter's type is
+    missing, empty or outside the role grammar, among them) with `409 PLAN_REFUSED` naming
     the file, beside the plan's other reasons and bounded as they are, and answers a read GitHub
     fails `502 REPOSITORY_READ_FAILED` naming the file, never from a copy kept from an earlier read. A
     later version keeps the definition the plan in force records for a role a file defined, and
-    reads the file again only for a version whose plan in force defines no role of that name. A
+    reads the file again only for a version whose plan in force holds no role of that name from a role file. A
     step whose role nobody defines is refused
     as `… which neither Legion, the plan nor the repository's .legion/roles defines.`, and a
     project's `default_steps` that names such a role as `… which is none of the roles of Legion's a
