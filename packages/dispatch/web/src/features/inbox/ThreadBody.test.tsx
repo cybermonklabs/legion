@@ -4131,6 +4131,9 @@ for (const own of OWN_READS) {
         rows: [],
         total: 0,
       });
+      // Every read here answers, as on the page: a read that failed is read again after the
+      // interval, which would hold it out of the next refresh's reads.
+      spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const inbox = new QueryObserver(client, inboxThreadsQuery()).subscribe(() => {});
       const row = own.open();

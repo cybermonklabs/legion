@@ -370,12 +370,12 @@ const gatheredFetches = new WeakMap<Promise<unknown>, AbortController>();
  * attempt, never fetched and not marked stale - takes, with no request, the answer another query
  * holds of the same single read where that query says its answer may stand for its siblings'
  * (`referenceReadAnswersSiblings`: every event that refreshes them refreshes it), so two keys of
- * one read make one member. It takes none with a fetch out, since the scheduler forgives an event's
- * refresh as it starts that fetch, and none whose event refresh is still owed (`owesRefresh`), the
- * feed's batch window counted, in which an event heard marks nothing yet (`hearRefresh`), none
- * an event marked stale and none whose last read failed. Every later fetch reads, whatever drives
- * it - a retry, a caller asking again, an event, which can refetch a query before it marks that
- * query's siblings. Elsewhere, `options` as they are.
+ * one read make one member. It takes none with a fetch out, whose answer that fetch is about to
+ * replace, and none whose event refresh is still owed (`owesRefresh`), the feed's batch window
+ * counted, in which an event heard marks nothing yet (`hearRefresh`), none an event marked stale
+ * and none whose last read failed. Every later fetch reads, whatever drives it - a retry, a caller
+ * asking again, an event, which can refetch a query before it marks that query's siblings.
+ * Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,

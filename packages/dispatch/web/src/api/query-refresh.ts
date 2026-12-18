@@ -54,14 +54,18 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * it settles. A refresh is owed from the moment it is asked for - one of the feed's batch, from the
  * arrival of the last event of it that reaches the query (`hearRefresh`) - and any fetch that
  * begins later - one this scheduler starts, a mount's, a mutation's, a reader's own - pays it once
- * its answer lands: such a fetch reads what was committed after the event, so its answer settles
- * the debt, whatever timer the interval holds, and one that fails or is cancelled pays nothing. A
- * read of an infinite query's next or previous page pays nothing either, even where it cancels a
- * fetch of the pages held (`fetchNextPage`, TanStack's `fetchMore`). That read does not
- * refresh pages already held. A new comment thread can precede the cursor while the Conversation
- * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
- * first page can read it. The live-owned queries
- * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
+ * its answer lands, and not before: such a fetch reads what was committed after the event, so its
+ * answer settles the debt, whatever timer the interval holds, and one that fails or is cancelled
+ * pays nothing, so the query is fetched again under these rules. Where two fetches this scheduler
+ * started after the debt fail, it drops the debt rather than fetch on every second, and where one
+ * of a query that only its owner reads fails, at once: TanStack marks a failed fetch stale, so the
+ * next mount, focus or reader fetches the query. A later event, which raises the debt, starts that
+ * count over. A read of an infinite query's next or previous page pays nothing either, even where
+ * it cancels a fetch of the pages held (`fetchNextPage`, TanStack's `fetchMore`). That read does
+ * not refresh pages already held. A new comment thread can precede the cursor while the
+ * Conversation walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch
+ * from the first page can read it. The live-owned queries (`meta.live`, `api/live-socket.ts`) are
+ * never touched: their subscription keeps them current.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -98,7 +102,9 @@ interface DeferredCheck {
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), by the clock for the interval and by turn, the turn the fetch its answer came
-// from began, the turn each owed refresh was asked at - or its event was heard at -, the timer
+// from began, the turn each owed refresh was asked at - or its event was heard at -, the turn the
+// last fetch `drive` started began at (`driven`), the turn of each owed refresh that one such
+// fetch begun after it has failed to pay (`failed`), which a second such failure drops, the timer
 // that will start a refresh the interval holds back, the checks waiting for the response of a
 // fetch that is out (a first load or a refetch) to land, the turn of the last event the feed has
 // received naming each query by a target with no test of its data before its batch hands the
@@ -116,6 +122,8 @@ interface SchedulerState {
   readonly begun: Map<string, number>;
   readonly answered: Map<string, number>;
   readonly owed: Map<string, number>;
+  readonly driven: Map<string, number>;
+  readonly failed: Map<string, number>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly heard: Map<string, number>;
@@ -143,10 +151,12 @@ const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
 /** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
  *  (a deferred check): its data may then be older than an event already asked for, though no
- *  stale mark says so, since a fetch begun before the event clears that mark when it lands. With
- *  `heard`, also while an event the feed has received names it and its batch has not yet handed
- *  the refresh over (`hearRefresh`), until an answer read by a fetch begun after that event's
- *  arrival lands: an answer read before it, whenever it lands, is older than the event. */
+ *  stale mark says so, since a fetch begun before the event clears that mark when it lands. A
+ *  debt holds while a fetch begun after it is out, this scheduler's own among them, until that
+ *  fetch's answer lands. With `heard`, also while an event the feed has received names it and its
+ *  batch has not yet handed the refresh over (`hearRefresh`), until an answer read by a fetch begun
+ *  after that event's arrival lands: an answer read before it, whenever it lands, is older than the
+ *  event. */
 export function owesRefresh(
   queryClient: QueryClient,
   query: Pick<Query, "queryHash">,
@@ -239,6 +249,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     arrived: new Map(),
     begun: new Map(),
     deferred: new Map(),
+    driven: new Map(),
+    failed: new Map(),
     heard: new Map(),
     hearers: new Set(),
     owed: new Map(),
@@ -259,6 +271,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.timers.delete(hash);
       state.started.delete(hash);
       state.begun.delete(hash);
+      state.driven.delete(hash);
       state.answered.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
@@ -290,6 +303,23 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       const data = query.state.data;
       if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
         owe(state, query, check.since);
+      }
+      const driven = state.driven.get(hash);
+      const since = state.owed.get(hash);
+      if (
+        driven !== undefined &&
+        driven === state.begun.get(hash) &&
+        since !== undefined &&
+        driven > since
+      ) {
+        // This scheduler's fetch, begun after the debt, failed: it is fetched once more, but not
+        // on every second while the failure lasts. A query nothing renders is not fetched again
+        // at all: `drive` drops its debt unless an owner holds it (`ownQuery`), and an owner's
+        // debt is its own read, not an event's refresh of a rendered read, which the owner asks
+        // again on its own terms. TanStack has marked the query stale, so the next mount, focus
+        // or reader still fetches it once the debt is dropped.
+        if (!query.isActive() || state.failed.get(hash) === since) forgive(state, hash);
+        else state.failed.set(hash, since);
       }
     }
     if (action.type === "success" && action.manual === true) {
@@ -399,7 +429,9 @@ function owe(state: SchedulerState, query: Query, since: number): void {
 }
 
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
- *  it. */
+ *  it. The debt stays while that fetch is out, as for a fetch anyone else begins, and its answer
+ *  pays it as it lands (the cache subscription): a reader still sees the answer held as owed until
+ *  then. */
 function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
   const since = state.owed.get(hash);
   const query = queryClient.getQueryCache().get(hash);
@@ -450,8 +482,11 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  forgive(state, hash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  // The cache's `fetch` action has dated this fetch by now (`begun`), so its failure can be told
+  // from another's.
+  const begun = state.begun.get(hash);
+  if (begun !== undefined) state.driven.set(hash, begun);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
@@ -472,11 +507,12 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
   });
 }
 
-/** Drops the fetch a query owes, and with the last one the subscription the hidden page held
- *  (`holdUntilShown`), so no client stays subscribed to the page's visibility once it owes no
- *  fetch. */
+/** Drops the fetch a query owes, with the failure of this scheduler's fetch counted against it
+ *  (`failed`), and with the last one the subscription the hidden page held (`holdUntilShown`), so
+ *  no client stays subscribed to the page's visibility once it owes no fetch. */
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
+  state.failed.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;
