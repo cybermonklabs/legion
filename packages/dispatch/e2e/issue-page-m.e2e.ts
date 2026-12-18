@@ -206,7 +206,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -380,9 +380,10 @@ test("the conversation is the outline and the history is in the panel", async ({
     // The asks, comments and messages arrive by reads of their own after the tree, so the load
     // is waited out until its reads settle before the branches they draw are opened.
     const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectLoadSettled(settling);
-    await expectIssuePageDrawn(page);
+    await expectQueriesSettled(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+    });
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     const turns = [
@@ -633,10 +634,11 @@ test("the history lists the events and the agents' threads the outline does not 
     // The asks arrive by a read of their own after the tree, so the load is waited out until its
     // reads settle before the branches they draw are opened.
     const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expectLoadSettled(settling);
     const history = historyPanel(page);
-    await expect(history).toBeVisible();
+    await expectQueriesSettled(page, settling, async () => {
+      await gotoIssue(page, `/issues/${issue.key}/activity`);
+      await expect(history).toBeVisible();
+    });
     const rows = historyEntries(page);
     // The issue's own events, each a line of its own, read by its event (`seededHistoryEntry`).
     const events = await getIssueEvents(issue.key, { limit: 100 });
@@ -3846,15 +3848,15 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         if (!isReadMarkRead(url, seeded.key)) read.push(url.pathname);
       });
       const settling = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(tree(page)).toBeVisible();
       // The comments arrive by a read of their own after the tree, so the load's reads settle
       // before the branches they draw are opened.
-      await expectLoadSettled(settling);
+      await expectQueriesSettled(page, settling, async () => {
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expect(tree(page)).toBeVisible();
+      });
       await unfoldEveryBranch(page);
       await focusRow(page, seeded.first);
-      await expect(marginShell(page)).toBeHidden();
-      await expectLoadSettled(settling);
+      await expectQueriesSettled(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
@@ -6310,16 +6312,16 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       // The row is focused and read by the focus alone, as a page that draws a row's facts on
       // its face draws the focused row no body.
       const shut = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(tree(page)).toBeVisible();
-      await expectLoadSettled(shut);
+      await expectQueriesSettled(page, shut, async () => {
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expect(tree(page)).toBeVisible();
+      });
       const row = nodeRow(page, seeded.ask).first();
       await expect(row, "the question is not a row of the outline").toBeVisible();
       await row.focus();
       await expect(row, "the question's row did not take the focus").toBeFocused();
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.ask);
-      await expect(marginShell(page)).toBeHidden();
-      await expectLoadSettled(shut);
+      await expectQueriesSettled(page, shut, () => expect(marginShell(page)).toBeHidden());
       expect(askReads, "the facts read the question with Details shut").toEqual([]);
       // The load has settled, so every read of the questions' threads sent so far has answered.
       page.off("response", threadRead);
@@ -6372,7 +6374,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         ).toBeVisible();
       }
 
-      await expectLoadSettled(opened);
+      await expectQueriesSettled(page, opened, () => expect(askerName(true)).toBeVisible());
       const most = threadHeld ? 0 : 1;
       expect(
         askReads.length,
@@ -7263,8 +7265,7 @@ test("the history says when the runs fail to read, with a Retry", async ({ brows
       });
     });
     const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectLoadSettled(settling);
+    await expectQueriesSettled(page, settling, () => gotoIssue(page, `/issues/${seeded.key}`));
     expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
 
     await openDetails(page);
@@ -8960,9 +8961,10 @@ test("a row's chip whose target is gone wraps inside the page at 390 px", async 
       // The names of what the words cite arrive by a read of their own after the tree, so the
       // load is waited out until its reads settle: the chip is then drawn as that read left it.
       const settling = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectLoadSettled(settling);
-      await expectIssuePageDrawn(page);
+      await expectQueriesSettled(page, settling, async () => {
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expectIssuePageDrawn(page);
+      });
       const chip = rowWords(nodeRow(page, seeded.comment)).locator("a[data-row-chip]");
       await expect(chip, "the comment's row draws no chip in its words").toHaveCount(1);
       await expect(chip, "the chip does not draw its target's whole address").toHaveText(

@@ -1,0 +1,74 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index 9dfb82fc86c66..14b91ceaec377 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -35,7 +35,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+ > = {
+   notification: {
+     loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+   query: {
+     loaded: "[data-testid=issue-column]",
+diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
+index 24d79663da81b..95cc1bde6de9a 100644
+--- a/packages/dispatch/web/src/api/notify-scheduler.ts
++++ b/packages/dispatch/web/src/api/notify-scheduler.ts
+@@ -1,5 +1,11 @@
+ import { defaultScheduler } from "@tanstack/react-query";
+ 
++/** Planted fault (e2e/planted-faults/b6): notifications held back from every run for good. */
++let heldBack = 0;
++export function tellAfter(_notify: () => void, _ms: number): void {
++  heldBack += 1;
++}
++
+ /**
+  * A scheduler for TanStack Query's notify manager (`notifyManager.setScheduler`) that tells the
+  * notifications queued in one task together, in one later task. The first notification queued
+@@ -44,5 +50,5 @@ export function oneTaskNotifications(
+     waiting.push(notify);
+     if (waiting.length === 1) later(tellWaiting);
+   };
+-  return Object.assign(schedule, { queued: () => waiting.length });
++  return Object.assign(schedule, { queued: () => waiting.length + heldBack });
+ }
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+index ac17a84081855..2e08b97db070b 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -1,8 +1,9 @@
+ import { useQuery } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { type ReactNode, useEffect, useState } from "react";
+ import { Link, useLocation } from "react-router-dom";
+ 
+ import { ApiError } from "../../api/client";
++import { tellAfter } from "../../api/notify-scheduler";
+ import { issueQuery } from "../../api/queries";
+ import { QueryError } from "../../components/QueryError";
+ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+@@ -59,6 +60,18 @@ export function IssueOutlinePage(): ReactNode {
+  */
+ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const issue = useQuery(issueQuery(route.key));
++  // Planted fault (e2e/planted-faults/b6): a notification of the first answer, held 300 ms in the
++  // notify scheduler, after which its observer starts one more read.
++  const answered = issue.data !== undefined;
++  const [lateRead, setLateRead] = useState(false);
++  useEffect(() => {
++    if (answered) tellAfter(() => setLateRead(true), 300);
++  }, [answered]);
++  useQuery({
++    enabled: lateRead,
++    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
++    queryKey: ["planted-late-read", route.key],
++  });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
+   useDrawerPage(issue.data);

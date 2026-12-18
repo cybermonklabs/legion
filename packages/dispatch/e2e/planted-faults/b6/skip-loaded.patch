@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+index 77b60fb7945e1..bb974b80e9fcf 100644
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -294,7 +294,8 @@ export async function expectQueriesSettled(
+   traffic: ApiRequests,
+   loaded: () => Promise<unknown>
+ ): Promise<void> {
+-  await loaded();
++  // Planted fault (e2e/planted-faults/b6): the caller's fact is not awaited first.
++  if (page === undefined) await loaded();
+   if ((await activityAfterFrames(page)) === null) {
+     await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+       await expect

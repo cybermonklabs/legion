@@ -87,7 +87,7 @@ import {
   verificationUnreadable,
 } from "./issue-page-v";
 import { expect, type Request, type Route, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 /**
  * The rows of the new issue page's Verification view, read on the real stack. Each row turns the
@@ -582,8 +582,7 @@ test("the Verification filter says an issue holds no checks, in its own column",
   };
   await phase(browser, bare, async (page, seeded) => {
     const settling = watchApiRequests(page);
-    await openPreset(page, seeded.key, "verification");
-    await expectLoadSettled(settling);
+    await expectQueriesSettled(page, settling, () => openPreset(page, seeded.key, "verification"));
     const body = verificationBody(page);
     await expect(body, "the Verification filter draws no body of its own").toHaveCount(1);
     await expectIssuePageDrawn(page);
@@ -828,9 +827,10 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     expect(command, "check 1 holds no command").not.toBe("");
 
     const traffic = watchApiRequests(page);
-    await gotoIssue(page, presetPath(seeded.key, "conversation"));
-    await expectLoadSettled(traffic);
-    await expectIssuePageDrawn(page);
+    await expectQueriesSettled(page, traffic, async () => {
+      await gotoIssue(page, presetPath(seeded.key, "conversation"));
+      await expectIssuePageDrawn(page);
+    });
     const loaded = new Set(traffic.requests.map((request) => `${request.method} ${request.path}`));
     traffic.reset();
     await expectOpeningLanded(page);
@@ -861,7 +861,9 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     expect(top, "t k left the view's top below the screen").toBeLessThan(
       page.viewportSize()?.height ?? 0
     );
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      expect(verificationIssueRow(page)).toBeFocused()
+    );
     // An existing states request may recur on the poller's cadence; only new requests belong
     // to the view switch.
     const statesReads = traffic.requests.filter(

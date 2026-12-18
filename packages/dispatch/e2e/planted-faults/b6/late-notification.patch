@@ -1,0 +1,114 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index 109cf25652847..9bca0ec0b9bab 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+ > = {
+   notification: {
+     loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+   query: {
+     loaded: "[data-testid=issue-column]",
+diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
+index 24d79663da81b..0afb6f2cbd339 100644
+--- a/packages/dispatch/web/src/api/notify-scheduler.ts
++++ b/packages/dispatch/web/src/api/notify-scheduler.ts
+@@ -1,5 +1,26 @@
+ import { defaultScheduler } from "@tanstack/react-query";
+ 
++/** Planted fault (e2e/planted-faults/b6): a notification held back from every run for `ms`, or
++ *  until the returned function takes it back untold. */
++let heldBack = 0;
++export function tellAfter(notify: () => void, ms: number): () => void {
++  heldBack += 1;
++  let held = true;
++  const release = () => {
++    if (!held) return false;
++    held = false;
++    heldBack -= 1;
++    return true;
++  };
++  const timer = setTimeout(() => {
++    if (release()) notify();
++  }, ms);
++  return () => {
++    clearTimeout(timer);
++    release();
++  };
++}
++
+ /**
+  * A scheduler for TanStack Query's notify manager (`notifyManager.setScheduler`) that tells the
+  * notifications queued in one task together, in one later task. The first notification queued
+@@ -44,5 +65,5 @@ export function oneTaskNotifications(
+     waiting.push(notify);
+     if (waiting.length === 1) later(tellWaiting);
+   };
+-  return Object.assign(schedule, { queued: () => waiting.length });
++  return Object.assign(schedule, { queued: () => waiting.length + heldBack });
+ }
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+index ac17a84081855..42b0818be0ac0 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -1,8 +1,9 @@
+-import { useQuery } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { type ReactNode, useEffect, useState } from "react";
+ import { Link, useLocation } from "react-router-dom";
+ 
+ import { ApiError } from "../../api/client";
++import { tellAfter } from "../../api/notify-scheduler";
+ import { issueQuery } from "../../api/queries";
+ import { QueryError } from "../../components/QueryError";
+ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+@@ -59,6 +60,42 @@ export function IssueOutlinePage(): ReactNode {
+  */
+ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const issue = useQuery(issueQuery(route.key));
++  // Planted fault (e2e/planted-faults/b6): a notification held 300 ms in the notify scheduler from
++  // the moment the page's reads have all answered, and held afresh each time a read starts first,
++  // after which its observer starts one more read. So for 300 ms after the page's last answer
++  // nothing is in flight and nothing is owed, and only the scheduler's count of notifications not
++  // yet told shows that read to come.
++  const client = useQueryClient();
++  const answered = issue.data !== undefined;
++  const [lateRead, setLateRead] = useState(false);
++  useEffect(() => {
++    if (!answered) return;
++    let takeBack: (() => void) | undefined;
++    let told = false;
++    const holdFromIdle = () => {
++      if (told) return;
++      if (client.isFetching() > 0) {
++        takeBack?.();
++        takeBack = undefined;
++      } else if (takeBack === undefined) {
++        takeBack = tellAfter(() => {
++          told = true;
++          setLateRead(true);
++        }, 300);
++      }
++    };
++    const unsubscribe = client.getQueryCache().subscribe(holdFromIdle);
++    holdFromIdle();
++    return () => {
++      unsubscribe();
++      takeBack?.();
++    };
++  }, [answered, client]);
++  useQuery({
++    enabled: lateRead,
++    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
++    queryKey: ["planted-late-read", route.key],
++  });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
+   useDrawerPage(issue.data);

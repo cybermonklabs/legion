@@ -94,7 +94,7 @@ import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -2807,7 +2807,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
         })
       );
     }
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => expect(placed).toBeFocused());
     await nextFrames(page);
     await expect(placed, "the late card took the reader's focus").toBeFocused();
     await expect(marginShell(page), "the late card reopened Details").toBeHidden();

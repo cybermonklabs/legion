@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+index 77b60fb7945e1..bbd5bda2a630a 100644
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -294,6 +294,8 @@ export async function expectQueriesSettled(
+   traffic: ApiRequests,
+   loaded: () => Promise<unknown>
+ ): Promise<void> {
++  // Planted fault (e2e/planted-faults/b6): the helper returns at once.
++  if (page !== undefined) return;
+   await loaded();
+   if ((await activityAfterFrames(page)) === null) {
+     await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {

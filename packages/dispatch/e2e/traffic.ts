@@ -1,4 +1,6 @@
-import { expect, type Frame, type Page, type Request } from "@playwright/test";
+import { expect, type Frame, type Page, type Request, test } from "@playwright/test";
+
+import type { QueryActivity } from "../web/src/api/query-activity";
 
 /** What one page sends: its GETs under `/api/` since the last `reset`, every read of one issue's
  *  detail since the page opened, and whether any request is still in flight. The event feed rides
@@ -68,7 +70,7 @@ function frameOf(request: Request): Frame | null {
  * never counts at all: Playwright can report it as a request in flight for as long as the socket
  * is open.
  */
-function watchInFlight(page: Page): (ms: number) => boolean {
+function watchInFlight(page: Page): { count(): number; quietFor(ms: number): boolean } {
   /** Each request in flight, by the frame whose next commit of a new document ends its count.
    *  The navigation's own request is under none: it belongs to the document it loads, so that
    *  document's commit must not end it. */
@@ -117,13 +119,16 @@ function watchInFlight(page: Page): (ms: number) => boolean {
       if (sentBy === frame) settle(request);
     }
   });
-  return (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms;
+  return {
+    count: () => inFlight.size,
+    quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+  };
 }
 
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const quietFor = watchInFlight(page);
+  const { quietFor } = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
@@ -165,6 +170,9 @@ export interface RouteCount {
 export interface ApiRequests {
   /** The count per route, most sent first and then by route, so two runs print one order. */
   byRoute(): readonly RouteCount[];
+  /** How many requests are in flight now - every request the page makes but the live socket's
+   *  upgrade (`isLiveSocket`), not only the ones counted here, as `watchInFlight` counts one. */
+  inFlight(): number;
   /** Whether nothing has been in flight for `ms` - every request the page makes but the live
    *  socket's upgrade (`isLiveSocket`), not only the ones counted here, as `watchInFlight` counts
    *  one. This is how the recorded baseline measures one load
@@ -207,7 +215,7 @@ export function apiRoute(pathname: string): string {
 
 export function watchApiRequests(page: Page): ApiRequests {
   const requests: ApiRequest[] = [];
-  const quietFor = watchInFlight(page);
+  const inFlight = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
@@ -227,7 +235,8 @@ export function watchApiRequests(page: Page): ApiRequests {
         .map(([route, count]) => ({ count, route }))
         .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route));
     },
-    quietFor,
+    inFlight: inFlight.count,
+    quietFor: inFlight.quietFor,
     requests,
     reset: () => {
       requests.length = 0;
@@ -236,24 +245,89 @@ export function watchApiRequests(page: Page): ApiRequests {
   };
 }
 
-/** How long nothing may be in flight before a load is counted finished. It is the recorded
- *  baseline's own window ("between
- *  navigation and network idle (nothing in flight for 1500 ms)"). */
+/** How long nothing may be in flight before a load is counted finished where the page reads out
+ *  no query activity: `expectQueriesSettled` on a deployed build, as `e2e:deployed` runs against,
+ *  and the rows that read a page's quiet themselves (`doc-links.e2e.ts`). It is the recorded
+ *  baseline's own window ("between navigation and network idle (nothing in flight for
+ *  1500 ms)"). */
 export const LOAD_QUIET_MS = 1_500;
 
-/** Fails unless the page has gone quiet, which is the moment a load's cost is read at. Measured
- *  on this pod, the same unchanged page counted 39, 35 and 38 requests when the count was taken
- *  at Playwright's `networkidle` instead: that window closes after 500 ms of quiet, which is
- *  less than a read waiting on another read's answer takes under load, so what it yields is
- *  whatever had arrived by then rather than what the load costs. */
-export async function expectLoadSettled(traffic: ApiRequests): Promise<void> {
+/** What a load still has to do, as `expectQueriesSettled` reads it: the page's own activity
+ *  (`web/src/api/query-activity.ts`) and the requests `traffic` holds in flight. */
+interface LoadActivity extends QueryActivity {
+  inFlight: number;
+}
+
+/** A load with nothing left to do. */
+const SETTLED: LoadActivity = { fetching: 0, inFlight: 0, mutating: 0, owed: 0, scheduled: 0 };
+
+/** The page's query activity, read after two animation frames, so the work its last answers set
+ *  off has had a frame to start; null where the build reads none out. */
+function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
+  return page.evaluate(() => {
+    const read = Promise.withResolvers<QueryActivity | null>();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => read.resolve(window.__dispatchQueryActivity?.() ?? null))
+    );
+    return read.promise;
+  });
+}
+
+/**
+ * Fails unless the load is done, which is the moment a load's cost is read at and the moment a
+ * row may act on what the load drew. It first awaits `loaded`, the caller's web-first assertion
+ * of what the load's last read draws: an answer can start a read on a timer, or the notify
+ * scheduler (`web/src/api/notify-scheduler.ts`) can tell an observer its answer in a later task,
+ * so zero activity read before that content is drawn can come before the last read starts. Then
+ * it reads, each time after two animation frames, until the page has no read or write of
+ * TanStack Query in flight, no refresh it already owes, no notification queued and not yet told,
+ * and `traffic` holds no request in flight. A refresh the app owes is an event batch its live
+ * feed holds (`web/src/api/event-feed.ts`) or a read its refresh scheduler holds back
+ * (`web/src/api/query-refresh.ts`); the helper reads both from the state the test build exposes,
+ * never from a timer or a duration, and there is no fixed window. So it settles the reads that
+ * have started and the refreshes the app already owes when it reads, and nothing a later event
+ * or a later render will start: a caller waits for such a read on its own fact, the content that
+ * read draws, or, for a refresh that draws nothing new, the event itself, whose refresh the app
+ * owes from then on.
+ *
+ * The build the browser targets serve reads its activity out (`__dispatchQueryActivity`,
+ * `main.tsx`); a deployed build does not, and there it waits, after `loaded`, until nothing has
+ * been in flight for `LOAD_QUIET_MS`. Playwright's own `networkidle` is no stand-in for either:
+ * measured on this pod, the same unchanged page counted 39, 35 and 38 requests at it, since its
+ * 500 ms of quiet is less than a read waiting on another read's answer takes under load.
+ */
+export async function expectQueriesSettled(
+  page: Page,
+  traffic: ApiRequests,
+  loaded: () => Promise<unknown>
+): Promise<void> {
+  await loaded();
+  if ((await activityAfterFrames(page)) === null) {
+    await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+      await expect
+        .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
+          message: "the page never went quiet, so its load has no settled cost",
+          // The predicate reads only local state, so the default backoff would only add time.
+          intervals: [100],
+          timeout: 30_000,
+        })
+        .toBe(true);
+    });
+    return;
+  }
   await expect
-    .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
-      message: "the page never went quiet, so its first load has no settled cost",
-      // The predicate reads only local state. Avoid the default one-second
-      // polling backoff after the required quiet window has elapsed.
-      intervals: [100],
-      timeout: 30_000,
-    })
-    .toBe(true);
+    .poll(
+      async (): Promise<LoadActivity | null> => {
+        const activity = await activityAfterFrames(page);
+        return activity === null ? null : { ...activity, inFlight: traffic.inFlight() };
+      },
+      {
+        message:
+          "the page's reads, writes, owed refreshes, queued notifications or requests in flight never all ended, so its load has no settled cost",
+        // Each reading waits two frames in the page, so no backoff is added between readings.
+        intervals: [0],
+        timeout: 30_000,
+      }
+    )
+    .toEqual(SETTLED);
 }
