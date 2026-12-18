@@ -373,7 +373,8 @@ func (b *bridge) handedSendOf(d delivery) (delivery, bool) {
 // press still lets the stop stop Claude Code within the 2 s Legion promises.
 const pressBound = time.Second
 
-// cancelAnswerBound is how long a stop waits for Claude Code's answers to the cancels it sent
+// cancelAnswerBound is how long a stop waits for Claude Code's answers to the cancels it sent, and
+// for the own evidence of each frame whose cancel Claude Code answered false (awaitsEvidence),
 // before it settles without them (lapseCancels): with pressBound before the press, the stop still
 // answers within the 2 s Legion promises where Claude Code answers a cancel late or never, as a
 // release whose version the probe could not tell may. A frame whose cancel it did not hear answered
@@ -610,10 +611,11 @@ func (b *bridge) writeCancel(p *turnStop, uuid string) {
 
 // cancelAnswered takes Claude Code's answer to a cancel a stop wrote. cancelled true is Claude
 // Code's word that it removed the frame from its queue before any turn took it: the stop withdraws
-// it. Any other answer, an error among them, ends the stop's wait for the frame, which its own
-// evidence decides: Claude Code answers false for a frame a turn has taken, and for a line it has
-// not queued yet, whose uuid it then marks, so that it drops the line unrun at its dispatch, and
-// that cancelled state still withdraws the frame (frameLifecycle).
+// it. Any other answer, an error among them, leaves the frame to its own evidence, which the stop
+// waits for within cancelAnswerBound (awaitsEvidence): Claude Code answers false for a frame a turn
+// has taken, whose turn the stop's interrupt may cut at its prompt check (resultEvidence), and for a
+// line it has not queued yet, whose uuid it then marks, so that it drops the line unrun at its
+// dispatch; either drop still withdraws the frame (withdrawCancelled).
 func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 	c, ok := b.cancelling[id]
 	if !ok {
@@ -643,20 +645,21 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // p's cancel: it is never handed over again. The journal holds the frame's handover, so each line
 // of a person's Send is withdrawn, and p names it, only once its withdrawal is durable
 // (recordsFirst); any other delivery is answered not taken. A Send the bridge answered
-// transcript_unread, whose owed mark alone keeps the frame, is such a line too (lateDropped). A
-// withdrawal p's answer cannot name reaches Dispatch as one made after a stop's bound does: through
-// the line's own answer, or for a Send of claude-envoy 7.3.0 to 10.0.6 through the bridge's reply
-// (withdrawRecorded). Where p did not take (released), each such line goes back to the queue
-// instead, to be handed over again in its order (giveBack), under a row id of the bridge's own,
-// since Claude Code skips a line whose uuid it has read (announceRehand); until its released record is
-// durable the line is withheld, as a withdrawal waiting for its record is, so no later delivery is
-// handed over first (sendable). Where the frame was the last of p's step and no turn of Claude
-// Code's ran on that step, p ends it (endUnrunStep).
+// transcript_unread, whose owed mark alone keeps the frame, is such a line too (lateDropped). Each
+// line is withdrawn once, whatever holds it (oncePerLine). A withdrawal p's answer cannot name
+// reaches Dispatch as one made after a stop's bound does: through the line's own answer, or for a
+// Send of claude-envoy 7.3.0 to 10.0.6 through the bridge's reply (withdrawRecorded). Where p did
+// not take (released), each such line goes back to the queue instead, to be handed over again in
+// its order (giveBack), under a row id of the bridge's own, since Claude Code skips a line whose
+// uuid it has read (announceRehand); until its released record is durable the line is withheld,
+// as a withdrawal waiting for its record is, so no later delivery is handed over first (sendable).
+// Where the frame was the last of p's step and no turn of Claude Code's ran on that step, p ends
+// it (endUnrunStep).
 func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	if b.handed[uuid] == nil {
 		return
 	}
-	ds := append(b.takeEach(uuid), b.lateDropped(uuid)...)
+	ds := oncePerLine(append(b.takeEach(uuid), b.lateDropped(uuid)...))
 	delete(b.handed, uuid)
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	for _, d := range ds {
@@ -676,6 +679,25 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	}
 	b.endUnrunStep(p)
 	b.resumeStop(p)
+}
+
+// oncePerLine is ds with one delivery of each line its client wrote, the first, so a Send is
+// withdrawn once, with one withdrawal in the journal and one refused line, which its client
+// acknowledges once. A line the bridge holds undecided, which its owed mark keeps too, is both one
+// of its lists' (takeEach) and the owed Send lateDropped finds once those lists hold it no more, in
+// whichever order the two are read. The delivery kept owes its client the refusal where either
+// does (owned).
+func oncePerLine(ds []delivery) []delivery {
+	var kept []delivery
+	for _, d := range ds {
+		i := slices.IndexFunc(kept, func(k delivery) bool { return k.wireID() == d.wireID() && k.uuid == d.uuid })
+		if i < 0 {
+			kept = append(kept, d)
+			continue
+		}
+		kept[i].owned = kept[i].owned || d.owned
+	}
+	return kept
 }
 
 // endUnrunStep ends p's step where Claude Code dropped every frame of it at p's cancels and no
@@ -709,11 +731,28 @@ func (b *bridge) endUnrunStep(p *turnStop) {
 }
 
 // awaitsTarget is whether p waits on what it targeted (recordAndPress): its records not durable
-// yet, or a cancel of p's that Claude Code has not answered while p still waits for those answers
-// (cancelsLapsed). A stop that pressed with its records pending and settled from lines held
-// (settleHeld) waits on neither.
+// yet, or, while p still waits for its cancels (cancelsLapsed), a cancel of p's that Claude Code
+// has not answered, or a frame whose cancel Claude Code answered false that no evidence has
+// decided since (awaitsEvidence). A stop that pressed with its records pending and settled from
+// lines held (settleHeld) waits on neither.
 func (b *bridge) awaitsTarget(p *turnStop) bool {
-	return !(p.held && p.pressedPending) && (p.targetRecords > 0 || !p.cancelsLapsed && b.awaitsCancel(p))
+	return !(p.held && p.pressedPending) && (p.targetRecords > 0 || !p.cancelsLapsed && (b.awaitsCancel(p) || b.awaitsEvidence(p)))
+}
+
+// awaitsEvidence is whether a frame p cancelled, which Claude Code answered false, still waits on
+// its own evidence: no cancelled state, start, final state, take or refusal of it has come. Claude
+// Code answers false for a line it has taken off its queue for a turn, and p's interrupt may then
+// cut that turn at its prompt check, which withdraws the frame as p's drop (resultEvidence). So
+// that p names such a withdrawal, p waits for that evidence as long as it waits for its cancels'
+// answers (cancelAnswerBound), which keeps its answer within the 2 s Legion promises; a drop that
+// comes later still withdraws the frame, unnamed (withdrawCancelled).
+func (b *bridge) awaitsEvidence(p *turnStop) bool {
+	for _, h := range b.handed {
+		if h.stop == p && h.cancel == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // awaitsCancel is whether a cancel of p's, whose frame still waits on it, has no answer from Claude
@@ -759,16 +798,17 @@ func (b *bridge) cancelWaiter() *turnStop {
 	return nil
 }
 
-// lapseCancels has the stop whose cancelBy passed wait no more for its cancels' answers, and settles
-// it where it waited only on them: in settling (resumeStop), or still pending where it stopped a
-// turn ahead of its step's frame, which waits only on its cancel (stoppedAnotherTurn), as its bound
-// would. A cancel answered later still withdraws its frame where it was answered true
-// (cancelAnswered), and so does a later report that Claude Code dropped the frame unrun
+// lapseCancels has the stop whose cancelBy passed wait no more for its cancels' answers, or for the
+// own evidence of the frames whose cancel Claude Code answered false, and settles it where it waited
+// only on them: in settling (resumeStop), or still pending where it stopped a turn ahead of its
+// step's frame, which waits only on its cancel (stoppedAnotherTurn), as its bound would. A cancel
+// answered later still withdraws its frame where it was answered true (cancelAnswered), and so does
+// a later report that Claude Code dropped the frame unrun or cut it at its prompt check
 // (withdrawCancelled).
 func (b *bridge) lapseCancels() {
 	p := b.cancelWaiter()
 	p.cancelsLapsed = true
-	b.log.Printf("stop %s waits no longer for Claude Code's answers to its cancels: none came within %v", p.requests[0].id, cancelAnswerBound)
+	b.log.Printf("stop %s waits no longer for Claude Code's answers to its cancels or for the frames it answered false: %v passed", p.requests[0].id, cancelAnswerBound)
 	if p == b.pendingStop && b.stoppedAnotherTurn(p) {
 		b.settleStoppedAnotherTurn(p)
 		return

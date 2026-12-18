@@ -221,6 +221,10 @@ func (b *bridge) echoTakes(uuid string) bool {
 func (b *bridge) resultEvidence(in resultInputs) {
 	for _, uuid := range b.handedUUIDs() {
 		h := b.handed[uuid]
+		if h == nil {
+			// A stop this result settled already withdrew it (withdrawLine).
+			continue
+		}
 		named := slices.Contains(in.named, uuid)
 		switch {
 		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
@@ -228,6 +232,13 @@ func (b *bridge) resultEvidence(in resultInputs) {
 			// once that withdrawal is durable where the journal could hand it over later.
 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 			delete(b.handed, uuid)
+		case named && in.promptCheck && h.stop != nil:
+			// The interrupt of the stop that cancelled it cut its turn at the prompt check, after
+			// Claude Code answered that cancel false: the stop's drop, as its cancelled state is
+			// (frameLifecycle). Answered not taken, its person would be told to send again a Send
+			// they stopped.
+			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
+			b.withdrawCancelled(h.stop, uuid)
 		case named && in.promptCheck:
 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 			b.decideNotTaken(uuid, droppedAtPromptCheck, "a prompt_check result names it")
@@ -578,6 +589,7 @@ func (b *bridge) takeEach(uuid string) []delivery {
 
 // decideTaken answers taken every delivery of uuid the bridge holds, on evidence.
 func (b *bridge) decideTaken(uuid, evidence string) {
+	p := b.stopOf(uuid)
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
 	if b.native != nil {
@@ -589,6 +601,7 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 		b.answerTaken(d, evidence)
 	}
 	b.startQueued()
+	b.resumeCancelled(p)
 }
 
 // decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
@@ -598,6 +611,7 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 // attempt (answeredAsCard) is answered after the frame's own lines, since it waits for the offer
 // that the answer of the frame's line may queue (answerNotTaken).
 func (b *bridge) decideNotTaken(uuid, drop, why string) {
+	p := b.stopOf(uuid)
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
 	b.countDrop(found, drop)
@@ -611,6 +625,24 @@ func (b *bridge) decideNotTaken(uuid, drop, why string) {
 		}
 	}
 	b.startQueued()
+	b.resumeCancelled(p)
+}
+
+// stopOf is the stop that cancelled the frame uuid (pressStop), nil where none did or the bridge
+// holds no evidence of the frame.
+func (b *bridge) stopOf(uuid string) *turnStop {
+	if h := b.handed[uuid]; h != nil {
+		return h.stop
+	}
+	return nil
+}
+
+// resumeCancelled settles p, the stop that cancelled a frame evidence has just decided, where it
+// waited in settling only on that frame's own evidence (awaitsEvidence).
+func (b *bridge) resumeCancelled(p *turnStop) {
+	if p != nil {
+		b.resumeStop(p)
+	}
 }
 
 // undecide answers every delivery of uuid the bridge holds undecided, and each of taken, the

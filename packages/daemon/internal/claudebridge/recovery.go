@@ -1119,11 +1119,20 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	h := s.handover
 	d := recoveredDelivery(a, h)
 	forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq)
-	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
+	w, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 	switch {
 	case (withdrawn && h.DispatchMessageID != "" || s.withdrawn) && !s.taken:
 		b.log.Printf("the restart hands attempt %s over no more: the journal holds that a stop withdrew its Send", a.UUID)
 		s.outcome = recoveredWithdrawn
+		// A marked Send's client holds its line on the undecided or owed answer until a refused
+		// line, and a stop's withdrawal made while its outcome was unknown records the refusal only
+		// with its confirmation (withdrawRecorded): a crash between them left none, so the restart
+		// gives the withdrawal its refusal, as restoreHeld does a saved line's.
+		if withdrawn && h.ReceiptRequired && s.marked && s.refused == 0 {
+			s.refused = 1
+			b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: a.ID, UUID: a.UUID, Count: 1, Reason: w.reason}},
+				durable: func() {}, unwritable: keepTrying})
+		}
 	case readErr != nil:
 		b.log.Printf("the restart keeps attempt %s owed: the read of the restored transcript failed: %v", a.UUID, readErr)
 		s.outcome = recoveredOwed

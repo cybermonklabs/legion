@@ -781,15 +781,17 @@ func (b *bridge) decideLate() {
 		}
 		d := delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}
 		_, written := b.native[a.UUID]
-		switch {
+		switch p := b.stopOf(a.UUID); {
 		case written:
 			b.log.Printf("Envoy delivery %s, which an owed mark keeps, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID)
 			delete(b.handed, a.UUID)
 			b.answerTaken(d, JournalEvidenceRow)
+			b.resumeCancelled(p)
 		case b.left[cmp.Or(b.rowUUIDs[a], a.UUID)]&(dropByHook|dropBlockedByHook) != 0:
 			b.log.Printf("Envoy delivery %s, which an owed mark keeps, was dropped unrun by a UserPromptSubmit hook, so Claude Code did not take it: a refused line follows once its refusal is durable", a.ID)
 			delete(b.handed, a.UUID)
 			b.answerNotTaken(d, droppedByHook)
+			b.resumeCancelled(p)
 		}
 	}
 }

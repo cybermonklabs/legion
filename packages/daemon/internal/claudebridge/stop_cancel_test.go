@@ -26,13 +26,14 @@ import (
 )
 
 // The frames of the stop-and-cancel rows: E starts the bridge's turn, F is handed over as its next
-// step, G waits in the bridge's queue at the stop, and N comes after it. No two share the prefix
-// that makes UUIDs attempts of one message (heldAttemptOf).
+// step, G waits in the bridge's queue at the stop, and N comes after it; H is a third Send where a
+// row needs one. No two share the prefix that makes UUIDs attempts of one message (heldAttemptOf).
 const (
 	cancelE = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"
 	cancelF = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f"
 	cancelG = "3a3a3a3a-3a3a-4a3a-8a3a-3a3a3a3a3a3a"
 	cancelN = "4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b"
+	cancelH = "7d7d7d7d-7d7d-4d7d-8d7d-7d7d7d7d7d7d"
 )
 
 // playCancelScript plays a turn as playScript does, with seven steps more about msg, the frame it
@@ -907,21 +908,8 @@ func TestAStopCancelsEachSendClaudeCodeHasNotStarted(t *testing.T) {
 				r.release("g-drop")
 			}
 			stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
-			withdrawn := "withdrawn by a stop of turn " + turn
-			receipts := r.receiptClient("receipts")
-			want := map[string]receiptLine{
-				"f": {Kind: JournalAckRefused, ID: "f", UUID: cancelF, Error: withdrawn, Count: 1, Withdrawn: true},
-				"g": {Kind: JournalAckRefused, ID: "g", UUID: cancelG, Error: withdrawn, Count: 1, Withdrawn: true},
-			}
-			for range len(want) {
-				var got receiptLine
-				receipts.readLine(&got)
-				if w, ok := want[got.ID]; !ok || got != w {
-					t.Fatalf("receipt %+v, want one each of %+v", got, want)
-				}
-				delete(want, got.ID)
-			}
-			receipts.noAnswer()
+			refusedOnce(r.receiptClient("receipts"), "withdrawn by a stop of turn "+turn,
+				JournalAttempt{ID: "f", UUID: cancelF}, JournalAttempt{ID: "g", UUID: cancelG})
 			within(t, r, "the journal to hold F and G withdrawn for good", func() bool {
 				return withdrawnForGood(r, cancelF) && withdrawnForGood(r, cancelG)
 			})
@@ -943,12 +931,248 @@ func TestAStopCancelsEachSendClaudeCodeHasNotStarted(t *testing.T) {
 	}
 }
 
+// A person's Send whose cancel Claude Code answers false, having taken it off its queue for a turn,
+// stays the Stop's until its own evidence decides it, and a prompt_check result that names it
+// alone, the Stop's interrupt having cut that turn, is the Stop's drop: the Send is withdrawn,
+// never answered not taken, which would tell its person to send again a Send they stopped. Claude
+// Code, frozen since F was handed over, reports nothing of F or G: F is undecided at its bound, its
+// person told that whether it arrived cannot be told, and G goes past it. The Stop cancels both.
+// Claude Code, thawed, answers F's cancel false and G's true, which withdraws G and ends the step no
+// turn ran on, and the Stop waits for what Claude Code does with F. Where the result comes within
+// that wait, the Stop is answered stopped naming F and G; where it comes once the wait has passed,
+// the Stop is answered naming G alone, and F is withdrawn late, unnamed. Either way the client of
+// each gets one refused line that says the Stop withdrew it. A bridge that answers F not taken at
+// that result fails both rows, and so does one whose Stop stops waiting at the false answer.
+func TestASendWhoseCancelIsAnsweredFalseAndCutAtItsPromptCheckIsWithdrawn(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the result within the Stop's wait", true: "the result after the Stop's wait"}[late], func(t *testing.T) {
+			clock := &advanceClock{}
+			r := lifecycleShownWith(t, clock, nil)
+			f := r.dialInbox()
+			f.writeLine(marked("f", cancelF, fmt.Sprintf("cancelscript gate:thaw,readline:%s,cancels:%s=false+%s=true,waitinterrupt,gate:f-result,result:self:0:pcstop",
+				cancelG, cancelF, cancelG)))
+			r.waitFor("Claude Code to read F", func() bool { return r.writes(cancelF) == 1 })
+			g := r.dialInbox()
+			g.writeLine(marked("g", cancelG, "say must not run"))
+			r.logged("Envoy delivery g waits")
+			clock.advance(unreadBound)
+			f.undecidedAnswer("f")
+			g.undecidedAnswer("g")
+			r.waitFor("G to go past F at F's bound", func() bool { return handedOver(r, cancelG) })
+			boundStarted(r, clock)
+			clock.advance(2 * time.Second)
+			// F's turn may have ended at F's pass bound while G's saved frame was still being
+			// recorded, so the turn the Stop names is read now.
+			turn := r.watch("turns").turnState("turns", true)
+			stop := r.requestStop("stop", turn)
+			within(t, r, "the stop's cancel of F and its cancel of G", func() bool {
+				log := r.log.String()
+				return strings.Contains(log, "stop stop cancels "+cancelF) && strings.Contains(log, "stop stop cancels "+cancelG)
+			})
+			r.release("thaw")
+			loggedWithin(t, r, "of "+cancelF+": success, cancelled false")
+			within(t, r, "G's withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, cancelG) != nil })
+			stop.noAnswer()
+			if late {
+				clock.advance(cancelAnswerBound)
+				stop.stopAnswerNaming("stop", "stopped", "dispatch-g")
+				r.release("f-result")
+			} else {
+				r.release("f-result")
+				stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
+			}
+			refusedOnce(r.receiptClient("receipts"), "withdrawn by a stop of turn "+turn,
+				JournalAttempt{ID: "f", UUID: cancelF}, JournalAttempt{ID: "g", UUID: cancelG})
+			within(t, r, "the journal to hold F and G withdrawn for good", func() bool {
+				return withdrawnForGood(r, cancelF) && withdrawnForGood(r, cancelG)
+			})
+			for _, uuid := range []string{cancelF, cancelG} {
+				if n := r.writes(uuid); n != 1 {
+					t.Fatalf("the bridge wrote %s %d times, want once:\n%s", uuid, n, claudeRead(r.recorded()))
+				}
+			}
+		})
+	}
+}
+
 // withdrawnForGood is whether the journal's file holds a withdrawal of uuid that is not
 // provisional: the stop that made it took.
 func withdrawnForGood(r *rig, uuid string) bool {
 	return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
 		return record.Kind == JournalWithdrawn && record.UUID == uuid && !record.Provisional
 	})
+}
+
+// refusedOnce reads from receipts one refused line of each of attempts, in any order and each
+// within receiptWait, each the attempt's first refusal and saying that a stop withdrew it with
+// reason, and then no other line.
+func refusedOnce(receipts *inboxClient, reason string, attempts ...JournalAttempt) {
+	receipts.t.Helper()
+	want := make(map[JournalAttempt]receiptLine, len(attempts))
+	for _, a := range attempts {
+		want[a] = receiptLine{Kind: JournalAckRefused, ID: a.ID, UUID: a.UUID, Error: reason, Count: 1, Withdrawn: true}
+	}
+	for range len(attempts) {
+		if err := receipts.conn.SetReadDeadline(time.Now().Add(receiptWait)); err != nil {
+			receipts.t.Fatal(err)
+		}
+		data, err := receipts.answers.ReadBytes('\n')
+		if err != nil {
+			receipts.t.Fatalf("no receipts line within %v, want one refused line each of %+v: %q, %v", receiptWait, want, data, err)
+		}
+		var got receiptLine
+		if err := json.Unmarshal(data, &got); err != nil {
+			receipts.t.Fatalf("the receipts connection sent %q: %v", data, err)
+		}
+		a := JournalAttempt{ID: got.ID, UUID: got.UUID}
+		if w, ok := want[a]; !ok || got != w {
+			receipts.t.Fatalf("receipt %+v, want one each of %+v", got, want)
+		}
+		delete(want, a)
+	}
+	receipts.noAnswer()
+}
+
+// withdrawnOnce fails t unless the journal's file holds, of each attempt of uuids, one withdrawal
+// made for good, at most one provisional withdrawal before it, and one refusal.
+func withdrawnOnce(t *testing.T, r *rig, uuids ...string) {
+	t.Helper()
+	journal := r.journal()
+	for _, uuid := range uuids {
+		var good, provisional, refused int
+		for _, record := range journal {
+			switch {
+			case record.UUID != uuid:
+			case record.Kind == JournalWithdrawn && record.Provisional:
+				provisional++
+			case record.Kind == JournalWithdrawn:
+				good++
+			case record.Kind == JournalRefused:
+				refused++
+			}
+		}
+		if good != 1 || provisional > 1 || refused != 1 {
+			t.Fatalf("the journal holds %d withdrawals made for good, %d provisional ones and %d refusals of %s, want one, at most one, and one:\n%+v", good, provisional, refused, uuid, journal)
+		}
+	}
+}
+
+// confirmationHeld frees each sync files holds until one whose batch confirms a withdrawal of one
+// of uuids and makes none provisional, so that every provisional withdrawal of theirs is durable
+// before it, and answers that sync, held. The journal appends one batch at a time, so what its file
+// holds while a sync waits ends with that sync's batch.
+func confirmationHeld(t *testing.T, r *rig, files *journalFiles, uuids ...string) journalHeld {
+	t.Helper()
+	synced := len(r.journal())
+	withdrawal := func(provisional bool) func(JournalRecord) bool {
+		return func(record JournalRecord) bool {
+			return record.Kind == JournalWithdrawn && record.Provisional == provisional && slices.Contains(uuids, record.UUID)
+		}
+	}
+	for {
+		h := heldSync(t, files, fmt.Sprintf("the sync of a batch that confirms a withdrawal of %v", uuids))
+		journal := r.journal()
+		batch := journal[min(synced, len(journal)):]
+		if slices.ContainsFunc(batch, withdrawal(false)) && !slices.ContainsFunc(batch, withdrawal(true)) {
+			return h
+		}
+		synced = len(journal)
+		h.free()
+	}
+}
+
+// A Stop withdraws each Send once, with one withdrawal and one refused line, which its client
+// acknowledges once, however many lines of the Send the bridge holds when Claude Code drops its
+// frame. Claude Code, frozen since F was handed over, reports nothing of F, G or H. F is undecided at
+// its bound, its person told that whether it arrived cannot be told; G and H, saved behind it, are
+// answered undecided, and G goes past F at once. G is undecided at its own bound and told so too, and
+// H goes past it. The Stop cancels all three, and Claude Code drops each. The bridge then holds F's
+// line, handed over and undecided, and the copy of it that its owed mark keeps (lateDropped), and so
+// too G's line, saved and later undecided, and its copy. Each of F, G and H gets one withdrawal made
+// for good, at most one provisional withdrawal before it, and one refusal, whose refused line goes
+// out once. A restart once those records are durable records neither again: the next bridge sends
+// each line its client has not acknowledged once more, and once that client acknowledges it, never
+// again. A crash once the Stop's provisional withdrawals are durable, and before a batch that
+// confirms some of them is, leaves those Sends' refusals unrecorded: the restart confirms each such
+// withdrawal and records its one refusal, so each client gets one refused line. A bridge that
+// withdraws a held line and its copy each records two withdrawals of F, and two of G with two
+// refused lines; a restart that only confirms the withdrawals sends no refused line for a Send
+// whose confirmation the crash cut.
+func TestAStopWithdrawsEachSendOnce(t *testing.T) {
+	for _, after := range []string{"one bridge", "a restart once the withdrawals are durable", "a crash before the withdrawals are confirmed"} {
+		t.Run(after, func(t *testing.T) {
+			files, clock := &journalFiles{}, &advanceClock{}
+			files.holdSyncs(t)
+			holding(files, false)
+			r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+			// Registered after the rig, so that it runs before the rig waits for the bridge to end.
+			t.Cleanup(func() { freeHeldSyncs(files) })
+			f := r.dialInbox()
+			f.writeLine(marked("f", cancelF, fmt.Sprintf("cancelscript gate:thaw,readline:%s,readline:%s,cancels:%s=true+%s=true+%s=true,waitinterrupt",
+				cancelG, cancelH, cancelF, cancelG, cancelH)))
+			r.waitFor("Claude Code to read F", func() bool { return r.writes(cancelF) == 1 })
+			g := r.dialInbox()
+			g.writeLine(marked("g", cancelG, "say must not run"))
+			r.logged("Envoy delivery g waits")
+			h := r.dialInbox()
+			h.writeLine(marked("h", cancelH, "say must not run"))
+			r.logged("Envoy delivery h waits")
+			clock.advance(unreadBound)
+			f.undecidedAnswer("f")
+			g.undecidedAnswer("g")
+			h.undecidedAnswer("h")
+			r.waitFor("G to go past F at F's bound", func() bool { return handedOver(r, cancelG) })
+			boundStarted(r, clock)
+			clock.advance(unreadBound)
+			r.waitFor("H to go past G at G's bound", func() bool { return handedOver(r, cancelH) })
+			boundStarted(r, clock)
+			clock.advance(2 * time.Second)
+			// F's turn may have ended at F's pass bound while G's saved frame was still being
+			// recorded, so the turn the Stop names is read now.
+			turn := r.watch("turns").turnState("turns", true)
+			stop := r.requestStop("stop", turn)
+			within(t, r, "the stop's cancels of F, G and H", func() bool {
+				log := r.log.String()
+				return strings.Contains(log, "stop stop cancels "+cancelF) && strings.Contains(log, "stop stop cancels "+cancelG) &&
+					strings.Contains(log, "stop stop cancels "+cancelH)
+			})
+			withdrawn := "withdrawn by a stop of turn " + turn
+			attempts := []JournalAttempt{{ID: "f", UUID: cancelF}, {ID: "g", UUID: cancelG}, {ID: "h", UUID: cancelH}}
+			var again *rig
+			switch after {
+			case "a crash before the withdrawals are confirmed":
+				holding(files, true)
+				r.release("thaw")
+				confirmation := confirmationHeld(t, r, files, cancelF, cancelG, cancelH)
+				// The provisional withdrawals are durable, so the Stop has named its Sends.
+				stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g", "dispatch-h")
+				again = r.crashed(files, nil, nil, confirmation)
+				for _, a := range attempts {
+					restartDecides(t, again, a.UUID)
+				}
+			default:
+				r.release("thaw")
+				stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g", "dispatch-h")
+				within(t, r, "the withdrawals of F, G and H made for good", func() bool {
+					return withdrawnForGood(r, cancelF) && withdrawnForGood(r, cancelG) && withdrawnForGood(r, cancelH)
+				})
+				withdrawnOnce(t, r, cancelF, cancelG, cancelH)
+				refusedOnce(r.receiptClient("receipts"), withdrawn, attempts...)
+				if after == "one bridge" {
+					return
+				}
+				again = r.restarted()
+			}
+			receipts := again.receiptClient("receipts")
+			refusedOnce(receipts, withdrawn, attempts...)
+			for _, a := range attempts {
+				receipts.writeLine(map[string]any{"kind": "ack", "id": a.ID, "uuid": a.UUID, "of": JournalAckRefused, "count": 1})
+				loggedWithin(t, again, "the "+JournalAckRefused+" line of Envoy delivery "+a.ID+" is acknowledged")
+			}
+			withdrawnOnce(t, again, cancelF, cancelG, cancelH)
+			again.receiptClient("later").noAnswer()
+		})
+	}
 }
 
 // stopAnswerNaming is stopAnswer for a stop that names several Sends: their withdrawals take
