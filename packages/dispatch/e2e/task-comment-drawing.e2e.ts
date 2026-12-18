@@ -561,6 +561,7 @@ test("task drawing/headline: the reference picker's ask row projects its matched
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
+  expect(1, "a fault planted for the control of #10299: this full-lane row fails").toBe(2);
   const asks = await seedOriginAsks(["ask-question", "ask-comment-split-pieces"]);
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
   const evidence = new RowEvidence(testInfo, "task drawing/headline");
