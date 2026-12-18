@@ -256,6 +256,9 @@ type rigConfig struct {
 	// storeCheck, when set (WithStoreCheck), runs once the broker's store is open and before its
 	// first read; its error stops the rig.
 	storeCheck func(ctx context.Context) error
+	// observe, when set (WithObserver), sees each call the Rig's own address takes before the
+	// broker answers it.
+	observe func(*http.Request)
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -351,6 +354,13 @@ func WithPoolMaxConns(n int) Option {
 // upstream; none by default.
 func WithMinters(minters map[string]requests.Minter) Option {
 	return func(c *rigConfig) { c.minters = minters }
+}
+
+// WithObserver calls observe with each call the Rig's own address takes, before the broker answers
+// it, so a test counts the calls a client made of a route: a refusal the broker answers writes
+// nothing to its store for the test to read.
+func WithObserver(observe func(*http.Request)) Option {
+	return func(c *rigConfig) { c.observe = observe }
 }
 
 // WithDispatchAccess wires the rig's broker to Dispatch at baseURL as cmd/cipherd wires one whose
@@ -551,7 +561,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	cur := policytest.Metered(t, loader, registry)
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	var handler http.Handler = mux
+	if config.observe != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config.observe(r)
+			mux.ServeHTTP(w, r)
+		})
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
 	var edgeMux *http.ServeMux
