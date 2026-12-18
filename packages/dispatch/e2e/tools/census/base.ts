@@ -12,10 +12,22 @@ type GitResult = {
   readonly stderr: string;
 };
 
+/** The variables that point git at another store, work tree or index, as `bazel/change-base.sh`
+ *  names them: with one of them set, a census run in this checkout would read another
+ *  repository, or this one through another index. */
+const repositoryVariables = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]);
+
 function gitEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
   const merged: Record<string, string> = {};
   for (const [key, value] of Object.entries(env ?? process.env)) {
-    if (value !== undefined) merged[key] = value;
+    if (value !== undefined && !repositoryVariables.has(key)) merged[key] = value;
   }
   merged.GIT_TERMINAL_PROMPT = "0";
   return merged;
