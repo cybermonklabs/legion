@@ -226,11 +226,7 @@ func (h *handoverRunner) setup(ctx context.Context) error {
 		return err
 	}
 	h.current = rules
-	checks, err := requiredChecks(rules)
-	if err != nil {
-		return err
-	}
-	if !sameChecks(checks, requiredBeforeCutover) {
+	if !sameChecks(h.required, requiredBeforeCutover) {
 		next, err := withRequired(rules, requiredBeforeCutover)
 		if err != nil {
 			return err
