@@ -72,16 +72,19 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each head proved; task c needs both, implements nothing, and runs its testing
-// step, which attests them, on the tester's first entry, its join of attempt 1 holding older heads.
+// heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
+// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
+// entry, its join of attempt 1 holding older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
 		MovedAt:     100,
 		Tasks: []Task{
-			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
-			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}},
+			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}},
+				ReadComparedKnown: true},
+			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
+				ReadComparedKnown: true},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
 				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
@@ -120,7 +123,8 @@ func evidenceOfC(task, source, verdict string) Attestation {
 }
 
 // mergingTask is LEG-7 on an attesting plan of one task, m, whose line merges: it implemented at
-// m1 and stands at its testing step, which attests its own work.
+// m1, a read of m1 that compared the inputs m needs now (none) stands, and m stands at its testing
+// step, which attests its own work.
 func mergingTask() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -132,7 +136,7 @@ func mergingTask() State {
 			{Phase: Retro, Role: Implementer, Claim: cImplementer},
 			{Phase: Merging, Role: Merger, Claim: cMerger},
 		}, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1", JoinedInputs: []Input{{Key: "head:m", Head: "m1"}},
-			PullState: PullRequestOpen, PullHead: "m1"}},
+			ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "m1"}},
 		Runs: []Run{
 			{Task: "m", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
 			{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true},

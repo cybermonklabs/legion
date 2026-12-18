@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -191,12 +192,13 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 			return err
 		}
 		switch {
+		case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+			s.reason = failedReason(o.Failed, reported.place.Position, "")
 		case ownHeadReturn(o):
 			s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
 				"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
 		case o.Failed.Input != "":
-			s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
-				c.flow.AttestationReport(on.issue, s.handoff))
+			s.reason = failedReason(o.Failed, reported.place.Position, c.flow.AttestationReport(on.issue, s.handoff))
 		default:
 			s.reason = o.Reason
 		}
@@ -227,6 +229,31 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
 	}
 	return c.handoffOf(ctx, tx, on, o.Report)
+}
+
+// failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
+// for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
+// (Lacking) and a task no read can serve (Unread) get main's words (cybermonklabs/legion#9982,
+// workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained as key=head, sorted as main
+// sorts them, for its implementer to merge; or that its step has no run in this generation.
+func failedReason(f workflow.FailedInput, position int, report string) string {
+	switch {
+	case f.Unread:
+		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
+			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
+			f.Task, f.Head)
+	case len(f.Lacking) > 0:
+		lacking := make([]string, 0, len(f.Lacking))
+		for _, in := range f.Lacking {
+			lacking = append(lacking, in.Key+"="+in.Head)
+		}
+		slices.Sort(lacking)
+		return fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
+			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
+			f.Task, f.Head, strings.Join(lacking, ", "))
+	default:
+		return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
+	}
 }
 
 // start is an owed task's start a move queued: the owe_task effect, its task and place as the

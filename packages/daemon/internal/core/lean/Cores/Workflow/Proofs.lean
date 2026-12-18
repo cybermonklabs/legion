@@ -4536,7 +4536,10 @@ theorem finishAttested_frame (st : Stepping) : AttestFrame st (finishAttested st
 
 theorem mergeAttested_frame (st : Stepping) (ti : Nat) : AttestFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
+  dsimp only
+  split
+  · exact finishAttested_frame st
+  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
 
 theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.length = a.s.tasks.length := by
   have := congrArg List.length h.2.2.2.2.1
@@ -4848,7 +4851,10 @@ theorem finishRounds_held : ∀ (fuel : Nat) (st : Stepping), HeldFrame st (fini
 
 theorem mergeAttested_held (st : Stepping) (ti : Nat) : HeldFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
+  dsimp only
+  split
+  · exact finishRounds_held _ st
+  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
 
 /-- `b`'s state is `a`'s but for its tasks, its told messages, its running agents, its last effect id and its owed
 tasks (the attestation wait withdraws the starts still owed at the held task's place). -/
@@ -5017,9 +5023,12 @@ theorem finishAttested_tasks (st : Stepping) : DoneEvery st.s.tasks (finishAttes
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (mergeAttested st ti).2.s.tasks := by
   rw [SettleAttest.mergeAttested_reads]
-  show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
-  rw [queueAttestationRead_tasks]
-  exact finishAttested_tasks st
+  dsimp only
+  split
+  · exact finishAttested_tasks st
+  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+    rw [queueAttestationRead_tasks]
+    exact finishAttested_tasks st
 
 /-! ### What a step function does to the tasks: one index, and tasks made done -/
 
@@ -7082,9 +7091,10 @@ def InputReturns (t : Task) (row : Row) (carried : Handoff) :
 
 /-- The inputs return (doc.go "To return"): `T` waits for its attestation at its place, each failed input that is
 revocable is back at its last implementing place, every other task as it was. In order: `T` waits, withdrawing the
-starts still owed at its place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), the tasks that need a failed input are told
-its failed head, each failed input is returned (`InputReturns`), and the run `T` left ends unless `T` already waited
-for attestation; then the attestations settle. -/
+starts still owed at its place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), the tasks that need a failed input whose work
+is not on main are told its failed head (an input on main is told to nobody: main's `returnable`,
+`workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1), each failed input is returned
+(`InputReturns`), and the run `T` left ends unless `T` already waited for attestation; then the attestations settle. -/
 def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   let B := failBase s t r
@@ -7105,7 +7115,7 @@ def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : Stat
         tasks := B.s.tasks.set i { T with wait := WaitAttestation }, told, runningAgents := ra, lastEffect := last,
         owed := O }) ∧
       (∃ moots tells, F.effects = B.effects ++ moots ++ tells ∧ WithdrawsAt T B.s.owed F.s.owed moots ∧
-        ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failed,
+        ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failed, onMain (taskOf F.s.tasks id).1 = false ∧
         f.tell.why = inputHeadWords id B.s.issue "failed" (evidenceOf B.s.evidence id T.id T.«at»).1.readHead
           (evidenceOf B.s.evidence id T.id T.«at»).1.sourceHead f.tell.task) ∧
       InputReturns T row (carried s t r) failed F R ∧
@@ -7386,12 +7396,12 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     katt himp hin hf
   dsimp only at htrace
   let T := (failBase s t r).s.tasks.getD (Case.index s r) default
-  let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (failedOf (failBase s t r) (Case.index s r))
+  let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨⟨ra, LW, OW, hWs⟩, ⟨moots, hWe, hWw⟩, hWa⟩ := waitAttestation_state (failBase s t r) (Case.index s r)
   obtain ⟨⟨told, LF, hFs⟩, hFa⟩ := failedTells_state (waitAttestation (failBase s t r) (Case.index s r)) T
-    (failedOf (failBase s t r) (Case.index s r))
+    (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨-, -, hiss, -, -, hev, tells, htells, htk⟩ := returnAttested_tells
-    (waitAttestation (failBase s t r) (Case.index s r)) T (failedOf (failBase s t r) (Case.index s r))
+    (waitAttestation (failBase s t r) (Case.index s r)) T (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨hwi, hwev, -⟩ := waitAttestation_fields (failBase s t r) (Case.index s r)
   have hFo : F.s.owed = (waitAttestation (failBase s t r) (Case.index s r)).s.owed := by
     show (failedTells _ _ _).s.owed = _
@@ -7412,7 +7422,11 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     exact hWw
   · intro f hfm
     obtain ⟨hk, id, hid, hw⟩ := htk f hfm
-    exact ⟨hk, id, hid, by rw [hw, hwi, hwev]⟩
+    obtain ⟨hidf, hom⟩ := List.mem_filter.mp hid
+    refine ⟨hk, id, hidf, ?_, by rw [hw, hwi, hwev]⟩
+    show onMain (taskOf (failedTells _ _ _).s.tasks id).1 = false
+    rw [hFs]
+    simpa using hom
   · rw [htrace]
     exact hR
   · rw [hmoves, hL, hYS]

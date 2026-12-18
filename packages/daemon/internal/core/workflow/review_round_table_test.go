@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -176,7 +177,7 @@ func TestRoundHeadGap(t *testing.T) {
 			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
 				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
 			}
-			if o := effects[0].Owe; o != (Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
+			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
 			}
 		})

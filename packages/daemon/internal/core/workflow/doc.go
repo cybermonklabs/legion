@@ -96,7 +96,11 @@
 //     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
 //     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
 //     model a registered plan uses. AgentHeldByChildren says the issue's children
-//     wait holds the task's current start (record.StartHeldByChildren). Steps stand first on a line;
+//     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
+//     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
+//     loader sets them where the record's read:<task> is the digest of the inputs that read compares
+//     at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not known,
+//     otherwise (cybermonklabs/legion#9982 at 22fa0ba1). Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. A step
 //     place and a retro place each wait for their own agent while it is busy, never for another
@@ -540,7 +544,9 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs) and
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs; the
+//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
+//     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
 //     proves it).
 //     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
@@ -609,13 +615,18 @@
 // gate, also where the read of its own head lacks an input or no read of it stands, so the move into
 // its merge takes the merge already made; LEGION 2026-12-17 04:13Z) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
-// head stands: JoinedInputs names it under "head:" and T's id; neither the inputs a pass carried nor
-// a merge of the pull request proves it), its needs are done, its join is current, every attester of
+// head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
+// inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
+// which its inputs were attested by an attester that does not read T, all ready; neither the inputs
+// a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
+// it compared), its needs are done, its join is current, every attester of
 // T and of each input they co-read covered its inputs, and T's join holds the head at which each
 // input was attested by an attester that does not read T. A merge into another issue's branch is no
-// merge to main. Before the gate is read, each task whose attestation is complete is made done, and
-// the ancestry read T's attestation waits for is asked (read_attestations), once in a step, where no
-// read of T's own current head stands: a head is read once.
+// merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
+// where T's work is not on main, the ancestry read T's attestation waits for is asked
+// (read_attestations), once in a step, where no read of T's own current head stands for the inputs
+// it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
+// no read can send merged work back (cybermonklabs/legion#9982 at 22fa0ba1).
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
@@ -626,8 +637,9 @@
 // task stops. The core counts no review round: the record's counts are the engine's (Main's
 // decision of 2026-12-16).
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
-// entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
-// "attestation-input-told" so it is told once), and an input whose steps passed (passed,
+// entry failed, the tasks that need that input are told its failed head where its work is not on
+// main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is
+// told to nobody, cybermonklabs/legion#9982 at 22fa0ba1), and an input whose steps passed (passed,
 // verifying or done) and whose own pull request did not merge to main is moved to its last
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
@@ -750,24 +762,29 @@
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false, each task of the state this pass begins with whose own
-//     pull request did not merge to main (a merge into another issue's branch is no merge of its
-//     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
-//     of two cases returns as To return the inputs returns an input: at its last implementation step,
-//     running, its Pass raised, entered moved back, its start owed or held carrying its own head as
-//     the one that failed (Task and Place its own, Input its id, Head its PassedHead). The first case:
-//     its own head's read stands and lacks an input (a read of its JoinedHead stands, its needs are
-//     done and its join is ready, and its join is not current or does not hold an input's attestation
-//     head). The second: it implements and cannot be read (its needs are done, no read of its
-//     JoinedHead stands, and Runs holds no run of it at its place: Runs is the current generation's,
-//     and a re-admission that carries the plan carries a task with none), LEGION's decisions of
-//     2026-12-17 06:33Z (passed) and 08:05Z (at the merge's gate). Each passed task of that state that
-//     implements nothing and cannot be read, its work not on main, is rejoined as
-//     the attestation settle rejoins a task (rejoinAttester: back at its first attesting place, its
-//     owed tasks withdrawn as entry superseded, its Pass and JoinAttempt raised, its join asked),
-//     LEGION's decision of 2026-12-17 08:05Z. A task whose work is on main stays:
-//     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
-//     merge's gate, it stands as merged and the gate lets it through.
+//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
+//     not on main (a merge into another issue's branch is no merge of its work), that passed or
+//     merges and waits for attestation at the merge's gate, and that is in one of two cases returns
+//     as To return the inputs returns an input: at its last implementation step, running, its Pass
+//     raised, entered moved back, its start owed or held carrying why. The first case: its own
+//     head's read stands and lacks an input (a read of its JoinedHead stands for the inputs it needs
+//     now, its needs are done, and its join is not current or does not hold an input's attestation
+//     head); its start carries its JoinedHead and, as Lacking, each input that read compared that the
+//     head does not contain, in key order, which the runner names in main's words ("inputs not
+//     contained: key=head"). The second: it implements and cannot be read (its needs are done and its
+//     join is ready, so an input it reads through an attester that still runs keeps it waiting; no
+//     read of its JoinedHead stands for the inputs it needs now; and Runs holds no run of it at its
+//     place: Runs is the current generation's, and a re-admission that carries the plan carries a
+//     task with none), LEGION's decisions of 2026-12-17 06:33Z (passed) and 08:05Z (at the merge's
+//     gate); its start carries its PassedHead, Unread, which the runner words as a step with no run in
+//     this generation. Task and Place are its own, Input its id. Each task of that state that
+//     implements nothing, passed or waiting for attestation at the merge's gate, and cannot be read,
+//     its work not on main, is rejoined as the attestation settle rejoins a task (rejoinAttester:
+//     back at its first attesting place, its owed tasks withdrawn as entry superseded, its Pass and
+//     JoinAttempt raised, its join asked), LEGION's decision of 2026-12-17 08:05Z and main's
+//     returnLacking at 22fa0ba1. A task whose work is on main stays: passed, it stands as on main
+//     (below), and the checks at verifying raise the defect; at the merge's gate, it stands as merged
+//     and the gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

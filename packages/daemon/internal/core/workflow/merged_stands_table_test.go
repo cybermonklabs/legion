@@ -31,9 +31,10 @@ var (
 		Decision: ReviewDecision{State: DecisionChangesRequested, Head: "l1", Body: "L: fix this"}}
 )
 
+// msATask: a passed at a1, a read of a1 that compared the inputs a needs now (none) standing.
 func msATask(pull string) Task {
 	return Task{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1",
-		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: pull, PullHead: "a1"}
+		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "a1"}
 }
 
 func msCIntegration() Task {
@@ -75,7 +76,7 @@ func msImplementing(pull string, line []LineStep, place int64, role, claim strin
 	s.Attests = attests
 	s.PullRequest = msOwnPull(pull, "m", "m1")
 	s.Tasks = []Task{{ID: "m", Line: line, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1",
-		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, PullState: pull, PullHead: "m1"}}
+		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "m1"}}
 	s.Runs = []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 		{Task: "m", Place: place, Role: role, Claim: claim, Entry: 1, Given: true}}
 	s.Rows = []Row{{Task: "m", Place: 1, Role: Implementer, Commit: "m1", Completed: 50},
@@ -108,7 +109,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 	s.PullRequest = msOwnPull(PullRequestOpen, "a", "a2")
 	s.Tasks = []Task{
 		{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a2", JoinedHead: "a2",
-			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, PullState: PullRequestOpen, PullHead: "a2"},
+			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "a2"},
 		{ID: "i", Line: []LineStep{msTestStep}, At: 1, State: iState, Needs: []string{"a"}, PassedHead: "i1", JoinedHead: "i1",
 			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: pull, PullHead: "i1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
@@ -118,7 +119,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 
 func msDoneInput(id, claim, head, pull string) Task {
 	return Task{ID: id, Line: []LineStep{msImplStep(claim)}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head,
-		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, PullState: pull}
+		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, ReadComparedKnown: true, PullState: pull}
 }
 
 func msLaterPass(input, attester string, position int64, head, readHead string) Attestation {
@@ -170,7 +171,8 @@ func msLateTwo() State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
 	b := Task{ID: "b", Line: []LineStep{msImplStep("ib")}, At: 1, State: TaskRunning, Pass: 1, PassedHead: "b1",
-		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, PullState: PullRequestOpen, PullHead: "b1"}
+		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true, PullState: PullRequestOpen,
+		PullHead: "b1"}
 	c := msCIntegration()
 	c.Needs, c.JoinedInputs, c.Wait = []string{"a", "b"}, []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}, WaitAttestation
 	s.Tasks = []Task{msATask(PullRequestMerged), b, c}
@@ -393,12 +395,14 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect end_step task=x result=passed returnedTo=0"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
-		// already made (the state's pull request is x's own, merged to main).
+		// already made (the state's pull request is x's own, merged to main). No read of x's head is asked
+		// at its gate: its work is on main (main's #9982 row 7b, mergeAttested at 22fa0ba1's
+		// workflow/attestation.go:867-871).
 		{name: "site1_go_only_review_hold_merged_merges",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
-			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "effect read_attestations",
+			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
 				"effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
 		// Site 2a, LEGION 22:52Z: t's failure records no failed input, and t's own pull request merged.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),

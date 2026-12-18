@@ -1623,8 +1623,10 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 		head := id + "1"
 		t := workflow.Task{ID: id, Line: implementing(id, claim), At: 1, State: workflow.TaskPassed, PassedHead: head, JoinedHead: head,
 			PullState: workflow.PullRequestOpen, PullHead: head}
+		// A read of the head, where one stands, compared the inputs the task needs now (none): the loader
+		// names them from the record's read:<task> digest.
 		if r.IntN(4) != 0 {
-			t.JoinedInputs = []workflow.Input{{Key: "head:" + id, Head: head}}
+			t.JoinedInputs, t.ReadComparedKnown = []workflow.Input{{Key: "head:" + id, Head: head}}, true
 		}
 		if r.IntN(3) != 0 {
 			t.PullMergeForward = workflow.MergeForward{Head: head, Base: "main", Withdrawn: r.IntN(4) == 0}
@@ -1715,7 +1717,7 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 				{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
 			}}
 		if r.IntN(3) != 0 {
-			m.JoinedInputs = []workflow.Input{{Key: "head:m", Head: "m1"}}
+			m.JoinedInputs, m.ReadComparedKnown = []workflow.Input{{Key: "head:m", Head: "m1"}}, true
 		}
 		add(m, 4)
 		g.s.Rows = append(g.s.Rows, workflow.Row{Task: "m", Place: 1, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer),
@@ -2037,13 +2039,15 @@ func (g *stepGen) attesting(rep *workflow.Report, t workflow.Task, place int64) 
 }
 
 // expected is the heads a completion of t's step at place must have read, as the generator reads its
-// own plans: the join that started an implementation's work and its own passed head, or each need's
-// passed head and the work joined beyond it.
+// own plans: the join that started an implementation's work, but the keys of what was read of it
+// (attestation:, head: and read:), and its own passed head, or each need's passed head and the work
+// joined beyond it.
 func (g *stepGen) expected(t workflow.Task, place int64) []workflow.Input {
 	var inputs []workflow.Input
 	if genImplements(t) {
 		for _, in := range t.JoinedInputs {
-			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") {
+			if !strings.HasPrefix(in.Key, "attestation:") && !strings.HasPrefix(in.Key, "head:") &&
+				!strings.HasPrefix(in.Key, "read:") {
 				inputs = genPutInput(inputs, in.Key, in.Head)
 			}
 		}
@@ -3446,11 +3450,107 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// Main's merged #9982 (22fa0ba1) row 2, the copy's Witnesses/Main9982.lean inputs_changed_is_read_again:
+			// the read of head-c compared a@head-a and found it, and a passed again at head-a2: the read stands for
+			// nothing c needs now, so c is neither done nor returned, and head-c is read again.
+			name:   "inputs_changed_is_read_again",
+			start:  inputsChangedHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a read whose inputs changed", effects[0], workflow.EffectReadInputs)
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 || effects[0][0].Inputs.Task != "c" {
+					t.Fatalf("the settle left c %s at Pass %d and asked the read of %q; want c passed and its read asked",
+						c.State, c.Pass, effects[0][0].Inputs.Task)
+				}
+			},
+		},
+		{
+			// Row 15, the copy's read_digest_is_no_input: m's record holds its read's answer and the digest read:m
+			// beside it; its tester's report, whose read proves m@m1, is taken as it is without the key.
+			name:   "read_digest_is_no_input",
+			start:  mergingDigestHead(),
+			events: []workflow.Event{workflow.NewReport(200, mergingReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's report beside a read's digest", effects[0], workflow.EffectReadInputs,
+					workflow.EffectEndStep)
+				if m := states[0].Tasks[0]; m.Wait != workflow.WaitAttestation {
+					t.Fatalf("the report left m waiting for %q; want the attestation", m.Wait)
+				}
+			},
+		},
+		{
+			// Row 10, the copy's gate_attester_no_run_rejoins: m implements nothing (a tester that attests a, then
+			// its merge), waits at its gate with no read and no run: the settle joins m again at attempt 1.
+			name:   "gate_attester_no_run_rejoins",
+			start:  gateAttesterNoRunHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate attester with no run in the generation", effects[0], workflow.EffectJoin)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.Wait != workflow.WaitJoin || m.Pass != 1 ||
+					m.JoinAttempt != 1 {
+					t.Fatalf("the settle left m %s, wait %q, Pass %d, attempt %d; want it rejoined at attempt 1", m.State,
+						m.Wait, m.Pass, m.JoinAttempt)
+				}
+			},
+		},
+		{
+			// Row 8b, the copy's no_run_transitive_input_running_waits: t needs n, done, which needs i, which runs
+			// again: t's join is not ready, so the settle leaves t, passed with no read and no run, as it was.
+			name:   "no_run_transitive_input_running_waits",
+			start:  throughAttesterHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a passed task whose join is not ready", effects[0])
+				if x := states[0].Tasks[2]; x.State != workflow.TaskPassed || x.Pass != 0 {
+					t.Fatalf("the settle left t %s at Pass %d; want it passed, not returned", x.State, x.Pass)
+				}
+			},
+		},
+		{
+			// Row 5, the copy's lacking_start_names_inputs: c needs a and b, both done, and the read of head-c, which
+			// compared both, found neither: c returns, its start carrying both inputs for its implementer to merge.
+			name:   "lacking_start_names_inputs",
+			start:  lackingBothHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a read lacking two inputs", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+				want := []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
+				if f := effects[0][0].Owe.Failed; !slices.Equal(f.Lacking, want) || f.Unread || f.Head != "head-c" {
+					t.Fatalf("the return carries %+v; want head-c lacking %v", f, want)
+				}
+			},
+		},
+		{
+			// Row 7b, the copy's merged_gate_asks_no_read: m's own pull request merged to main, no read of h, and o
+			// runs, so the gate stays shut, and no read of h is asked.
+			name:   "merged_gate_asks_no_read",
+			start:  mergedShutGateHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate another task keeps shut", effects[0])
+			},
+		},
+		{
+			// Row 12, the copy's merged_input_told_to_nobody: t fails a and c, both done; a's own pull request merged
+			// to main and d, which needs a, runs: c goes back, and d is told nothing.
+			name:   "merged_input_told_to_nobody",
+			start:  integrationWithD(),
+			events: []workflow.Event{workflow.NewReport(200, integrationFails())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the failure of merged a and of c", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectEndStep)
+				if effects[0][0].Owe.Task != "c" {
+					t.Fatalf("the failure owes %s; want c", effects[0][0].Owe.Task)
+				}
+			},
+		},
 	}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
-// the input its pass carried, its pull request merged at head-c; c's implementer ran at place 1.
+// the input its pass carried, its pull request merged at head-c; c's implementer ran at place 1. A read
+// of head-c, where the record holds one, compared a@head-a, the inputs c needs now.
 func mergedUnreadHead() workflow.State {
 	line := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}
 	return workflow.State{Attests: true,
@@ -3458,7 +3558,8 @@ func mergedUnreadHead() workflow.State {
 			{ID: "a", Line: line, At: 1, State: workflow.TaskDone, PassedHead: "head-a"},
 			{ID: "c", Line: line, At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "head-c",
 				JoinedHead: "head-c", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}},
-				PullState: workflow.PullRequestMerged, PullHead: "head-c"},
+				PullState: workflow.PullRequestMerged, PullHead: "head-c",
+				ReadCompared: []workflow.Input{{Key: "a", Head: "head-a"}}, ReadComparedKnown: true},
 		},
 		Runs: []workflow.Run{{Task: "c", Place: 1, Role: workflow.Implementer, Claim: "impl-c", Entry: 1, Given: true}},
 	}
@@ -3491,6 +3592,7 @@ func gateLackingHead() workflow.State {
 			{ID: "m", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"},
 				PassedHead: "h", JoinedHead: "h", JoinedInputs: []workflow.Input{{Key: "head:m", Head: "h"}},
 				PullState: workflow.PullRequestOpen, PullHead: "h",
+				ReadCompared: []workflow.Input{{Key: "a", Head: "head-a"}}, ReadComparedKnown: true,
 				Line: []workflow.LineStep{impl, {Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}}},
 		},
 		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Completed: 1}},
@@ -3539,6 +3641,125 @@ func attesterNoRunHead() workflow.State {
 		JoinedHead: "head-t", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}}}
 	s.Runs = nil
 	return s
+}
+
+// inputsChangedHead is lackingReadHead with the read of head-c holding a@head-a, c's pull request open,
+// and a passed again at head-a2.
+func inputsChangedHead() workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[0].PassedHead = "head-a2"
+	s.Tasks[1].JoinedInputs = []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "head:c", Head: "head-c"}}
+	s.Tasks[1].PullState = workflow.PullRequestOpen
+	return s
+}
+
+// mergingDigestHead is the copy's merging withDigest: LEG-7 on an attesting plan of one task, m, which
+// implemented at m1 and stands at its testing step, which attests its own work; its record holds the
+// answer of the read of m1 and, beside it, the digest of the inputs that read compared.
+func mergingDigestHead() workflow.State {
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "m1", Number: 12, Task: "m"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "m", Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/implementer", Implements: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true},
+			{Phase: workflow.Retro, Role: workflow.Implementer, Claim: "LEG-7/implementer"},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: "LEG-7/merger"},
+		}, At: 2, State: workflow.TaskRunning, PassedHead: "m1", JoinedHead: "m1",
+			JoinedInputs: []workflow.Input{{Key: "head:m", Head: "m1"}, {Key: "read:m", Head: "digest-m"}},
+			PullState:    workflow.PullRequestOpen, PullHead: "m1"}},
+		Runs: []workflow.Run{
+			{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/implementer", Entry: 1, Given: true},
+			{Task: "m", Place: 2, Role: workflow.Tester, Claim: "LEG-7/tester", Entry: 1, Given: true}}}
+}
+
+// mergingReport is the copy's mReport: m's tester passes at m1, its read proving m@m1.
+func mergingReport() workflow.Report {
+	return workflow.Report{Key: "m-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "m", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "m1", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: caseTestBody,
+		Write: workflow.WriteWritten, Record: "rec-m", Version: 1, Session: "s-tester",
+		Read: workflow.AttestationRead{Task: "m", Position: 2, Head: "m1", Entry: 1, Inputs: []workflow.Input{{Key: "m", Head: "m1"}}}}
+}
+
+// gateAttesterNoRunHead is the copy's gateAttesterNoRun: a done; m implements nothing (its tester attests
+// a, then it merges) and waits for attestation at place 1, its gate, its pull request open, with no read
+// of its head and no run of m in the generation.
+func gateAttesterNoRunHead() workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1] = workflow.Task{ID: "m", Line: []workflow.LineStep{
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester", Attests: true},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}}, At: 1, State: workflow.TaskRunning,
+		Wait: workflow.WaitAttestation, Needs: []string{"a"}, PassedHead: "head-m", JoinedHead: "head-m",
+		JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}}, PullState: workflow.PullRequestOpen, PullHead: "head-m"}
+	s.Runs = nil
+	return s
+}
+
+// throughAttesterHead is the copy's throughAttester TaskRunning: i implements and runs; n implements
+// nothing, is done and needs i; t implements, needs n, and passed at head-t with no read and no run.
+func throughAttesterHead() workflow.State {
+	impl := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}
+	return workflow.State{Attests: true, Tasks: []workflow.Task{
+		{ID: "i", Line: impl, At: 1, State: workflow.TaskRunning, PassedHead: "head-i"},
+		{ID: "n", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester", Attests: true}},
+			At: 1, State: workflow.TaskDone, Needs: []string{"i"}, PassedHead: "head-n"},
+		{ID: "t", Line: impl, At: 1, State: workflow.TaskPassed, Needs: []string{"n"}, PassedHead: "head-t", JoinedHead: "head-t",
+			PullState: workflow.PullRequestOpen, PullHead: "head-t"}}}
+}
+
+// lackingBothHead is the copy's lacking_start_names_inputs state: a done at head-a and b at head-b; c
+// needs both, passed at head-c, and the read of head-c, which compared both, found neither.
+func lackingBothHead() workflow.State {
+	s := lackingReadHead(workflow.PullRequestOpen)
+	b := s.Tasks[0]
+	b.ID, b.PassedHead = "b", "head-b"
+	c := s.Tasks[1]
+	c.Needs, c.ReadCompared = []string{"a", "b"}, []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
+	s.Tasks = []workflow.Task{s.Tasks[0], b, c}
+	return s
+}
+
+// mergedShutGateHead is the copy's shutGate PullRequestMerged: m at its merge's gate with no read of h,
+// its own pull request merged to main and the issue's, while o, which implements, runs.
+func mergedShutGateHead() workflow.State {
+	s := gateMergedHead(false, true)
+	s.Tasks[1].JoinedInputs = nil
+	s.Tasks = append(s.Tasks, workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}})
+	return s
+}
+
+// integrationWithD is the copy's integration PullRequestMerged: t implements nothing, reads a and c, both
+// done, and runs its one tester, which attests both; a's own pull request merged to main; d implements,
+// needs a, and runs at its implementation step.
+func integrationWithD() workflow.State {
+	done := func(id, claim, head, pull string) workflow.Task {
+		return workflow.Task{ID: id, Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer,
+			Claim: claim, Implements: true}}, At: 1, State: workflow.TaskDone, PassedHead: head, JoinedHead: head,
+			JoinedInputs: []workflow.Input{{Key: "head:" + id, Head: head}}, PullState: pull}
+	}
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "t1", Number: 12, Task: "t"}, MovedAt: 100,
+		Tasks: []workflow.Task{done("a", "LEG-7/impl-a", "a1", workflow.PullRequestMerged), done("c", "LEG-7/impl-b", "c1", ""),
+			{ID: "d", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-d",
+				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
+			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
+				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
+				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
+		Runs: []workflow.Run{
+			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Entry: 1, Given: true},
+			{Task: "d", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Entry: 1, Given: true},
+			{Task: "t", Place: 1, Role: workflow.Tester, Claim: "LEG-7/tester", Entry: 1, Given: true}}}
+}
+
+// integrationFails is the copy's tFails: t's tester fails naming a and c, its read holding them at a1 and c1.
+func integrationFails() workflow.Report {
+	return workflow.Report{Key: "t-fail", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "t", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "t1", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: caseFailBody,
+		Write: workflow.WriteWritten, Record: "rec-t", Version: 1, Session: "s-tester", FailedTasks: []string{"a", "c"},
+		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
+			Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}}
 }
 
 func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {

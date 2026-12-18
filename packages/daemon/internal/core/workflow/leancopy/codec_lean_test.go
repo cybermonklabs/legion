@@ -165,7 +165,7 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag()}
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -298,7 +298,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {

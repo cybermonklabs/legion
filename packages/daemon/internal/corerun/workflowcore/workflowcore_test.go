@@ -205,7 +205,7 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	}
 	owed := workflow.Owe{Claim: implementer.Claim, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 2, MovedBack: true}
 	effects := workflowEffects(result.Effects)
-	if len(effects) != 2 || effects[0].Kind != workflow.EffectOweEntry || effects[0].Owe != owed || effects[1].Kind != workflow.EffectRefuse {
+	if len(effects) != 2 || effects[0].Kind != workflow.EffectOweEntry || !reflect.DeepEqual(effects[0].Owe, owed) || effects[1].Kind != workflow.EffectRefuse {
 		t.Fatalf("the stale report emitted %+v, want the owed entry %+v and the refusal", result.Effects, owed)
 	}
 	ref := composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/2", Episode: int64(effects[0].ID)}
@@ -225,7 +225,7 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	resent := owed
 	resent.Resent = true
 	againEffects := workflowEffects(again.Effects)
-	if len(againEffects) != 2 || againEffects[0].Kind != workflow.EffectOweEntry || againEffects[0].Owe != resent ||
+	if len(againEffects) != 2 || againEffects[0].Kind != workflow.EffectOweEntry || !reflect.DeepEqual(againEffects[0].Owe, resent) ||
 		againEffects[1].Kind != workflow.EffectRefuse || againEffects[1].Refuse.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the stale report sent again emitted %+v, want the owed entry sent again and the refusal", again.Effects)
 	}
