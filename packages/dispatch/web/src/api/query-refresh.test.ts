@@ -759,7 +759,7 @@ for (const { name, meanwhile, refresh } of [
   {
     meanwhile: () => {},
     name: "the whole cache's refresh after a gap",
-    refresh: (queryClient: QueryClient) => refreshQueries(queryClient),
+    refresh: (queryClient: QueryClient) => refreshQueries(queryClient, undefined, { heard: true }),
   },
   {
     meanwhile: () => {},

@@ -103,14 +103,14 @@ interface DeferredCheck {
 // fetch that is out (a first load or a refetch) to land, the turn of the last event the feed has
 // received naming each query by a target with no test of its data before its batch hands the
 // refresh over (`heard`, `hearRefresh`), and the turn of the last such event naming it by any
-// target (`arrived`), which dates that batch's refresh. A turn is one step of `turn`, taken at
-// each of those moments, so turns order them exactly, as two moments in one millisecond of the
-// clock are not: an answer read by a fetch begun at a later turn than a debt's pays it. Every
-// entry of a hash leaves when its query is removed, but for `owners`, the refresh listeners of
-// each `ownQuery` owner, which their owners remove, and `hearers`, the readers of `heard`
-// (`subscribeHeardRefreshes`), which their readers remove. `unhold` is the subscription to
-// `focusManager` held while the hidden page holds a fetch back, and only then, so no client stays
-// subscribed to the page's visibility once it owes nothing.
+// target (`arrived`), which dates that batch's refresh of a query `heard` holds. A turn is one
+// step of `turn`, taken at each of those moments, so turns order them exactly, as two moments in
+// one millisecond of the clock are not: an answer read by a fetch begun at a later turn than a
+// debt's pays it. Every entry of a hash leaves when its query is removed, but for `owners`, the
+// refresh listeners of each `ownQuery` owner, which their owners remove, and `hearers`, the
+// readers of `heard` (`subscribeHeardRefreshes`), which their readers remove. `unhold` is the
+// subscription to `focusManager` held while the hidden page holds a fetch back, and only then, so
+// no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
   readonly begun: Map<string, number>;
@@ -170,8 +170,8 @@ export function owesRefresh(
  * (`subscribeHeardRefreshes`). It fetches nothing, marks nothing stale and drives nothing, so the
  * refresh's reads and their timing stay the batch's. A target with `when` owes no debt yet, since
  * whether it owes is the flush's check of the data it then holds, which the arrival cannot read;
- * its arrival still dates the batch's refresh of what it reaches. One pass over the cache serves
- * every target, since a replay hands the feed many events at once.
+ * its arrival still dates the batch's refresh of a query a target with no test also reached. One
+ * pass over the cache serves every target, since a replay hands the feed many events at once.
  */
 export function hearRefresh(queryClient: QueryClient, targets: readonly RefreshTarget[]): void {
   if (targets.length === 0) return;
@@ -504,10 +504,13 @@ function driveAfter(
  * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
  * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
  * the rest, each part in the order it was reached. With `heard`, `targets` are the feed's batch of
- * events, each heard as it arrived (`hearRefresh`): a query's refresh is owed from the arrival of
- * the last of them that reaches it, and one whose answer a fetch begun after that arrival has
- * already brought is paid, so nothing is marked or read for it. Any other refresh is owed from now:
- * the whole cache's after a gap, whose events nothing heard, and one asked apart from the feed.
+ * events, each heard as it arrived (`hearRefresh`): a query one of them reached by a target with no
+ * test of its data is owed from the arrival of the last of them that reaches it, and one whose
+ * answer a fetch begun after that arrival has already brought is paid, so nothing is marked or read
+ * for it. Any other refresh is owed from now: of a query only tested targets reached, whose first
+ * read may have taken a sibling's answer from before the event inside the window, since no debt
+ * was heard for it; the whole cache's after a gap, whose events nothing heard; and one asked apart
+ * from the feed.
  */
 export function refreshQueries(
   queryClient: QueryClient,
@@ -578,7 +581,9 @@ export function refreshQueries(
   );
   for (const query of accepted) {
     const arrivedAt =
-      heard && targets !== undefined ? state.arrived.get(query.queryHash) : undefined;
+      heard && targets !== undefined && state.heard.has(query.queryHash)
+        ? state.arrived.get(query.queryHash)
+        : undefined;
     if (arrivedAt === undefined || !((state.answered.get(query.queryHash) ?? 0) > arrivedAt)) {
       owe(state, query, arrivedAt ?? since);
       drive(state, queryClient, query.queryHash);
