@@ -957,7 +957,10 @@ esac
   expect(besideFail.code).toBe(1);
   expect(besideFail.stdout).toContain("VERDICT fail");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
-  const skippedInAFailedStep = verdictOf("1\tTestArtifact\tSKIP\t./internal/intake\n", "skip-failed-step");
+  const skippedInAFailedStep = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n",
+    "skip-failed-step"
+  );
   expect(skippedInAFailedStep.code).toBe(1);
   expect(skippedInAFailedStep.stdout).toContain("VERDICT fail");
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
