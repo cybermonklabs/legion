@@ -48,7 +48,7 @@ theorem control : find 1 before.notices = some waiting ∧
     (find 1 (Notice.step l before failed).1.notices = none →
       Ends waiting failed (Notice.step l before failed).2) ∧
     find 1 (Notice.step l before failed).1.notices ≠ none ∧
-    (Notice.step l before failed).2 = [.deliver 1 1 5] ∧
+    (Notice.step l before failed).2 = [.deliver 1 1 5 6] ∧
     find 1 (step l before failed).1.notices = none ∧ (step l before failed).2 = [] := by
   decide
 

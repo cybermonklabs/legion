@@ -35,7 +35,8 @@ theorem evolve_not_awaiting {l : Limits} {s : State} {e : Event} {x z : Notice}
       obtain ⟨rfl, -⟩ := moveOn_some (l := l) hz
       simp [toController] at ha
     | failed =>
-      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨-, -, hf⟩ <;> rw [hf] at hz ⊢
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;>
+        rw [hf] at hz ⊢
       · obtain ⟨rfl, -⟩ := moveOn_some hz
         simp [toController] at ha
       · simp at hz; subst hz; simp [bump] at ha
@@ -58,7 +59,9 @@ theorem sends_named {y : Notice} {effs : List Effect} (h : Sends y effs) :
     ∃ g ∈ effs, g.id = y.id ∧ ∀ t, g ≠ .start y.id t := by
   unfold Sends at h
   split at h
-  · exact ⟨_, h, rfl, by intro t h'; cases h'⟩
+  · obtain ⟨f, hf, hd⟩ := h
+    obtain ⟨kf, rfl⟩ := deliversAttempt_eq hd
+    exact ⟨_, hf, rfl, by intro t h'; cases h'⟩
   · exact ⟨_, h, rfl, by intro t h'; cases h'⟩
 
 /-- Clause 1: with one notice of each id, a step that publishes a notice leaves it awaiting the

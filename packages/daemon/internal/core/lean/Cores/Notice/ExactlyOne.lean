@@ -51,7 +51,7 @@ def evs : List Event :=
   [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .holder r1 ineligible 2,
     .holder r1 up 3, .taken 1 r1 4]
 
-theorem facts : effectsAt step l evs 2 = [.deliver 1 1 1] ∧ effectsAt step l evs 3 = [] ∧
+theorem facts : effectsAt step l evs 2 = [.deliver 1 1 1 10] ∧ effectsAt step l evs 3 = [] ∧
     effectsAt step l evs 4 = [.escalate 1 2] ∧ effectsAt step l evs 5 = [] ∧
     effectsAt step l evs 6 = [] ∧ (∀ e ∈ evs, e.time < 15) := by
   decide

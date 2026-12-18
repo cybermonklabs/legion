@@ -26,14 +26,15 @@ def canSendAny (s : State) (x : Notice) : Bool :=
 /-- `publish` under `canSendAny`, starting the target where its state is startable. -/
 def publishAny (l : Limits) (s : State) (x : Notice) : Option Notice × List Effect :=
   if canSendAny s x then
-    (some (bump x), sendTo (bump x) ++
+    (some (bump x), sendTo l s (bump x) ++
       (if (holderOf s x.target).state == .startable then [.start x.id x.target] else []))
   else moveOn l s x
 
 def rules : Rules :=
   { Rules.model with
     raise := publishAny
-    settle := fun l s x => if canSendAny s x && !decide (x.sent + l.bound x.target ≤ s.now) then (some x, [])
+    settle := fun l s x =>
+      if canSendAny s x && !decide (x.sent + l.bound x.target ≤ s.now) then (some x, [])
       else moveOn l s x }
 
 def step : StepFn := rules.step
@@ -54,7 +55,7 @@ info: 'Notice.Faults.StartIneligible.refutes' depends on axioms: [propext]
 /-- The model starts nothing for the ineligible holder and sends the notice to the controller; the
 plant delivers it and starts the holder. -/
 theorem control : (Notice.step l before raise).2 = [.escalate 1 1] ∧
-    (step l before raise).2 = [.deliver 1 1 1, .start 1 r1] := by
+    (step l before raise).2 = [.deliver 1 1 1 10, .start 1 r1] := by
   decide
 
 /--

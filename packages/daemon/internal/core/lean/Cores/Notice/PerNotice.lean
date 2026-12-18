@@ -40,8 +40,9 @@ theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l �
     rw [he]
     unfold Sends; rw [toController_target]; simp [toController]
 
-theorem sendTo_not (x : Notice) (m : Id) :
-    Effect.issue m ∉ sendTo x ∧ Effect.alert m ∉ sendTo x ∧ Effect.outage m ∉ sendTo x := by
+theorem sendTo_not (l : Limits) (σ : State) (x : Notice) (m : Id) :
+    Effect.issue m ∉ sendTo l σ x ∧ Effect.alert m ∉ sendTo l σ x ∧
+      Effect.outage m ∉ sendTo l σ x := by
   unfold sendTo; split <;> simp
 
 theorem startFor_not (σ : State) (x : Notice) (m : Id) :
@@ -49,8 +50,8 @@ theorem startFor_not (σ : State) (x : Notice) (m : Id) :
       ∀ a, Effect.escalate m a ∉ startFor σ x := by
   unfold startFor; split <;> simp
 
-theorem escalate_sendTo {x : Notice} {m : Id} {a : Nat} (h : Effect.escalate m a ∈ sendTo x) :
-    x.target = .controller := by
+theorem escalate_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {a : Nat}
+    (h : Effect.escalate m a ∈ sendTo l σ x) : x.target = .controller := by
   unfold sendTo at h; split at h <;> simp_all
 
 theorem plain_of_canSend_controller {σ : State} {x : Notice} (h : canSend σ x = true)
@@ -64,7 +65,7 @@ theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l
   cases h : canSend σ x
   · rw [publish_of_not h]; exact dec_moveOn l σ x
   · have hp := publish_of_canSend (l := l) h
-    have hs := sendTo_not (bump x) x.id
+    have hs := sendTo_not l σ (bump x) x.id
     have hf := startFor_not σ (bump x) x.id
     refine ⟨keeps_publish l σ x, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [hp]
     · intro hi
@@ -86,7 +87,7 @@ theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l
       · exact absurd ha hf.2.2.1
     · intro y hy
       simp at hy; subst hy
-      exact Or.inr (sends_sendTo _ _ (fun g hg => List.mem_append_left _ hg))
+      exact Or.inr (sends_sendTo l σ _ _ (fun g hg => List.mem_append_left _ hg))
     · intro hn; simp at hn
 
 theorem dec_settle (l : Limits) (σ : State) (x : Notice) : Dec σ x (settle l σ x) := by
@@ -111,9 +112,12 @@ theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
     exact Or.inl ⟨rfl, rfl, rfl⟩
   | refused _ => exact dec_moveOn l σ x
   | failed =>
-    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, he⟩ <;> rw [he]
+    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, -, he⟩ | ⟨-, -, -, he⟩ <;> rw [he]
     · exact dec_moveOn l σ x
     · rw [← publish_of_canSend hc]; exact dec_publish l σ x
+    · refine ⟨keeps_onResult l σ x .failed |> fun k => by rw [he] at k; exact k, ?_, ?_, ?_, ?_, ?_⟩
+        <;> simp
+      exact Or.inl ⟨rfl, rfl, rfl⟩
 
 theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     evolve l s e x = (some x, []) ∨

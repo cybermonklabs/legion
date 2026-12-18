@@ -57,11 +57,12 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
         fun a ha => absurd ha (hesc a)⟩
     | failed =>
       rcases failed_cases l (clocked s (.result y.id y.attempts .failed tm)) y with ⟨-, hf⟩ |
-          ⟨-, -, hf⟩ <;> rw [hf]
+          ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
       · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l)
           (σ := clocked s (.result y.id y.attempts .failed tm)) ht m
         exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a ha => absurd ha (hesc a)⟩
       · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), fun _ _ => ⟨rfl, rfl⟩⟩
+      · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
   · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l) (σ := clocked s e) ht m
     rw [he]
     exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a ha => absurd ha (hesc a)⟩
@@ -172,7 +173,8 @@ theorem countP_escalates_one (m n : Id) (a : Nat) :
     [Effect.escalate m a].countP (Effect.escalates n) ≤ 1 := by
   simp only [List.countP_cons, List.countP_nil]; split <;> omega
 
-theorem countP_escalates_sendTo (y : Notice) (n : Id) : (sendTo y).countP (Effect.escalates n) ≤ 1 := by
+theorem countP_escalates_sendTo (l : Limits) (σ : State) (y : Notice) (n : Id) :
+    (sendTo l σ y).countP (Effect.escalates n) ≤ 1 := by
   unfold sendTo; split
   · simp [Effect.escalates]
   · exact countP_escalates_one _ _ _
@@ -193,7 +195,7 @@ theorem countP_escalates_publish (l : Limits) (σ : State) (x : Notice) (n : Id)
   cases hc : canSend σ x
   · rw [publish_of_not hc]; exact countP_escalates_moveOn l σ x n
   · rw [publish_of_canSend hc, List.countP_append, countP_escalates_start, Nat.add_zero]
-    exact countP_escalates_sendTo _ n
+    exact countP_escalates_sendTo l σ _ n
 
 theorem countP_escalates_settle (l : Limits) (σ : State) (x : Notice) (n : Id) :
     (settle l σ x).2.countP (Effect.escalates n) ≤ 1 := by
@@ -210,9 +212,10 @@ theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice
     | held => simp [onResult]
     | refused _ => exact countP_escalates_moveOn l _ x n
     | failed =>
-      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf]
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf]
       · exact countP_escalates_moveOn l _ x n
       · rw [← publish_of_canSend (l := l) hc]; exact countP_escalates_publish l _ x n
+      · simp
   · exact countP_escalates_moveOn l _ x n
   · simp
 

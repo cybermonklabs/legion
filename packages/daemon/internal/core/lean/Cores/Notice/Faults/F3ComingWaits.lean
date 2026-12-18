@@ -51,7 +51,7 @@ info: 'Notice.Faults.F3ComingWaits.refutes' depends on axioms: [propext, Quot.so
 The plant delivers it and asks a start at its raise, then does nothing at 16. -/
 theorem control : heldAt Notice.step l evs 2 1 = none ∧
     MovesOn 1 r1 .plain (effectsAt Notice.step l evs 4) ∧
-    effectsAt step l evs 2 = [.deliver 1 1 1, .start 1 r1] ∧ effectsAt step l evs 4 = [] ∧
+    effectsAt step l evs 2 = [.deliver 1 1 1 10, .start 1 r1] ∧ effectsAt step l evs 4 = [] ∧
     effectsAt Notice.step l evs 4 = [.escalate 1 2] := by
   decide
 

@@ -15,7 +15,7 @@ theorem publish_some_sends {l : Limits} {σ : State} {x y : Notice} (h : (publis
     · exact hs
   · rw [publish_of_canSend hc] at h ⊢
     simp at h; subst h
-    exact sends_sendTo _ _ (fun g hg => List.mem_append_left _ hg)
+    exact sends_sendTo l σ _ _ (fun g hg => List.mem_append_left _ hg)
 
 theorem sends_congr {y z : Notice} {effs : List Effect} (h : Sends z effs) (hid : y.id = z.id)
     (ht : y.target = z.target) (ha : y.attempts = z.attempts) : Sends y effs := by
@@ -24,7 +24,10 @@ theorem sends_congr {y z : Notice} {effs : List Effect} (h : Sends z effs) (hid 
 theorem sends_mono {y : Notice} {a b : List Effect} (h : Sends y a) (hsub : ∀ g ∈ a, g ∈ b) :
     Sends y b := by
   unfold Sends at h ⊢
-  cases ht : y.target <;> rw [ht] at h <;> exact hsub _ h
+  cases ht : y.target <;> rw [ht] at h
+  · obtain ⟨f, hf, hd⟩ := h
+    exact ⟨f, hsub f hf, hd⟩
+  · exact hsub _ h
 
 theorem fresh_target (s : State) (n : Id) (t : Target) (k : Kind) : (fresh s n t k).target = t := by
   simp [fresh, Notice.target]
