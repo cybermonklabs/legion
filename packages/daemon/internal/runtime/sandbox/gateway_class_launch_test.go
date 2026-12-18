@@ -524,11 +524,12 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 }
 
 // A launch whose write of the mark Kubernetes refuses ends its try before any pod starts, reads
-// the record no more, logs Kubernetes' answer, and calls its refused-mark callback once with its
-// target and the uid of the Sandbox it wrote: the refusal of step 1's template, of step 2's patch,
-// of step 3's write-back after a removal took the last pass's mark off, and that write-back failing
-// its test because another write landed first, each of its launchWriteBackTries write-backs; and
-// the same two first rows for the controller's launch, whose target is the controller.
+// the record no more, logs Kubernetes' answer, and calls its refused-mark callback with its target
+// and the uid of the Sandbox it wrote, once for each refusal whose line says a fresh write follows:
+// the refusal of step 1's template, of step 2's patch, of step 3's write-back after a removal took
+// the last pass's mark off, and that write-back failing its test because another write landed
+// first, each of its launchWriteBackTries write-backs, or once and then refused outright; and the
+// same two first rows for the controller's launch, whose target is the controller.
 func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	t.Parallel()
 	// The refusal is read here once: the answers below are given on the launch's goroutine, where a
@@ -566,6 +567,25 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 				}
 				return false, nil
 			},
+			move: func(t *testing.T, l *markLaunch) { l.g.setTemplateMark(t, l.name, "", "") }},
+		"an issue's write-back, another write landing first, then refused": {pick: markPatched, answers: 2, at: "before Running", reads: 2, code: 422,
+			answer: func() func(t *testing.T, g *rig, _ k8stesting.Action) (bool, error) {
+				// The first write-back fails its test, since another removal lands first, and
+				// the Sandbox reads moved after it, so the launch tells the daemon and writes the
+				// mark back again; Kubernetes refuses that second write-back outright. A row the
+				// first word queued may have finished by then, so the second refusal's line, which
+				// also says a fresh write follows, tells the daemon again.
+				var n atomic.Int32
+				return func(t *testing.T, g *rig, a k8stesting.Action) (bool, error) {
+					if n.Add(1) > 1 {
+						return forbidden(t, g, a)
+					}
+					if err := g.writeTemplateMark(SandboxName(rootToken), "", ""); err != nil {
+						t.Errorf("set the template's mark: %v", err)
+					}
+					return false, nil
+				}
+			}(),
 			move: func(t *testing.T, l *markLaunch) { l.g.setTemplateMark(t, l.name, "", "") }},
 		"the controller's step 1": {controller: true, pick: templatePatched, answer: forbidden, code: 403},
 		"the controller's step 2": {controller: true, pick: markPatched, answer: forbidden, at: "after the template", code: 403, move: func(_ *testing.T, l *markLaunch) {
