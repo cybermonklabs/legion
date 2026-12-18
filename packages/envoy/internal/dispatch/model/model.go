@@ -2956,6 +2956,23 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// Cause is present only on an issue.updated that another issue's write appended on this one: a
+	// board move between equal neighbours rewrites the rank of each issue of their run, in any
+	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
+	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
+	// issue's place, so such an event asks nobody anything (events.Quiet).
+	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
+// equal neighbours appended on an issue of their run.
+const IssueEventCauseRank = "rank"
+
+// IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
+// issue that write was of.
+type IssueEventCause struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3050,13 +3067,16 @@ const RewriteByPerson = "person"
 // AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
 // whether the rewrite read the asking session's answer to Dispatch's side question, and
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent.
+// own conversation, absent where no side question was sent. Original is set on a refine alone, the
+// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
+// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
-	By              string `json:"by"`
-	AskedBy         Actor  `json:"asked_by"`
-	Reason          string `json:"reason"`
-	AgentAnswer     bool   `json:"agent_answer"`
-	QuestionMessage string `json:"question_message,omitempty"`
+	By              string       `json:"by"`
+	AskedBy         Actor        `json:"asked_by"`
+	Reason          string       `json:"reason"`
+	AgentAnswer     bool         `json:"agent_answer"`
+	QuestionMessage string       `json:"question_message,omitempty"`
+	Original        *TextWording `json:"original,omitempty"`
 }
 
 // The states of a rewrite (TextRewrite.State).
