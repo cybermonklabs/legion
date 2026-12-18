@@ -1,0 +1,17 @@
+# check: unmarked-bound
+# binary: broker
+# must fail: unmarked-bound
+# must pass: stack-boot
+# must pass: corpus-seeded
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -293,3 +293,3 @@
+ func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, error) {
+-	rows, _, err := m.pendingPage(ctx, approver, states, MaxPendingPage, "", false)
++	rows, _, err := m.pendingPage(ctx, approver, states, MaxPendingPage+1, "", false)
+ 	return rows, err
+@@ -308,3 +308,3 @@
+-	if limit < 1 || limit > MaxPendingPage {
++	if limit < 1 || limit > MaxPendingPage+1 {
+ 		limit = MaxPendingPage
+ 	}

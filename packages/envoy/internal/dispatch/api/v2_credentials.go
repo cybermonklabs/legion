@@ -36,6 +36,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,6 +96,9 @@ var (
 	brokerSigninIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerSigninIDInput, Code: apicode.SigninIDInput}
 	brokerStateInputRefusal               = apicode.Refusal{Condition: apicode.BrokerStateInput, Code: apicode.StateInput}
 	brokerPageInvalidRefusal              = apicode.Refusal{Condition: apicode.BrokerPageInvalid, Code: apicode.PageInvalid}
+	brokerPendingPagingRequiredRefusal    = apicode.Refusal{Condition: apicode.BrokerPendingPagingRequired, Code: apicode.PendingPagingRequired}
+
+	brokerPendingGenerationNotReadyRefusal = apicode.Refusal{Condition: apicode.BrokerPendingGenerationNotReady, Code: apicode.PendingGenerationNotReady}
 )
 
 // brokerAccountRefusal is a refusal the broker answers Dispatch's own call with before the route
@@ -192,7 +196,7 @@ var (
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
-			brokerStateInputRefusal, brokerPageInvalidRefusal,
+			brokerStateInputRefusal, brokerPageInvalidRefusal, brokerPendingPagingRequiredRefusal, brokerPendingGenerationNotReadyRefusal,
 		},
 	}
 	// brokerDecisionCall is Client.Approve and Client.Deny, whose routes answer alike.
@@ -472,7 +476,8 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	body, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+	body, traversal, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
 	writeBrokerPage(s, w, r, body, err, brokerPendingCall, func(answer wire.PendingResponse) []wire.PendingEntry { return answer.Pending })
 }
 

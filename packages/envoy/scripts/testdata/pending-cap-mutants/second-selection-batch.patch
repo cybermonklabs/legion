@@ -1,0 +1,17 @@
+# check: explicit-structure
+# binary: broker
+# must fail: explicit-statements
+# must pass: explicit-ids
+# must pass: explicit-page-bound
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -315,6 +315,9 @@ func (m *Machine) pendingPage(ctx context.Context, approver string, states Pendi
+ 	}
+ 	defer tx.Rollback(ctx)
+ 	candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)
++	if err == nil {
++		candidates, ready, err = pendingCandidates(ctx, tx, identities, states, key, limit+1)
++	}
+ 	if err != nil {
+ 		return nil, "", err
+ 	}

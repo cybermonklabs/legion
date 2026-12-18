@@ -1,0 +1,14 @@
+# check: relays
+# binary: dispatch
+# must fail: relay-predicate
+# must pass: relay-status
+# must pass: relay-v1-ids
+# must pass: relay-v2-ids
+--- a/packages/envoy/internal/dispatch/cipher/client.go
++++ b/packages/envoy/internal/dispatch/cipher/client.go
+@@ -257,3 +257,4 @@
+-			return assembled, traversal, nil
++			traversal.ContinuationLeft = true
++			return assembled, traversal, nil
+ 		}
+ 		query.Set("after", after)

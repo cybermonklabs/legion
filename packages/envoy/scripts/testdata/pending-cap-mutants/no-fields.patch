@@ -1,0 +1,27 @@
+# check: relays
+# binary: dispatch
+# must fail: relay-predicate
+# must pass: relay-status
+# must pass: relay-v1-ids
+# must pass: relay-v2-ids
+--- a/packages/envoy/internal/dispatch/api/credential_requests.go
++++ b/packages/envoy/internal/dispatch/api/credential_requests.go
+@@ -205,3 +205,3 @@
+ 	body, traversal, err := s.deps.AgentSecrets.Pending(r.Context(), login)
+-	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
++	_ = traversal
+ 	relayBrokerResponse(w, r, body, err)
+--- a/packages/envoy/internal/dispatch/api/v2_credentials.go
++++ b/packages/envoy/internal/dispatch/api/v2_credentials.go
+@@ -37,6 +37,5 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/record"
+ 	"github.com/sjawhar/envoy/internal/cipher/wire"
+-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+@@ -477,3 +476,3 @@
+ 	body, traversal, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+-	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
++	_ = traversal
+ 	writeBrokerPage(s, w, r, body, err, brokerPendingCall, func(answer wire.PendingResponse) []wire.PendingEntry { return answer.Pending })

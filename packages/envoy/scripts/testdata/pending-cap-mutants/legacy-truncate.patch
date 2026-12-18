@@ -1,0 +1,16 @@
+# check: unmarked-bound
+# binary: broker
+# must fail: unmarked-bound
+# must pass: unmarked-statements
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -335,9 +335,3 @@
+ 	}
+-	if !explicit && len(candidates) > limit {
+-		if err := tx.Commit(ctx); err != nil {
+-			return nil, "", err
+-		}
+-		return nil, "", ErrPendingPagingRequired
+-	}
+ 	ids := make([]string, len(candidates))
+ 	for i, c := range candidates {

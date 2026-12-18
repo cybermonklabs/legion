@@ -1,0 +1,16 @@
+[
+  {
+    "platform": "linux/amd64",
+    "labels": {
+      "org.opencontainers.image.revision": "60bb598af71ecac915c7eefcfc01cb997814a031",
+      "org.opencontainers.image.source": "https://github.com/cybermonklabs/legion"
+    }
+  },
+  {
+    "platform": "linux/arm64",
+    "labels": {
+      "org.opencontainers.image.revision": "60bb598af71ecac915c7eefcfc01cb997814a031",
+      "org.opencontainers.image.source": "https://github.com/cybermonklabs/legion"
+    }
+  }
+]

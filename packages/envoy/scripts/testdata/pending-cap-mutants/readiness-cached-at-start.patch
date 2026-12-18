@@ -1,0 +1,55 @@
+# check: generation-startup
+# binary: broker
+# must fail: generation-activation
+# must pass: generation-precommit-refusal
+# precondition: generation-start-state
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -236,5 +236,6 @@ type server struct {
+ type server struct {
+ 	deps            Deps
++	pendingUnreadyAtStart bool
+ 	launcherLimiter *launcherLimiter
+ 	// rereadLimiter is the per-address bucket on POST /v1/secrets/{name}/reread
+ 	// (address) and rereadOverall the one every caller shares; refuseReread takes from
+@@ -340,7 +341,14 @@ func Register(mux *http.ServeMux, deps Deps) {
+ 	}
+ 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
++	pendingReadyAtStart := true
++	if deps.Machine != nil && deps.Machine.Store != nil && deps.Machine.Store.Pool != nil {
++		if err := deps.Machine.Store.Pool.QueryRow(context.Background(), "select coalesce((select ready from pending_membership_generations where generation=1),false)").Scan(&pendingReadyAtStart); err != nil {
++			panic("read constructor pending readiness")
++		}
++	}
+ 	s := &server{
+ 		deps:            deps,
++		pendingUnreadyAtStart: !pendingReadyAtStart,
+ 		launcherLimiter: newLauncherLimiter(limits, address),
+ 		rereadLimiter:   rereadLimiter,
+ 		rereadOverall:   rereadBucket,
+--- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
+@@ -15,6 +15,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"log/slog"
+ 	"net/http"
+ 	"strconv"
+ 
+@@ -54,6 +55,15 @@ type pendingResponse = wire.PendingResponse
+ // (context.DeadlineExceeded) on a store too slow to answer among them, is 500 INTERNAL and
+ // "broker: list pending requests failed".
+ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
++	if s.pendingUnreadyAtStart {
++		slog.Default().Warn(requests.PendingGenerationUnreadyMessage, "generation", int64(1))
++		if s.deps.Machine != nil && s.deps.Machine.PendingGenerationUnready != nil {
++			s.deps.Machine.PendingGenerationUnready.Inc([2]string{"generation", "1"})
++		}
++		w.Header().Set("Retry-After", strconv.Itoa(pendingGenerationRetrySeconds))
++		writeError(w, http.StatusServiceUnavailable, "PENDING_GENERATION_NOT_READY", "the pending membership generation 1 this broker reads is not ready; send the request again after Retry-After")
++		return
++	}
+ 	query := r.URL.Query()
+ 	approver := query.Get("approver")
+ 	if !requireApprover(w, approver) {

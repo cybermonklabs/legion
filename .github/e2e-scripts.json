@@ -835,6 +835,10 @@
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
     },
     {
+      "script": "pending-relay-predicate.sh",
+      "needs": "a file of a Dispatch's request log, exported from the deployment's Cloud Logging or written by a Dispatch run by hand, given as --input, and bun on PATH: it is a predicate over the lines of Dispatch's two pending relays, not a proof of its own, reads nothing but that file, and calls no route; its cases run in the test job's bun test of scripts/e2e/lib, on the fixtures of lib/testdata/pending-relay-predicate"
+    },
+    {
       "script": "pane-user-sudo.sh",
       "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo, PostgreSQL, the pinned jj and Debian's gh itself (lib/pane-user-box.sh), builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and six Go rows as the daemon user it makes"
     },

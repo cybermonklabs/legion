@@ -14,6 +14,13 @@ import (
 // pendingMembershipBatchRows is the spec's bound of 1,000 rows per backfill batch.
 const pendingMembershipBatchRows = 1000
 
+// PendingMembershipGeneration is the membership generation this build's pending
+// reads use: pending_membership_version() as this build's migrations define it.
+// A migration that changes the derivation raises both, and adds its generation
+// beside this one, so a pod of this build keeps reading this generation's ready
+// marker, never the newest, while the later generation initializes.
+const PendingMembershipGeneration int64 = 2
+
 // pendingMembershipReconcileBatchRows sizes reconciliation's read-only pages.
 // Reconciliation runs in one read-only REPEATABLE READ snapshot and takes no
 // write locks, so the write batches' bound does not apply to it.
