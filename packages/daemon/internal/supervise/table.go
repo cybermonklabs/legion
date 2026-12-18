@@ -3925,10 +3925,10 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // (askOverHeld): streaming, it has admitted the parked prompt or is in a run of its own, the hold
 // continues and the claim is recorded working for that turn; in no prompt, the hold ends
 // (releaseHold), the confirmation it alone held goes back, the release counts one failed send,
-// and the task goes again under its id at the next sweep, hello or turn end, not in this decision,
-// unless new news of it takes a new one; the task of an ended look is retired instead, and a hold
-// a compaction made counts nothing and sends the task at once; with no answer, the
-// hold continues and the next sweep asks again (observe).
+// and the task goes again under its id at the next sweep, hello or turn end, not in this decision;
+// the task of an ended look is retired instead, and a hold a compaction made counts nothing and
+// sends the task at once; with no answer, the hold continues and the next sweep asks again
+// (observe).
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this

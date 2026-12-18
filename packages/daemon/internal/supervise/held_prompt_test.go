@@ -735,8 +735,8 @@ func TestAPromptParkedBehindTheAgentsOwnRunIsHeldUntilItsTurn(t *testing.T) {
 // when the send ends with the agent in no run, or at a sweep. The release counts one failed send
 // (releasedNoTurnError) and sends nothing in its own decision: the task goes again with no charge
 // at the next sweep, under its delivery id, so the shim answers the send from the prompt it still
-// holds; a new id goes only where new news of the task takes one. A confirmation that rested on
-// the held prompt alone is taken back first, so no turn's end retires the task as served. While
+// holds. A confirmation that rested on the held prompt alone is taken back first, so no turn's end
+// retires the task as served. While
 // the agent streams or does not answer, the hold goes on and the next turn end or sweep asks
 // again.
 func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
@@ -1708,6 +1708,9 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 		r.runsOut()
 
 		h.wantNoHeldLine("after the later send ran out beside the acknowledged prompt,")
+		if lines := h.records.of(beneathAckedLine); len(lines) != 1 {
+			t.Fatalf("the log holds %d lines %q, want one naming the send that held nothing", len(lines), beneathAckedLine)
+		}
 		if got := h.heldEntries(); len(got) != 0 {
 			t.Fatalf("after the later send ran out the held prompts are %v, want none", got)
 		}

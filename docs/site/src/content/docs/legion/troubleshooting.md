@@ -1840,7 +1840,7 @@ A search that finds no line for a time before the first line does not show that 
   One wait after the agent's own run ends, or at the next sweep, the daemon asks the agent whether it is in a prompt, and ends the hold with `the agent in no prompt` when the agent says that it is not.
   That release counts one failed send on the pending task, with `lastSendError` `the held prompt started no turn, and the agent says that it is in no prompt`, and the task goes again at the next sweep, hello or turn end, not at once.
   The one exception is a hold that a compaction alone made: its task goes again at once and counts no failed send, as before.
-  The task goes under its delivery ID, so the shim answers it from the prompt it still holds, unless new text or news of the task takes a new ID.
+  The task goes under its delivery ID, so the shim answers it from the prompt it still holds.
   A held line with no hold-end line after it, for the same claim and delivery, is a prompt the agent still holds: its own run has not ended.
 
 - `supervise: a refusal of a held prompt the daemon released names no later send of the task; it is dropped` is Oh My Pi's refusal of a prompt whose hold ended with `the agent in no prompt`, which reached the daemon after that release.

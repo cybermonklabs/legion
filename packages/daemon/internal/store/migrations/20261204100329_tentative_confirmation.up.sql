@@ -7,12 +7,14 @@
 -- on a send with no answer is not marked: a build reads it in doubt from the result its row does
 -- not record (carried_ran), and waits for that result. Each delivery write of the claim store
 -- writes the column (putDelivery): the confirmation's moment where the write marks it
--- (supervise.Delivery.ConfirmedTentatively), null where it does not, and the write after the
--- proof, the prompt's late acknowledgement or its result, writes it null again. The claim read
--- reads a mark only where the column equals confirmed_at (claimSelect), and the restore after a
--- daemon restart and the rebuild after a refused claim write take such a confirmation back, since
--- neither holds the prompts it rested on. It is a nullable timestamptz, null on every row the table
--- holds now: no release before this one marks one.
+-- (supervise.Delivery.ConfirmedTentatively), null where it does not, and the next whole write of
+-- the delivery after the proof, the prompt's late acknowledgement or its result, writes it null
+-- again; a build takes back no marked confirmation whose row records the prompt's clean result
+-- (carried_ran). The claim read reads a mark only where the column equals confirmed_at
+-- (claimSelect), and the restore after a daemon restart and the rebuild after a refused claim
+-- write take such a confirmation back, since neither holds the prompts it rested on. It is a
+-- nullable timestamptz, null on every row the table holds now: no release before this one marks
+-- one.
 --
 -- The release before this one names each column of pending_task_deliveries it reads and writes
 -- (the claim store's claimSelect and putDelivery), so it neither reads nor writes this one. Its
@@ -28,10 +30,9 @@
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It deletes no row:
 -- the drop takes each mark with it, so a confirmation this release marked reads, under the release
 -- before, as a confirmation, as every confirmation read there. The drop and the delete of this
--- migration's row go together: the delete is what makes the version the store reports, its highest
--- recorded row (store.SchemaVersionTx), that release's own again, and with the row deleted
--- store.apply runs this file again at the roll-forward, which adds the column again, null on every
--- row.
+-- migration's row go together: with the row deleted, store.apply runs this file again at the
+-- roll-forward, since it applies each embedded version the database has not recorded, whatever
+-- version stands highest, and that adds the column again, null on every row.
 --
 -- begin;
 -- alter table pending_task_deliveries drop column if exists tentative_confirmed_at;

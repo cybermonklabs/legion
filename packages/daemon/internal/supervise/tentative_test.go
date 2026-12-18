@@ -36,7 +36,7 @@ func (h *harness) wantNoTentativeProof(when, id string, handshake EntryHandshake
 // such a confirmation until then. A confirmation that rests on a send with no answer is in doubt
 // after the restore, as a build from the store finds any confirmation with no result recorded
 // (Machine.restoredDoubt): the end of the agent's own turn retires nothing, and the task goes out
-// again under the id the take-back gives it when no result of it comes within the bound. The rows
+// again under its delivery id when no result of it comes within the bound. The rows
 // read the claim the machine holds and the rows the store holds, never how the store marks such a
 // confirmation.
 func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
@@ -115,6 +115,29 @@ func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
 		h.wantState(StateWorking)
 		h.wantNoTentativeProof("after the restart,", r.sent, handshake)
 		goesAgain(t, h, r.conn, r.sent, handshake, func() { h.mustQuiet(StreamTurnEnd{Claim: h.token}) })
+	})
+
+	// The prompt's clean result is written alone (markDeliveryRan), so a row can record it beside
+	// the mark until the delivery's next whole write. That result proves the task ran: a restart
+	// over such a row keeps the confirmation and takes nothing back.
+	t.Run("a restart over a recorded clean result", func(t *testing.T) {
+		r, _ := tentative(t)
+		h := r.h
+		if err := h.store.MarkDeliveryRan(h.ctx, h.token, r.sent); err != nil {
+			t.Fatal(err)
+		}
+		if stored := h.store.load(h.token).Pending; stored == nil || !stored.Ran || !stored.ConfirmedTentatively {
+			t.Fatalf("the stored delivery is %+v, want it marked tentative beside its recorded clean result: this test proves nothing", stored)
+		}
+
+		h.restart()
+
+		if p := h.claim().Pending; p == nil || p.ID != r.sent || p.ConfirmedAt.IsZero() {
+			t.Fatalf("after the restart the claim holds %+v, want %s confirmed still: its row records the prompt's clean result", p, r.sent)
+		}
+		if lines := h.records.of("supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back"); len(lines) != 0 {
+			t.Fatalf("the restart took the confirmation back (%+v), want it kept", lines)
+		}
 	})
 
 	t.Run("a send in flight", func(t *testing.T) {

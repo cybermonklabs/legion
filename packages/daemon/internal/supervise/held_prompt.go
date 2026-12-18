@@ -9,6 +9,13 @@ import "slices"
 // check read it whole.
 const heldPromptLine = "supervise: the prompt got no answer within its wait; it is held as the task's prompt"
 
+// beneathAckedLine is the line, at Info, of a send whose prompt frame was written and whose answer
+// did not come within its wait while an acknowledged prompt of the task is outstanding: that send
+// is the same prompt again, waiting in the shim behind the acknowledged one, so nothing is held
+// and that prompt's result settles the task (keepHeldPrompt). It names the delivery and the send's
+// error.
+const beneathAckedLine = "supervise: the prompt got no answer within its wait; the task's acknowledged prompt is still outstanding, so nothing is held"
+
 // holdEndedLine is the line, at Info, of a held prompt that no longer holds its task. It names the
 // delivery and how the hold ended (end, one of the holdEnd words). It is pinned for the same
 // reason as heldPromptLine.
@@ -53,8 +60,8 @@ const releasedPromptsKept = 4
 // delivery id, so the refusal's request id (StreamLateRefusal's Request) is the one thing that
 // tells it from a refusal of that send: a refusal this names is logged and dropped (fence,
 // releasedRefusalLine). It holds for the delivery it names alone: names answers false for every
-// other delivery, so once the pending delivery takes a new id or is retired the list names
-// nothing, and the next release, of the new id, clears it and starts it again (remember).
+// other delivery, so once the pending delivery is retired the list names nothing, and the next
+// release, of the next task's id, clears it and starts it again (remember).
 type releasedPrompts struct {
 	delivery string
 	requests []string

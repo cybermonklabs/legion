@@ -3945,6 +3945,7 @@ func restoredShimCopy(c Claim) shimCopy {
 func (m *Machine) keepHeldPrompt(r PromptRefused, compaction bool) {
 	p := m.claim.Pending
 	if o := m.outstanding; o != nil && !o.held {
+		m.log.Info(beneathAckedLine, "delivery", p.ID, "error", r.Err)
 		return
 	}
 	m.outstanding = &awaitedPrompt{id: p.ID, held: true, request: r.Request, compaction: compaction}
@@ -4063,14 +4064,17 @@ func (m *Machine) takeBackUnproven(p *Delivery) (cleared, withClaim bool) {
 // told of a person's decisions (the claim store's putBackARetakenConfirmation). The store reads a
 // mark only where it was written with the confirmation the row holds (the claim store's
 // claimSelect), so a mark a daemon of the release before left beside a later confirmation takes
-// nothing back.
+// nothing back. A row that records the prompt's clean result (Delivery.Ran) beside the mark keeps
+// its confirmation: the result proves the task ran, and markDeliveryRan writes that result alone,
+// so the mark can stand beside it until the next whole write of the delivery, which clears it
+// since tentativeStored stays set.
 func (m *Machine) takeBackStoredTentative() {
 	p := m.claim.Pending
 	if p == nil {
 		return
 	}
 	m.tentativeStored, p.ConfirmedTentatively = p.ConfirmedTentatively && !p.ConfirmedAt.IsZero(), false
-	if !m.tentativeStored {
+	if !m.tentativeStored || p.Ran {
 		return
 	}
 	m.log.Info("supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back",
