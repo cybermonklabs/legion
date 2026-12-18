@@ -2167,7 +2167,11 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	if openMergeForHead(pr) {
+	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
+	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
+	// is counted as it stands. (main's rule, #9982, which the workflow core's returns to the same
+	// place reach too: LEGION's Q8 of INFRA-3570 S6.)
+	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {

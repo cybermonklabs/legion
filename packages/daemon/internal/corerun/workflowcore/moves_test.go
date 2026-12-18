@@ -72,14 +72,19 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 }
 
 // G5: a return to the place the task stands at is a return all the same (LEGION's Q8 of
-// INFRA-3570 S6): a rise of the task's count of returns at the same place records one pass, under
-// the pair of that place's phase with itself.
+// INFRA-3570 S6): a rise of the task's count of returns at the same place records one pass, and,
+// as main's engine counts a return into the phase it leaves (#9982: no hook can name that move,
+// phase.IsMovePair), no pair and no work-back hook. Before, such a return failed its fact: the hook
+// prompt of the pair testing-testing is no move the outbox takes.
 func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
 	r.carry("same-place", func(s *workflow.State) { s.Tasks[0].Pass++ })
-	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[phase.Pair(phase.Testing, phase.Testing)] != 1 {
-		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and the one testing-testing move", counts)
+	if counts := countsOf(r); counts.Pass != 1 || len(counts.BackwardMoves) != 0 {
+		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and no pair", counts)
+	}
+	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 0 {
+		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want none", prompts)
 	}
 }
 
