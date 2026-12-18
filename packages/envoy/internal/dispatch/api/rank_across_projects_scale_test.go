@@ -46,13 +46,17 @@ func testCrossRankScalePlan(t *testing.T) {
 		createTestProject(t, r.h, projects[i])
 	}
 	// The issues are written with the triggers off, as a restore writes them: the plan of the
-	// page reads issues alone, and the derived tables the triggers fill do not change it.
+	// page reads issues alone, and the derived tables the triggers fill do not change it. The
+	// write is 221,230 rows in one statement, a fixture of a size no production statement writes,
+	// so it and the analyze run with the statement_timeout off, which the role's default would
+	// otherwise cut on a busy runner; the pages it measures keep the default.
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
+		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
 		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
 		select p.key || '-' || ((g - 1) / $2 + 1), p.key, (g - 1) / $2 + 1, 'Scale issue ' || g,
@@ -73,7 +77,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.db.Pool.Exec(ctx, `analyze issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, r.db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
