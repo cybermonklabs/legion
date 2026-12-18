@@ -261,12 +261,18 @@ finish() {
   # --reuse-test-results the pod asked Bazel to run every target, so such a result is refused by
   # name rather than read as this run's.
   if [ "$reuse" = 0 ] && [ -f "$out/bep.json" ]; then
-    local cached where="the cache '$cache'"
+    local cached labels count where="the cache '$cache'"
     [ -n "$cache" ] || where="a cache"
     cached=$(jq -r 'select(.id.testResult) | select(.testResult.cachedLocally == true or .testResult.executionInfo.cachedRemotely == true) | .id.testResult.label' "$out/bep.json" 2> "$work/cached.err") \
       || { note "cannot read $out/bep.json, so whether a test result came from a cache is unknown: $(head -c 300 "$work/cached.err")"; exit 2; }
     if [ -n "$cached" ]; then
-      note "refused: $(sort -u <<< "$cached" | wc -l | tr -d ' ') test results came from $where, not from this run, so their times and outputs are a stored run's: $(sort -u <<< "$cached" | paste -sd ' '); pass --reuse-test-results to take a cached result"
+      labels=$(sort -u <<< "$cached")
+      count=$(wc -l <<< "$labels")
+      if [ "$count" = 1 ]; then
+        note "refused: 1 test result came from $where, not from this run, so its time and outputs are a stored run's: $labels; pass --reuse-test-results to take a cached result"
+      else
+        note "refused: $count test results came from $where, not from this run, so their times and outputs are a stored run's: $(paste -sd ' ' <<< "$labels"); pass --reuse-test-results to take a cached result"
+      fi
       exit 2
     fi
   fi

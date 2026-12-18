@@ -617,10 +617,16 @@ describe("a repeat run measures the targets again: a result a cache served is re
       expect(existsSync(join(repeat.out, "bep.json"))).toBe(true);
       expect(repeat.called).toContain("-e BJ_REUSE_TEST_RESULTS=0");
 
-      const uncached = await localRun(cachedBep, "--no-cache");
+      // One result the server held, read by a run that named no cache.
+      const oneCached = join(scratch(), "bep.json");
+      writeFileSync(
+        oneCached,
+        `${JSON.stringify({ id: { testResult: { label: shard11 } }, testResult: { cachedLocally: true, status: "PASSED" } })}\n`
+      );
+      const uncached = await localRun(oneCached, "--no-cache");
       expect(uncached.ran.code).toBe(2);
       expect(uncached.ran.stderr).toContain(
-        "refused: 2 test results came from a cache, not from this run"
+        `refused: 1 test result came from a cache, not from this run, so its time and outputs are a stored run's: ${shard11}; pass --reuse-test-results to take a cached result`
       );
     },
     rowLimit("short", "short")

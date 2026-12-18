@@ -13,7 +13,11 @@
  *  The fixture keeps each blob report as `blob-report/<name>.jsonl`, text a reviewer can read, and
  *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
  *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
- *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it. */
+ *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
+ *
+ *  fixtures/lane-cost/cached-leg/ is CI run 49939336580's `bazel-bep-test-browser-2` leg, whose three
+ *  shards Bazel's remote cache served: its BEP's test events, without their output file lists, and
+ *  each shard's blob report cut to its first two attempts. */
 import { beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
@@ -88,10 +92,11 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-/** Lays the fixture's records out in `dir` as a leg uploads them: each blob report zipped as
- *  `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named `bep.json`. */
-function layRecords(dir: string): void {
-  cpSync(join(fixtures, "records"), dir, { recursive: true });
+/** Lays the fixture records under `from` out in `dir` as a leg uploads them: each blob report
+ *  zipped as `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named
+ *  `bep.json`. */
+function layRecords(dir: string, from = join(fixtures, "records")): void {
+  cpSync(from, dir, { recursive: true });
   for (const path of filesUnder(dir).filter((file) => file.endsWith(".jsonl"))) {
     const text = readFileSync(path, "utf8");
     if (path.endsWith("bep.jsonl")) {
@@ -722,6 +727,49 @@ test("a target whose result a cache served has no timing, so a timing budget is 
     ])
   );
   expect(status).toBe(2);
+});
+
+// Bazel's remote cache served all three shards of CI run 49939336580's test-browser-2 leg, and
+// each one's blob report is the stored run's: its rows are no rows of this run's, so they count
+// no row-seconds, and the figures are UNKNOWN, each such target named.
+test("a target whose result a cache served counts no row-seconds, and a target this run executed still counts", () => {
+  const cachedLeg = directory("cached-leg");
+  layRecords(cachedLeg, join(fixtures, "cached-leg"));
+  const bep = join(cachedLeg, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+  const shards = ["e2e_full_shard_101", "e2e_full_shard_17", "e2e_full_shard_22"].map(
+    (name) => `//packages/dispatch:${name}`
+  );
+  const served = (label: string, where: string) =>
+    `UNKNOWN: ${label}'s test result in ${where} came from a cache, so its blob reports hold a stored run's rows, which count no row-seconds`;
+  const leg = run(["--records", cachedLeg]);
+  expect(leg.out[0]).toBe("row-seconds UNKNOWN over 0 rows that ran");
+  expect(leg.out.filter((line) => /^(stack|project|target|spec) /u.test(line))).toEqual([]);
+  expect(leg.err).toEqual(expect.arrayContaining(shards.map((label) => served(label, bep))));
+  expect(leg.status).toBe(2);
+
+  // Control: the same leg with shard 17's result made by this run counts shard 17's two rows
+  // (1.754 s and 1.830 s), and still none of the two shards the cache served.
+  const mixed = directory("cached-leg");
+  layRecords(mixed, join(fixtures, "cached-leg"));
+  bepWith(mixed, (events) =>
+    events.map((event) => {
+      const result = event.testResult;
+      const ofShard17 = JSON.stringify(event.id).includes(`"label":"${shards[1]}"`);
+      if (!ofShard17 || typeof result !== "object" || result === null) return event;
+      return { ...event, testResult: { ...result, executionInfo: { strategy: "linux-sandbox" } } };
+    })
+  );
+  const mixedBep = join(mixed, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+  const executed = run(["--records", mixed]);
+  expect(executed.out[0]).toBe("row-seconds 3.6 over 2 rows that ran");
+  expect(executed.out.filter((line) => line.startsWith("target "))).toEqual([
+    `target ${shards[1]} (UNKNOWN): 3.6 row-seconds, 100.0%, 2 rows`,
+  ]);
+  expect(executed.err).toEqual(
+    expect.arrayContaining([served(shards[0], mixedBep), served(shards[2], mixedBep)])
+  );
+  expect(executed.err).not.toContain(served(shards[1], mixedBep));
+  expect(executed.status).toBe(2);
 });
 
 // Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a

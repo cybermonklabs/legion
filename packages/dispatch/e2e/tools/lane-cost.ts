@@ -36,9 +36,10 @@
  * each one's row-seconds, share and rows, the costliest first. With records, each target's run
  * time from the last attempt its BEP file holds (the attempt whose outputs the record keeps), how
  * long after that attempt's start its first row started, and its time outside rows (its run time
- * less the time at least one of its rows ran), and their sum against the row-seconds; a target
- * whose result a cache served (`cachedLocally`, or `executionInfo.cachedRemotely`) has no timing
- * of this run's, so each is UNKNOWN. With `--requests`, over every attempt that was not skipped,
+ * less the time at least one of its rows ran), and their sum against the row-seconds. A target
+ * whose result a cache served (`cachedLocally`, or `executionInfo.cachedRemotely`) keeps the
+ * stored run's outputs, its blob reports among them: its timing and its rows are UNKNOWN, named,
+ * and its rows count no row-seconds. With `--requests`, over every attempt that was not skipped,
  * however short (`setup.py` read only those of 500 ms or more): its seed phase (from the end of
  * its Before Hooks to its first Navigate or Reload), its seed calls (the requests its own Node
  * process sent from its start to that page, counted by route), the requests its worker served
@@ -270,6 +271,9 @@ interface Figures {
   readonly missingRows: number;
   /** Targets whose record holds no blob report, so their rows are not known. */
   readonly blobless: readonly string[];
+  /** Targets whose result a cache served, so their blob reports hold a stored run's rows, which
+   *  count no row-seconds. */
+  readonly cached: readonly string[];
 }
 
 /** Where the tool's lines go: stdout and stderr, or a test's lists. */
@@ -303,12 +307,6 @@ class Findings {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** `value`'s own field `key`, or undefined where `value` is no object or holds no such field. */
-function field(value: unknown, key: string): unknown {
-  if (typeof value !== "object" || value === null || !(key in value)) return undefined;
-  return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
 function isDirectory(path: string): boolean {
@@ -1062,6 +1060,25 @@ function groupRows(rows: readonly Row[], name: (row: Row) => string): Group[] {
     .sort((a, b) => b.ms - a.ms || a.key.localeCompare(b.key));
 }
 
+/** The labels of the records whose BEP says a cache served the target's result (its last
+ *  attempt's), each named UNKNOWN: such a record's blob reports are the stored run's, so its rows
+ *  are no rows of this run's. */
+function cachedTargets(records: ReadonlyMap<string, TargetRecord>, findings: Findings): string[] {
+  const beps = new Map<string, Map<string, BepAttempt[]>>();
+  const cached: string[] = [];
+  for (const record of [...records.values()].sort((a, b) => a.label.localeCompare(b.label))) {
+    const bep = beps.get(record.bep) ?? bepAttempts(record.bep);
+    beps.set(record.bep, bep);
+    if (bep.get(record.label)?.at(-1)?.cached !== true) continue;
+    cached.push(record.label);
+    findings.note(
+      `UNKNOWN: ${record.label}'s test result in ${record.bep} came from a cache, so its blob reports hold a stored run's rows, which count no row-seconds`,
+      true
+    );
+  }
+  return cached;
+}
+
 /** Each record's target time: its BEP attempts, the last one's first row that ran, and the time
  *  the last one ran no row. A result a cache served has no time of this run's: its start is this
  *  run's and its duration and rows the stored run's, so its timing is UNKNOWN. */
@@ -1266,6 +1283,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
       figures.blobless.length > 0
         ? `the rows of ${figures.blobless.join(", ")}, which left no blob report, are not known`
         : "",
+      figures.cached.length > 0
+        ? `the rows of ${figures.cached.join(", ")}, whose test results came from a cache, are not known`
+        : "",
     ]
       .filter(Boolean)
       .join(", and ") || undefined;
@@ -1441,7 +1461,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
           ? `${head} UNKNOWN, no row read is over it, but the seed calls of ${plural(unknown, "row")} are not known`
           : figures.blobless.length > 0
             ? `${head} UNKNOWN, no row read is over it, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
-            : undefined,
+            : figures.cached.length > 0
+              ? `${head} UNKNOWN, no row read is over it, but the test results of ${figures.cached.join(", ")} came from a cache, so the seed calls of their rows are not known`
+              : undefined,
         `${head} met, no row sends more than ${limit} requests before its first page`
       )
     );
@@ -1463,7 +1485,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
           ? `${head} UNKNOWN, no two rows read share a seed, but the seed calls of ${plural(unknown, "row")} are not known`
           : figures.blobless.length > 0
             ? `${head} UNKNOWN, no two rows read share a seed, but ${figures.blobless.join(", ")} left no blob report, so the seed calls of its rows are not known`
-            : undefined,
+            : figures.cached.length > 0
+              ? `${head} UNKNOWN, no two rows read share a seed, but the test results of ${figures.cached.join(", ")} came from a cache, so the seed calls of their rows are not known`
+              : undefined,
         `${head} met, no two rows of one spec and project send the same seed calls and open the same first page`
       )
     );
@@ -1478,18 +1502,19 @@ function textLines(figures: Figures): string[] {
   const lines = [
     `row-seconds ${rows.length > 0 ? seconds(totalMs) : "UNKNOWN"} over ${plural(rows.length, "row")} that ran`,
   ];
-  if (rows.length === 0) return lines;
-  const line = (kind: string, name: string, entry: Group): string =>
-    `${kind} ${name}: ${seconds(entry.ms)} row-seconds, ${share(entry.ms)}, ${plural(entry.rows.length, "row")}`;
-  for (const entry of figures.byStack) lines.push(line("stack", entry.key, entry));
-  for (const entry of figures.byProject) lines.push(line("project", entry.key, entry));
-  for (const entry of figures.byTarget) {
-    const stack = entry.key === "UNKNOWN" ? entry.rows[0]?.stack : stackOf(entry.key);
-    lines.push(line("target", `${entry.key} (${stack ?? "UNKNOWN"})`, entry));
-  }
-  for (const entry of figures.bySpec) {
-    const projects = [...new Set(entry.rows.map((row) => row.project))].sort();
-    lines.push(`${line("spec", entry.key, entry)}, projects ${projects.join(" ")}`);
+  if (rows.length > 0) {
+    const line = (kind: string, name: string, entry: Group): string =>
+      `${kind} ${name}: ${seconds(entry.ms)} row-seconds, ${share(entry.ms)}, ${plural(entry.rows.length, "row")}`;
+    for (const entry of figures.byStack) lines.push(line("stack", entry.key, entry));
+    for (const entry of figures.byProject) lines.push(line("project", entry.key, entry));
+    for (const entry of figures.byTarget) {
+      const stack = entry.key === "UNKNOWN" ? entry.rows[0]?.stack : stackOf(entry.key);
+      lines.push(line("target", `${entry.key} (${stack ?? "UNKNOWN"})`, entry));
+    }
+    for (const entry of figures.bySpec) {
+      const projects = [...new Set(entry.rows.map((row) => row.project))].sort();
+      lines.push(`${line("spec", entry.key, entry)}, projects ${projects.join(" ")}`);
+    }
   }
   if (timing !== undefined) {
     for (const t of timing) {
@@ -1678,8 +1703,12 @@ function measure(options: Options, output: Output): number {
     findings
   );
   checkPopulation(population, placed, haveRecords, findings);
-  const rows = countRows(placed, stackOf);
-  if (rows.length === 0) {
+  // Placed with every blob report, so a report's rows of a cached target find their target, then
+  // left out of every row figure.
+  const cached = haveRecords ? cachedTargets(records, findings) : [];
+  const counted = placed.filter(({ target }) => target === undefined || !cached.includes(target));
+  const rows = countRows(counted, stackOf);
+  if (rows.length === 0 && cached.length === 0) {
     const source =
       options.report ?? [options.records, options.requests].filter(Boolean).join(" and ");
     findings.note(`UNKNOWN: no row of ${source} ran, so it shows no row-seconds`, true);
@@ -1690,12 +1719,19 @@ function measure(options: Options, output: Output): number {
     byStack: groupRows(rows, (row) => row.stack ?? "UNKNOWN"),
     byTarget: groupRows(rows, (row) => row.target ?? "UNKNOWN"),
     blobless,
+    cached,
     missingRows: missing,
     rows,
     seed:
       options.requests === undefined
         ? undefined
-        : seedMeasures(blobAttempts, placed, options.report !== undefined, stackOf, findings),
+        : seedMeasures(
+            blobAttempts.filter((attempt) => !cached.includes(attempt.record.label)),
+            counted,
+            options.report !== undefined,
+            stackOf,
+            findings
+          ),
     stackOf,
     timing: haveRecords ? targetTimings(records, blobAttempts, stackOf, findings) : undefined,
     totalMs: sum(rows.map((row) => row.ms)),
