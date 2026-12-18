@@ -1555,7 +1555,7 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
         seed.duplicates.length === 0 && seed.repeatedBlocks.length === 0
           ? undefined
           : [
-              `${head} passed, ${plural(seed.duplicateRows, "row")} ${many} in ${plural(seed.duplicates.length, "duplicate seed group")}, and ${plural(seed.repeatedBlocks.length, "block")} seeded more than once in a target and project`,
+              `${head} passed, ${plural(seed.duplicateRows, "row")} ${many} in ${plural(seed.duplicates.length, "duplicate seed group")}${seed.repeatedBlocks.length === 0 ? "" : `, and ${plural(seed.repeatedBlocks.length, "block")} ${seed.repeatedBlocks.length === 1 ? "is" : "are"} seeded more than once in a target and project`}`,
               ...seed.repeatedBlocks.map(
                 (block) =>
                   `repeated block ${block.block} [${block.project}] in ${block.target}: seeded ${block.seeds} times`
@@ -1620,6 +1620,11 @@ function textLines(figures: Figures): string[] {
         ? "duplicate seed groups: UNKNOWN, the seed calls of no row are known"
         : `duplicate seed groups: ${seed.duplicateRows.toLocaleString("en-US")} of ${plural(distinctRows(seed.known), "row")} whose seed calls are known`
     );
+    if (seed.blockSeeds > 0) {
+      lines.push(
+        `block seeds: ${plural(seed.blockSeeds, "block")} seeded in a target and project, ${seed.repeatedBlocks.length} of them more than once`
+      );
+    }
     for (const entry of seed.duplicates) {
       const calls = [...entry.seed].map(([route, count]) => `${route} x${count}`).join(", ");
       lines.push(
@@ -1694,6 +1699,7 @@ function jsonDocument(
           ? null
           : {
               attempts: seed.rows.map((row) => ({
+                blockState: row.attempt.blockState,
                 firstPage: row.firstPage,
                 identity: row.attempt.identity,
                 retry: row.attempt.retry,
@@ -1703,6 +1709,7 @@ function jsonDocument(
                 served: row.served ?? null,
                 target: row.attempt.record.label,
               })),
+              blockSeeds: seed.blockSeeds,
               duplicateRows: seed.duplicateRows,
               groups: seed.duplicates.map((entry) => ({
                 firstPage: entry.firstPage,
@@ -1713,6 +1720,7 @@ function jsonDocument(
               })),
               known: distinctRows(seed.known),
               phaseSeconds: seed.phaseMs / 1000,
+              repeatedBlocks: seed.repeatedBlocks,
               rows: distinctRows(seed.rows),
               share: known ? seed.phaseMs / totalMs : null,
             },

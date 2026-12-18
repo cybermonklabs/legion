@@ -34,6 +34,12 @@
  *  A marker in a file the report never ran is neither: no row of that file could have used it.
  *  Those are counted apart, so a run over some of the suite judges only what it ran.
  *
+ *  With `--seed <lane-cost.json>`, the document `lane-cost.ts --requests <dir> --json` writes, a
+ *  third thing fails: a row whose seed phase - from the end of its hooks to its first page - passes
+ *  `--slow-ms` while its block takes no `blockState` (e2e/test.ts), which would seed once for the
+ *  block and copy the state for each row. A marker does not excuse it. A document that holds no
+ *  row's seed phase is UNKNOWN and exits 2, never a pass.
+ *
  *  Usage, with a report the run writes itself:
  *
  *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/report.json bunx playwright test \
@@ -66,10 +72,12 @@ import { parseArgs } from "node:util";
 import { stripComments } from "../../web/src/__tests__/strip-comments";
 
 const usage =
-  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>]\n" +
+  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>] [--seed <json>]\n" +
   "  <report.json>  a Playwright JSON report (--reporter=json, PLAYWRIGHT_JSON_OUTPUT_NAME)\n" +
   "  --slow-ms      the threshold a row carries a marker for (default 2000)\n" +
-  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)";
+  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)\n" +
+  "  --seed         lane-cost.ts --requests --json output: fails a row whose seed phase passes\n" +
+  "                 --slow-ms and whose block takes no blockState";
 
 /** The marker's exact form. The reason is what the row's author wrote after the colon. */
 const markerPattern = /^\s*\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
@@ -269,22 +277,56 @@ export function judge(rows: readonly Row[], markers: readonly Marker[], slowMs: 
   };
 }
 
+/** A row's seed phase, as `lane-cost.ts --requests --json` gives it in `seed.attempts`. */
+export interface SeedAttempt {
+  readonly identity: string;
+  readonly retry: number;
+  readonly target: string;
+  readonly seedPhaseMs: number;
+  /** Whether the row took its block's state from `blockState` (a `blockState …` step). */
+  readonly blockState?: boolean;
+}
+
+/** The attempts of a `lane-cost.ts --requests --json` document whose seed phase passes `slowMs`
+ *  and that took no `blockState`; undefined when the document gives no attempt's seed phase, so
+ *  nothing was judged. */
+export function unseededSlowRows(
+  document: unknown,
+  slowMs: number
+): readonly SeedAttempt[] | undefined {
+  const attempts = (document as { seed?: { attempts?: unknown } | null } | null)?.seed?.attempts;
+  if (!Array.isArray(attempts) || attempts.length === 0) return undefined;
+  return (attempts as readonly SeedAttempt[]).filter(
+    (attempt) => attempt.seedPhaseMs > slowMs && attempt.blockState !== true
+  );
+}
+
 /** The command line, or the usage and exit 2. `parseArgs` refuses an unknown flag and a flag
  *  whose value is missing, which is the same bad command line as a value the checks here refuse,
  *  so both leave the same way. */
-function readArguments(): { report: string; slowMs: number; dir: string } {
+function readArguments(): { report: string; slowMs: number; dir: string; seed?: string } {
   try {
     const { positionals, values } = parseArgs({
       allowPositionals: true,
-      options: { dir: { type: "string" }, "slow-ms": { type: "string" } },
+      options: {
+        dir: { type: "string" },
+        seed: { type: "string" },
+        "slow-ms": { type: "string" },
+      },
       strict: true,
     });
     const slowMs = Number(values["slow-ms"] ?? 2000);
     const dir = values.dir ?? "e2e";
-    if (positionals.length !== 1 || !Number.isFinite(slowMs) || slowMs <= 0 || dir === "") {
+    if (
+      positionals.length !== 1 ||
+      !Number.isFinite(slowMs) ||
+      slowMs <= 0 ||
+      dir === "" ||
+      values.seed === ""
+    ) {
       throw new Error(usage);
     }
-    return { dir, report: positionals[0], slowMs };
+    return { dir, report: positionals[0], seed: values.seed, slowMs };
   } catch {
     console.error(usage);
     process.exit(2);
@@ -292,7 +334,7 @@ function readArguments(): { report: string; slowMs: number; dir: string } {
 }
 
 if (import.meta.main) {
-  const { dir, report, slowMs } = readArguments();
+  const { dir, report, seed, slowMs } = readArguments();
   const rows = reportRows(JSON.parse(readFileSync(report, "utf8")));
   const markers = readdirSync(dir)
     .filter((name) => name.endsWith(".e2e.ts"))
@@ -319,5 +361,31 @@ if (import.meta.main) {
       `not run), markers earned ${verdict.markersUsed} (${verdict.markersInBand} by a row inside ` +
       `the band below ${slowMs} ms rather than at or over it)`
   );
-  if (verdict.unmarked.length > 0 || verdict.stale.length > 0) process.exit(1);
+  const unseeded =
+    seed === undefined ? [] : unseededSlowRows(JSON.parse(readFileSync(seed, "utf8")), slowMs);
+  if (unseeded === undefined) {
+    console.error(
+      `UNKNOWN: ${seed} gives no row's seed phase, so no row's seed was judged: write it with ` +
+        "lane-cost.ts --requests <dir> --json"
+    );
+    process.exit(2);
+  }
+  if (unseeded.length > 0) {
+    console.error(
+      `rows whose seed phase passes ${slowMs} ms and whose block takes no blockState (e2e/test.ts):`
+    );
+    for (const attempt of [...unseeded].sort((a, b) => b.seedPhaseMs - a.seedPhaseMs)) {
+      console.error(
+        `  ${attempt.identity} (retry ${attempt.retry}, ${attempt.target}): seed phase ${Math.round(attempt.seedPhaseMs)} ms`
+      );
+    }
+  }
+  if (seed !== undefined) {
+    console.error(
+      `rows whose seed phase passes ${slowMs} ms with no blockState: ${unseeded.length}`
+    );
+  }
+  if (verdict.unmarked.length > 0 || verdict.stale.length > 0 || unseeded.length > 0) {
+    process.exit(1);
+  }
 }

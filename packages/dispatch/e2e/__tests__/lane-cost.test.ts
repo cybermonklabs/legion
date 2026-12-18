@@ -743,6 +743,305 @@ test("--target-max judges every Bazel attempt of a target, not only the last", (
   expect(status).toBe(1);
 });
 
+// A describe block whose rows share one seeded state (`blockStates`, e2e/reset.ts), written over
+// shard 1's blob report and server logs: three chromium rows of `e2e/a.e2e.ts › the review corpus`
+// on worker 0. The first row seeds the block inside its `blockState seed` step (two issues and a
+// comment, then the hold and release of the copy), and every row then takes its copy inside a
+// `blockState restore` step, whose quiesce, hold and release are the harness's own hooks. Each row
+// opens the same issue page.
+
+/** The start of the block's first row, an epoch time in ms, which every offset below counts from. */
+const blockStart = 1797500100000;
+/** The block's name and parameter hash, as `blockState seed <name> <hash>` gives them. */
+const corpus = "review corpus 0123456789abcdef";
+
+/** A step of a fixture row: its title, its start and length in ms from the row's start, and, for a
+ *  step a hook runs, that it is inside the row's Before Hooks. */
+interface FixtureStep {
+  readonly title: string;
+  readonly at: number;
+  readonly ms: number;
+  readonly subtitle?: string;
+  readonly inHooks?: boolean;
+}
+
+/** A fixture row of the block: its start (from `blockStart`) and length in ms, its worker, its
+ *  Before Hooks' length, its other steps, and the requests its own process sends, each at its
+ *  offset from the row's start. */
+interface FixtureRow {
+  readonly title: string;
+  readonly start: number;
+  readonly ms: number;
+  readonly worker: number;
+  readonly hooksMs: number;
+  readonly steps: readonly FixtureStep[];
+  readonly requests: readonly (readonly [at: number, method: string, route: string])[];
+}
+
+const seedCalls: FixtureRow["requests"] = [
+  [100, "POST", "/api/v1/artifacts/_test/quiesce"],
+  [200, "POST", "/api/v1/issues"],
+  [300, "POST", "/api/v1/issues"],
+  [400, "POST", "/api/v1/issues/{key}/comments"],
+  [600, "POST", "/api/v1/artifacts/_test/quiesce"],
+  [700, "POST", "/api/v1/database/_test/hold"],
+  [800, "POST", "/api/v1/database/_test/release"],
+];
+const restoreCalls: FixtureRow["requests"] = [
+  [50, "POST", "/api/v1/artifacts/_test/quiesce"],
+  [100, "POST", "/api/v1/database/_test/hold"],
+  [250, "POST", "/api/v1/database/_test/release"],
+];
+/** `calls`, moved to start `at` ms into the row. */
+const shifted = (calls: FixtureRow["requests"], at: number): FixtureRow["requests"] =>
+  calls.map(([offset, method, route]) => [at + offset, method, route] as const);
+
+/** A row of the block as `blockStates` runs it: a seed step first when `seeds`, then the copy,
+ *  then the issue page. */
+function blockRow(title: string, start: number, seeds: boolean, worker = 0): FixtureRow {
+  const restoreAt = seeds ? 1100 : 200;
+  const navAt = restoreAt + 400;
+  return {
+    hooksMs: 100,
+    ms: navAt + 1000,
+    requests: [...(seeds ? shifted(seedCalls, 200) : []), ...shifted(restoreCalls, restoreAt)],
+    start,
+    steps: [
+      ...(seeds ? [{ at: 200, ms: 900, title: `blockState seed ${corpus}` }] : []),
+      { at: restoreAt, ms: 300, title: `blockState restore ${corpus}` },
+      { at: navAt, ms: 300, subtitle: "/issues/CORE-1", title: "Navigate" },
+    ],
+    title,
+    worker,
+  };
+}
+
+/** The block's three rows, the first seeding it. */
+const blockRows: readonly FixtureRow[] = [
+  blockRow("reads the corpus", 0, true),
+  blockRow("keeps the corpus", 3000, false),
+  blockRow("reads the corpus again", 6000, false),
+];
+
+/** `rows` as the blob reporter writes them: chromium rows of one describe block of `e2e/a.e2e.ts`. */
+function blockBlob(rows: readonly FixtureRow[]): string {
+  const events: unknown[] = [
+    { method: "onBlobReportMetadata", params: { pathSeparator: "/", version: 2 } },
+    { method: "onConfigure", params: { config: { rootDir: "/w/legion/packages/dispatch/e2e" } } },
+    {
+      method: "onProject",
+      params: {
+        project: {
+          name: "chromium",
+          suites: [
+            {
+              entries: [
+                {
+                  entries: rows.map((row, index) => ({
+                    location: { file: "a.e2e.ts", line: 10 + index },
+                    testId: `block-test-${index}`,
+                    title: row.title,
+                  })),
+                  location: { file: "a.e2e.ts", line: 5 },
+                  title: "the review corpus",
+                },
+              ],
+              location: { file: "a.e2e.ts" },
+              title: "a.e2e.ts",
+            },
+          ],
+        },
+      },
+    },
+    { method: "onBegin" },
+  ];
+  rows.forEach((row, index) => {
+    const testId = `block-test-${index}`;
+    const resultId = `block-result-${index}`;
+    const startTime = blockStart + row.start;
+    events.push({
+      method: "onTestBegin",
+      params: {
+        result: {
+          id: resultId,
+          parallelIndex: row.worker,
+          retry: 0,
+          startTime,
+          workerIndex: row.worker,
+        },
+        testId,
+      },
+    });
+    const steps = [{ at: 0, ms: row.hooksMs, title: "Before Hooks" }, ...row.steps];
+    steps.forEach((step: FixtureStep, n) => {
+      const id = `${resultId}-step-${n}`;
+      const parent = step.inHooks ? { parentStepId: `${resultId}-step-0` } : {};
+      events.push(
+        {
+          method: "onStepBegin",
+          params: {
+            resultId,
+            step: {
+              id,
+              startTime: startTime + step.at,
+              subtitle: step.subtitle,
+              title: step.title,
+              ...parent,
+            },
+            testId,
+          },
+        },
+        { method: "onStepEnd", params: { resultId, step: { duration: step.ms, id }, testId } }
+      );
+    });
+    events.push({
+      method: "onTestEnd",
+      params: { result: { duration: row.ms, id: resultId, status: "passed" }, test: { testId } },
+    });
+  });
+  events.push({ method: "onEnd", params: { result: { status: "passed" } } });
+  return events.map((event) => JSON.stringify(event)).join("\n");
+}
+
+/** A request line of a worker's server log, at `at` ms from `blockStart`. */
+function requestLine(at: number, method: string, route: string): string {
+  return `time=${new Date(blockStart + at).toISOString()} level=INFO msg="dispatch: request" method=${method} route=${route} path=${route} caller_kind=shared-token caller="" host=127.0.0.1:5000 address=127.0.0.1 peer=127.0.0.1 user_agent=node status=200 elapsed_ms=10 bytes=10 db_ms=5 db_calls=3 db_wait_ms=0 roster_wait_ms=0`;
+}
+
+/** A laid-out copy of the records whose shard 1 ran `rows` alone: its blob report and its
+ *  workers' server logs replaced. */
+function blockRecords(rows: readonly FixtureRow[]): string {
+  return records((copy) => {
+    withAloneLog(copy);
+    const outputs = join(recordOf(copy, 1, "e2e_full_shard_1"), "test.outputs");
+    writeFileSync(
+      join(outputs, "blob-report", "report-full-shard-1.zip"),
+      zipOf("report.jsonl", blockBlob(rows), 8)
+    );
+    const workers = join(outputs, "dispatch-e2e-record", "workers");
+    rmSync(workers, { force: true, recursive: true });
+    for (const worker of new Set(rows.map((row) => row.worker))) {
+      mkdirSync(join(workers, `worker-${worker}`), { recursive: true });
+      const lines = rows
+        .filter((row) => row.worker === worker)
+        .flatMap((row) =>
+          row.requests.map(([at, method, route]) => requestLine(row.start + at, method, route))
+        );
+      writeFileSync(join(workers, `worker-${worker}`, "dispatch.log"), `${lines.join("\n")}\n`);
+    }
+  });
+}
+
+/** lane-cost over `dir`'s records with both seed budgets of B0's Verify line. */
+function seedBudgets(dir: string): { status: number; out: string[]; err: string[] } {
+  return run([
+    "--population",
+    population,
+    "--records",
+    dir,
+    "--requests",
+    dir,
+    "--seed-requests",
+    "2",
+    "--no-duplicate-seeds",
+  ]);
+}
+
+const blockRowName = (title: string): string =>
+  `e2e/a.e2e.ts › the review corpus › ${title} › chromium › `;
+
+test("a block's seed counts once, the harness's own hooks are no seed calls, and rows that send none share no group", () => {
+  const { err, out, status } = seedBudgets(blockRecords(blockRows));
+  expect(err).toEqual([]);
+  expect(status).toBe(0);
+  expect(out).toEqual(
+    expect.arrayContaining([
+      "block seeds: 1 block seeded in a target and project, 0 of them more than once",
+      "duplicate seed groups: 0 of 6 rows whose seed calls are known",
+      `row ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0, ${shard1}): seed phase 1400 ms, 0 seed requests; served 10 requests in 100 ms (50 ms in the database), 10 of them in 100 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 3 requests in 30 ms (15 ms in the database), 3 of them in 30 ms from the test's own process`,
+      "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
+      "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
+    ])
+  );
+  const json = run(["--population", population, "--requests", blockRecords(blockRows), "--json"]);
+  const seed = JSON.parse(json.out.join("\n")).seed;
+  expect(seed.blockSeeds).toBe(1);
+  expect(seed.repeatedBlocks).toEqual([]);
+  expect(
+    seed.attempts
+      .filter((attempt: { target: string }) => attempt.target === shard1)
+      .map((attempt: { blockState: boolean }) => attempt.blockState)
+  ).toEqual([true, true, true]);
+});
+
+test("a block seeded in every row, from a beforeEach, fails both seed budgets and is named", () => {
+  // The control of the block's seed counting once: the same step, run in each row's hooks.
+  const everyRow = blockRows.map(
+    (row): FixtureRow => ({
+      ...blockRow(row.title, row.start, true),
+      hooksMs: 1100,
+      requests: [...seedCalls, ...shifted(restoreCalls, 1100)],
+      steps: [
+        { at: 0, inHooks: true, ms: 900, title: `blockState seed ${corpus}` },
+        { at: 1100, ms: 300, title: `blockState restore ${corpus}` },
+        { at: 1500, ms: 300, subtitle: "/issues/CORE-1", title: "Navigate" },
+      ],
+    })
+  );
+  const { err, status } = seedBudgets(blockRecords(everyRow));
+  expect(status).toBe(1);
+  expect(err).toEqual(
+    expect.arrayContaining([
+      `budget --seed-requests 2: passed by 2 rows; the most, 3, by ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0)`,
+      "budget --no-duplicate-seeds: passed, 2 rows are in 1 duplicate seed group, and 1 block is seeded more than once in a target and project",
+      `repeated block ${corpus} [chromium] in ${shard1}: seeded 3 times`,
+    ])
+  );
+});
+
+test("a block seeded once in each of two workers is a repeated block", () => {
+  const twoWorkers = [...blockRows.slice(0, 2), blockRow("reads the corpus again", 6000, true, 1)];
+  const { err, status } = seedBudgets(blockRecords(twoWorkers));
+  expect(status).toBe(1);
+  expect(err).toEqual(
+    expect.arrayContaining([
+      "budget --no-duplicate-seeds: passed, 0 rows are in 0 duplicate seed groups, and 1 block is seeded more than once in a target and project",
+      `repeated block ${corpus} [chromium] in ${shard1}: seeded 2 times`,
+    ])
+  );
+  // Each worker's first seed is its block's, so no row's seed calls count the seed.
+  expect(err.some((line) => line.startsWith("budget --seed-requests"))).toBe(false);
+});
+
+test("a product write from a row's hook is still a seed call", () => {
+  // The control of the harness hooks' exclusion: three issues made in the second row's
+  // beforeEach, beside the same hold and release.
+  const written = blockRows.map(
+    (row, index): FixtureRow =>
+      index === 1
+        ? {
+            ...row,
+            requests: [
+              [20, "POST", "/api/v1/issues"],
+              [40, "POST", "/api/v1/issues"],
+              [60, "POST", "/api/v1/database/_test/hold"],
+              [80, "POST", "/api/v1/issues"],
+              ...row.requests,
+            ],
+          }
+        : row
+  );
+  const { err, out, status } = seedBudgets(blockRecords(written));
+  expect(status).toBe(1);
+  expect(err).toContain(
+    `budget --seed-requests 2: passed by 1 row; the most, 3, by ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0)`
+  );
+  expect(out).toContain(
+    `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 3 seed requests; served 7 requests in 70 ms (35 ms in the database), 7 of them in 70 ms from the test's own process`
+  );
+});
+
 test("--requests gives each row's seed phase and calls, the duplicate seed groups, and names the rows whose server log the records lack", () => {
   const { err, out, status } = run([
     "--population",
