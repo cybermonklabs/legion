@@ -819,10 +819,15 @@ These times do not measure production attribution repairs.
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
+In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that is not a draft, approved or not.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
+Each row of the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window` as it is written, so a change of an issue's results or design gates and the start or end of a merge-bot group wake it too.
 Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, and logs the project and the value, or the error.
 Each process retries a pass until one of its own runs, so a process of the release that stored the value takes the `merge-window` lease for its own pass, and only that release posts verdicts.
 A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) and proves approval evidence before judging heads.
+For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results and design gates, all part of the completed input.
+There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank.
+A fact of the bot's that the pass cannot read makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
@@ -1089,6 +1094,20 @@ The command prints that line under its list.
 It exits 0 when it lists, an empty list included; 1, printing why, when it lists nothing (a repository with no configured cap or without the exact name `merge-window` in its recorded base-branch required checks, GitHub not read within 15 minutes, the queue not read, an entry whose state was not recorded, or a recorded order that is not GitHub's positions), when a setting it reads is refused, or when the database cannot be read; and 2 on a usage error: no repository, more than one, or one the window does not serve.
 `GET /api/v1/merge-window/repos/{owner}/{name}/tail` and its `/api/v2` successor `GET /api/v2/repositories/{owner}/{repo}/merge-window-tail` serve the same plan, from the same read at the repository's effective cap in the process that answers (`delivery.ReadWindowTail`), to any authenticated caller, a read-only token included, and write nothing (see the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) references).
 A plan that lists nothing is a `200` whose `refused` says why, and a repository the window does not serve in that process is `404 NOT_FOUND`.
+
+### The decision journal
+
+The window journals each event that can change a verdict in a repository it serves in `merge_window_events`, at the event's own time.
+The delivery intake writes a row for each GitHub event of a pull request (a push, a close or reopen, a draft change, an approval given or dismissed, a queue entry or exit, a label change and a change of base branch), each push to the default branch and each completed run, at an open pull request's head, of a required check other than the window's and the bot's own, with GitHub's time: `updated_at`, the push's `pushed_at`, the review's `submitted_at`, the run's `completed_at`, and, for a queue move, the time of its event in the pull request's timeline, which the intake reads as the envelope arrives and without which it writes no row.
+A dismissal, and a run whose CI record the intake cannot read, take the time the row is written.
+The migration's triggers write a row with Dispatch's time for each change of an issue's rank, issue link or results, of its design gates (`design_gate_changes`) and for the start and end of a merge-bot staging.
+Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.
+A pass deletes the decided rows whose event is older than 30 days.
+`GET /api/v2/merge-window/decisions?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's rows of a repository, oldest first, to any authenticated caller, and writes nothing.
+
+An issue's design gates change with no Dispatch event, on purpose: an event would feed the daemon's intake with facts it caused.
+`writeDesignGates`, which both `PUT /api/v1/issues/{key}/design-gates` and the issue `PATCH` go through, records each change of the stored set in `design_gate_changes` (id, issue, `changed_at`) in the write's own transaction, and a write of the same set records nothing.
+`GET /api/v2/design-gate-changes?day=<YYYY-MM-DD>` answers a UTC day's changes of the issues the caller may see, oldest first, and writes nothing.
 
 ## Merge-group cancel
 
