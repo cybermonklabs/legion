@@ -294,8 +294,7 @@ scope["go_code_rules_vet"]("code_rules_vet", command="checkout")
 for test in tests:
     # A step_test's command, or the words a with_tools_test's args give bazel/sh/checkout.sh.
     words = test.get("command") or test["args"][test["args"].index("--") + 1:]
-    environment = [f"{name}={value}" for name, value in test.get("env", {}).items()]
-    words = ["exec", "env", *environment, *(word.replace("$$", "$") for word in words)]
+    words = ["exec", *(word.replace("$$", "$") for word in words)]
     Path(sys.argv[2], test["name"] + ".sh").write_text(shlex.join(words) + "\n")
 PY
 }

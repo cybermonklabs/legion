@@ -173,7 +173,7 @@ func TestEveryCensusPackageHasATest(t *testing.T) {
 			t.Errorf("%s names %s, which is no package path of module %s", census.census, census.path, module)
 			continue
 		}
-		files, err := os.ReadDir(linttest.ModuleDir(relative))
+		files, err := os.ReadDir(linttest.InModule(relative))
 		if err != nil {
 			t.Errorf("%s names %s, whose directory the test cannot read: %v", census.census, census.path, err)
 			continue

@@ -3,7 +3,8 @@
 // pass alone, the run that answers the diagnostics a root reports in a file analysistest cannot
 // match to a // want row, the run of a tree that holds no // want row, the checks that each
 // package a rule reads is a package of the module and each file a census names is a file of it,
-// and the path in the module of a file a census names less internal/dispatch/.
+// a module path as an analyzer's test reaches it (InModule), and the path in the module of a file
+// a census names less internal/dispatch/.
 package linttest
 
 import (
@@ -225,10 +226,9 @@ func Diagnostics(t *testing.T, dir string, a *analysis.Analyzer, pattern string)
 	return found, counts
 }
 
-// ModuleDir is the directory of path, a file or directory by its path in the module,
-// packages/envoy, from the directory of an analyzer's package (internal/lint/<name>), which go test
-// runs its tests in.
-func ModuleDir(path string) string {
+// InModule is path, a file or directory by its path in the module, packages/envoy, as a path from
+// the directory of an analyzer's package (internal/lint/<name>), which go test runs its tests in.
+func InModule(path string) string {
 	return filepath.Join("..", "..", "..", filepath.FromSlash(path))
 }
 
@@ -242,7 +242,7 @@ func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 		t.Errorf("the rule names %s, which is no package of the module", path)
 		return "", false
 	}
-	return ModuleDir(within), true
+	return InModule(within), true
 }
 
 // RequirePackages holds that each of paths, the packages a rule reads, is a package of the module,
@@ -275,7 +275,7 @@ func RequirePackages(t *testing.T, paths ...string) {
 func RequireFiles(t *testing.T, census string, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
-		if _, err := os.Stat(ModuleDir(path)); err != nil {
+		if _, err := os.Stat(InModule(path)); err != nil {
 			t.Errorf("%s names %s, which is no file of the module: %v", census, path, err)
 		}
 	}
@@ -286,7 +286,7 @@ func RequireFiles(t *testing.T, census string, paths ...string) {
 // is one of the module, and name otherwise.
 func DispatchOrModule(name string) string {
 	under := "internal/dispatch/" + name
-	if _, err := os.Stat(ModuleDir(under)); err == nil {
+	if _, err := os.Stat(InModule(under)); err == nil {
 		return under
 	}
 	return name
