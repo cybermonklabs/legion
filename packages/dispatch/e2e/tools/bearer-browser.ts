@@ -13,7 +13,11 @@
  *  - `context.routeWebSocket` closes a socket to another host before it connects, since a socket's
  *    upgrade is no request that session pauses.
  *  - `context.route` aborts the first hop to another origin of a page the page opens itself, such
- *    as a popup, before its session attaches; its requests carry no bearer until then.
+ *    as a popup, before its session attaches; its requests carry no bearer until then. A popup
+ *    opened on a same-origin address that redirects still reaches the other host, without the
+ *    bearer, since that redirect hop leaves before the popup's session attaches: in Dispatch, a
+ *    modified press of "Sign in with Google" (a new tab on `/auth/start`) reaches Google with no
+ *    credential.
  *  A service worker is blocked, so each request the page makes leaves from the page itself. */
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 

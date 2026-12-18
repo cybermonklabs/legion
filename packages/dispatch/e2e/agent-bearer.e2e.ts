@@ -381,6 +381,8 @@ test("a revoked bearer's document socket closes, and the text its page had not s
   });
 });
 
+// SLOW(>=2s): two browser contexts, one on the server and one on the redirecting origin, each
+// with a page load, and a link press and a navigation that the guard blocks.
 test("an agent's page reaches no host but the server: a fetch and a socket it opens to another origin, and a redirect there, are aborted", async ({
   browser,
 }) => {
