@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A pull request's checks badge on the issue page no longer hides a failed GitHub Actions check
+  behind a newer success of the same check name in another workflow. Where GitHub's workflow
+  listing lacks a run's suite, a check run of GitHub Actions, or of no named App, is now keyed by
+  its name and suite instead of its name and App, so two workflows stay two checks. While the
+  listing lacks them, an older run that a newer run of its own workflow replaced also still
+  counts, so the badge can show a failure or a wait that GitHub no longer counts.
+time: 2026-12-18T21:37:47Z
+custom:
+  Issue: pr10592
