@@ -764,8 +764,22 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
-						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
+					// This branch's migrations carry two of the historical kinds across: a linger_close
+					// row becomes a close_tree row (20261214080226_linger_and_promotion_deleted), and a
+					// phase_ended row goes (20261214095008_no_mid_phase_stop).
+					var want []string
+					for _, kind := range seeded {
+						switch kind {
+						case "linger_close":
+							want = append(want, "close_tree")
+						case "phase_ended":
+						default:
+							want = append(want, kind)
+						}
+					}
+					slices.Sort(want)
+					if !slices.Equal(kept, want) {
+						t.Errorf("rows after the upgrade = %v, want the pending rows as this branch carries them, %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
 						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)
