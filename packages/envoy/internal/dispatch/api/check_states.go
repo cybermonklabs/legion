@@ -67,6 +67,9 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 // and never one issue twice at once.
 const checkStatesLeasePrefix = "check-states:"
 
+// errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read.
+var errCheckStateMarksSettled = errors.New("another settle settled marks this settle read")
+
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
 // time between the starts of two passes, and the wait before a pass that skipped an issue, read a
 // full batch or left a due mark tries again; retry the wait after a pass that failed, and the
@@ -236,7 +239,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
 				failed = true
-				if ctx.Err() == nil {
+				switch {
+				case errors.Is(err, errCheckStateMarksSettled):
+					slog.Info("dispatch: another settle settled the check states of an issue first", "issue", issue, "error", err)
+				case ctx.Err() == nil:
 					slog.Warn("dispatch: settle the check states of an issue", "issue", issue, "error", err)
 				}
 				return
@@ -845,7 +851,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
 // and holds a timer for it, and the mark is settled when it falls due though this process stops
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest stored.
+// rows it reads here are the newest stored. A settle whose lease connection died runs on to its
+// end (duty.Exclusive), and a successor can settle the same marks from newer reads meanwhile, so a
+// settle that finds a mark it read already deleted stores nothing (errCheckStateMarksSettled).
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -938,8 +946,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return 0, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	settled, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks)
+	if err != nil {
 		return 0, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+	}
+	if gone := int64(len(marks)) - settled.RowsAffected(); gone != 0 {
+		return 0, fmt.Errorf("%w: %d of the %d marks of %s", errCheckStateMarksSettled, gone, len(marks), issue)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
