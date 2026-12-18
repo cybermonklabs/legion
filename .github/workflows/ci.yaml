@@ -559,7 +559,7 @@ jobs:
       # built.
       # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader
       - &restore-go-envoy-test
-        if: steps.restores.outputs.go-envoy-test == 'true'
+        if: steps.restores.outputs.go-envoy-test == 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -837,7 +837,7 @@ jobs:
       # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests
       # (bazel/rc/ci-test-env.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.empty != 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -853,7 +853,7 @@ jobs:
       - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.go-envoy-infra == 'true'
+      - if: steps.restores.outputs.go-envoy-infra == 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -876,13 +876,13 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
+        if: steps.restores.outputs.dispatch-build-cache == 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
+        if: steps.restores.outputs.dispatch-build-cache == 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout

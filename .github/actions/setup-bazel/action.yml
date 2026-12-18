@@ -147,7 +147,7 @@ runs:
     # still downloaded. The action sets no Bazel disk cache: the remote cache below holds the
     # builds and test results a job reuses. Bazel still runs on every invocation and decides which
     # builds and sandboxed test results have matching inputs; external tests always execute.
-    - if: inputs.restore-cache != 'false'
+    - if: inputs.restore-cache != 'false' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache
@@ -158,7 +158,7 @@ runs:
     # own, restored only for a job that asks for it (repo-contents): the entry is about 760 MB
     # beside the repository cache's 280 MB, and only a job whose analysis fetches many Go
     # repositories gets the longer restore back. home-rc.sh names it in ~/.bazelrc.
-    - if: inputs.restore-cache != 'false' && inputs.repo-contents == 'true'
+    - if: inputs.restore-cache != 'false' && inputs.repo-contents == 'true' && github.ref != 'refs/heads/legion/INFRA-7859.nocache-s'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repo-contents
