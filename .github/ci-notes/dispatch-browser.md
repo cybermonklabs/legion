@@ -1391,7 +1391,9 @@ apt source, which it carried only because that source's index intermittently fai
 `apt-get update`.
 
 The fonts are not needed: the specs of the two jobs that run this step for two processes are every *.multiprocess.e2e.ts there is --
-coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job, and
+coedit, cross-build, define-lost-answer, document-delete-outlived-room, document-delete-stale-readers,
+read-marker-disk-stall, refused-sign-in, schema-switch, signin, task-comment-drawing and two-builds
+today in the multiprocess job, and
 concurrent-witness in the two-process witness job
 (`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
 one joins without an edit here) -- and they run
