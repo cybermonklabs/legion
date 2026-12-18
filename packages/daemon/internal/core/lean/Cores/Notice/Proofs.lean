@@ -1,5 +1,6 @@
 import Cores.Notice.OnceProofs
 import Cores.Notice.ExpiryProofs
+import Cores.Notice.AwaitProofs
 
 /-!
 # The notice core's guarantees, proved
@@ -16,6 +17,7 @@ checks.
   `no_start_for_ineligible` and `ids_unique` (`Frame`, `Track`).
 - `escalated_at_most_once`: per step and over every run (`OnceProofs`).
 - `exactly_one_on_expiry`: over every run, under Envoy's contract (`ExpiryProofs`).
+- `no_move_while_awaiting`: per step (`AwaitProofs`).
 
 `RecipientNotAfterController`, the exactly-one pair with no exception, does not hold of this step:
 `Cores.Notice.ExactlyOne.at_once_two_clock` gives the run where R14's at-once move of a published
@@ -31,10 +33,10 @@ theorem notice_reaches_someone : NoticeReachesSomeone step :=
    fun l s e => step_mayWait l s e,
    fun l s n t k tm hn hw => clause_raise_at_once l s n t k tm hn hw,
    fun l s e n x hx hw => clause_later_at_once l s e n x hx hw,
-   fun l evs i n t k tm j ev hm hi hn hij hj hk =>
-     clause_recipient_keep l evs i n t k tm j ev hm hi hn hij hj hk,
-   fun l evs k n a ek j ev hm hesc hk hkj hj hkeep =>
-     clause_controller_keep l evs k n a ek j ev hm hesc hk hkj hj hkeep⟩
+   fun l evs R i n t k tm j ev hm hans hi hn hij hj hk =>
+     clause_recipient_keep l evs R i n t k tm j ev hm hans hi hn hij hj hk,
+   fun l evs R k n a ek j ev hm hans hesc hk hkj hj hkeep =>
+     clause_controller_keep l evs R k n a ek j ev hm hans hesc hk hkj hj hkeep⟩
 
 theorem controller_only_when_due : ControllerOnlyWhenDue step :=
   ⟨fun l evs i n t k tm m em hm hi hn him hmm hmv hfirst =>
@@ -57,6 +59,8 @@ theorem ids_unique : IdsUnique step := idsUnique
 theorem escalated_at_most_once : EscalatedAtMostOnce step := escalatedAtMostOnce
 
 theorem exactly_one_on_expiry : ExactlyOneOnExpiry step := exactlyOneOnExpiry
+
+theorem no_move_while_awaiting : NoMoveWhileAwaiting step := noMoveWhileAwaiting
 
 /--
 info: 'Notice.notice_reaches_someone' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -90,5 +94,9 @@ info: 'Notice.escalated_at_most_once' depends on axioms: [propext, Classical.cho
 info: 'Notice.exactly_one_on_expiry' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms exactly_one_on_expiry
+/--
+info: 'Notice.no_move_while_awaiting' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms no_move_while_awaiting
 
 end Notice

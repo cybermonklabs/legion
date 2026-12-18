@@ -37,12 +37,15 @@ theorem sent_onResult {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
   cases o with
   | reached => simp [onResult] at h
   | held => simp [onResult] at h; subst h; exact Or.inl rfl
-  | refused _ => exact Or.inr (sent_moveOn h)
-  | failed => exact sent_publish h
+  | refused _ => exact Or.inr (sent_moveOn (l := l) h)
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, hf⟩ <;> rw [hf] at h
+    · exact Or.inr (sent_moveOn h)
+    · simp at h; subst h; exact Or.inl rfl
 
 theorem sent_expire {l : Limits} {σ : State} {x y : Notice} (h : (expire l σ x).1 = some y) :
     y.sent = x.sent ∨ y.sent = σ.now := by
-  rcases expire_cases l σ x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he] at h
+  rcases expire_cases l σ x with ⟨-, -, he⟩ | he <;> rw [he] at h
   · exact Or.inr (sent_moveOn h)
   · simp at h; subst h; exact Or.inl rfl
 
@@ -100,12 +103,11 @@ def EscOk (x : Notice) (p : Option Notice × List Effect) : Prop :=
 
 theorem escOk_moveOn (l : Limits) (σ : State) (x : Notice) : EscOk x (moveOn l σ x) := by
   intro a ha
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, -, -, he⟩ |
-      ⟨hk, -, -, -, he⟩ <;> rw [he] at ha ⊢
+  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨hk, -, -, he⟩ <;> rw [he] at ha ⊢
   · simp at ha
   · simp at ha
   · simp at ha
-  · exact Or.inl ⟨rfl, by simp⟩
   · exact Or.inr ⟨_, rfl, toController_target _ _, by simpa [toController] using hk⟩
 
 theorem escOk_publish (l : Limits) (σ : State) (x : Notice) : EscOk x (publish l σ x) := by
@@ -129,9 +131,12 @@ theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x
   · cases o with
     | reached => intro a ha; simp [onResult] at ha
     | held => intro a ha; simp [onResult] at ha
-    | refused _ => exact escOk_moveOn _ _ x
-    | failed => exact escOk_publish _ _ x
-  · exact escOk_moveOn _ _ x
+    | refused _ => exact escOk_moveOn l _ x
+    | failed =>
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf]
+      · exact escOk_moveOn l _ x
+      · rw [← publish_of_canSend (l := l) hc]; exact escOk_publish l _ x
+  · exact escOk_moveOn l _ x
 
 /-- A publish to the controller leaves the notice held there, plain, under a keep that started at or
 before the step's time, or writes it into the outage item in the same step. -/
@@ -209,12 +214,11 @@ def RoleEscOk (l : Limits) (σ : State) (x : Notice) (p : Option Notice × List 
 
 theorem roleEscOk_moveOn (l : Limits) (σ : State) (x : Notice) : RoleEscOk l σ x (moveOn l σ x) := by
   intro a ha
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, -, hz, he⟩ |
-      ⟨hk, -, hc, -, he⟩ <;> rw [he] at ha ⊢
+  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨hk, -, hc, he⟩ <;> rw [he] at ha ⊢
   · simp at ha
   · simp at ha
   · simp at ha
-  · exact Or.inl ⟨rfl, hz⟩
   · exact Or.inr ⟨rfl, hk, hc⟩
 
 theorem roleEscOk_publish (l : Limits) (σ : State) (x : Notice) (ht : x.target ≠ .controller) :
@@ -234,25 +238,14 @@ theorem roleEscOk_settle (l : Limits) (σ : State) (x : Notice) : RoleEscOk l σ
 
 theorem keep_zero {a k : Nat} (h : a + k ≤ a) : k = 0 := by omega
 
-/-- The settle, in `mid`, of a notice a decision put at the controller under the decision's clock. -/
+/-- The settle, in `mid`, of a notice a decision put at the controller under the decision's clock:
+it awaits the answer to that publish, so it stays. -/
 theorem settle_after_toController {l : Limits} {s : State} {e : Event} {w : Notice}
-    (hne : ∀ t h tm, e ≠ .holder t h tm) (hk : w.kind = .plain)
-    (hc : (clocked s e).controller.takes = true) :
+    (_hne : ∀ t h tm, e ≠ .holder t h tm) (_hk : w.kind = .plain)
+    (_hc : (clocked s e).controller.takes = true) :
     settle l (mid l s e).1 (toController (clocked s e) w) = (some (toController (clocked s e) w), []) ∨
-      ((settle l (mid l s e).1 (toController (clocked s e) w)).1 = none ∧ l.keep = 0) := by
-  have hcs : canSend (mid l s e).1 (toController (clocked s e) w) = true := by
-    rw [← canSend_clocked_mid hne]; exact canSend_toController hk hc
-  cases hm : mustMove l (mid l s e).1 (toController (clocked s e) w)
-  · exact Or.inl (settle_of_stay hm)
-  · refine Or.inr ⟨?_, ?_⟩
-    · rw [settle_of_move hm, moveOn_plain_controller (by simpa [toController] using hk)
-        (toController_target _ _)]
-    · have hn : (mid l s e).1.now = (clocked s e).now := mid_now l s e
-      have hsent : (toController (clocked s e) w).sent = (clocked s e).now := rfl
-      unfold mustMove at hm
-      rw [hcs, hsent, hn, toController_target] at hm
-      simp only [Limits.bound, Bool.not_true, Bool.false_or] at hm
-      exact keep_zero (of_decide_eq_true hm)
+      ((settle l (mid l s e).1 (toController (clocked s e) w)).1 = none ∧ l.keep = 0) :=
+  Or.inl (settle_of_stay (by simp [mustMove, toController_awaiting]))
 
 /-- The first publish to the controller of a notice held at its recipient: the notice is held at the
 controller under a keep that starts at the step's time, or the keep is 0 and the notice ends. -/
@@ -295,7 +288,13 @@ theorem role_escalate {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
           (by simpa [toController] using hk) with hst | hst
       · rw [hst] at h'; simp at h'
       · rw [hst] at h'; simp at h'
-  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, he⟩ | ⟨-, he⟩⟩
+  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨-, -, he⟩⟩
+  · rw [he] at hsrc
+    rcases hsrc with h' | ⟨z, hz, h'⟩
+    · simp at h'
+    · exact atRole z (by rw [he]; exact hz) (by simp at hz; rw [← hz]; exact ht)
+        (by simp at hz; rw [← hz]; exact hxn) h'
   · rw [he] at hsrc
     rcases hsrc with h' | ⟨z, hz, h'⟩
     · simp at h'

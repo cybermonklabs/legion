@@ -159,6 +159,56 @@ def ExpiredAt (evs : List Event) (m : Nat) (n : Id) : Prop :=
 instance (evs : List Event) (m : Nat) (n : Id) : Decidable (ExpiredAt evs m n) := by
   unfold ExpiredAt; split <;> infer_instance
 
+/-- Event `e` is Envoy's answer to `x`'s current publish. -/
+def AnswerOf (e : Event) (x : Notice) : Prop :=
+  match e with
+  | .result n a _ _ => n = x.id ∧ a = x.attempts
+  | _ => False
+
+instance (e : Event) (x : Notice) : Decidable (AnswerOf e x) := by
+  unfold AnswerOf; split <;> infer_instance
+
+/-- At event `q` of the run, Envoy answers publish `a` of notice `n`. -/
+def AnswerAt (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Prop :=
+  match evs[q]? with
+  | some (.result m b _ _) => m = n ∧ b = a
+  | _ => False
+
+instance (evs : List Event) (q : Nat) (n : Id) (a : Nat) : Decidable (AnswerAt evs q n a) := by
+  unfold AnswerAt; split <;> infer_instance
+
+/-- Effect `g` of event `p`, where it is a publish (a delivery, or a publish to the controller), is
+answered at an event after `p` and at or before `j`. -/
+def AnsweredBy (evs : List Event) (p j : Nat) : Effect → Prop
+  | .deliver n _ a | .escalate n a => ∃ q, q < j + 1 ∧ p < q ∧ AnswerAt evs q n a
+  | _ => True
+
+instance (evs : List Event) (p j : Nat) (g : Effect) : Decidable (AnsweredBy evs p j g) := by
+  unfold AnsweredBy; split <;> infer_instance
+
+/-- Event `j` of the run comes at or after event `p`, at or past `p`'s time plus `R`. -/
+def ApartBy (evs : List Event) (p j : Nat) (R : Time) : Prop :=
+  match evs[p]?, evs[j]? with
+  | some ep, some ej => p ≤ j ∧ ep.time + R ≤ ej.time
+  | _, _ => False
+
+instance (evs : List Event) (p j : Nat) (R : Time) : Decidable (ApartBy evs p j R) := by
+  unfold ApartBy; split <;> infer_instance
+
+/-- The executor's answer bound, a contract of the runner and the executor: every publish the step
+asks is answered within `R`. Each publish of the run, at event `p`, has Envoy's answer at an event
+after `p` and at or before every event at or past `p`'s time plus `R`. The publish's own request
+times out (`requestTimeout`, 10 s, `packages/daemon/internal/notify/notify.go:25`, the HTTP client's
+`Timeout` at `:217` and `:228-229` on `origin/infra-3570/notice-core` `32d4468b`), and a timeout is
+the answer `failed` (#9473's row `receipt_timeout` → `failed`; `notify.ErrNotDelivered`,
+`notify.go:71-99`); the runner raises the answer as the notice's result (`settleOwed`,
+`internal/daemon/notice_core.go:416-424`). After a daemon restart between a publish and its answer,
+the runner's carry reads the lost answer as `held` (LEGION's rule (3), on the runner's side), so the
+answer still comes. -/
+def AnswersWithin (step : StepFn) (l : Limits) (evs : List Event) (R : Time) : Prop :=
+  ∀ p, p < evs.length → ∀ j, j < evs.length → ApartBy evs p j R →
+    ∀ g ∈ effectsAt step l evs p, AnsweredBy evs p j g
+
 /-- How held notice `x` may leave the core at event `e` with effects `effs` (R14: "No path refuses
 a notice or drops it on its own"): a session took its current publish, or the step writes it where
 R42 puts it, a plain notice into the outage item, an upgrade notice on its issue with its alert. -/
@@ -191,28 +241,38 @@ lag at a role (`Limits.bound`), and within the keep at the controller.
    eligible owner's running session, or starts an eligible owner that has no running session"): a
    raise whose recipient takes the notice after the step publishes it to that recipient, with a
    start of it where its holder is one Legion can start.
-3. Never waiting where it cannot be taken: after every step, each held notice's target takes it,
-   and no upgrade notice waits at the controller. So the core holds no notice for a holder that is
-   suspended, not admitted, not startable, of an ineligible issue, or absent, and none for a
-   controller that cannot take it.
+3. Never waiting where it cannot be taken, but for its answer: after every step, each held notice's
+   target takes it, and no upgrade notice waits at the controller, unless its current publish still
+   awaits Envoy's answer. So the core holds no notice for a holder that is suspended, not admitted,
+   not startable, of an ineligible issue, or absent, and none for a controller that cannot take it,
+   longer than the answer to its last publish takes. Restated from "each held notice's target takes
+   it": a notice whose publish has no answer stays put (#10368), so it can wait at a target that no
+   longer takes it until that answer comes.
 4. At once, at its raise (R42: "Where Legion cannot start the recipient, the controller gets the
    notice at once"): a raise whose recipient cannot take the notice after the step moves it on in
    that step.
-5. At once, later: a held notice whose target cannot take it after a step is taken in that step,
-   or moved on in it (R42: "A notice the controller itself cannot take goes to the project's
-   outage item").
-6. Within the bound at its recipient (design row 22: "A message that reaches no session in the hour
-   goes to the controller"; LEGION, 2026-12-18 04:39Z: on Envoy's dead letter, and at Envoy's keep
-   plus its longest expiry lag where no dead letter comes): in a run whose runner time never goes
-   back, every event at or past a raise's time plus the bound at its recipient (`Limits.bound`: the
-   keep plus the lag at a role, the keep at the controller) comes at or after an event at which a
-   session took the notice or the step moved it on from its recipient. Restated from "the raise's
-   time plus the keep": a notice at a role now waits for Envoy's dead letter until the keep plus the
-   lag, so a step that moves it on at the keep is the two clocks LEGION's rule removes.
-7. Within the keep at the controller (R42: "A notice the controller itself cannot take goes to the
-   project's outage item"): in such a run, every event at or past the time of a publish of the
-   notice to the controller plus the keep comes at or after an event at which a session took it or
-   the step wrote it into the outage item.
+5. At once, later, or at its answer: a held notice whose target cannot take it after a step is taken
+   in that step, or moved on in it (R42: "A notice the controller itself cannot take goes to the
+   project's outage item"), or still awaits the answer to its current publish, and then moves on at
+   that answer. Restated from "taken or moved on in that step", for the reason clause 3 gives.
+6. Within the bound at its recipient and the executor's answer bound (design row 22: "A message
+   that reaches no session in the hour goes to the controller"; LEGION, 2026-12-18 04:39Z: on
+   Envoy's dead letter, and at Envoy's keep plus its longest expiry lag where no dead letter comes):
+   in a run whose runner time never goes back and whose every publish is answered within `R`
+   (`AnswersWithin`), every event at or past a raise's time plus the bound at its recipient
+   (`Limits.bound`: the keep plus the lag at a role, the keep at the controller) plus `R` comes at
+   or after an event at which a session took the notice or the step moved it on from its recipient.
+   Restated from "the raise's time plus the keep", for two reasons: a notice at a role waits for
+   Envoy's dead letter until the keep plus the lag, so a step that moves it on at the keep is the
+   two clocks LEGION's rule removes; and a notice whose publish has no answer stays put (#10368), so
+   with no bound on the answer it could wait without end. The clause is weaker than the one it
+   replaces: it holds only under the executor's contract, and its deadline is later by the lag and
+   by `R`.
+7. Within the keep at the controller and the executor's answer bound (R42: "A notice the controller
+   itself cannot take goes to the project's outage item"): in such a run, every event at or past the
+   time of a publish of the notice to the controller plus the keep plus `R` comes at or after an
+   event at which a session took it or the step wrote it into the outage item. Restated, and weaker,
+   for the second reason clause 6 gives.
 
 Clauses 6 and 7 bound the core's act by the first event at or past the bound; that the runner gives
 an event, its tick, within its allowance r of that time is the runner's (INFRA-6532 R8), as
@@ -223,16 +283,20 @@ def NoticeReachesSomeone (step : StepFn) : Prop :=
       Sends y (step l s e).2) ∧
   (∀ l s n t k tm, find n s.notices = none → MayWait (step l s (.raise n t k tm)).1 t k →
     PublishedTo n t (holderOf (step l s (.raise n t k tm)).1 t) (step l s (.raise n t k tm)).2) ∧
-  (∀ l s e, ∀ y ∈ (step l s e).1.notices, MayWait (step l s e).1 y.target y.kind) ∧
+  (∀ l s e, ∀ y ∈ (step l s e).1.notices,
+    MayWait (step l s e).1 y.target y.kind ∨ y.awaiting = true) ∧
   (∀ l s n t k tm, find n s.notices = none →
     ¬ MayWait (step l s (.raise n t k tm)).1 t k → MovesOn n t k (step l s (.raise n t k tm)).2) ∧
   (∀ l s e n x, find n s.notices = some x → ¬ MayWait (step l s e).1 x.target x.kind →
-    ReachedBy e x ∨ MovesOn n x.target x.kind (step l s e).2) ∧
-  (∀ l evs i n t k tm j ev, Monotone evs → evs[i]? = some (.raise n t k tm) →
-    heldAt step l evs i n = none → i ≤ j → evs[j]? = some ev → tm + l.bound t ≤ ev.time →
+    ReachedBy e x ∨ MovesOn n x.target x.kind (step l s e).2 ∨
+      ∃ y ∈ (step l s e).1.notices, y.id = n ∧ y.awaiting = true) ∧
+  (∀ l evs R i n t k tm j ev, Monotone evs → AnswersWithin step l evs R →
+    evs[i]? = some (.raise n t k tm) → heldAt step l evs i n = none → i ≤ j → evs[j]? = some ev →
+    tm + l.bound t + R ≤ ev.time →
     ∃ m, i ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ MovesOn n t k (effectsAt step l evs m))) ∧
-  (∀ l evs k n a ek j ev, Monotone evs → Effect.escalate n a ∈ effectsAt step l evs k →
-    evs[k]? = some ek → k ≤ j → evs[j]? = some ev → ek.time + l.keep ≤ ev.time →
+  (∀ l evs R k n a ek j ev, Monotone evs → AnswersWithin step l evs R →
+    Effect.escalate n a ∈ effectsAt step l evs k → evs[k]? = some ek → k ≤ j → evs[j]? = some ev →
+    ek.time + l.keep + R ≤ ev.time →
     ∃ m, k ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ Effect.outage n ∈ effectsAt step l evs m))
 
 /-- `controller_only_when_due` (INFRA-3570 R42: "Where Legion cannot start the recipient, the
@@ -296,13 +360,17 @@ takes one alert of it, or the daemon writes the log line where no alert topic is
 controller gets no copy").
 
 1. Every publish to the controller is of a plain notice.
-2. After every step, no upgrade notice waits at the controller.
+2. No upgrade notice waits at the controller: a step from a state where none waits there leaves none
+   there, so none does in any run from the empty state. Restated from "after every step, from every
+   state": a notice whose publish has no answer stays put (#10368), so a step leaves as it is a
+   notice it finds at a place it may not wait while that notice awaits its answer.
 3. The issue write and the alert go only for an upgrade notice, together, each once in the step,
    and in the step that ends it, so an upgrade notice is alerted once.
 4. The outage item, the controller's person stage, takes only plain notices. -/
 def UpgradeNoticeNeverToController (step : StepFn) : Prop :=
   (∀ l s e n a, Unique s → Effect.escalate n a ∈ (step l s e).2 → kindOf s e n = some .plain) ∧
-  (∀ l s e, ∀ y ∈ (step l s e).1.notices, y.kind = .upgrade → y.target ≠ .controller) ∧
+  (∀ l s e, (∀ x ∈ s.notices, x.kind = .upgrade → x.target ≠ .controller) →
+    ∀ y ∈ (step l s e).1.notices, y.kind = .upgrade → y.target ≠ .controller) ∧
   (∀ l s e n, Unique s → (Effect.issue n ∈ (step l s e).2 ∨ Effect.alert n ∈ (step l s e).2) →
     kindOf s e n = some .upgrade ∧ find n (step l s e).1.notices = none ∧
       (step l s e).2.count (.issue n) = 1 ∧ (step l s e).2.count (.alert n) = 1) ∧
@@ -325,6 +393,24 @@ def NoStartForIneligible (step : StepFn) : Prop :=
 
 /-- Every state of every run holds one notice of each id (a producer's id names one notice). -/
 def IdsUnique (step : StepFn) : Prop := ∀ l evs, Unique (runOf step l State.init evs)
+
+/-- The notice an effect names. -/
+def Effect.id : Effect → Id
+  | .deliver n _ _ | .start n _ | .escalate n _ | .issue n | .alert n | .outage n => n
+
+/-- `no_move_while_awaiting` (ProtocolModels' Quint model, #10368, as LEGION relayed it on
+2026-12-18: "a notice whose current publish has no answer stays put: no move until that publish is
+answered"). So the core never sends a notice on while a copy of it may still be in flight to its
+target, across a daemon restart between the publish and its answer too.
+
+1. A step that publishes a notice's current attempt leaves the notice awaiting that publish's answer.
+2. A notice that awaits an answer stays as it is, and the step publishes, moves or ends nothing of it
+   (a start of its target aside), until the event that answers its current publish. -/
+def NoMoveWhileAwaiting (step : StepFn) : Prop :=
+  (∀ l s e n y, Unique s → find n (step l s e).1.notices = some y → Sends y (step l s e).2 →
+    y.awaiting = true) ∧
+  (∀ l s e n x, Unique s → find n s.notices = some x → x.awaiting = true → ¬ AnswerOf e x →
+    find n (step l s e).1.notices = some x ∧ ∀ g ∈ (step l s e).2, g.id = n → ∃ t, g = .start n t)
 
 /-- At event `i` of the run, a producer raises notice `n`, whose id the core does not hold: a new
 notice. A raise of an id the core holds changes nothing, so it starts no new notice. -/

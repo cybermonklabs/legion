@@ -10,12 +10,6 @@ The statements' proofs (`Cores.Notice.Proofs`) rest on these.
 
 namespace Notice
 
-/-! ## Effects name one notice -/
-
-/-- The notice an effect names. -/
-def Effect.id : Effect → Id
-  | .deliver n _ _ | .start n _ | .escalate n _ | .issue n | .alert n | .outage n => n
-
 /-- The effects end notice `x` where R42 puts it: a plain notice into the outage item, an upgrade
 notice on its issue with its alert. -/
 def EndEffects (x : Notice) (effs : List Effect) : Prop :=
@@ -82,18 +76,11 @@ theorem moveOn_id (l : Limits) (s : State) (x : Notice) : ∀ g ∈ (moveOn l s 
   · simp [Effect.id]
   · simp [Effect.id]
   · split
-    · split
-      · intro g hg
-        simp only [List.mem_append, List.mem_singleton] at hg
-        rcases hg with (hg | hg) | hg
-        · exact hs g hg
-        · exact hf g hg
-        · subst hg; rfl
-      · intro g hg
-        simp only [List.mem_append] at hg
-        rcases hg with hg | hg
-        · exact hs g hg
-        · exact hf g hg
+    · intro g hg
+      simp only [List.mem_append] at hg
+      rcases hg with hg | hg
+      · exact hs g hg
+      · exact hf g hg
     · simp [Effect.id]
 
 theorem moveOn_upgrade {l : Limits} {s : State} {x : Notice} (hk : x.kind = .upgrade) :
@@ -107,9 +94,7 @@ theorem moveOn_plain_controller {l : Limits} {s : State} {x : Notice} (hk : x.ki
 theorem moveOn_plain_role {l : Limits} {s : State} {x : Notice} {r : Role} (hk : x.kind = .plain)
     (ht : x.target = .role r) :
     moveOn l s x = if s.controller.takes then
-      if s.now + l.keep ≤ s.now then
-        (none, sendTo (toController s x) ++ startFor s (toController s x) ++ [.outage x.id])
-      else (some (toController s x), sendTo (toController s x) ++ startFor s (toController s x))
+      (some (toController s x), sendTo (toController s x) ++ startFor s (toController s x))
     else (none, [.outage x.id]) := by
   simp only [moveOn, hk, ht]
 
@@ -128,10 +113,7 @@ theorem moveOn_cases (l : Limits) (s : State) (x : Notice) :
     (x.kind = .plain ∧ x.target = .controller ∧ moveOn l s x = (none, [.outage x.id])) ∨
     (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = false ∧
       moveOn l s x = (none, [.outage x.id])) ∨
-    (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧ s.now + l.keep ≤ s.now ∧
-      moveOn l s x = (none, [.escalate x.id (x.attempts + 1)] ++
-        (if s.controller.startable then [.start x.id .controller] else []) ++ [.outage x.id])) ∨
-    (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧ ¬ s.now + l.keep ≤ s.now ∧
+    (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
       moveOn l s x = (some (toController s x), [.escalate x.id (x.attempts + 1)] ++
         (if s.controller.startable then [.start x.id .controller] else []))) := by
   cases hk : x.kind with
@@ -142,31 +124,28 @@ theorem moveOn_cases (l : Limits) (s : State) (x : Notice) :
     | role r =>
       rw [moveOn_plain_role hk ht, sendTo_toController, startFor_toController]
       by_cases hc : s.controller.takes = true
-      · by_cases hz : s.now + l.keep ≤ s.now
-        · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp, hc, hz, by simp [hc, hz]⟩)))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, by simp, hc, hz, by simp [hc, hz]⟩)))
+      · exact Or.inr (Or.inr (Or.inr ⟨rfl, by simp, hc, by simp [hc]⟩))
       · have hc' : s.controller.takes = false := by simpa using hc
         exact Or.inr (Or.inr (Or.inl ⟨rfl, by simp, hc', by simp [hc']⟩))
 
 theorem moveOn_movesOn (l : Limits) (s : State) (x : Notice) :
     MovesOn x.id x.target x.kind (moveOn l s x).2 := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-      ⟨hk, ht, -, -, he⟩ <;> rw [he] <;> simp [MovesOn, hk, Effect.escalates]
+  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+      ⟨hk, ht, -, he⟩ <;> rw [he] <;> simp [MovesOn, hk, Effect.escalates]
   exact ht
 
 theorem moveOn_none {l : Limits} {s : State} {x : Notice} (h : (moveOn l s x).1 = none) :
     EndEffects x (moveOn l s x).2 := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-      ⟨hk, -, -, -, he⟩ <;> rw [he] at h ⊢ <;> simp [EndEffects, hk] at h ⊢
+  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+      ⟨hk, -, -, he⟩ <;> rw [he] at h ⊢ <;> simp [EndEffects, hk] at h ⊢
 
 theorem moveOn_some {l : Limits} {s : State} {x y : Notice} (h : (moveOn l s x).1 = some y) :
     y = toController s x ∧ x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
-      ¬ s.now + l.keep ≤ s.now ∧
       (moveOn l s x).2 = [.escalate x.id (x.attempts + 1)] ++
         (if s.controller.startable then [.start x.id .controller] else []) := by
-  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-      ⟨hk, ht, hc, hz, he⟩ <;> rw [he] at h <;> simp at h
-  exact ⟨h.symm, hk, ht, hc, hz, by rw [he]⟩
+  rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+      ⟨hk, ht, hc, he⟩ <;> rw [he] at h <;> simp at h
+  exact ⟨h.symm, hk, ht, hc, by rw [he]⟩
 
 theorem publish_of_canSend {l : Limits} {s : State} {x : Notice} (h : canSend s x = true) :
     publish l s x = (some (bump x), sendTo (bump x) ++ startFor s (bump x)) := by
@@ -177,8 +156,38 @@ theorem publish_of_not {l : Limits} {s : State} {x : Notice} (h : canSend s x = 
   simp [publish, h]
 
 theorem mustMove_false {l : Limits} {s : State} {x : Notice} :
-    mustMove l s x = false ↔ canSend s x = true ∧ ¬ x.sent + l.bound x.target ≤ s.now := by
-  simp [mustMove]
+    mustMove l s x = false ↔
+      x.awaiting = true ∨ (canSend s x = true ∧ ¬ x.sent + l.bound x.target ≤ s.now) := by
+  cases h : x.awaiting <;> simp [mustMove, h]
+
+theorem mustMove_true {l : Limits} {s : State} {x : Notice} :
+    mustMove l s x = true ↔
+      x.awaiting = false ∧ (canSend s x = false ∨ x.sent + l.bound x.target ≤ s.now) := by
+  cases h : x.awaiting <;> simp [mustMove, h]
+
+theorem toController_awaiting (s : State) (x : Notice) : (toController s x).awaiting = true := rfl
+
+theorem bump_awaiting (x : Notice) : (bump x).awaiting = true := rfl
+
+theorem answered_awaiting (x : Notice) : (answered x).awaiting = false := rfl
+
+theorem answered_target (x : Notice) : (answered x).target = x.target := rfl
+
+theorem canSend_answered (s : State) (x : Notice) : canSend s (answered x) = canSend s x := rfl
+
+/-- Envoy's answer that `x`'s current publish failed: `x` moves on where it must, and is published
+again otherwise, under the same keep, whose bound has not ended. -/
+theorem failed_cases (l : Limits) (s : State) (x : Notice) :
+    (mustMove l s (answered x) = true ∧ onResult l s x .failed = moveOn l s x) ∨
+    (canSend s x = true ∧ ¬ x.sent + l.bound x.target ≤ s.now ∧
+      onResult l s x .failed = (some (bump x), sendTo (bump x) ++ startFor s (bump x))) := by
+  cases hm : mustMove l s (answered x)
+  · rcases mustMove_false.mp hm with ha | ⟨hc, hb⟩
+    · simp [answered] at ha
+    · refine Or.inr ⟨hc, hb, ?_⟩
+      simp only [onResult, hm, Bool.false_eq_true, ite_false]
+      exact publish_of_canSend hc
+  · exact Or.inl ⟨rfl, by simp [onResult, hm]⟩
 
 theorem settle_of_move {l : Limits} {s : State} {x : Notice} (h : mustMove l s x = true) :
     settle l s x = moveOn l s x := by
@@ -225,38 +234,45 @@ theorem keeps_onResult (l : Limits) (s : State) (x : Notice) (o : Outcome) :
     Keeps x (onResult l s x o) := by
   cases o with
   | reached => exact ⟨fun y hy => by simp [onResult] at hy, by simp [onResult]⟩
-  | held => exact ⟨fun y hy => by simp [onResult] at hy; subst hy; simp, by simp [onResult]⟩
+  | held => exact ⟨fun y hy => by simp [onResult] at hy; subst hy; simp [answered], by simp [onResult]⟩
   | refused _ => exact keeps_moveOn l s x
-  | failed => exact keeps_publish l s x
-
-theorem expire_role {l : Limits} {s : State} {x : Notice} {r : Role} (ht : x.target = .role r) :
-    expire l s x = moveOn l s x := by
-  simp [expire, ht]
+  | failed =>
+    rcases failed_cases l s x with ⟨-, he⟩ | ⟨hc, -, he⟩ <;> rw [he]
+    · exact keeps_moveOn l s x
+    · have := keeps_publish l s x
+      rwa [publish_of_canSend hc] at this
 
 theorem expire_controller {l : Limits} {s : State} {x : Notice} (ht : x.target = .controller) :
     expire l s x = (some x, []) := by
   simp [expire, ht]
 
-/-- A dead letter moves a notice at its recipient on, and leaves one at the controller as it is. -/
+/-- A dead letter moves a notice at its recipient that awaits no answer on, and leaves every other
+notice as it is. -/
 theorem expire_cases (l : Limits) (s : State) (x : Notice) :
-    (x.target ≠ .controller ∧ expire l s x = moveOn l s x) ∨
-      (x.target = .controller ∧ expire l s x = (some x, [])) := by
+    (x.target ≠ .controller ∧ x.awaiting = false ∧ expire l s x = moveOn l s x) ∨
+      expire l s x = (some x, []) := by
   cases ht : x.target with
-  | role r => exact Or.inl ⟨by simp, expire_role ht⟩
-  | controller => exact Or.inr ⟨rfl, expire_controller ht⟩
+  | role r =>
+    cases ha : x.awaiting with
+    | false => exact Or.inl ⟨by simp, rfl, by simp [expire, ht, ha]⟩
+    | true => exact Or.inr (by simp [expire, ht, ha])
+  | controller => exact Or.inr (expire_controller ht)
 
 theorem keeps_expire (l : Limits) (s : State) (x : Notice) : Keeps x (expire l s x) := by
-  rcases expire_cases l s x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he]
+  rcases expire_cases l s x with ⟨-, -, he⟩ | he <;> rw [he]
   · exact keeps_moveOn l s x
   · exact ⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩
 
 theorem settle_some_canSend {l : Limits} {s : State} {x y : Notice} (h : (settle l s x).1 = some y) :
-    canSend s y = true := by
+    canSend s y = true ∨ y.awaiting = true := by
   cases hm : mustMove l s x
-  · rw [settle_of_stay hm] at h; simp at h; subst h; exact (mustMove_false.mp hm).1
+  · rw [settle_of_stay hm] at h; simp at h; subst h
+    rcases mustMove_false.mp hm with ha | ⟨hc, -⟩
+    · exact Or.inr ha
+    · exact Or.inl hc
   · rw [settle_of_move hm] at h
     obtain ⟨rfl, hk, -, hc, -⟩ := moveOn_some h
-    exact canSend_toController hk hc
+    exact Or.inl (canSend_toController hk hc)
 
 /-! ## The holders an effect needs -/
 
@@ -287,12 +303,11 @@ theorem effOk_startFor (σ : State) (x : Notice) : ∀ g ∈ startFor σ x, EffO
   unfold startFor; split <;> simp_all [EffOk]
 
 theorem effOk_moveOn (l : Limits) (σ : State) (x : Notice) : ∀ g ∈ (moveOn l σ x).2, EffOk σ g := by
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, hc, -, he⟩ |
-      ⟨-, -, hc, -, he⟩ <;> rw [he] <;> clear he
+  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨-, -, hc, he⟩ <;> rw [he] <;> clear he
   · simp [EffOk]
   · simp [EffOk]
   · simp [EffOk]
-  · split <;> simp_all [EffOk, holderOf]
   · split <;> simp_all [EffOk, holderOf]
 
 theorem effOk_publish (l : Limits) (σ : State) (x : Notice) : ∀ g ∈ (publish l σ x).2, EffOk σ g := by
@@ -316,11 +331,15 @@ theorem effOk_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
   | reached => simp [onResult]
   | held => simp [onResult]
   | refused _ => exact effOk_moveOn l σ x
-  | failed => exact effOk_publish l σ x
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, he⟩ <;> rw [he]
+    · exact effOk_moveOn l σ x
+    · have := effOk_publish l σ x
+      rwa [publish_of_canSend hc] at this
 
 theorem effOk_expire (l : Limits) (σ : State) (x : Notice) :
     ∀ g ∈ (expire l σ x).2, EffOk σ g := by
-  rcases expire_cases l σ x with ⟨-, he⟩ | ⟨-, he⟩ <;> rw [he]
+  rcases expire_cases l σ x with ⟨-, -, he⟩ | he <;> rw [he]
   · exact effOk_moveOn l σ x
   · simp
 

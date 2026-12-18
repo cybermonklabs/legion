@@ -4,10 +4,11 @@ import Cores.Notice.UpgradeProofs
 # One notice through one step, for the run-level clauses
 
 `step_track`: a held notice is taken, moved on from its target, or still held at the same target
-under the same keep, with its bound not yet ended. `step_cause`: a move on from its target happens
-only where the target no longer takes it, at a refusal, at Envoy's dead letter of a notice at its
-recipient, or past its bound. `role_escalate`: a plain notice
-that leaves its recipient for the controller starts the controller's keep at the step's time.
+under the same keep, with its bound not yet ended or the answer to its current publish still to
+come. `step_cause`: a move on from its target happens only where the target no longer takes it, at
+a refusal, at Envoy's dead letter of a notice at its recipient, or past its bound. `role_escalate`:
+a plain notice that leaves its recipient for the controller starts the controller's keep at the
+step's time.
 -/
 
 namespace Notice
@@ -28,23 +29,28 @@ def ExpiredBy (e : Event) (x : Notice) : Prop :=
 theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
     evolve l s e x = (some x, []) ∨
     ((∀ t h tm, e ≠ .holder t h tm) ∧
-      ((RefusedBy e x ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
+      ((AnswerOf e x ∧ evolve l s e x = (some (answered x), [])) ∨
+       (RefusedBy e x ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
        (ExpiredBy e x ∧ x.target ≠ .controller ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
-       (canSend (clocked s e) x = true ∧
+       (AnswerOf e x ∧ canSend (clocked s e) x = true ∧
+         ¬ x.sent + l.bound x.target ≤ (clocked s e).now ∧
          evolve l s e x = (some (bump x), sendTo (bump x) ++ startFor (clocked s e) (bump x))) ∨
-       (canSend (clocked s e) x = false ∧ evolve l s e x = moveOn l (clocked s e) x))) := by
+       (AnswerOf e x ∧ mustMove l (clocked s e) (answered x) = true ∧
+         evolve l s e x = moveOn l (clocked s e) x))) := by
   rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ht, he⟩
   · exact Or.inl he
-  · cases o with
+  · have hne := result_not_holder x.id x.attempts o tm
+    have hans : AnswerOf (.result x.id x.attempts o tm) x := ⟨rfl, rfl⟩
+    cases o with
     | reached => exact absurd ⟨rfl, rfl⟩ hr
-    | held => exact Or.inl (by rw [he]; rfl)
-    | refused w => exact Or.inr ⟨result_not_holder _ _ _ _, Or.inl ⟨⟨rfl, rfl⟩, he⟩⟩
+    | held => exact Or.inr ⟨hne, Or.inl ⟨hans, by rw [he]; rfl⟩⟩
+    | refused w => exact Or.inr ⟨hne, Or.inr (Or.inl ⟨⟨rfl, rfl⟩, he⟩)⟩
     | failed =>
-      refine Or.inr ⟨result_not_holder _ _ _ _, Or.inr (Or.inr ?_)⟩
-      cases hc : canSend (clocked s (.result x.id x.attempts .failed tm)) x
-      · exact Or.inr ⟨rfl, by rw [he]; exact publish_of_not hc⟩
-      · exact Or.inl ⟨rfl, by rw [he]; exact publish_of_canSend hc⟩
-  · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inl ⟨rfl, ht, he⟩)⟩
+      rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨hm, hf⟩ |
+          ⟨hc, hb, hf⟩
+      · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inr ⟨hans, hm, by rw [he, hf]⟩)))⟩
+      · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inl ⟨hans, hc, hb, by rw [he, hf]⟩)))⟩
+  · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inr (Or.inl ⟨rfl, ht, he⟩))⟩
 
 theorem bump_fields (x : Notice) :
     (bump x).id = x.id ∧ (bump x).target = x.target ∧ (bump x).sent = x.sent ∧ (bump x).kind = x.kind :=
@@ -61,12 +67,12 @@ theorem movesOn_controller_iff {n : Id} {effs : List Effect} :
   simp [MovesOn]
 
 /-- One step on held notice `x`: taken, moved on from its target, or held at the same target under
-the same keep, whose bound has not ended. -/
+the same keep, whose bound has not ended or whose current publish awaits its answer. -/
 theorem step_track {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu : Unique s)
     (hx : find n s.notices = some x) :
     ReachedBy e x ∨ MovesOn n x.target x.kind (step l s e).2 ∨
       ∃ y, find n (step l s e).1.notices = some y ∧ y.target = x.target ∧ y.sent = x.sent ∧
-        y.kind = x.kind ∧ ¬ y.sent + l.bound y.target ≤ max s.now e.time := by
+        y.kind = x.kind ∧ (¬ y.sent + l.bound y.target ≤ max s.now e.time ∨ y.awaiting = true) := by
   by_cases hr : ReachedBy e x
   · exact Or.inl hr
   right
@@ -78,42 +84,46 @@ theorem step_track {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
       z.sent = x.sent → z.kind = x.kind →
       MovesOn n x.target x.kind (step l s e).2 ∨
         ∃ y, find n (step l s e).1.notices = some y ∧ y.target = x.target ∧ y.sent = x.sent ∧
-          y.kind = x.kind ∧ ¬ y.sent + l.bound y.target ≤ max s.now e.time := by
+          y.kind = x.kind ∧ (¬ y.sent + l.bound y.target ≤ max s.now e.time ∨ y.awaiting = true) := by
     intro z hz hzi hzt hzs hzk
     cases hm : mustMove l (mid l s e).1 z
     · right
       refine ⟨z, ?_, hzt, hzs, hzk, ?_⟩
       · rw [hf, hz]; simp [settle_of_stay hm]
-      · rw [← hmn]; exact (mustMove_false.mp hm).2
+      · rcases mustMove_false.mp hm with ha | ⟨-, hb⟩
+        · exact Or.inr ha
+        · rw [← hmn]; exact Or.inl hb
     · left
       have hmov := moveOn_movesOn l (mid l s e).1 z
       rw [← settle_of_move hm, hzi, hzt, hzk, hxn] at hmov
       exact hmov.mono (hset z hz)
-  rcases evolve_class l s e x hr with he | ⟨-, ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, he⟩ | ⟨-, he⟩⟩
+  have viaMove : evolve l s e x = moveOn l (clocked s e) x → MovesOn n x.target x.kind (step l s e).2 ∨
+      ∃ y, find n (step l s e).1.notices = some y ∧ y.target = x.target ∧ y.sent = x.sent ∧
+        y.kind = x.kind ∧ (¬ y.sent + l.bound y.target ≤ max s.now e.time ∨ y.awaiting = true) := by
+    intro he
+    left
+    have hmov := moveOn_movesOn l (clocked s e) x
+    rw [← he, hxn] at hmov
+    exact hmov.mono hev
+  rcases evolve_class l s e x hr with he | ⟨-, ⟨-, he⟩ | ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨-, -, he⟩⟩
   · exact settled x (by rw [he]) rfl rfl rfl rfl
-  · left
-    have hmov := moveOn_movesOn l (clocked s e) x
-    rw [← he, hxn] at hmov
-    exact hmov.mono hev
-  · left
-    have hmov := moveOn_movesOn l (clocked s e) x
-    rw [← he, hxn] at hmov
-    exact hmov.mono hev
+  · exact settled (answered x) (by rw [he]) rfl rfl rfl rfl
+  · exact viaMove he
+  · exact viaMove he
   · exact settled (bump x) (by rw [he]) rfl rfl rfl rfl
-  · left
-    have hmov := moveOn_movesOn l (clocked s e) x
-    rw [← he, hxn] at hmov
-    exact hmov.mono hev
+  · exact viaMove he
 
 /-- One step on the notice a raise of a new id makes: moved on from its recipient, or held there
-under a keep that starts at the step's time, whose bound has not ended. -/
+under a keep that starts at the step's time, whose bound has not ended or whose publish awaits its
+answer. -/
 theorem step_track_new {l : Limits} {s : State} {n : Id} {t : Target} {k : Kind} {tm : Time}
     (hu : Unique s) (hn : find n s.notices = none) :
     MovesOn n t k (step l s (.raise n t k tm)).2 ∨
       ∃ y, find n (step l s (.raise n t k tm)).1.notices = some y ∧ y.target = t ∧
-        y.sent = max s.now tm ∧ y.kind = k ∧ ¬ y.sent + l.bound y.target ≤ max s.now tm := by
+        y.sent = max s.now tm ∧ y.kind = k ∧
+          (¬ y.sent + l.bound y.target ≤ max s.now tm ∨ y.awaiting = true) := by
   obtain ⟨hf, hp, hset, -⟩ := step_new (l := l) (t := t) (k := k) (tm := tm) hu hn
-  have hmn := mid_now l s (.raise n t k tm)
   have hfr : (fresh (clocked s (.raise n t k tm)) n t k).target = t := fresh_target _ _ _ _
   cases hc : canSend (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)
   · left
@@ -124,17 +134,11 @@ theorem step_track_new {l : Limits} {s : State} {n : Id} {t : Target} {k : Kind}
     have hz : (publish l (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)).1 =
         some (bump (fresh (clocked s (.raise n t k tm)) n t k)) := by
       rw [hpe]
-    cases hm : mustMove l (mid l s (.raise n t k tm)).1 (bump (fresh (clocked s (.raise n t k tm)) n t k))
-    · right
-      refine ⟨bump (fresh (clocked s (.raise n t k tm)) n t k), ?_, hfr, rfl, rfl, ?_⟩
-      · rw [hf, hz]; simp [settle_of_stay hm]
-      · have := (mustMove_false.mp hm).2
-        rw [hmn] at this; exact this
-    · left
-      have hmov := moveOn_movesOn l (mid l s (.raise n t k tm)).1
-        (bump (fresh (clocked s (.raise n t k tm)) n t k))
-      rw [← settle_of_move hm] at hmov
-      exact hmov.mono (hset _ hz)
+    have hm : mustMove l (mid l s (.raise n t k tm)).1 (bump (fresh (clocked s (.raise n t k tm)) n t k)) =
+        false := by simp [mustMove, bump_awaiting]
+    right
+    refine ⟨bump (fresh (clocked s (.raise n t k tm)) n t k), ?_, hfr, rfl, rfl, Or.inr rfl⟩
+    rw [hf, hz]; simp [settle_of_stay hm]
 
 /-- An effect that moves notice `n` on from target `t`. -/
 def MoveEff (n : Id) (t : Target) (g : Effect) : Prop :=
@@ -205,13 +209,19 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     intro z hzt hzs hzk hcz
     apply settle_of_stay
     apply mustMove_false.mpr
-    exact ⟨hcz, by rw [hzs, hzt, hmn]; exact hk⟩
-  rcases evolve_class l s e x hr with he | ⟨hne, ⟨hrf, -⟩ | ⟨hexp, hxt, -⟩ | ⟨hc, he⟩ | ⟨hc, -⟩⟩
+    exact Or.inr ⟨hcz, by rw [hzs, hzt, hmn]; exact hk⟩
+  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨hrf, -⟩ | ⟨hexp, hxt, -⟩ |
+      ⟨-, -, -, he⟩ | ⟨-, hmv, -⟩⟩
   · rw [he] at hsrc
     rcases hsrc with h | ⟨z, hz, h⟩
     · simp at h
     · simp at hz; subst hz
       rw [stays x rfl rfl rfl hcm] at h; simp at h
+  · rw [he] at hsrc
+    rcases hsrc with h | ⟨z, hz, h⟩
+    · simp at h
+    · simp at hz; subst hz
+      rw [stays (answered x) rfl rfl rfl (by rw [canSend_answered]; exact hcm)] at h; simp at h
   · exact hf hrf
   · exact hd ⟨hexp, hxt⟩
   · rw [he] at hsrc
@@ -219,7 +229,9 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     · exact moveEff_not_send (y := bump x) hge h
     · simp at hz; subst hz
       rw [stays (bump x) rfl rfl rfl (by rw [canSend_bump]; exact hcm)] at h; simp at h
-  · rw [canSend_clocked_mid hne, hcm] at hc; cases hc
+  · rcases mustMove_true.mp hmv with ⟨-, hc | hb⟩
+    · rw [canSend_answered, canSend_clocked_mid hne, hcm] at hc; cases hc
+    · exact hk hb
 
 /-- At a raise of a new id, a move on from the recipient happens only where the recipient does not
 take the notice, or where its bound is 0. -/
@@ -247,19 +259,14 @@ theorem step_cause_new {l : Limits} {s : State} {n : Id} {t : Target} {k : Kind}
   · rw [hpe] at h; exact moveEff_not_send hge' h
   · rw [hpe] at hz; simp at hz; subst hz
     have hst : settle l (mid l s (.raise n t k tm)).1 (bump (fresh (clocked s (.raise n t k tm)) n t k)) =
-        (some (bump (fresh (clocked s (.raise n t k tm)) n t k)), []) := by
-      apply settle_of_stay
-      apply mustMove_false.mpr
-      refine ⟨by rw [canSend_bump]; exact hcm, ?_⟩
-      show ¬ (max s.now tm) + l.bound (fresh (clocked s (.raise n t k tm)) n t k).target ≤
-        (mid l s (.raise n t k tm)).1.now
-      rw [mid_now, hfr]; exact hk
+        (some (bump (fresh (clocked s (.raise n t k tm)) n t k)), []) :=
+      settle_of_stay (by simp [mustMove, bump_awaiting])
     rw [hst] at h; simp at h
 
 theorem outage_none_moveOn {l : Limits} {σ : State} {x : Notice} {m : Id}
     (h : Effect.outage m ∈ (moveOn l σ x).2) : (moveOn l σ x).1 = none := by
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, -, -, he⟩ |
-      ⟨-, -, -, -, he⟩ <;> rw [he] at h ⊢
+  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨-, -, -, he⟩ <;> rw [he] at h ⊢
   all_goals first | rfl | (split at h <;> simp at h)
 
 theorem outage_none_publish {l : Limits} {σ : State} {x : Notice} {m : Id}
@@ -285,8 +292,11 @@ theorem outage_none_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {m 
   · cases o with
     | reached => rfl
     | held => simp [onResult] at h
-    | refused _ => exact outage_none_moveOn h
-    | failed => exact outage_none_publish h
+    | refused _ => exact outage_none_moveOn (l := l) h
+    | failed =>
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf] at h ⊢
+      · exact outage_none_moveOn h
+      · rw [← publish_of_canSend (l := l) hc] at h ⊢; exact outage_none_publish h
   · exact outage_none_moveOn h
 
 /-- An outage write ends the notice in its step. -/
@@ -311,19 +321,22 @@ theorem outage_ends {l : Limits} {s : State} {e : Event} {n : Id} (hu : Unique s
       · rw [hz]; exact outage_none_settle h'
     · exact absurd rfl ((step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).2 _ h)
 
-/-- Every notice a step leaves held has a bound that has not ended. -/
+/-- Every notice a step leaves held has a bound that has not ended, or awaits the answer to its
+current publish. -/
 theorem step_kept_fresh (l : Limits) (s : State) (e : Event) :
-    ∀ y ∈ (step l s e).1.notices, ¬ y.sent + l.bound y.target ≤ (step l s e).1.now := by
+    ∀ y ∈ (step l s e).1.notices,
+      ¬ y.sent + l.bound y.target ≤ (step l s e).1.now ∨ y.awaiting = true := by
   intro y hy
   have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy
   obtain ⟨z, -, hz⟩ := mem_sweepNotices.mp hy'
-  show ¬ y.sent + l.bound y.target ≤ (mid l s e).1.now
+  show ¬ y.sent + l.bound y.target ≤ (mid l s e).1.now ∨ y.awaiting = true
   cases hm : mustMove l (mid l s e).1 z
   · rw [settle_of_stay hm] at hz; simp at hz; subst hz
-    exact (mustMove_false.mp hm).2
+    rcases mustMove_false.mp hm with ha | ⟨-, hb⟩
+    · exact Or.inr ha
+    · exact Or.inl hb
   · rw [settle_of_move hm] at hz
-    obtain ⟨rfl, -, -, -, hk, -⟩ := moveOn_some hz
-    rw [toController_target]
-    exact hk
+    obtain ⟨rfl, -⟩ := moveOn_some hz
+    exact Or.inr (toController_awaiting _ _)
 
 end Notice

@@ -90,9 +90,15 @@ structure Notice where
   attempts : Nat
   /-- It went on to the controller. -/
   escalated : Bool
-  /-- When its publish to its current target went out: that target's keep ends at `sent` plus the
-  keep. -/
+  /-- When its publish to its current target went out: that target's bound ends at `sent` plus
+  `Limits.bound` of the target. -/
   sent : Time
+  /-- Its current publish has no answer yet: set by the publish of its current attempt (a `deliver`
+  or an `escalate`), cleared by Envoy's answer to that attempt. A notice that awaits an answer stays
+  put: no move until that publish is answered (ProtocolModels' Quint model, #10368, as LEGION
+  relayed it on 2026-12-18), so the core never moves a notice while its copy may be in flight to
+  its current target, across a daemon restart between the publish and its answer too. -/
+  awaiting : Bool
   deriving DecidableEq, Repr
 
 /-- Where a notice waits now: its recipient, until it went on to the controller. -/

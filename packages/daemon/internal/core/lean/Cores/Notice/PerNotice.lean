@@ -24,18 +24,18 @@ structure Dec (σ : State) (x : Notice) (p : Option Notice × List Effect) : Pro
 
 theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l σ x) := by
   refine ⟨keeps_moveOn l σ x, ?_, ?_, ?_, ?_, moveOn_none⟩
-  · rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] <;> intro h
+  · rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] <;> intro h
     · exact ⟨hk, rfl⟩
     all_goals first | (simp at h; done) | (split at h <;> simp at h)
   · intro a ha
-    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
+    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
   · intro ha
-    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ | ⟨hk, -, -, -, he⟩ |
-        ⟨hk, -, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
+    rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
+        ⟨hk, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
   · intro y hy
-    obtain ⟨rfl, -, -, -, -, he⟩ := moveOn_some hy
+    obtain ⟨rfl, -, -, -, he⟩ := moveOn_some hy
     refine Or.inr ?_
     rw [he]
     unfold Sends; rw [toController_target]; simp [toController]
@@ -106,8 +106,12 @@ theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) (ho : 
   | reached => exact absurd rfl ho
   | held =>
     refine ⟨keeps_onResult l σ x .held, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
+    exact Or.inl ⟨rfl, rfl, rfl⟩
   | refused _ => exact dec_moveOn l σ x
-  | failed => exact dec_publish l σ x
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, he⟩ <;> rw [he]
+    · exact dec_moveOn l σ x
+    · rw [← publish_of_canSend hc]; exact dec_publish l σ x
 
 theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     evolve l s e x = (some x, []) ∨
@@ -126,7 +130,7 @@ theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
     split
     · rename_i h
       subst h
-      rcases expire_cases l (clocked s (.expired x.id tm)) x with ⟨ht, he⟩ | ⟨-, he⟩
+      rcases expire_cases l (clocked s (.expired x.id tm)) x with ⟨ht, -, he⟩ | he
       · exact Or.inr (Or.inr ⟨tm, rfl, ht, he⟩)
       · exact Or.inl he
     · exact Or.inl rfl

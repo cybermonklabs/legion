@@ -89,7 +89,7 @@ instance : Wire Holder where
 
 instance : Wire Notice where
   put x rest := Wire.put x.id <| Wire.put x.to <| Wire.put x.kind <| Wire.put x.created <|
-    Wire.put x.attempts <| Wire.put x.escalated <| Wire.put x.sent rest
+    Wire.put x.attempts <| Wire.put x.escalated <| Wire.put x.sent <| Wire.put x.awaiting rest
   get bs := do
     let (id, bs) ← Wire.get bs
     let (to, bs) ← Wire.get bs
@@ -98,7 +98,8 @@ instance : Wire Notice where
     let (attempts, bs) ← Wire.get bs
     let (escalated, bs) ← Wire.get bs
     let (sent, bs) ← Wire.get bs
-    pure (⟨id, to, kind, created, attempts, escalated, sent⟩, bs)
+    let (awaiting, bs) ← Wire.get bs
+    pure (⟨id, to, kind, created, attempts, escalated, sent, awaiting⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire State where
@@ -260,7 +261,7 @@ instance : Mark Holder where
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.to, Mark.mark (p + 3) x.kind,
     Mark.mark (p + 4) x.created, Mark.mark (p + 5) x.attempts, Mark.mark (p + 6) x.escalated,
-    Mark.mark (p + 7) x.sent⟩
+    Mark.mark (p + 7) x.sent, Mark.mark (p + 8) x.awaiting⟩
 
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.notices, Mark.mark (p + 2) x.holders,

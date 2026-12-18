@@ -51,14 +51,16 @@ theorem step_effOk (l : Limits) (s : State) (e : Event) :
   · obtain ⟨z, -, hz⟩ := mem_sweepEffects.mp hg
     exact effOk_settle l _ z g hz
 
-/-- After every step, each held notice may wait at its target. -/
+/-- After every step, each held notice may wait at its target, or awaits the answer to its current
+publish. -/
 theorem step_mayWait (l : Limits) (s : State) (e : Event) :
-    ∀ y ∈ (step l s e).1.notices, MayWait (step l s e).1 y.target y.kind := by
+    ∀ y ∈ (step l s e).1.notices, MayWait (step l s e).1 y.target y.kind ∨ y.awaiting = true := by
   intro y hy
   have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy
-  refine (mayWait_congr (σ' := (mid l s e).1) rfl rfl _ _).mpr ?_
   obtain ⟨z, -, hz⟩ := mem_sweepNotices.mp hy'
-  exact (canSend_iff _ _).mp (settle_some_canSend hz)
+  rcases settle_some_canSend hz with hc | ha
+  · exact Or.inl ((mayWait_congr (σ' := (mid l s e).1) rfl rfl _ _).mpr ((canSend_iff _ _).mp hc))
+  · exact Or.inr ha
 
 /-! ## One notice of each id -/
 

@@ -271,6 +271,62 @@ theorem issue_once_core {σ σ₂ : State} {l : Limits} {x : Notice} {q : Option
       rw [hi0, ha0, hz, ← hzk.1]
       simp [hset, ← hzk.2.2.1, hk]
 
+theorem moveOn_some_plain {l : Limits} {σ : State} {x y : Notice} (h : (moveOn l σ x).1 = some y) :
+    y.kind = .plain := by
+  obtain ⟨rfl, hk, -⟩ := moveOn_some h
+  simpa [toController] using hk
+
+/-- A decision that keeps an upgrade notice keeps it at the target it was at. -/
+theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
+    (h : (onResult l σ x o).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
+  cases o with
+  | reached => simp [onResult] at h
+  | held => simp [onResult] at h; subst h; rfl
+  | refused _ =>
+    have h' : (moveOn l σ x).1 = some y := h
+    rw [moveOn_some_plain h'] at hk; cases hk
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, hf⟩ | ⟨-, -, hf⟩ <;> rw [hf] at h
+    · rw [moveOn_some_plain h] at hk; cases hk
+    · simp at h; subst h; rfl
+
+theorem expire_upgrade_target {l : Limits} {σ : State} {x y : Notice}
+    (h : (expire l σ x).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
+  rcases expire_cases l σ x with ⟨-, -, he⟩ | he <;> rw [he] at h
+  · rw [moveOn_some_plain h] at hk; cases hk
+  · simp at h; subst h; rfl
+
+/-- No upgrade notice at the controller before the event's own change, none after it. -/
+theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
+    (hpre : ∀ x ∈ s.notices, x.kind = .upgrade → x.target ≠ .controller) :
+    ∀ z ∈ (mid l s e).1.notices, z.kind = .upgrade → z.target ≠ .controller := by
+  rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
+      ⟨n, tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] <;> intro z hz hk
+  · rcases List.mem_append.mp hz with hz | hz
+    · exact hpre z hz hk
+    · have hz' := Option.mem_toList.mp hz
+      cases hc : canSend (clocked s (.raise n t k tm)) (fresh (clocked s (.raise n t k tm)) n t k)
+      · rw [publish_of_not hc] at hz'
+        rw [moveOn_some_plain hz'] at hk; cases hk
+      · rw [publish_of_canSend hc] at hz'
+        simp at hz'; subst hz'
+        intro ht
+        have hk' : (fresh (clocked s (.raise n t k tm)) n t k).kind = .upgrade := hk
+        have ht' : (fresh (clocked s (.raise n t k tm)) n t k).target = .controller := ht
+        simp [canSend, hk', ht'] at hc
+  · rcases mem_update hz with hz | hz
+    · exact hpre z hz hk
+    · rw [onResult_upgrade_target hz hk]; exact hpre x (find_some hf).1 (by
+        have := ((keeps_onResult l _ x o).1 z hz).2.2.1; rw [← this]; exact hk)
+  · rcases mem_update hz with hz | hz
+    · exact hpre z hz hk
+    · rw [expire_upgrade_target hz hk]; exact hpre x (find_some hf).1 (by
+        have := ((keeps_expire l _ x).1 z hz).2.2.1; rw [← this]; exact hk)
+  · have hz' : z ∈ (setHolder (clocked s _) t h).notices := hz
+    rw [setHolder_notices] at hz'
+    exact hpre z hz' hk
+  · exact hpre z hz hk
+
 /-- `upgrade_notice_never_to_controller`. -/
 theorem upgradeNoticeNeverToController : UpgradeNoticeNeverToController step := by
   refine ⟨?_, ?_, ?_, ?_⟩
@@ -278,8 +334,14 @@ theorem upgradeNoticeNeverToController : UpgradeNoticeNeverToController step := 
     obtain ⟨k, hk, hp⟩ := named_kind (l := l) (e := e) hu hg rfl (by intro t h; cases h)
       (fun k => k = .plain) (fun σ x p hd hxn hm => hd.escalate a (hxn ▸ hm))
     exact hk.trans (congrArg some hp)
-  · intro l s e y hy hk ht
-    exact (step_mayWait l s e y hy).2 ⟨hk, ht⟩
+  · intro l s e hpre y hy hk ht
+    have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy
+    obtain ⟨z, hz, hzy⟩ := mem_sweepNotices.mp hy'
+    cases hm : mustMove l (mid l s e).1 z
+    · rw [settle_of_stay hm] at hzy; simp at hzy; subst hzy
+      exact mid_no_upgrade_controller l s e hpre z hz hk ht
+    · rw [settle_of_move hm] at hzy
+      rw [moveOn_some_plain hzy] at hk; cases hk
   · intro l s e n hu hia
     have hci : ∀ t, Effect.issue n ≠ .start n t := by intro t h; cases h
     have hca : ∀ t, Effect.alert n ≠ .start n t := by intro t h; cases h

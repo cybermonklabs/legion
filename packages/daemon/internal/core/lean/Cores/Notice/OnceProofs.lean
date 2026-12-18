@@ -23,7 +23,7 @@ def FailedBy (e : Event) (x : Notice) : Prop :=
 
 theorem moveOn_at_controller {l : Limits} {σ : State} {y : Notice} (ht : y.target = .controller)
     (m : Id) : (moveOn l σ y).1 = none ∧ ∀ a, Effect.escalate m a ∉ (moveOn l σ y).2 := by
-  rcases moveOn_cases l σ y with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, hne, -⟩ | ⟨-, hne, -⟩ | ⟨-, hne, -⟩
+  rcases moveOn_cases l σ y with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, hne, -⟩ | ⟨-, hne, -⟩
   · rw [he]; simp
   · rw [he]; simp
   all_goals exact absurd ht hne
@@ -55,13 +55,13 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
         (σ := clocked s (.result y.id y.attempts (.refused w) tm)) ht m
       exact ⟨(fun z hz => by simp only [onResult] at hz; rw [hn] at hz; cases hz),
         fun a ha => absurd ha (hesc a)⟩
-    | failed => exact ⟨(fun z hz => by
-          cases hc : canSend (clocked s (.result y.id y.attempts .failed tm)) y
-          · simp only [onResult] at hz; rw [publish_of_not hc] at hz
-            rw [(moveOn_at_controller (l := l) ht m).1] at hz; cases hz
-          · simp only [onResult] at hz; rw [publish_of_canSend hc] at hz
-            simp at hz; subst hz; exact ht),
-        fun _ _ => ⟨rfl, rfl⟩⟩
+    | failed =>
+      rcases failed_cases l (clocked s (.result y.id y.attempts .failed tm)) y with ⟨-, hf⟩ |
+          ⟨-, -, hf⟩ <;> rw [hf]
+      · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l)
+          (σ := clocked s (.result y.id y.attempts .failed tm)) ht m
+        exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a ha => absurd ha (hesc a)⟩
+      · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), fun _ _ => ⟨rfl, rfl⟩⟩
   · exact absurd ht hne
 
 /-- With one notice of each id, a step on a notice at the controller leaves it there or ends it. -/
@@ -176,14 +176,11 @@ theorem countP_escalates_sendTo (y : Notice) (n : Id) : (sendTo y).countP (Effec
 
 theorem countP_escalates_moveOn (l : Limits) (σ : State) (x : Notice) (n : Id) :
     (moveOn l σ x).2.countP (Effect.escalates n) ≤ 1 := by
-  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, -, -, he⟩ |
-      ⟨-, -, -, -, he⟩ <;> rw [he]
+  rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
+      ⟨-, -, -, he⟩ <;> rw [he]
   · simp [Effect.escalates]
   · simp [Effect.escalates]
   · simp [Effect.escalates]
-  · have h1 := countP_escalates_one x.id n (x.attempts + 1)
-    split <;> simp only [List.countP_append, List.countP_cons, List.countP_nil, Effect.escalates] at h1 ⊢ <;>
-      simp at h1 ⊢ <;> omega
   · have h1 := countP_escalates_one x.id n (x.attempts + 1)
     split <;> simp only [List.countP_append, List.countP_cons, List.countP_nil, Effect.escalates] at h1 ⊢ <;>
       simp at h1 ⊢ <;> omega
@@ -208,9 +205,12 @@ theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice
   · cases o with
     | reached => simp [onResult]
     | held => simp [onResult]
-    | refused _ => exact countP_escalates_moveOn _ _ x n
-    | failed => exact countP_escalates_publish _ _ x n
-  · exact countP_escalates_moveOn _ _ x n
+    | refused _ => exact countP_escalates_moveOn l _ x n
+    | failed =>
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf]
+      · exact countP_escalates_moveOn l _ x n
+      · rw [← publish_of_canSend (l := l) hc]; exact countP_escalates_publish l _ x n
+  · exact countP_escalates_moveOn l _ x n
 
 theorem escalates_of_countP {L : List Effect} {n : Id} (h : 0 < L.countP (Effect.escalates n)) :
     ∃ a, Effect.escalate n a ∈ L := by
