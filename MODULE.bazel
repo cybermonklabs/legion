@@ -620,6 +620,31 @@ playwright_browsers(
     ],
 )
 
+# The host files the Dispatch e2e harness's programs read beside their binaries, which neither the
+# runner key nor a declared tool holds (packages/dispatch/BUILD.bazel's e2e_shared_inputs holds this
+# repository's host-runtime.json): OpenSSL's configuration, which `openssl genrsa` and each stack's
+# Postgres read; the user database and the name service's configuration, through which initdb,
+# postgres, bash and unshare look this user up; and the loader's cache and os-release, which every
+# program the harness runs and Playwright read. The runner's /etc/hosts and /etc/resolv.conf hold
+# the machine's own name and name servers, which differ from runner to runner, so the harness reads
+# declared copies of them instead (packages/dispatch/e2e/own-network.sh).
+host_files = use_repo_rule("//bazel:host_files.bzl", "host_files")
+
+host_files(
+    name = "dispatch_e2e_host",
+    files = [
+        "/etc/group",
+        "/etc/host.conf",
+        "/etc/ld.so.cache",
+        "/etc/nsswitch.conf",
+        "/etc/os-release",
+        "/etc/passwd",
+        "/etc/ssl/openssl.cnf",
+        "/usr/lib/os-release",
+        "/usr/lib/ssl/openssl.cnf",
+    ],
+)
+
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
 # its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test

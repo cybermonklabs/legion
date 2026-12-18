@@ -143,7 +143,9 @@ if [ -n "$own_port" ]; then
   port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
     DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
-  listen=(python3 "$held_port" exec)
+  # -S: held-port.py imports the standard library alone, so python3 reads no site directory's
+  # .pth files, which no test's key holds.
+  listen=(python3 -S "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
     listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
   fi

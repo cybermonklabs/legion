@@ -490,7 +490,9 @@ _E2E_UNREAD = [
 # What the browser step targets read of this package, every file but _E2E_UNREAD's and the spec
 # files (each target declares the specs it runs), and the files of other packages that every target
 # reads. As _LANE_DATA does, it leaves out what a run writes in the checkout: this tree's web dist
-# is :web_dist, a build output, and a report or a dist a local run left behind is no input.
+# is :web_dist, a build output, and a report or a dist a local run left behind is no input. The
+# host files the harness's programs read beside their binaries are keyed by
+# @dispatch_e2e_host//:host-runtime.json (MODULE.bazel), which every browser target holds here.
 filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
@@ -505,7 +507,7 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ],
-    ) + _LANE_LABELS,
+    ) + _LANE_LABELS + ["@dispatch_e2e_host//:host-runtime.json"],
 )
 
 # What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package

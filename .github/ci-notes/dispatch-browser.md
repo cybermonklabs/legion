@@ -1427,8 +1427,10 @@ fetches and holds each archive of to its sha256 (`bazel/chromium.bzl`, the `play
 tool of `bazel/tools/defs.bzl`), so their keys hold the browser's bytes. The repository's
 `host-runtime.json` holds the digests of the host libraries Chrome and its headless shell load, of
 those they open at run time with dlopen, of the host's fonts, compiled locales and zone files, and
-of the loader's cache, os-release and Vulkan layer directories, so a runner image that changes any
-of them gives those targets other keys.
+of the Vulkan layer directories, so a runner image that changes any of them gives those targets
+other keys. The host files every program of the harness reads, the loader's cache and os-release
+among them, are keyed by `@dispatch_e2e_host` (`bazel/host_files.bzl`), which every browser target
+holds through `:e2e_shared_inputs`.
 
 The 4-minute budget: this step downloads browsers only, and Playwright makes up to
 five attempts, across its download hosts, inside it. Of the 339 s maximum above,

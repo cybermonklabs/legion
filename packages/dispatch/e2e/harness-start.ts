@@ -237,9 +237,10 @@ async function keepPort(
   const name = `the port keeper for ${listener.name}`;
   const portFile = join(dir, `${listener.id}.port`);
   const socket = join(dir, `${listener.id}.sock`);
+  // -S, as e2e/run-server.sh runs held-port.py: it imports the standard library alone.
   const { child } = supervisor.startPiped(
     name,
-    ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
+    ["python3", "-S", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
     dispatchPackage,
     environment
   );

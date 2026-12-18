@@ -12,13 +12,14 @@ programs), of each library of `opened` the loader's cache names, which Chromium 
 with dlopen and ldd does not list, with that library's own closure, of each file of the host's
 fontconfig configuration and font directories, from which Chromium draws text, of each file of
 glibc's compiled locales and its locale aliases and conversion modules, of the zone files a process
-reads for its local time, and of the host files that choose what the browser loads: the loader's
-cache, the os-release Playwright names the host's platform from and the Vulkan loader's layer
-directories. The repository watches each of them, so a host whose libraries, fonts, locales, zones
-or those files differ fetches it again and gives every test that holds it another key. A host that
-is not Linux x86_64 cannot run them, and its host-runtime.json names the host and no digest: every
-test that holds them is an x86_64 test (the filegroup's target_compatible_with), which no such host
-runs.
+reads for its local time, and of the Vulkan loader's layer directories, which only the browser
+lists. The repository watches each of them, and the loader's cache, which names the library dlopen
+opens for each soname, so a host whose libraries, fonts, locales, zones or layers differ fetches it
+again and gives every test that holds it another key. The host files that every program the harness
+runs reads, the loader's cache among them, are keyed apart (bazel/host_files.bzl, MODULE.bazel's
+dispatch_e2e_host). A host that is not Linux x86_64 cannot run them, and its host-runtime.json names
+the host and no digest: every test that holds them is an x86_64 test (the filegroup's
+target_compatible_with), which no such host runs.
 """
 
 # The host's fontconfig configuration, the font directories Ubuntu's fonts.conf names, and the
@@ -35,10 +36,10 @@ _LOCALES = [
     "/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache",
 ]
 
-# The host files that choose what the browser loads, beside its libraries: the loader's cache, which
-# names the library dlopen opens for each soname; the os-release Playwright reads to name the host's
-# platform; and the directories the Vulkan loader Chromium starts lists for layers.
-_SYSTEM = ["/etc/ld.so.cache", "/etc/os-release", "/usr/lib/os-release", "/etc/vulkan"]
+# The directories the Vulkan loader Chromium starts lists for layers: a layer a host installs there
+# is loaded into the browser. A host may have none of their files, which keys nothing of them but
+# their absence.
+_VULKAN = ["/etc/vulkan"]
 
 # The zone files a process reads for its local time: /etc/localtime where TZ is unset, and glibc's
 # UTC zone where TZ=UTC, as packages/dispatch/e2e/embedder-run.sh and ask-card-run.sh set it.
@@ -98,7 +99,7 @@ def _libraries(rctx, program):
 def _opened(rctx, sonames):
     """{soname: real path, or None where the host has none} of each library the loader's cache
     (`ldconfig -p`) maps soname to for x86-64, the one dlopen loads; each found library is watched.
-    A library installed or removed later rewrites /etc/ld.so.cache, which _SYSTEM keys and watches."""
+    A library installed or removed later rewrites /etc/ld.so.cache, which the caller watches."""
     if not sonames:
         return {}
     ldconfig = rctx.which("ldconfig") or rctx.path("/sbin/ldconfig")
@@ -122,12 +123,12 @@ def _opened(rctx, sonames):
         found[soname] = str(path.realpath)
     return found
 
-def _files(rctx, roots, what):
+def _files(rctx, roots, what, empty = False):
     """Every file under the roots the host has, links followed, each directory's tree and each file
     root watched. Each root is watched before its existence is read, so a root created later
     refetches this repository: path.exists watches nothing. A link that names nothing is no file a
-    program reads, so find's complaint about it fails nothing; roots that hold no file at all fail
-    the fetch, since an empty list would key nothing of them."""
+    program reads, so find's complaint about it fails nothing; unless `empty`, roots that hold no
+    file at all fail the fetch, since an empty list would key nothing of them."""
     for root in roots:
         rctx.watch(root)
     present = [root for root in roots if rctx.path(root).exists]
@@ -141,7 +142,7 @@ def _files(rctx, roots, what):
         return []
     result = rctx.execute(["find", "-L"] + present + ["-type", "f"])
     paths = sorted([path for path in result.stdout.splitlines() if path])
-    if not paths:
+    if not paths and not empty:
         fail("playwright_browsers: find listed no file of the host's %s under %s (exit %d): %s" % (what, ", ".join(present), result.return_code, result.stderr))
     return paths
 
@@ -178,13 +179,18 @@ def _playwright_browsers_impl(rctx):
             if library:
                 libraries[library] = True
                 libraries.update(_libraries(rctx, library))
+
+        # A changed loader mapping resolves the libraries again.
+        cache = rctx.path("/etc/ld.so.cache")
+        if cache.exists:
+            rctx.watch(cache)
         runtime = {
             "fonts": _hashes(rctx, _files(rctx, _FONTS, "fonts"), "fonts"),
             "libraries": _hashes(rctx, sorted(libraries.keys()), "libraries"),
             "locales": _hashes(rctx, _files(rctx, _LOCALES, "locales"), "locales"),
             "opened": opened,
             "schema": 3,
-            "system": _hashes(rctx, _files(rctx, _SYSTEM, "system files"), "system files"),
+            "vulkan": _hashes(rctx, _files(rctx, _VULKAN, "Vulkan layers", empty = True), "Vulkan layers"),
             "zones": _zones(rctx),
         }
     else:
@@ -208,5 +214,5 @@ playwright_browsers = repository_rule(
             doc = "The programs, from the repository's root, whose host libraries host-runtime.json holds.",
         ),
     },
-    doc = "Playwright's Chromium, laid out as its install lays it out, with the digests of the host libraries, fonts, locales, zones and system files it reads.",
+    doc = "Playwright's Chromium, laid out as its install lays it out, with the digests of the host libraries, fonts, locales, zones and Vulkan layers it reads.",
 )
