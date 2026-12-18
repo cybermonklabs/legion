@@ -47,6 +47,13 @@ const (
 	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
 	// pass tries again.
 	textTreeDropLockTimeout = time.Second
+	// textTreeDropStandaloneLockTimeout bounds the DROP's wait for the locks it takes beside the
+	// table's, once the guard holds the table and has found it standalone: its TOAST relation and its
+	// indexes, which no reader reaches any more, so only maintenance can hold them. An autovacuum of
+	// the TOAST holds SHARE UPDATE EXCLUSIVE, and Postgres cancels a routine one for a waiter only
+	// after deadlock_timeout (1 s), so this outlasts that. An anti-wraparound autovacuum is never
+	// cancelled: a DROP that waits this long behind one is a skip, and the next pass tries again.
+	textTreeDropStandaloneLockTimeout = 10 * time.Second
 	// textTreeDropStatementTimeout bounds the guarded drop, whose time is the unlink of the table's
 	// files at commit: 20.9 s for a 136 GB partition on a copy of production, whose legacy partition
 	// holds 229.6 GB.
@@ -288,10 +295,12 @@ var errTextTreeAttached = errors.New("the table is attached to text_trees")
 // ensure can change while that lock is held. Dropping by name alone would race an ensure that
 // attaches a new table of the name between the read that found it standalone and the DROP, and a
 // DROP of an attached partition takes ACCESS EXCLUSIVE on text_trees, holding every read and store
-// behind it. It locks text_trees in no mode.
+// behind it. It locks text_trees in no mode. The DROP itself waits up to
+// textTreeDropStandaloneLockTimeout for the table's TOAST relation and indexes, which an autovacuum
+// of the detached table can hold.
 //
 // It answers whether it dropped the table: false and no error where the table is attached, pending
-// or not, or is gone already; false and the 55P03 error where the lock wait ended, which retention
+// or not, or is gone already; false and the 55P03 error where a lock wait ended, which retention
 // skips and an ensure answers.
 func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) (bool, error) {
 	table := pgx.Identifier{"public", name}.Sanitize()
@@ -311,6 +320,9 @@ func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) 
 		}
 		if attached {
 			return errTextTreeAttached
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeDropStandaloneLockTimeout.Milliseconds())); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `drop table `+table)
 		return err

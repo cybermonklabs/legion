@@ -689,6 +689,51 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	}
 }
 
+// A guarded drop of a standalone table waits out maintenance on the table's TOAST and indexes,
+// which its DROP locks beside the table: an autovacuum of a detached partition's TOAST holds SHARE
+// UPDATE EXCLUSIVE on it, and Postgres cancels a routine one only after deadlock_timeout (1 s), the
+// guard's lock timeout on the table itself. LOCK TABLE refuses a TOAST relation, so here another
+// session holds it with a read of it in a transaction it keeps open for 2 s; the drop waits for it
+// and drops the table.
+func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 2, "seed")
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12", detachConcurrently); err != nil {
+		t.Fatalf("detach text_trees_v12: %v", err)
+	}
+	var toast string
+	if err := store.Pool.QueryRow(ctx, `select reltoastrelid::regclass::text from pg_class where oid = 'public.text_trees_v12'::regclass`).Scan(&toast); err != nil {
+		t.Fatal(err)
+	}
+	const held = 2 * time.Second
+	holder := connectForTest(t, ctx, store)
+	maintenance, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.Exec(ctx, `select count(*) from `+toast); err != nil {
+		t.Fatalf("hold %s: %v", toast, err)
+	}
+	timer := time.AfterFunc(held, func() { _ = maintenance.Rollback(context.Background()) })
+	defer timer.Stop()
+
+	began := time.Now()
+	dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
+	took := time.Since(began)
+	if err != nil || !dropped {
+		t.Fatalf("the guarded drop beside a %s hold on its TOAST answered dropped=%t, %v; want it dropped", held, dropped, err)
+	}
+	if took < held {
+		t.Errorf("the guarded drop returned after %s, before the hold on its TOAST ended at %s", took, held)
+	}
+	if tableExists(t, store, "text_trees_v12") {
+		t.Errorf("text_trees_v12 is still on disk after the drop")
+	}
+}
+
 // A guarded drop that finds its table attached again - an ensure made and attached a table of the
 // name between retention's read and its DROP - skips it, and takes no lock on text_trees while it
 // looks: with every lock on text_trees itself held off by another transaction (LOCK TABLE ONLY, so
