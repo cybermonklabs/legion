@@ -684,8 +684,8 @@ go_test(
         anchored(GROUPS[0] + _CREDENTIAL_BOUND),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        ":listener_test_default",  # keep
         ":listener_test_alone",  # keep
+        ":listener_test_default",  # keep
         ":listener_test_held_bounds",  # keep
         ":listener_test_held_request_wait",  # keep
         ":listener_test_held_windows",  # keep
