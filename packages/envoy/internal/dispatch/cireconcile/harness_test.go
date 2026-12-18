@@ -971,6 +971,8 @@ func number(t *testing.T, line map[string]any, field string) int {
 type syncBuffer = logtest.Buffer
 
 // checkRun is one check run object as GitHub's listing answers it, and as its webhook carries it.
+// Its suite is named by id alone, as the listing names it (a webhook also carries the suite's
+// head branch; a test that needs it sets it on the delivered object).
 func checkRun(id int64, name, status, conclusion string, appID int, observedAt string) object {
 	return object{
 		"id":           id,
@@ -982,7 +984,7 @@ func checkRun(id int64, name, status, conclusion string, appID int, observedAt s
 		"started_at":   observedAt,
 		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, id),
 		"app":          object{"id": appID},
-		"check_suite":  object{"id": 900, "head_branch": "feature/x"},
+		"check_suite":  object{"id": 900},
 	}
 }
 

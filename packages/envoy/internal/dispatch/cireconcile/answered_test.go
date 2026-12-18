@@ -166,7 +166,8 @@ func TestAHeadGitHubAnswersNothingForIsStampedUntilItsRecordWouldHaveExpired(t *
 // Beside a listener that marks records, of four heads whose records no webhook marked, each with
 // one completed check run, the pass stamps from its read only those whose answer shows the
 // listener's webhook route of the repository it read naming their pull request: a run that lists
-// the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head (#10).
+// the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head with
+// its run in it (#10).
 // A fork's head, whose run and suite list no pull request (#8), and a head whose run lists another
 // pull request of the repository (#9) are left unread, read again after the wait, and a rerun of
 // the fork's head reaches its record at that read. The controls are a rule that stamps every head
@@ -191,7 +192,10 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	branchSuite := atHead(gitHubRepository, branch.sha, checkSuite(910, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	branchSuite["pull_requests"] = []any{}
 	branchSuite["head_branch"] = "refs/pull/10/head"
-	h.github.setCheckRuns(gitHubRepository, branch.sha, runAt(branch, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	// The run is in that suite, which GitHub's listing names by its id alone.
+	branchRun := runAt(branch, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+	branchRun["check_suite"] = object{"id": 910}
+	h.github.setCheckRuns(gitHubRepository, branch.sha, branchRun)
 	h.github.setCheckSuites(gitHubRepository, branch.sha, branchSuite)
 
 	h.pass()
@@ -704,10 +708,11 @@ func TestAStampFromItsReadReadsTheRecordFromTheBucketsLeader(t *testing.T) {
 // (#9), a repository with an empty URL (#10) or a URL that does not parse though its text ends
 // with the repository's path (#11) names no head, each listed on both a run and a suite on an
 // ordinary branch, so those heads are read again after their wait. A head whose run lists its pull
-// request properly (#7) is stamped, and so is one whose run lists nothing and whose suite alone
-// lists it (#12). The controls are a rule that counts a pull request with no base URL by its
-// number, which stamps #8, #9 and #10; one that compares a URL that does not parse as text, which
-// stamps #11; and one that reads no suite's list, which leaves #12 unread.
+// request properly (#7) is stamped, and so is one whose run and suite, the suite on an ordinary
+// branch, each list it (#12). The controls are a rule that counts a pull request with no base URL
+// by its number, which stamps #8, #9 and #10; one that compares a URL that does not parse as text,
+// which stamps #11; and one that reads no suite's list, under which #12's suite names nothing and
+// #12 stays unread.
 func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -740,7 +745,8 @@ func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	}
 	suite := atHead(gitHubRepository, suiteOnly.sha, checkSuite(912, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	suite["head_branch"] = "topic-12"
-	h.github.setCheckRuns(gitHubRepository, suiteOnly.sha, runAt(suiteOnly, 12, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	h.github.setCheckRuns(gitHubRepository, suiteOnly.sha,
+		listsPulls(runAt(suiteOnly, 12, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), gitHubRepository, 12))
 	h.github.setCheckSuites(gitHubRepository, suiteOnly.sha, listsPulls(suite, gitHubRepository, 12))
 
 	h.pass()
