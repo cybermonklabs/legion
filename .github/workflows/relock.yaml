@@ -8,9 +8,10 @@ name: Relock
 # relock pull request from the upload of a successful run on main, with
 # .github/scripts/release-push.sh relock-tree, under its own GitHub App.
 on:
-  # Scratch only, never merged: the relock job on a push of this branch, over the fixture entry.
+  # Scratch only, never merged: the relock trial on a push of this branch, over the fixture entry,
+  # one leg at the committed snapshot and one at the next.
   push:
-    branches: [scratch/relock-copy]
+    branches: [scratch/relock-trial]
   schedule:
     # Mondays at 07:29 UTC, hours from the other scheduled runs that start many machines.
     - cron: "29 7 * * 1"
@@ -32,13 +33,17 @@ concurrency:
 
 jobs:
   relock:
-    name: relock
+    name: relock (${{ matrix.snapshot }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: read
     env:
       JOB_TIMEOUT_MINUTES: 120 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    strategy:
+      fail-fast: false
+      matrix:
+        snapshot: [committed, next]
     outputs:
       snapshot: ${{ steps.relock.outputs.snapshot }}
       relocked: ${{ steps.relock.outputs.relocked }}
@@ -51,20 +56,41 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           test-docker: "true"
+      # Scratch only: the fixture's lock at the snapshot its marked lines hold, which relock-verify
+      # writes and checks, committed in this runner's clone alone, so that the committed leg has a
+      # committed lock to give back. The pod's Bazel heap cannot evaluate rules_distroless, so no
+      # commit of the branch holds it.
+      - name: Write the fixture's committed lock
+        run: |
+          bazel build //tools/bazelci/cmd/relock-verify
+          cp "$(bazel info execution_root)/$(bazel cquery --output=files //tools/bazelci/cmd/relock-verify)" "$RUNNER_TEMP/relock-verify"
+          "$RUNNER_TEMP/relock-verify" --snapshot 20261208T000000Z --record-dir "$RUNNER_TEMP/fixture-records" bazel/image/relock/fixture.json
+          git -c user.name="relock trial" -c user.email=relock-trial@example.invalid commit -q -m "the fixture's lock at 20261208T000000Z" -- MODULE.bazel.lock
+      - name: Bazel heap after the committed lock
+        if: always()
+        run: bazel info peak-heap-size used-heap-size committed-heap-size max-heap-size
       - id: relock
         name: Relock each entry
         env:
-          SNAPSHOT: ${{ inputs.snapshot || 'next' }}
+          SNAPSHOT: ${{ matrix.snapshot }}
+          RELOCK_VERIFY: ${{ runner.temp }}/relock-verify
         run: bazel/image/relock/relock.sh "$SNAPSHOT" "$RUNNER_TEMP/relock" >> "$GITHUB_OUTPUT"
       # Scratch only: the Bazel server's heap after the relock's Bazel commands, to size the job.
       - name: Bazel heap after the relock
         if: always()
         run: bazel info peak-heap-size used-heap-size committed-heap-size max-heap-size
       - name: Upload the relock
-        if: steps.relock.outputs.relocked == 'true'
+        if: matrix.snapshot == 'next' && steps.relock.outputs.relocked == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: relock-upload
           path: ${{ runner.temp }}/relock
+          if-no-files-found: error
+      - name: Upload the committed leg's lock
+        if: matrix.snapshot == 'committed'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relock-committed-lock
+          path: MODULE.bazel.lock
           if-no-files-found: error
       - run: .github/scripts/release-push.sh no-credential
