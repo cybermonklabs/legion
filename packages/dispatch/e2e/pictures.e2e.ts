@@ -337,6 +337,12 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // PLANT (control, not for merge): the logo's request fails only once the row waits for it.
+    const waited = Promise.withResolvers<void>();
+    await page.route("https://example.invalid/logo.png", async (route) => {
+      await waited.promise;
+      await route.abort("namenotresolved");
+    });
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
     const linkName = `${issue.key} notes-md`;
@@ -365,6 +371,7 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     // it stands above the paragraph the drag below drops onto.
     const logo = editor.getByRole("img", { name: "logo" });
     await expect(logo).toHaveAttribute("src", "https://example.invalid/logo.png");
+    waited.resolve();
     await expect(logo).toHaveJSProperty("complete", true);
 
     // A drag that starts on the link moves the picture node, as one on an `<img>` does, and the
