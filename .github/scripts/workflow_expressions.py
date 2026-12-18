@@ -54,7 +54,7 @@ def known(value):
 # Read only explicitly modelled contexts. An unresolved reference is never false or empty
 # selection. Callers supply their concrete workflow, job, matrix and event values.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
-                      r"|github\.triggering_actor"
+                      r"|github\.triggering_actor|github\.job"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.merge_group\.base_sha"
