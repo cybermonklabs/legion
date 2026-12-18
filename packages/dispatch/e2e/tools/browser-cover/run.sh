@@ -14,7 +14,7 @@ deadline=${5:-5400}
 NS=${BS_NAMESPACE:-}
 [ -n "$NS" ] || { echo "run.sh: set BS_NAMESPACE to the build namespace the Job runs in" >&2; exit 2; }
 [ -n "${AGENT_INFRA_CATALOG_REPO:-}" ] \
-  || { echo "run.sh: set AGENT_INFRA_CATALOG_REPO to the build catalog's repository (owner/name), which catalog.sh reads the clusters from" >&2; exit 2; }
+  || { echo "run.sh: set AGENT_INFRA_CATALOG_REPO to agent-infra's repository (owner/name), which catalog.sh reads the clusters from" >&2; exit 2; }
 queue_seconds=${BS_QUEUE_SECONDS:-1800}
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-cover.XXXXXX")
 results=${RESULT_DIR:-$work}
