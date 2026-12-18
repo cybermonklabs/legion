@@ -29,8 +29,9 @@ snapshot() {
 snapshot "$base" "$run/base"
 snapshot "$head" "$run/head"
 # Share the test and its updated drives, never the server code. The base holds the server rig,
-# cut declarations, and the write and thread helpers that these four files call.
-for fixture in v1_same_answers_test.go read_class_drive{,_seed,_rig}_test.go; do
+# cut declarations, and the write and thread helpers that these files call. The v2 drive file is
+# shared too: rows served at both versions take their one drive from it.
+for fixture in v1_same_answers_test.go read_class_drive{,_seed,_rig,_v2}_test.go; do
   cp -- "$run/head/$api/$fixture" "$run/base/$api/$fixture"
 done
 
