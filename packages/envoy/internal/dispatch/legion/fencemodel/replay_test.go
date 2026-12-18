@@ -171,19 +171,25 @@ type raise struct {
 	done    chan raised
 }
 
-// raised is RaiseFence's answer, and a probe write's commit's in err alone.
+// raised is RaiseFence's answer.
 type raised struct {
 	result legion.RaiseResult
 	err    error
 }
 
-// queued is a call outside the model that waits behind a raise holding the gate (queueBehind): a
-// daemon write's transaction at epoch, whose backend is pid, or, where raise is true, a
-// RaiseFence to epoch. Once the raise commits, it goes through, and its answer comes on done.
-type queued struct {
+// queuedWrite is a daemon write's transaction at epoch, outside the model, that waits behind a
+// raise holding the gate (queueBehind): its backend is pid, and once the raise commits, its
+// commit's answer comes on done.
+type queuedWrite struct {
 	epoch int64
-	raise bool
 	pid   int32
+	done  chan error
+}
+
+// queuedRaise is a RaiseFence to epoch, outside the model, that waits behind a raise holding the
+// gate (queueBehind); once that raise commits, its answer comes on done.
+type queuedRaise struct {
+	epoch int64
 	done  chan raised
 }
 
@@ -200,8 +206,9 @@ type replay struct {
 	// probed names each probe this trace ran, so a state that lasts several steps is probed once.
 	probed  map[string]bool
 	covered coverage
-	// queued is the probes waiting behind the raise the model commits now.
-	queued []*queued
+	// queuedWrites and queuedRaise are the probes waiting behind the raise the model commits now.
+	queuedWrites []*queuedWrite
+	queuedRaise  *queuedRaise
 }
 
 func newReplay(t *testing.T, database *store.Store, project string) *replay {
@@ -251,8 +258,11 @@ func (r *replay) close() {
 			}
 		}
 	}
-	for _, q := range r.queued {
-		testwait.Receive(r.t, fmt.Sprintf("the probe at epoch %d after the trace", q.epoch), q.done)
+	for _, q := range r.queuedWrites {
+		_ = testwait.Receive(r.t, fmt.Sprintf("the probe's write at epoch %d after the trace", q.epoch), q.done)
+	}
+	if q := r.queuedRaise; q != nil {
+		testwait.Receive(r.t, fmt.Sprintf("the probe's raise to %d after the trace", q.epoch), q.done)
 	}
 }
 
@@ -572,7 +582,9 @@ func (r *replay) probe() error {
 // probeRaise starts RaiseFence to epoch and waits until its request for the gate shows in
 // pg_locks, exclusive and not granted, behind holder's: the code holding the raise back where the
 // model does. Its hook, which runs once the raise holds the gate, or its answer coming first fails
-// the probe. It then cancels the queued statement, so the probe's raise ends with nothing written.
+// the probe. It then cancels the queued statement, so the probe's raise ends with nothing written,
+// and waits until its backend has left the lock queue, where it would queue the next step's
+// request for the gate behind its own.
 func (r *replay) probeRaise(epoch int64, holder string) error {
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
@@ -584,52 +596,48 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 		})
 		done <- err
 	}()
-	type probed struct {
-		reached, answered bool
-		answer, readErr   error
-		waiters           []gateWaiter
-	}
-	p := testwait.Until(r.t, fmt.Sprintf("the probe's RaiseFence to %d to queue for the gate %s holds", epoch, holder), func() (probed, bool) {
+	var tookGate, answered bool
+	var answer error
+	waiters := r.untilWaiters(fmt.Sprintf("the probe's RaiseFence to %d to queue for the gate %s holds", epoch, holder), func(waiters []gateWaiter) bool {
 		select {
 		case <-reached:
-			return probed{reached: true}, true
-		case err := <-done:
-			return probed{answered: true, answer: err}, true
+			tookGate = true
+		case answer = <-done:
+			answered = true
 		default:
+			return len(waiters) > 0
 		}
-		waiters, err := r.gateWaiters()
-		if err != nil {
-			return probed{readErr: err}, true
-		}
-		return probed{waiters: waiters}, len(waiters) > 0
+		return true
 	})
 	switch {
-	case p.reached:
+	case tookGate:
 		cancel()
 		err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end", epoch), done)
 		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence took it (and then answered %v)", epoch, holder, err)
-	case p.answered:
-		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, p.answer)
-	case p.readErr != nil:
-		return p.readErr
-	case len(p.waiters) != 1 || p.waiters[0].mode != "ExclusiveLock":
-		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, p.waiters)
+	case answered:
+		return fmt.Errorf("the model holds the raise to %d back from the gate %s holds, and RaiseFence answered %v without waiting for it", epoch, holder, answer)
+	case len(waiters) != 1 || waiters[0].mode != "ExclusiveLock":
+		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, waiters)
 	}
-	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, p.waiters[0].pid); err != nil {
+	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, waiters[0].pid); err != nil {
 		return fmt.Errorf("cancel the probe's RaiseFence to %d: %w", epoch, err)
 	}
 	if err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); err == nil {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
 	}
-	return r.awaitNoGateWaiter()
+	r.untilWaiters(fmt.Sprintf("no backend to wait for the gate of %s after the probe", r.project), func(waiters []gateWaiter) bool {
+		return len(waiters) == 0
+	})
+	return nil
 }
 
 // queueBehind starts calls that wait behind the raise to epoch, which holds the gate: a probe
 // write at the epoch of each write the model holds back from the gate, with no bound on its lock
 // wait, and, where the model's commit of the raise moves the fence, a probe RaiseFence to epoch.
 // Each must show in pg_locks waiting for the gate before the raise commits; one that ends first
-// took the gate the raise holds, or did not wait for it. The model's own calls stay out of the
-// queue, since PostgreSQL grants a released lock in queue order and the model in any order.
+// took the gate the raise holds, or did not wait for it, and leaves the probes. The model's own
+// calls stay out of the queue, since PostgreSQL grants a released lock in queue order and the
+// model in any order.
 func (r *replay) queueBehind(epoch int64, moves bool) error {
 	for _, e := range epochs {
 		if w := r.writes[e]; w.phase == "open" && !w.gated {
@@ -639,46 +647,39 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 		}
 	}
 	if moves {
-		q := &queued{epoch: epoch, raise: true, done: make(chan raised, 1)}
-		r.queued = append(r.queued, q)
+		q := &queuedRaise{epoch: epoch, done: make(chan raised, 1)}
+		r.queuedRaise = q
 		go func() {
 			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil)
 			q.done <- raised{result, err}
 		}()
 	}
-	if len(r.queued) == 0 {
+	if len(r.queuedWrites) == 0 && r.queuedRaise == nil {
 		return nil
 	}
-	type queueState struct {
-		ended   *queued
-		waiters []gateWaiter
-		readErr error
-	}
-	s := testwait.Until(r.t, fmt.Sprintf("the probes behind the raise to %d to queue for its gate", epoch), func() (queueState, bool) {
-		for _, q := range r.queued {
-			if len(q.done) > 0 {
-				return queueState{ended: q}, true
+	var early error
+	r.untilWaiters(fmt.Sprintf("the probes behind the raise to %d to queue for its gate", epoch), func(waiters []gateWaiter) bool {
+		for i, q := range r.queuedWrites {
+			select {
+			case err := <-q.done:
+				r.queuedWrites = slices.Delete(r.queuedWrites, i, i+1)
+				early = fmt.Errorf("the model holds the write at epoch %d back from the gate the raise to %d holds, and the code's step ended with %v instead of waiting for it", q.epoch, epoch, err)
+				return true
+			default:
 			}
 		}
-		waiters, err := r.gateWaiters()
-		if err != nil {
-			return queueState{readErr: err}, true
+		if q := r.queuedRaise; q != nil {
+			select {
+			case out := <-q.done:
+				r.queuedRaise = nil
+				early = fmt.Errorf("the probe's RaiseFence to %d answered %+v, %v while the raise to %d held the gate, instead of waiting for it", q.epoch, out.result, out.err, epoch)
+				return true
+			default:
+			}
 		}
-		return queueState{waiters: waiters}, r.allQueued(waiters)
+		return r.allQueued(waiters)
 	})
-	switch {
-	case s.readErr != nil:
-		return s.readErr
-	case s.ended != nil && s.ended.raise:
-		out := <-s.ended.done
-		s.ended.done <- out
-		return fmt.Errorf("the probe's RaiseFence to %d answered %+v, %v while the raise to %d held the gate, instead of waiting for it", epoch, out.result, out.err, epoch)
-	case s.ended != nil:
-		out := <-s.ended.done
-		s.ended.done <- out
-		return fmt.Errorf("the model holds the write at epoch %d back from the gate the raise to %d holds, and the code's step ended with %v instead of waiting for it", s.ended.epoch, epoch, out.err)
-	}
-	return nil
+	return early
 }
 
 // queueWrite begins a daemon write's transaction at epoch under the fence's step, writes a row of
@@ -689,7 +690,7 @@ func (r *replay) queueWrite(epoch int64) error {
 	if err != nil {
 		return fmt.Errorf("begin the probe's write at epoch %d: %w", epoch, err)
 	}
-	q := &queued{epoch: epoch, done: make(chan raised, 1)}
+	q := &queuedWrite{epoch: epoch, done: make(chan error, 1)}
 	if err := tx.QueryRow(r.ctx, `select pg_backend_pid()`).Scan(&q.pid); err != nil {
 		_ = tx.Rollback(r.ctx)
 		return fmt.Errorf("read the backend of the probe's write at epoch %d: %w", epoch, err)
@@ -698,8 +699,8 @@ func (r *replay) queueWrite(epoch int64) error {
 		_ = tx.Rollback(r.ctx)
 		return fmt.Errorf("the probe's write at epoch %d writes its row: %w", epoch, err)
 	}
-	r.queued = append(r.queued, q)
-	go func() { q.done <- raised{err: tx.Commit(r.ctx)} }()
+	r.queuedWrites = append(r.queuedWrites, q)
+	go func() { q.done <- tx.Commit(r.ctx) }()
 	return nil
 }
 
@@ -707,17 +708,19 @@ func (r *replay) queueWrite(epoch int64) error {
 // probe write's backend asking for it shared, and one more asking for it exclusively where a probe
 // raise is queued.
 func (r *replay) allQueued(waiters []gateWaiter) bool {
-	for _, q := range r.queued {
-		want := gateWaiter{pid: q.pid, mode: "ShareLock"}
-		has := func(w gateWaiter) bool { return w == want }
-		if q.raise {
-			has = func(w gateWaiter) bool { return w.mode == "ExclusiveLock" }
-		}
-		if !slices.ContainsFunc(waiters, has) {
+	want := len(r.queuedWrites)
+	for _, q := range r.queuedWrites {
+		if !slices.Contains(waiters, gateWaiter{pid: q.pid, mode: "ShareLock"}) {
 			return false
 		}
 	}
-	return len(waiters) == len(r.queued)
+	if r.queuedRaise != nil {
+		want++
+		if !slices.ContainsFunc(waiters, func(w gateWaiter) bool { return w.mode == "ExclusiveLock" }) {
+			return false
+		}
+	}
+	return len(waiters) == want
 }
 
 // settleQueued judges the probes once the raise to epoch has committed and left the fence at
@@ -725,34 +728,32 @@ func (r *replay) allQueued(waiters []gateWaiter) bool {
 // is at or above every raise returned by then (noOlderCommitAfterRaise), and the probe raise
 // changed nothing and answers that fence.
 func (r *replay) settleQueued(epoch, fence int64, moved bool) error {
-	queued := r.queued
-	r.queued = nil
+	writes, queuedRaise := r.queuedWrites, r.queuedRaise
+	r.queuedWrites, r.queuedRaise = nil, nil
 	var failure error
-	for _, q := range queued {
-		out := testwait.Receive(r.t, fmt.Sprintf("the probe at epoch %d behind the raise to %d to end", q.epoch, epoch), q.done)
-		if failure != nil {
-			continue
-		}
+	for _, q := range writes {
+		err := testwait.Receive(r.t, fmt.Sprintf("the probe's write at epoch %d behind the raise to %d to end", q.epoch, epoch), q.done)
 		var stale *legion.StaleEpochError
 		switch {
-		case q.raise:
-			if out.err != nil || out.result.Raised || out.result.Fence.Epoch != fence {
-				failure = fmt.Errorf("the probe's RaiseFence to %d, queued behind the raise to %d, answered %+v, %v: want the fence %d, raised false", q.epoch, epoch, out.result, out.err, fence)
-			}
-			r.covered.raiseQueued = true
-			continue
-		case out.err == nil:
-			if q.epoch < r.returned {
-				failure = fmt.Errorf("the probe's write at epoch %d, queued behind the raise to %d, committed after raises to %d had returned", q.epoch, epoch, r.returned)
-			}
-		case errors.As(out.err, &stale):
+		case failure != nil:
+		case err == nil && q.epoch < r.returned:
+			failure = fmt.Errorf("the probe's write at epoch %d, queued behind the raise to %d, committed after raises to %d had returned", q.epoch, epoch, r.returned)
+		case err == nil:
+		case errors.As(err, &stale):
 			if stale.Epoch != q.epoch || stale.Fence != fence {
 				failure = fmt.Errorf("the probe's write at epoch %d, queued behind the raise to %d, was refused with %v: want the fence %d the raise left", q.epoch, epoch, stale, fence)
 			}
 		default:
-			failure = fmt.Errorf("the probe's write at epoch %d, queued behind the raise to %d, answered %w", q.epoch, epoch, out.err)
+			failure = fmt.Errorf("the probe's write at epoch %d, queued behind the raise to %d, answered %w", q.epoch, epoch, err)
 		}
 		r.covered.writeQueued = r.covered.writeQueued || moved
+	}
+	if q := queuedRaise; q != nil {
+		out := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d behind the raise to %d to end", q.epoch, epoch), q.done)
+		if failure == nil && (out.err != nil || out.result.Raised || out.result.Fence.Epoch != fence) {
+			failure = fmt.Errorf("the probe's RaiseFence to %d, queued behind the raise to %d, answered %+v, %v: want the fence %d, raised false", q.epoch, epoch, out.result, out.err, fence)
+		}
+		r.covered.raiseQueued = true
 	}
 	return failure
 }
@@ -763,40 +764,29 @@ type gateWaiter struct {
 	mode string
 }
 
-func (r *replay) gateWaiters() ([]gateWaiter, error) {
-	rows, err := r.database.Pool.Query(r.ctx, `
-		select pid, mode from pg_locks
-		where locktype = 'advisory' and objsubid = 2 and not granted
-			and database = (select oid from pg_database where datname = current_database())
-			and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
-		legion.FenceGateNamespace, r.project)
-	if err != nil {
-		return nil, fmt.Errorf("read who waits for the gate of %s: %w", r.project, err)
-	}
-	waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (gateWaiter, error) {
-		var w gateWaiter
-		return w, row.Scan(&w.pid, &w.mode)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read who waits for the gate of %s: %w", r.project, err)
-	}
-	return waiters, nil
-}
-
-// awaitNoGateWaiter waits until no backend waits for the project's gate: a probe's backend leaves
-// the lock queue once its cancel or its lock timeout reaches it, and until then it queues the next
-// step's request for the gate behind its own.
-func (r *replay) awaitNoGateWaiter() error {
-	var readErr error
-	testwait.Until(r.t, fmt.Sprintf("no backend to wait for the gate of %s after the probe", r.project), func() ([]gateWaiter, bool) {
-		waiters, err := r.gateWaiters()
+// untilWaiters reads the backends that wait for the project's gate until holds reports true of a
+// reading, and returns that reading; a read that fails fails the test.
+func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gateWaiter {
+	r.t.Helper()
+	return testwait.Until(r.t, what, func() ([]gateWaiter, bool) {
+		rows, err := r.database.Pool.Query(r.ctx, `
+			select pid, mode from pg_locks
+			where locktype = 'advisory' and objsubid = 2 and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
+			legion.FenceGateNamespace, r.project)
 		if err != nil {
-			readErr = err
-			return nil, true
+			r.t.Fatalf("read who waits for the gate of %s: %v", r.project, err)
 		}
-		return waiters, len(waiters) == 0
+		waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (gateWaiter, error) {
+			var w gateWaiter
+			return w, row.Scan(&w.pid, &w.mode)
+		})
+		if err != nil {
+			r.t.Fatalf("read who waits for the gate of %s: %v", r.project, err)
+		}
+		return waiters, holds(waiters)
 	})
-	return readErr
 }
 
 // gate is how many backends hold the project's gate shared, and whether one holds it exclusively.
