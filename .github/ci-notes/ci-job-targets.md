@@ -206,7 +206,7 @@ Main can move between `targets` and a leg, and on a merge group whose group ahea
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
-Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title` and each leg of the three test jobs run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
+Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title`, each leg of the three test jobs and `group-entries` (in `.github/actions/group-entries`) run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
 `actions/checkout` leaves the tree one commit deep with its files; the step adds HEAD's and main's whole history and the `legion-envoy-v*` tags without file contents (`--filter=blob:none`), so the checkout is a partial clone of origin and git fetches a file of an older commit when a reader reads it.
 No script fetches the checkout's history after that: `edited-migrations-base.sh` and `ci-leg.sh validate` read git and refuse a shallow checkout by name, so a job that lost the step fails rather than fetching history of its own.
 Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
@@ -271,7 +271,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate, and `group-entries`, which runs after it ([the entries behind a failed group](#the-entries-behind-a-failed-group)); it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.
 Main's queue builds one entry at a time and waits up to 180 minutes for `ci-ok`, so a merge group cancelled by hand must still post `ci-ok`'s failure, within minutes; nothing waits behind a merge-group run in its group, so this costs one short job.
@@ -301,3 +301,25 @@ On pass, `ci-ok-judge.sh` accepts the failed test jobs, and only them; on fail o
 The legs stay failed, so the run still concludes failure and counts toward the failed-run bound; the step's summary names each failed target and whether the change reaches it, and its reading is kept as the artifact `ci-ok-untouched`.
 The summary names no owner: INFRA-7800's record joins each failure to the owner of its fix in private (R10, R12).
 A test that a pull request of the group reaches still fails the group, so a new intermittent fault in a changed test blocks, as a test seeded to fail does.
+The change is measured from `base.txt`, `main` beneath the group, and not from the group ahead's head: under `HEADGREEN` a passing group also merges the entries ahead of it, so a failure that an entry ahead caused must hold the group too.
+
+## The entries behind a failed group
+
+When a job of a merge group's first attempt fails, the job `group-entries` (its steps in `.github/actions/group-entries`, which runs `.github/scripts/group-entries.sh` and so `merge-bot-check entries`) names, in its step summary, who is behind each failed target, so that a removal by hand takes the entry at fault rather than the group's own.
+It needs ci-ok and runs on `failure()`, which holds for a failed job ci-ok needs, so it starts only after ci-ok has posted, also where ci-ok passed a failure no entry reaches: the verdict the queue acts on never waits for it.
+It decides nothing: ci-ok does not need it (`VERDICT_EXEMPT` in `ci-route.test.sh`), and `mergebotgithub.RunFailuresOf`, the one rule by which the merge bot, ci-ok's excuse step and `entries` read a run's failures, leaves it out by its name (`mergebot.EntriesJobName`, which `ci-route.test.sh` holds equal to the job's name in ci.yaml), so its failure, time-out or cancellation changes no cause.
+Its token reads the jobs and artifacts of its own run and of the groups ahead (`actions: read`), and the source (`contents: read`).
+The run now completes only after it, later than ci-ok by the job's wait for a runner and its own run time: the merge bot takes a group run's completion time from the run's `updated_at` (`GroupRun.CompletedAt`), so a `failed_checks` removal made while the job still waits or runs links to no run of that group.
+GitHub caps the jobs that run at once per account (here the cybermonklabs organization), x86 and arm64 runners alike, so the job holds a slot from every other job while it runs; its wait for the groups ahead is held to 2 minutes for that reason.
+For each failed target it gives:
+
+- the entries whose change reaches it: `mergebot.FindCause` over the run's failed-target files, with one member for each commit of the queue's chain from `base.txt` to the group's head, each commit's own change;
+- the earliest group ahead on that chain whose run failed the same target: the queue's groups are cumulative, so the first group that fails a target is the first that holds the entry that brings the failure, or a flaky test fails there by chance.
+  A group ahead whose result for the target is not known (still running, a failed job with no failed-target file, a failed-target file that is not complete, no run found) is named beside it.
+
+A group ahead counts as finished only once its ci-ok is listed and completed: GitHub lists a job only once its needs have ended, so every listed job can be completed while the legs are not listed yet.
+The job reads the groups ahead again every 20 seconds until each is finished, for at most 2 minutes; groups that build side by side finish within a minute or two of each other, and a group not finished by then is named as still running.
+The entries are read from the history the job's step "Fetch HEAD's and main's history, without their files" fetched, with lazy fetching off, so the script fetches nothing: a shallow checkout (the step did not run) or a base off HEAD's history leaves the entry list UNKNOWN in the summary.
+Its reading is kept as the artifact `group-entries`.
+The reach is the coarse rule above, so an entry that reaches a target is not shown to be at fault; the first failing group is the stronger sign.
+On 2026-12-17, group run 50022824425 (#9599's) failed four targets that #9599's own change reaches, as do #7417's and #10049's; the first failing group names #7417 for `e2e_full_shard_20` and #10049 for `readme_guard`, and #9599 was the entry removed by hand.

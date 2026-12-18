@@ -4,6 +4,7 @@ go_library(
     name = "merge-bot-check_lib",
     srcs = [
         "dispatch.go",
+        "entries.go",
         "failed_targets.go",
         "github.go",
         "github_groups.go",
@@ -38,6 +39,7 @@ go_binary(
 go_test(
     name = "merge-bot-check_test",
     srcs = [
+        "entries_test.go",
         "evidence_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",

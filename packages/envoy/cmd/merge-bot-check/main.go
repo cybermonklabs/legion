@@ -4,7 +4,7 @@
 //
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-groups creates pull
+// staging, required-set, writer, goal, untouched and entries only read. github-groups creates pull
 // requests and check runs, and enters the queue, only in an explicitly named
 // scratch repository. It refuses cybermonklabs/legion.
 package main
@@ -33,6 +33,7 @@ type options struct {
 	run, self                                                     int64
 	entries, days                                                 int
 	lastGroupDiffers, staging                                     bool
+	wait                                                          time.Duration
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -66,7 +67,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names|untouched|entries|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
@@ -84,6 +85,8 @@ var subcommands = []subcommand{
 		collectPrivateNames, checkPrivateNames),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
+	newSubcommand("entries", "Names, for each failed target of a failed merge group, the entries of the group whose change reaches it (mergebot.FindCause, one member for each entry) and the earliest group ahead on the queue's chain whose run failed the same target. It decides nothing: ci.yaml's job group-entries runs it once ci-ok has posted on a run where a job failed.\nEvidence: the run's attempt-1 jobs, leaving out this job's own, its artifacts and failed-target files; each commit on the chain from the comparison base to the tested commit and its own change; and, for each entry ahead, its group's merge-group run of ci.yaml, its jobs and failed-target files, read again until every job but this one completed or --wait passed.",
+		collectEntries, checkEntries),
 }
 
 func main() {
@@ -145,6 +148,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
 		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
 		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging dispatch, whose verdict is ci-ok (dispatch)")
+	case "entries":
+		fs.Int64Var(&o.run, "run", 0, "the merge-group workflow run id")
+		fs.Int64Var(&o.self, "self", 0, "this job's own check run id (job.check_run_id), left out of the run's jobs")
+		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
+		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
+		fs.DurationVar(&o.wait, "wait", 2*time.Minute, "how long to wait for the ci-ok of each group ahead to complete")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -169,12 +178,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.fromFile == "" {
-		if (command.name == "staging" || command.name == "untouched") && o.run <= 0 {
+		if (command.name == "staging" || command.name == "untouched" || command.name == "entries") && o.run <= 0 {
 			_, _ = fmt.Fprintln(stderr, "--run is required")
 			return 2
 		}
-		if command.name == "untouched" && (o.self <= 0 || o.base == "") {
-			_, _ = fmt.Fprintln(stderr, "untouched requires --self and --base")
+		if (command.name == "untouched" || command.name == "entries") && (o.self <= 0 || o.base == "") {
+			_, _ = fmt.Fprintf(stderr, "%s requires --self and --base\n", command.name)
 			return 2
 		}
 		dateFlag, date := "", ""

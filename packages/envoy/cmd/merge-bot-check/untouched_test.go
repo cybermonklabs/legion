@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func ranStep(name, conclusion string) runStep {
@@ -29,15 +31,17 @@ const aTestFile = `{"version":1,"complete":true,"global_names":["MODULE.bazel","
 func untouchedFixture() untouchedRecord {
 	return untouchedRecord{
 		Repo: "acme/widgets", Run: 100, Self: 1,
-		Jobs: []runJob{
-			{Name: "targets", Status: "completed", Conclusion: new("success"), CheckRunURL: checkRunURL("10"), Steps: []runStep{ranStep("Select", "success")}},
-			{Name: "test-arm64 (1)", Status: "completed", Conclusion: new("failure"), CheckRunURL: checkRunURL("11"), Steps: legSteps("failure")},
-			{Name: "test-arm64 (2)", Status: "completed", Conclusion: new("success"), CheckRunURL: checkRunURL("12"), Steps: legSteps("success")},
-			{Name: "ci-ok", Status: "in_progress", CheckRunURL: checkRunURL("1"), Steps: []runStep{ranStep("Set up job", "success")}},
+		attemptEvidence: attemptEvidence{
+			Jobs: []runJob{
+				{Name: "targets", Status: "completed", Conclusion: new("success"), CheckRunURL: checkRunURL("10"), Steps: []runStep{ranStep("Select", "success")}},
+				{Name: "test-arm64 (1)", Status: "completed", Conclusion: new("failure"), CheckRunURL: checkRunURL("11"), Steps: legSteps("failure")},
+				{Name: "test-arm64 (2)", Status: "completed", Conclusion: new("success"), CheckRunURL: checkRunURL("12"), Steps: legSteps("success")},
+				{Name: "ci-ok", Status: "in_progress", CheckRunURL: checkRunURL("1"), Steps: []runStep{ranStep("Set up job", "success")}},
+			},
+			Artifacts:     []string{"bazel-bep-test-arm64-1", "bazel-failed-11", "ci-targets"},
+			FailedTargets: map[string]json.RawMessage{"11": json.RawMessage(aTestFile)},
 		},
-		Artifacts:     []string{"bazel-bep-test-arm64-1", "bazel-failed-11", "ci-targets"},
-		FailedTargets: map[string]json.RawMessage{"11": json.RawMessage(aTestFile)},
-		Change:        groupChange{Base: "base", Head: "head", Files: []string{"docs/guide.md"}},
+		Change: groupChange{Base: "base", Head: "head", Files: []string{"docs/guide.md"}},
 	}
 }
 
@@ -92,6 +96,9 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 		{"ci-ok's own job is not among them", func(r *untouchedRecord) { r.Self = 99 }, 3, "is not among"},
 		{"the change lists no file", func(r *untouchedRecord) { r.Change.Files = nil }, 3, "lists no file"},
 		{"a listed file was not read", func(r *untouchedRecord) { delete(r.FailedTargets, "11") }, 3, "was not read"},
+		{"the entries job waits on ci-ok", func(r *untouchedRecord) {
+			r.Jobs = append(r.Jobs, runJob{Name: mergebot.EntriesJobName, Status: "pending", CheckRunURL: checkRunURL("16")})
+		}, 0, "//a:a_test (FAILED): the group's change does not reach it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

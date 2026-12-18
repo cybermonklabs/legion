@@ -17,15 +17,20 @@ import (
 )
 
 type untouchedRecord struct {
-	Repo      string   `json:"repo"`
-	Run       int64    `json:"run"`
-	Self      int64    `json:"self"`
-	Staging   bool     `json:"staging"`
-	Jobs      []runJob `json:"jobs"`
-	Artifacts []string `json:"artifacts"`
-	// FailedTargets is keyed by the failed job's check run id.
+	Repo    string `json:"repo"`
+	Run     int64  `json:"run"`
+	Self    int64  `json:"self"`
+	Staging bool   `json:"staging"`
+	attemptEvidence
+	Change groupChange `json:"change"`
+}
+
+// attemptEvidence is what untouched and entries read of one run's attempt 1: its jobs, the names
+// of its artifacts and the failed-target file of each job that failed, keyed by the job's check run id.
+type attemptEvidence struct {
+	Jobs          []runJob                   `json:"jobs"`
+	Artifacts     []string                   `json:"artifacts"`
 	FailedTargets map[string]json.RawMessage `json:"failed_targets"`
-	Change        groupChange                `json:"change"`
 }
 
 type runJob struct {
@@ -60,33 +65,50 @@ func (j runJob) checkRunID() int64 {
 
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
 	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, o.staging
-	// Under `bazel run` the working directory is the binary's runfiles, and the checkout is
-	// BUILD_WORKSPACE_DIRECTORY.
-	dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
-	if dir == "" {
-		dir = "."
-	}
-	change, err := diffChange(dir, o.base, o.head)
+	change, err := diffChange(workspaceDir(), o.base, o.head)
 	if err != nil {
 		return err
 	}
 	r.Change = change
-	jobs, err := pageList[runJob](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", o.repo, o.run), "jobs")
-	if err != nil {
-		return err
+	r.attemptEvidence, err = readAttemptEvidence(ctx, c, o.repo, o.run)
+	return err
+}
+
+// workspaceDir is the checkout: under `bazel run` the working directory is the binary's runfiles,
+// and the checkout is BUILD_WORKSPACE_DIRECTORY.
+func workspaceDir() string {
+	if dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); dir != "" {
+		return dir
 	}
-	r.Jobs = jobs
-	artifacts, err := c.artifacts(ctx, o.repo, o.run)
+	return "."
+}
+
+func attemptJobs(ctx context.Context, c *apiClient, repo string, run int64) ([]runJob, error) {
+	return pageList[runJob](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, run), "jobs")
+}
+
+func readAttemptEvidence(ctx context.Context, c *apiClient, repo string, run int64) (attemptEvidence, error) {
+	jobs, err := attemptJobs(ctx, c, repo, run)
 	if err != nil {
-		return err
+		return attemptEvidence{}, err
+	}
+	return attemptEvidenceOf(ctx, c, repo, run, jobs)
+}
+
+// attemptEvidenceOf reads, beside run's jobs, its artifacts' names and each exactly failed job's
+// failed-target file.
+func attemptEvidenceOf(ctx context.Context, c *apiClient, repo string, run int64, jobs []runJob) (attemptEvidence, error) {
+	e := attemptEvidence{Jobs: jobs, FailedTargets: map[string]json.RawMessage{}}
+	artifacts, err := c.artifacts(ctx, repo, run)
+	if err != nil {
+		return e, err
 	}
 	byName := make(map[string]artifact, len(artifacts))
 	for _, a := range artifacts {
-		r.Artifacts = append(r.Artifacts, a.Name)
+		e.Artifacts = append(e.Artifacts, a.Name)
 		byName[a.Name] = a
 	}
-	slices.Sort(r.Artifacts)
-	r.FailedTargets = map[string]json.RawMessage{}
+	slices.Sort(e.Artifacts)
 	for _, j := range jobs {
 		if j.Conclusion == nil || !cievidence.Conclusion(*j.Conclusion).IsExactFailure() {
 			continue
@@ -96,16 +118,49 @@ func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouched
 		if !ok {
 			continue
 		}
-		b, err := c.artifactFile(ctx, o.repo, a, mergebot.FailedTargetsName)
+		b, err := c.artifactFile(ctx, repo, a, mergebot.FailedTargetsName)
 		if err != nil {
-			return fmt.Errorf("job %s: %w", j.Name, err)
+			return e, fmt.Errorf("job %s: %w", j.Name, err)
 		}
 		if !json.Valid(b) {
-			return fmt.Errorf("job %s: its failed-target file is not JSON", j.Name)
+			return e, fmt.Errorf("job %s: its failed-target file is not JSON", j.Name)
 		}
-		r.FailedTargets[id] = b
+		e.FailedTargets[id] = b
 	}
-	return nil
+	return e, nil
+}
+
+// failures is mergebotgithub.RunFailuresOf over e's jobs, leaving out the job whose check run id
+// is self; RunFailuresOf itself leaves out the job group-entries. seen says whether a job of the
+// run had the id self.
+func (e attemptEvidence) failures(self int64, staging bool) (failures mergebot.RunFailures, seen bool, err error) {
+	var jobs []delivery.FetchedJob
+	for _, j := range e.Jobs {
+		id := j.checkRunID()
+		if self != 0 && id == self {
+			seen = true
+			continue
+		}
+		job := delivery.FetchedJob{CheckRunID: id, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
+		for _, s := range j.Steps {
+			job.Steps = append(job.Steps, delivery.FetchedStep{Name: s.Name, Status: s.Status, Conclusion: s.Conclusion})
+		}
+		jobs = append(jobs, job)
+	}
+	failures, err = mergebotgithub.RunFailuresOf(jobs, staging, func() (map[string]bool, error) {
+		names := make(map[string]bool, len(e.Artifacts))
+		for _, name := range e.Artifacts {
+			names[name] = true
+		}
+		return names, nil
+	}, func(name string) ([]byte, error) {
+		b, ok := e.FailedTargets[strings.TrimPrefix(name, mergebot.FailedTargetsArtifactPrefix)]
+		if !ok {
+			return nil, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
+		}
+		return b, nil
+	})
+	return failures, seen, err
 }
 
 func diffChange(dir, base, head string) (groupChange, error) {
@@ -148,37 +203,11 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 		out.unread("the group's change from %q to %q lists no file", r.Change.Base, r.Change.Head)
 		return out
 	}
-	var jobs []delivery.FetchedJob
-	self := false
-	for _, j := range r.Jobs {
-		id := j.checkRunID()
-		if id == r.Self {
-			self = true
-			continue
-		}
-		job := delivery.FetchedJob{CheckRunID: id, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
-		for _, s := range j.Steps {
-			job.Steps = append(job.Steps, delivery.FetchedStep{Name: s.Name, Status: s.Status, Conclusion: s.Conclusion})
-		}
-		jobs = append(jobs, job)
-	}
+	failures, self, err := r.failures(r.Self, r.Staging)
 	if !self {
 		out.unread("ci-ok's own job, check run %d, is not among run %d's jobs", r.Self, r.Run)
 		return out
 	}
-	failures, err := mergebotgithub.RunFailuresOf(jobs, r.Staging, func() (map[string]bool, error) {
-		names := make(map[string]bool, len(r.Artifacts))
-		for _, name := range r.Artifacts {
-			names[name] = true
-		}
-		return names, nil
-	}, func(name string) ([]byte, error) {
-		b, ok := r.FailedTargets[strings.TrimPrefix(name, mergebot.FailedTargetsArtifactPrefix)]
-		if !ok {
-			return nil, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
-		}
-		return b, nil
-	})
 	if err != nil {
 		out.unread("%v", err)
 		return out

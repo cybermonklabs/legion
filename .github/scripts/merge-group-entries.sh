@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # merge-group-entries.sh <number>|--staging: the pull requests a merge group or staging run lands,
 # one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
-# request whose number its subject ends with. It is the one reader of that range:
-# .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
+# request whose number its subject ends with. It is the one reader of that range for the pull
+# requests' text: .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
 # `.github/workflows/ci.yaml#pr-title` job, and the merge bot's runtime test
 # (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with
-# --staging.
+# --staging. ci.yaml's job group-entries reads the same range from Go (merge-bot-check entries) to
+# name the entries behind each failed target. That reading decides nothing, so it keeps a commit
+# whose subject names no pull request, under its short sha, where this script refuses the range.
 #
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.

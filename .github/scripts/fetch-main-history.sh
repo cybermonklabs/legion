@@ -5,7 +5,8 @@
 #
 # It is the one fetch of history a CI job makes. actions/checkout leaves the run's tree one commit
 # deep, with its files; every job of .github/workflows/ci.yaml that reads history (targets,
-# pr-title, and each leg of test-arm64, test-x86_64 and test-browser) runs this script as its step
+# pr-title, each leg of test-arm64, test-x86_64 and test-browser, and group-entries, whose step is
+# in .github/actions/group-entries) runs this script as its step
 # "Fetch HEAD's and main's history, without their files" right after the checkout, and
 # dispatch-browser.yaml's multiprocess job runs it before packages/envoy/scripts/build-dispatch-build.sh
 # (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).

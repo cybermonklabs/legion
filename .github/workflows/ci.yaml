@@ -1050,3 +1050,28 @@ jobs:
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
         run: .github/scripts/ci-ok-judge.sh
+
+  # why: .github/ci-notes/ci-job-targets.md#the-entries-behind-a-failed-group
+  group-entries:
+    name: Name the entries behind each failed target
+    needs: ci-ok
+    if: ${{ failure() && github.event_name == 'merge_group' && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      JOB_TIMEOUT_MINUTES: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *checkout
+      - uses: ./.github/actions/group-entries
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9
+        with:
+          check-run-id: ${{ job.check_run_id }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
