@@ -52,6 +52,7 @@ go_test(
         "minted_entry_test.go",
         "nats_callout_test.go",
         "nats_services_test.go",
+        "person_containers_test.go",
         "pod_operators_test.go",
         "project_repositories_settings_test.go",
         "proxy_chain_test.go",
