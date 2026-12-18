@@ -493,10 +493,9 @@ pass. `refused` is a 4xx refusal other than 401, 403, 404, 408 or 429, for examp
 than search accepts. A 5xx, 408 or 429 can clear on its own, so it is `transport`.
 
 Output is allowlisted on stdout and stderr alike: keys, kind names, positions, counts, the build
-commit, match or mismatch, the place and the failure category. The script never prints a URL, the
-token, a response body, an issue title, a query, the coverage identity (on Azure it holds the
-endpoint host) or an exception's text. This repository is public, and a search result's link
-carries the private host while an issue title can carry a private name.
+commit, match or mismatch, the place and the failure category. The script never prints the token
+or an issue title, nor a response body, a query or an exception's text, which can hold either.
+This repository is public, and a token is a credential while an issue title can name a customer.
 
 ### Lexeme database
 
@@ -659,6 +658,7 @@ the key pattern and the project the flag named), the names of the documents it u
 numbers, the ask id of the request it opened (checked as a uuid), a verdict word, a fixed failure
 category and the build commit. Anything the server answers that is none of these is printed as
 `other`, so a key, a name or an id of someone else's issue never appears. The script never prints
-a URL, the token, a response body, an exception's text, an issue title, or the output of the
-`dispatch` command it runs, of which only the exit status and whether the line appeared leave the
-run. This repository is public, and such a line carries private hosts and names.
+the token or an issue title, nor a response body, an exception's text or the output of the
+`dispatch` command it runs, which can hold either; of that output only the exit status and
+whether the line appeared leave the run. This repository is public, and a token is a credential
+while an issue title can name a customer.

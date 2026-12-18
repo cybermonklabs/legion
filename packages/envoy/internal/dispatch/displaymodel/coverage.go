@@ -19,13 +19,14 @@ type IssueCoverage struct {
 // question still open and serves nothing yet. Gaps is this requirement's own gap lines, the ones
 // IssueCoverage.Gaps carries for it, so a reader draws them beside the requirement without
 // parsing the sentence back. Text and TextTree are the requirement's words as a CheckBlock's
-// are: the words with no link target and each dispatch:// address as written, and the block's
-// whole content as a tree. State is the node state the store holds for the requirement's block
-// (graphstore.NodeStates), live where it holds no row: a requirement at proposed is a question
-// still open, which raises no gap (spec requirement r-proposed). A server of the release before
-// answers no State during a roll, so the OpenAPI document marks it optional (`omitempty`, which
-// drops no State of this build, every requirement holding one) and a reader takes a requirement
-// that carries none as live.
+// are: the words, where a bare URL or an autolink to one keeps its host and path without the
+// scheme, any other Markdown link keeps only its words and each dispatch:// address stays as
+// written, and the block's whole content as a tree. State is the node state the store holds for
+// the requirement's block (graphstore.NodeStates), live where it holds no row: a requirement at
+// proposed is a question still open, which raises no gap (spec requirement r-proposed). A server
+// of the release before answers no State during a roll, so the OpenAPI document marks it optional
+// (`omitempty`, which drops no State of this build, every requirement holding one) and a reader
+// takes a requirement that carries none as live.
 type RequirementCoverage struct {
 	BlockID   string      `json:"block_id"`
 	Ref       string      `json:"ref"`

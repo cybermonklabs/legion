@@ -201,12 +201,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
-	// Every case below writes a line, and every line names the run, so the rule its words are kept
-	// by is read before any of them; an issue holding no check CI proves still reads nothing.
-	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
-	if err != nil {
-		return nil, err
-	}
 	var reads []ciHeadRead
 	if len(heads) > 0 {
 		reads = s.readCIHeads(ctx, heads, names)
@@ -218,7 +212,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if reader.at == noCommitNamed && len(p.check.Branches) != 0 {
 				detail = fmt.Sprintf("Dispatch holds no time of merge for a merged pull request on the check's branches%s, so it cannot tell which merged last, and read no head.", ciInRepo(p.repo))
 			}
-			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, words)
+			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, plainLineWords)
 			continue
 		}
 		if len(p.heads) == 0 {
@@ -227,7 +221,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				detail = fmt.Sprintf("Dispatch holds no open or merged pull request on the check's branches%s.", ciInRepo(p.repo))
 			}
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
-				detail, words)
+				detail, plainLineWords)
 			p.check.CI.Repo = p.repo
 			continue
 		}
@@ -237,17 +231,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			read := reads[headIndex[key]]
 			if read.err != nil {
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
-					ciUnreadDetail(head, read.err), words)
+					ciUnreadDetail(head, read.err), plainLineWords)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
+			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, plainLineWords)
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
+		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, plainLineWords)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
@@ -750,15 +744,13 @@ func ciRunOfLine(name string, words lineWords) string {
 // ciVerdictLine is the pull-request body line of a derived result: the recorded line's grammar,
 // with the run that proved it (ciRunOfLine), where a recorded line names its recorder, and the
 // check's own words where a recorded line carries the role's reading, since no role read anything.
-// The words go through the same keepThrough and cut path as checkResultLine's reading: each run
-// of consecutive dropped words leaves one `…` in its place. They are check.Text, from which
-// blockWords already left out every word that writes a URL with a scheme, so such a URL leaves no
-// mark here, while a dispatch:// address, which blockWords keeps, does. A check of whose words
-// only marks or nothing remain after the cut ends the line at the run, as a check with no words
-// does.
+// The words go through the same keepThrough and lineCut path as checkResultLine's reading: each
+// run of consecutive dropped words leaves one `…` in its place. They are check.Text, in which
+// blockWords already wrote every URL with a scheme as its host and path alone. A check of whose
+// words only marks or nothing remain ends the line at the run, as a check with no words does.
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
-	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))
+	tail := lineCut(words.keepThrough(check.Text, checkResultReadingRunes))
 	if tail == "" {
 		return line
 	}

@@ -30,9 +30,10 @@ import {
  * the flag named), the names of the documents it uploaded, version numbers, the ask id of the
  * request it opened (validated as a uuid), a verdict word, a fixed failure category and the
  * validated build commit. A value the server answers that is none of its own is printed as
- * `other`. It never prints a URL, the token, a response body, an exception's text, an issue
- * title, the output of the `dispatch` command it runs, or anything of an issue it did not itself
- * create, since this repository is public and those carry private hosts and names. */
+ * `other`. It never prints the token or an issue title, nor a response body, an exception's
+ * text, the output of the `dispatch` command it runs or anything of an issue it did not itself
+ * create, which can hold either: this repository is public, and a token is a credential while an
+ * issue title can name a customer. */
 
 const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

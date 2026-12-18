@@ -478,7 +478,8 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 // TestAChecksTextAndARequirementsTextKeepALinksText is R10's first case (the parent's R9.2), which
 // R3.3 lets /api/v1 change too: a check whose words hold [the link text](https://example.com)
 // answers "the link text" and no URL in the checks read, and a requirement holding the same link
-// answers it so in the coverage report, under both versions; a bare URL is still left out.
+// answers it so in the coverage report, under both versions; a bare URL keeps its host and path
+// without its scheme.
 func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -493,15 +494,15 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	awaitSettled(t, tour.database, issue.Document)
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check reads [the link text](https://example.com) back.\n:::\n")
-	const check, requirement = "The check reads the link text back.", "The server keeps the link text in the report, left out."
+	const check, requirement = "The check reads the link text back.", "The server keeps the link text in the report, example.org/bare left out."
 	get := func(target string) []byte {
 		t.Helper()
 		response := dispatchRequest(t, tour.handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
-			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
+		if body := response.Body.String(); strings.Contains(body, "example.com") || strings.Contains(body, "https://") {
+			t.Errorf("GET %s answers a link's target or a URL's scheme: %s", target, body)
 		}
 		return response.Body.Bytes()
 	}
@@ -524,11 +525,12 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 
 // TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
 // keep each dispatch:// address their words write, as written, bare or as an autolink's words,
-// where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
-// URL with a host is still left out, including one written straight after an address in the same
-// word. `dispatch results` prints a check's text as the read answers it, and
-// the Spec tab a requirement's, so a sentence that names an issue still names it there. The
-// pull-request line still leaves the address out (lineWords, ciVerdictLine).
+// where a link written [words](dispatch://...) keeps its words alone, as every link does. A URL
+// with a host keeps its host and path and loses only its scheme, so no reader that draws the text
+// as markdown makes a link of it, including one written straight after an address in the same
+// word; a markdown link's target, which is no text, stays out. `dispatch results` prints a check's
+// text as the read answers it, and the Spec tab a requirement's, so a sentence that names an issue
+// or a host still names it there.
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -548,7 +550,8 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
 	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
+		"/spec#b-r1 too, dispatch://" + named + ",example.net/x and example.org/bare left out. The scheme dispatch:// " +
+		"also appears as dispatch:// in code."
 	check, requirement := "The check "+kept, "The report "+kept
 	get := func(target string) []byte {
 		t.Helper()
@@ -556,8 +559,8 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
-			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
+		if body := response.Body.String(); strings.Contains(body, "example.com") || strings.Contains(body, "https://") {
+			t.Errorf("GET %s answers a link's target or a URL's scheme: %s", target, body)
 		}
 		return response.Body.Bytes()
 	}
@@ -580,17 +583,18 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 
 // TestAResultsDryRunAnswersOneLineUnderBothVersions: POST /api/v2/issues/{key}/results/dry-run
 // answers the line POST /api/v1/issues/{key}/results/dry-run answers for the same body, the line
-// the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
-// out the issue's own key, a key of a project this Dispatch holds, under both versions.
+// the /api/v2 record then answers, and records nothing, no result and no event. Under both
+// versions the line keeps the issue's own key, a plain word, and marks the mention it leaves out.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
-	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
+	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": "@reviewer saw " + issue.Key + "'s guard hold on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … saw " +
+		issue.Key + "'s guard hold on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {

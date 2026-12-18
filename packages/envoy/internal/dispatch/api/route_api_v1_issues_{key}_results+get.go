@@ -22,7 +22,7 @@ var _ = declareRoute(routeDecl{
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
-		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
+		"The check's text writes every URL with a scheme, including bare URLs and autolinks, as its host and path without the scheme, so no Markdown reader makes a link of it. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
 		"Results recorded in overlapping transactions can appear in either order. " +
@@ -293,8 +293,8 @@ var _ = declareRoute(routeDecl{
 		"JSON message, not the response body or token.\n\n" +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
-		"(<case>). The line applies the same word and length rules as a recorded result. text can keep an " +
-		"issue key that line drops. Dispatch joins retained run-name words with single spaces. If any word " +
+		"(<case>). The line applies the same word and length rules as a recorded result. text can keep a " +
+		"word that line drops, such as one holding @ or markup. Dispatch joins retained run-name words with single spaces. If any word " +
 		"must be removed, line uses the CI run the check names instead. ci_check and ci.run retain the name " +
 		"rather than that replacement.\n\n" +
 		"Each passing or failing head contributes a derived result. Its id is ci-run:<check run id>, role is " +

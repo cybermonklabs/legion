@@ -117,8 +117,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		return nil, ciExpiry{}, nil
 	}
 	// The settler publishes no pull-request body line, so the `ci` lines are written with no
-	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
-	// for them.
+	// words kept (lineWords{} keeps no word that holds punctuation).
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	numbers := make([]string, 0, len(head.pullRequests))

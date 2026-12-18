@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `dispatch_result` description says the pull-request body line keeps every plain word, an
+  issue key, a link and a host included, and leaves out each word that holds another character,
+  such as `@`, `#` or markup, so the line mentions and pings nobody.
+time: 2026-12-18T08:58:54Z
+custom:
+  Issue: result-line-plain-words
