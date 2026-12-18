@@ -21,4 +21,6 @@ echo "e2e/ask-card-run.sh: the stack's Postgres starts from $DISPATCH_E2E_PG_BIN
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_ask_card}
 
+mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/ld-debug"
+export LD_DEBUG=libs LD_DEBUG_OUTPUT="$TEST_UNDECLARED_OUTPUTS_DIR/ld-debug/ld"
 exec e2e/own-network.sh bun run e2e:ask-card:run -- --output "$output"
