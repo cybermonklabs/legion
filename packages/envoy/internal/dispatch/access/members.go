@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // The refusals of a member's write.
@@ -106,7 +107,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
 // transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
 // project they no longer see once restricted stays, on every session tied to them, a project it
-// reached (store.RecordReachedProjects), and where they lost one, the revocation of their machine
+// reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
@@ -156,13 +157,13 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
 	}
 	if len(seen) > 0 {
-		if err := store.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
+		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
 			return model.Member{}, err
 		}
 		var lost bool
 		if err := tx.QueryRow(ctx, `
 			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
-			store.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
+			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
 		`, login, seen).Scan(&lost); err != nil {
 			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
 		}
@@ -179,12 +180,12 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 }
 
 // lockProjectsSeenAsFull answers every project login sees as a full member
-// (store.PersonSeesProjectSQL), the projects a change of their kind can take from them, each held
+// (accessrule.PersonSeesProjectSQL), the projects a change of their kind can take from them, each held
 // under its owner lock: it reads them, takes their locks (store.LockOwnersAndRead, in the order every
 // writer takes several), and reads again which of them the person sees once the locks are held, so
 // a change of a project's list or visibility that committed meanwhile is read.
 func lockProjectsSeenAsFull(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
-	seenSQL := `select p.key from projects p where coalesce(` + store.PersonSeesProjectSQL("$1", "'full'", "p") + `, false)`
+	seenSQL := `select p.key from projects p where coalesce(` + accessrule.PersonSeesProjectSQL("$1", "'full'", "p") + `, false)`
 	rows, err := tx.Query(ctx, seenSQL, login)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects a member sees: %w", err)
