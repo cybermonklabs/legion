@@ -124,24 +124,26 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 
 /-- The copy leaves the merged task `i` as it was and rejoins it where its own pull request is open; today's settle
 rejoins the merged one. The copy's pull request event leaves merged `b` passed at its place with no effect; today's moved
-it on to its retro's place, with effects. -/
+it on to its retro's place, with effects. The copy's one pass, the settle's first (`settlePass`), leaves the merged `i`
+as it was too. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 1] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleAttestations (staleJoin PullRequestOpen)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     (step (passedBefore PullRequestMerged) prEvent).2 = [] ∧
     ((step (passedBefore PullRequestMerged) prEvent).1.tasks.map (·.«at»)) = [1] ∧
-    todayOut.2 ≠ [] ∧ (todayOut.1.tasks.map (·.«at»)) = [2] := by
+    todayOut.2 ≠ [] ∧ (todayOut.1.tasks.map (·.«at»)) = [2] ∧
+    ((settlePass (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 1] := by
   decide +kernel
 
-/-- Site 1: `settle_moves`' chain fixes the settle, and today's differs at the merged task. -/
+/-- Site 1: `settle_moves`' chain fixes the settle's pass, and today's settle differs at the merged task. -/
 theorem refutes_settle :
     ¬ ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → SettleChain st (settleOld st) := by
   intro h
   have he := chain_determines (h (staleJoin PullRequestMerged) (by decide) rfl)
     (settle_chain (staleJoin PullRequestMerged) (by decide) rfl)
   have h2 := congrArg (fun x : Stepping => x.s.tasks.map (·.joinAttempt)) he
-  rw [controls.1, controls.2.1] at h2
+  rw [controls.2.1, controls.2.2.2.2.2.2.2] at h2
   exact absurd h2 (by decide)
 
 /-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave some. -/

@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.SettleRepeat
 
 /-!
 # The walk: every function of the copy makes a task done only through the gate
@@ -793,10 +794,15 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl
 
-theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
-    KeepsDone a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' kd_step
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the
+gate, as each pass does. -/
+theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
+    KeepsDone a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by

@@ -4,8 +4,9 @@ import Cores.Workflow.SettleRules
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation` or `OutOfWorkflow` (`Kept`).
-`Kept.settleAttestations` proves it of the attestation settle, so the run end reads the input's `OpenRuns`; the proofs
-follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
+`Kept.settleAttestations` (through each pass, `Kept.settlePass`) proves it of the attestation settle, so the run end
+reads the input's `OpenRuns`; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the
+term (`kept_step`).
 
 `JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
 `joinCarried` meets it.
@@ -380,10 +381,12 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
-theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
-  kept_unfold [Workflow.settleAttestations]
+theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
+  kept_unfold [Workflow.settlePass]
   repeat' kept_step
 
+theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
 /-! ## The join of the carried joins -/
 
 /-- doc.go: a running task whose Wait is join and JoinUnqueued, at a place of its line, so its step at At has a Role,

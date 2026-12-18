@@ -59,7 +59,7 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 of LEGION's decision of 2026-12-17 22:45Z, which removed the release pass. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A B C : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧
+      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧
         JoinedAgain B C ∧ plant s (NewSettle t) = ((returnLacking C).s, (returnLacking C).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
@@ -70,8 +70,7 @@ owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
   obtain ⟨A, B, C, hA, hB, hC, hS⟩ := h startState junk rfl (by decide)
-  obtain ⟨-, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hidle rfl
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle rfl
   subst hA0
   have hDa : C.s.attests = false := by rw [hC, hB]; rfl
   rw [returnLacking_not_attests hDa, plant_at] at hS

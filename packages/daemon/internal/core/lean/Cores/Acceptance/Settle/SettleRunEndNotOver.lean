@@ -177,8 +177,7 @@ one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
   obtain ⟨A, B, C, hA, hB, hC, hS⟩ := h.at_newSettle s0 300 (by decide)
-  obtain ⟨-, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle rfl
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle rfl
   subst hA0
   have hDa : C.s.attests = false := by rw [hC, hB]; rfl
   have he : NewSettle 300 = eS := rfl

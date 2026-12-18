@@ -440,7 +440,10 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-def settleAttestations (st : Stepping) : Stepping := Id.run do
+/-- One whole pass of Go's `settleAttestations` (`attest.go`): the finish (`finishAttested`), then, over the tasks the
+finish left, each stale join rejoined, each wait for attestation whose work stands released and moved on (its merge's
+gate read on the way), or rejoined where its work was rejected. -/
+def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests then
     return st
   let mut st := finishAttested st
@@ -478,6 +481,23 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- Go's loop in `settleAttestations`: the whole pass again until a pass changes nothing, at most `fuel` passes. A pass
+changes nothing where it emits no effect and makes no task done: every other write of a pass comes with an effect it
+emits (`settle_pass_quiet`). -/
+def settleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := settlePass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else settleRounds fuel next
+
+/-- Go's `settleAttestations`: the whole pass (`settlePass`) until a pass changes nothing, bounded by the task count, so
+no fact ends where one more settle with nothing between would move anything (LEGION, 2026-12-18 01:41Z, on #10082:
+a task the pass's own moves made finishable, rejoinable or releasable is settled in the same settle). One pass more than
+the tasks suffices (`settle_bound`), and the settle's result is a fixpoint of the pass (`settle_fixpoint`). -/
+def settleAttestations (st : Stepping) : Stepping :=
+  settleRounds (st.s.tasks.length + 1) st
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
