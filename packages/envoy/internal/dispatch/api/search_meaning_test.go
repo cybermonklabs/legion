@@ -1603,3 +1603,99 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 		t.Fatalf("read the fill's progress to prepare its plan: %v", err)
 	}
 }
+
+// queryRecordingEmbedder is fakeEmbedder that keeps every text it is asked to embed as a query.
+type queryRecordingEmbedder struct {
+	*fakeEmbedder
+	mu      sync.Mutex
+	queries []string
+}
+
+func (e *queryRecordingEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
+	if kind == embed.InputQuery {
+		e.mu.Lock()
+		e.queries = append(e.queries, texts...)
+		e.mu.Unlock()
+	}
+	return e.fakeEmbedder.Embed(ctx, texts, kind)
+}
+
+// take answers the query texts embedded since the last take, and forgets them.
+func (e *queryRecordingEmbedder) take() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	queries := e.queries
+	e.queries = nil
+	return queries
+}
+
+// A search embeds the words a person wrote and none they excluded or wrote as an operator: the
+// query's plain words, joined by single spaces (searchReading). A query of the present embeds
+// beside its BM25 read (startQueryEmbedding) and one at a cut before its statement
+// (embedQuery), and both send the same text. A word inside a quoted phrase is a word, and a
+// dash inside one is the phrase's own, as websearch_to_tsquery reads them.
+func TestSearchEmbedsTheQuerysWordsAndNoWordItExcludes(t *testing.T) {
+	t.Parallel()
+	embedder := &queryRecordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database.TextVersionsReachMargin = asOfReachMargin
+	createInteractionIssue(t, handler, "EMBW", "Navigation instruments", "A brass sextant and a compass.")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	for _, c := range []struct{ query, embedded string }{
+		{"navigation -sextant", "navigation"},
+		{"navigation - sextant", "navigation"},
+		{`navigation -"brass sextant"`, "navigation"},
+		{`-"brass sextant" navigation`, "navigation"},
+		{"navigation OR compass", "navigation compass"},
+		{`"red -ferry" crossing`, "red ferry crossing"},
+	} {
+		for _, at := range []struct{ name, suffix string }{{"present", ""}, {"cut", "&" + asOfParameter + "=" + url.QueryEscape(cut.String())}} {
+			t.Run(c.query+"/"+at.name, func(t *testing.T) {
+				embedder.take()
+				searchResponse(t, handler, url.Values{"q": {c.query}}.Encode()+at.suffix)
+				if got := embedder.take(); !slices.Equal(got, []string{c.embedded}) {
+					t.Fatalf("q=%s embedded %q, want %q", c.query, got, c.embedded)
+				}
+			})
+		}
+	}
+}
+
+// A query of excluded words alone (`-sextant`) holds no word to embed, so its full search makes
+// no embedding call: it answers by the keyword statement, as the keystroke request does, with the
+// newest items that meet its conditions, and is not marked degraded, since nothing it needs is
+// unavailable. At a cut it does the same.
+func TestASearchOfExcludedWordsAloneMakesNoEmbeddingCall(t *testing.T) {
+	t.Parallel()
+	embedder := &queryRecordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database.TextVersionsReachMargin = asOfReachMargin
+	kept := createInteractionIssue(t, handler, "EMBX", "Navigation instruments", "").Key
+	excluded := createSearchIssue(t, handler, "EMBX", "Sextant calibration", "")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	for _, at := range []struct{ name, suffix string }{{"present", ""}, {"cut", "&" + asOfParameter + "=" + url.QueryEscape(cut.String())}} {
+		t.Run(at.name, func(t *testing.T) {
+			query := url.Values{"q": {"-sextant"}}.Encode() + at.suffix
+			embedder.take()
+			full := searchResponse(t, handler, query)
+			if got := embedder.take(); len(got) != 0 {
+				t.Fatalf("q=-sextant embedded %q, want no embedding call", got)
+			}
+			if full.Degraded != "" {
+				t.Fatalf("q=-sextant answered degraded %q, want unmarked", full.Degraded)
+			}
+			keywords := searchResponse(t, handler, query+"&keywords_only=true")
+			if rows := searchRowsOf(full); !slices.Equal(rows, searchRowsOf(keywords)) || !slices.Contains(rows, "issue "+kept) ||
+				slices.Contains(rows, "issue "+excluded) {
+				t.Fatalf("q=-sextant answered %v, keywords_only %v; want the same rows, %s among them and not %s",
+					rows, searchRowsOf(keywords), kept, excluded)
+			}
+		})
+	}
+}

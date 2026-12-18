@@ -791,10 +791,11 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
-// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether the query
-// writes an operator. It does where it writes a double quote, websearch_to_tsquery's phrase mark,
-// and where its tsquery differs from the AND of each of its words read alone as phraseto_tsquery
-// reads it, as an exclusion and an OR make it differ. A word is a run between ASCII white space,
+// what its operators match (searchReading reads them only to leave out the words a query
+// excludes): websearch_to_tsquery's tsquery, and whether the query writes an operator. It does
+// where it writes a double quote, websearch_to_tsquery's phrase mark, and where its tsquery
+// differs from the AND of each of its words read alone as phraseto_tsquery reads it, as an
+// exclusion and an OR make it differ. A word is a run between ASCII white space,
 // the only space websearch_to_tsquery splits at (a full-width or an em space is inside a word to
 // it). A word alone that Postgres reads as a phrase of its parts - a hyphenated word, an issue key,
 // a date, a snake_case or dotted name - is the same in both, so `search_items fill` and

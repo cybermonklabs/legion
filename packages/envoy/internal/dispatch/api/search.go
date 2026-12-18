@@ -2671,16 +2671,19 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // the post pipeline (ranksFirstAtACut). At the present, the engine reading supplies numnode.
 // A query naming an issue by key answers it even when no lexeme matches, so the numnode check is
 // skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
-// the bar does on every keystroke. Nor does such a query need the lexeme read: the
-// plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
-// tries meaning search first when an embedder is configured. It falls back to keywords if the
-// embedding fails, if every meaning slot stays held through an interactive search's wait for one
-// (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
-// finds results; at a cut the two statements share the bound (searchBoundsAtACut). An empty or
-// failed timeout fallback answers 503 SEARCH_TIMEOUT, and an empty busy fallback 503 SEARCH_BUSY.
-// Each keyword or meaning statement has its own server bound. Other errors keep their original
-// classification (searchFailed). The key lookup, the numnode check and stampSearchPostMarks read
-// by key or read no table, and run unbounded, as the handler's attachAskStates does after them.
+// the bar does on every keystroke. Nor does such a query need the lexeme read: the plain word
+// that holds its key's number gives a lexeme, so its words alone choose rightly.
+//
+// It tries meaning search first when an embedder is configured, embedding the query's plain words
+// (searchReading) rather than its text, and a query with none, of excluded words alone, runs its
+// keyword statement with no embedding call. It falls back to keywords if the embedding fails, if
+// every meaning slot stays held through an interactive search's wait for one (runKeywordBusy), or
+// if PostgreSQL times out the meaning statement and a bounded keyword read finds results; at a
+// cut the two statements share the bound (searchBoundsAtACut). An empty or failed timeout
+// fallback answers 503 SEARCH_TIMEOUT, and an empty busy fallback 503 SEARCH_BUSY. Each keyword
+// or meaning statement has its own server bound. Other errors keep their original classification
+// (searchFailed). The key lookup, the numnode check and stampSearchPostMarks read by key or read
+// no table, and run unbounded, as the handler's attachAskStates does after them.
 //
 // A request that asked for keywords only (?keywords_only=true) never reaches the embedder at
 // all: it runs the keyword statement whatever the deployment configured, and its answer is not
@@ -2791,6 +2794,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
+	case len(parameters.queryReading().words) == 0:
+		// A query of excluded words alone (`-ferry`) has no word to embed, and an embedding of its
+		// operators would mean the words the person asked to leave out. It answers as the
+		// keystroke request does, by the keyword statement, unmarked: nothing it needs is
+		// unavailable.
+		run = s.runKeywordsOnly
 	default:
 		// A slot is taken before the embedder is called, so a search that finds every slot held
 		// waits in line rather than piling another embedding and meaning statement on the
@@ -2830,14 +2839,17 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		if held {
 			defer slots.release()
+			// The text embedded is the words the person wrote (searchReading), so a word they
+			// excluded never pulls the meaning half toward the items that hold it.
+			words := strings.Join(parameters.queryReading().words, " ")
 			var embedding *queryEmbedding
 			if parameters.versions == nil {
 				// A search of the present embeds its query beside its BM25 read, and its meaning
 				// run collects the vector once the read has answered; one whose embedding fails
 				// answers by keywords from that read (runMeaningSearch).
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
+				embedding = s.startQueryEmbedding(ctx, words)
 				defer embedding.finish()
-			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
+			} else if vector, err := s.embedQuery(ctx, words); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 			} else {
 				trace.noteVectorSet(s.deps.Embedder.Identity())

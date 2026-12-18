@@ -192,11 +192,10 @@ func (p searchParameters) wordsAloneAtACut() bool {
 
 // queryReading is this search's text read as its words (searchReading), which the search route
 // reads once for the whole request (the search handler sets reading from the text it has just
-// validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments) and a search at a cut. The operators are Postgres's own reading
-// (readSearchEngine), not this one. A searchParameters built without one - the answerer's own
-// search (goingSearch), and the package's tests - is read here instead, so the one reading is a
-// saving rather than something every caller must remember to take.
+// validated) and every later reader of it takes from here. What the query matches is Postgres's
+// own reading (readSearchEngine), not this one. A searchParameters built without one - the
+// answerer's own search (goingSearch), and the package's tests - is read here instead, so the one
+// reading is a saving rather than something every caller must remember to take.
 func (p searchParameters) queryReading() searchReading {
 	if p.reading != nil {
 		return *p.reading
@@ -204,27 +203,89 @@ func (p searchParameters) queryReading() searchReading {
 	return readSearchQuery(p.text)
 }
 
-// searchReading is a query's words as the snippet window and a search at a cut read them: words
-// are its whitespace-separated tokens that hold a letter or a digit, with their quotes trimmed,
-// none led by a dash and none the word or. It is no reading of the query's operators: what a search
-// of the present matches, the words it ranks by and the operators the answer names are Postgres's
-// own reading of the query (searchEngineReadingSQL), so no rule of this package interprets quotes,
-// OR or exclusions.
+// searchReading is a query's words: the plain words websearch_to_tsquery reads as positive, in
+// the query's order, and none it negates. It is no reading of what the query matches: what a
+// search of the present matches, the words it ranks by and the operators the answer names are
+// Postgres's own reading of the query (searchEngineReadingSQL).
 type searchReading struct {
 	words []string
 }
 
-// readSearchQuery reads q as searchReading describes, in one pass over its whitespace-separated
-// tokens: the snippet window's first term reads the words this pass leaves (firstTerm). A token
-// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
+// searchTermBreaks are the characters beside whitespace that websearch_to_tsquery reads as a
+// break between terms, tsquery's own operator characters: a dash after one negates the next
+// term, as after a space (`alpha(-beta)` and `x|-y` exclude beta and y), where after other
+// punctuation (`x,-y`) it does not.
+const searchTermBreaks = `!&|()<`
+
+// readSearchQuery reads q as searchReading describes, in one pass over its characters. It
+// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation, and
+// TestReadSearchQueryKeepsNoWordTheQueryExcludes holds each of its rules beside Postgres's own
+// reading of the same query. Every reader of a query's words takes them from here, since each
+// wants only the words the person did not exclude: a reading that kept `brown` of
+// `-"quick brown"` sent that query, which ranks by nothing, down a cut's ranked-first path
+// (ranksFirstAtACut), and opened its snippet on the excluded word.
+//
+// Outside a phrase, whitespace, a searchTermBreaks character and a quote end a term. A dash
+// negates the next term that holds a word, or the next phrase: every dash of a term holding no
+// letter or digit, and each leading dash of a term that holds one, flips it, so an odd count
+// negates and an even one does not (`- beta` and `-beta` exclude beta; `-- beta` reads it as a
+// word, as websearch_to_tsquery's !!'beta' matches beta). A term holding no letter or digit is
+// no word, so a stray dash never becomes one, and a term's trailing dashes are no part of its
+// word. A bare `or` in any case is no word: websearch_to_tsquery reads it as OR between two
+// terms, and elsewhere as the word or, which the english configuration drops as a stop word; a
+// dash before it is spent on it (`- or beta` is !'or' & 'beta').
+//
+// A quote opens a phrase, which runs to the next quote or to the end of the query; the text
+// before the quote is a term of its own and the text after the closing quote starts a new one, so
+// `alpha"beta gamma"` is the word alpha and a phrase. Inside a phrase a dash and `or` are no
+// operators: each piece between breaks, its dashes at either end dropped, is a word of the phrase
+// (`"red -ferry"` is red ferry). A negated phrase gives no word, so `-"two words" x` reads [x].
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
-	for _, token := range strings.Fields(q) {
-		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
-			continue
+	isBreak := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(searchTermBreaks, r) }
+	// dashes is how many dashes wait for the next term that holds a word, or the next phrase.
+	dashes := 0
+	readTerm := func(term string) {
+		switch {
+		case strings.EqualFold(term, "or"):
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
+		default:
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			if dashes%2 == 0 {
+				reading.words = append(reading.words, strings.TrimRight(word, "-"))
+			}
+			dashes = 0
 		}
-		if word := strings.Trim(token, `"`); searchHasWordRune(word) {
-			reading.words = append(reading.words, word)
+	}
+	readPhrase := func(body string) {
+		negated := dashes%2 == 1
+		dashes = 0
+		if negated {
+			return
+		}
+		for _, piece := range strings.FieldsFunc(body, isBreak) {
+			if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+				reading.words = append(reading.words, piece)
+			}
+		}
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || isBreak(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], isBreak)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			readPhrase(body)
 		}
 	}
 	return reading
