@@ -35,8 +35,8 @@ func TestAnAgentSendsPublicationIDIsItsOldFormSubjects(t *testing.T) {
 		{"an issue event", "notifications.dispatch.issue.INFRA.INFRA-12.comment.created", "dispatch", key + ":notifications.dispatch.issue.INFRA.INFRA-12.comment.created"},
 		{"a key that does not name its event", "notifications.agent.INFRA.ses_pubid", "agent", ""},
 	} {
-		if got := publicationID(contracts.Envelope{Source: row.source, Topic: row.topic, DedupeKey: key}); got != row.want {
-			t.Errorf("%s: publicationID on %s = %q, want %q", row.name, row.topic, got, row.want)
+		if got := envelopeMsgID(contracts.Envelope{Source: row.source, Topic: row.topic, DedupeKey: key}); got != row.want {
+			t.Errorf("%s: envelopeMsgID on %s = %q, want %q", row.name, row.topic, got, row.want)
 		}
 	}
 
@@ -85,13 +85,13 @@ func TestAnAgentSendsPublicationIDIsItsOldFormSubjects(t *testing.T) {
 }
 
 // publicationIDSites are the functions that publish an envelope to its own topic, or count its
-// size, under the id the stream knows it by: every one of them calls publicationID.
+// size, under the id the stream knows it by: every one of them calls envelopeMsgID.
 var publicationIDSites = []string{"Client.TooLargeToPublish", "Client.publishJetStream", "window.PublishAsync"}
 
 // Every publication id of an envelope in internal/bus comes from one function: read from the
 // package's non-test files, no ForwardMsgID call takes an envelope's dedupe key or its topic but
-// publicationID's, and each site that publishes an envelope to its own topic or counts its size
-// calls publicationID (publicationIDSites).
+// envelopeMsgID's, and each site that publishes an envelope to its own topic or counts its size
+// calls envelopeMsgID (publicationIDSites).
 func TestEveryPublicationIDSiteUsesOneFunction(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(".")
@@ -134,17 +134,17 @@ func TestEveryPublicationIDSiteUsesOneFunction(t *testing.T) {
 					return true
 				}
 				switch callee.Name {
-				case "publicationID":
+				case "envelopeMsgID":
 					if !slices.Contains(calling, owner) {
 						calling = append(calling, owner)
 					}
 				case "ForwardMsgID":
-					if owner == "publicationID" {
+					if owner == "envelopeMsgID" {
 						return true
 					}
 					for _, arg := range call.Args {
 						if selector, ok := arg.(*ast.SelectorExpr); ok && (selector.Sel.Name == "DedupeKey" || selector.Sel.Name == "Topic") {
-							t.Errorf("%s: %s calls ForwardMsgID with an envelope's %s; its publication id is publicationID's", files.Position(call.Pos()), owner, selector.Sel.Name)
+							t.Errorf("%s: %s calls ForwardMsgID with an envelope's %s; its publication id is envelopeMsgID's", files.Position(call.Pos()), owner, selector.Sel.Name)
 						}
 					}
 				}
@@ -155,6 +155,6 @@ func TestEveryPublicationIDSiteUsesOneFunction(t *testing.T) {
 	slices.Sort(calling)
 	want := slices.Sorted(slices.Values(publicationIDSites))
 	if !slices.Equal(calling, want) {
-		t.Errorf("publicationID is called by %q, want the publication id sites %q", calling, want)
+		t.Errorf("envelopeMsgID is called by %q, want the publication id sites %q", calling, want)
 	}
 }

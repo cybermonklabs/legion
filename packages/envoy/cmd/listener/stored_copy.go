@@ -141,7 +141,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
+// after a lost connection (bus.StoredAck.Resent) can name the copy this request's first send
 // stored, which carries its own event_id: that copy is this request's, answered with no duplicate
 // as any new copy is.
 //
@@ -197,7 +197,7 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // dedupe key. The stream knows a message by its dedupe key and the subject it was stored on
 // (bus.ForwardMsgID, or the id a role forward takes past a withdrawn frame,
 // withdrawnForwardMsgID), and an agent subject by its old form in every project form
-// (bus.publicationID), so a send's copy may stand under the other form of its subject: a send
+// (bus.envelopeMsgID), so a send's copy may stand under the other form of its subject: a send
 // under a project repeating the copy Dispatch queued in the old form, or the other way round. The
 // read is by sequence alone (bus.Client.NextStoredMessage on every subject, `>`), so it finds the
 // copy in either form. Its envelope's own topic is not compared: a role forward stored on a

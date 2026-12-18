@@ -1,10 +1,15 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -203,4 +208,45 @@ func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T
 	if after := planStandingOf(t, pool, engine, key, gen); !slices.Equal(storedAgentNames(t, after.plan, "a"), storedAgentNames(t, before.plan, "a")) {
 		t.Fatalf("the agents after version 1 given again = %q, want %q as they stood", storedAgentNames(t, after.plan, "a"), storedAgentNames(t, before.plan, "a"))
 	}
+}
+
+// numberedImplementerAtTesting follows a legal one-task revision: key a reserves implementer,
+// the owner stops the task, and version 2 gives its unkeyed implementation step implementer-2.
+// That claim completes normally, leaving its stored run ended while the tester works.
+func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, record.Run, record.Run) {
+	t.Helper()
+	root := stepRoot(t, pool, phase.Admitted)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1),
+		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	mustTake(t, "stop version 1", apply("stop-numbered-fixture", ownersStop(t, root, "a")))
+	mustTake(t, "version 2", apply(planID(root.Key, root.Generation, 2),
+		ownersPlan(t, root.Key, root.Generation, 2, givenTask(t, "Build the widget.", "implementer", "tester:a", "reviewer"))))
+	if names := storedAgentNames(t, planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !slices.Equal(names, []claim.Agent{"implementer-2", "implementer", "reviewer"}) {
+		t.Fatalf("version 2's legal agent allocation = %q, want implementer-2, implementer, reviewer", names)
+	}
+	implemented := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	want, err := claim.AgentToken("legion", root.Key, "implementer-2")
+	if err != nil || implemented.Claim != want || implemented.Ref.Task().String() != "a" || implemented.Ref.Position() != 1 {
+		t.Fatalf("version 2's implementation run = %+v, want task a's step 1 under %s: %v", implemented, want, err)
+	}
+	mustTake(t, "numbered implementer's completion", apply("numbered-implemented", intake.HandoffComplete{
+		Issue: root.Key, Generation: root.Generation, Task: "a", Role: claim.RoleImplementer,
+		Claim: implemented.Claim, Entry: implemented.Entry.Entry, Commit: "head", Summary: "implemented",
+		HandoffRecord: "numbered-implementation", HandoffVersion: 1}))
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		implemented, found, err = engine.store.Run(ctx, tx, implemented.Ref)
+		if err == nil && (!found || implemented.Mark != record.RunEnded) {
+			t.Fatalf("the completed numbered run = %+v, found %t; want the same stored run ended", implemented, found)
+		}
+		return err
+	})
+	tester := entryOf(t, pool, root.Key, claim.RoleTester)
+	if tester.Ref.Task() != implemented.Ref.Task() || tester.Ref.Position() != 2 || tester.Mark != record.RunOpen {
+		t.Fatalf("the tester's run = %+v, want task a's open step 2 beside ended run %+v", tester, implemented.Ref)
+	}
+	return root, implemented, tester
 }
