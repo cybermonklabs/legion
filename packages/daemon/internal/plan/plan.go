@@ -274,44 +274,6 @@ type Deployment struct {
 	// which name Legion's roles alone: no plan and no repository role file adds a role to them, so
 	// a step of a role Roles lacks is refused as none of Legion's.
 	DefaultSteps bool
-	// Types are the types a role a plan defines may have: Legion's five, then each the deployment
-	// adds (config.Config.StepTypes); nil is Legion's five alone (LegionTypes).
-	Types []Type
-	// HeldTypes is the type of each role the plan in force of the issue defines, by name, which a
-	// later version keeps however the deployment's types changed since (TakesType); nil holds none.
-	HeldTypes map[string]Type
-}
-
-// LegionTypes are Legion's five types of a step, in the order a refusal lists them.
-func LegionTypes() []Type {
-	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
-}
-
-// types is Types, Legion's five where it is nil.
-func (d Deployment) types() []Type {
-	if d.Types == nil {
-		return LegionTypes()
-	}
-	return d.Types
-}
-
-// TakesType says whether a role a plan defines, named name, may have typ: one of d's types, or the
-// type the plan in force gives the role of that name already (HeldTypes), so a version of an issue
-// that ran under other types keeps the roles it defined.
-func (d Deployment) TakesType(name string, typ Type) bool {
-	if held, ok := d.HeldTypes[name]; ok && held == typ {
-		return true
-	}
-	return slices.Contains(d.types(), typ)
-}
-
-// typeWords is types as a refusal lists them, comma-separated.
-func typeWords(types []Type) string {
-	words := make([]string, len(types))
-	for i, typ := range types {
-		words[i] = string(typ)
-	}
-	return strings.Join(words, ", ")
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).
@@ -342,9 +304,9 @@ func SourceOf(name string, planned bool) Source {
 
 // RoleOf is the definition a role's name takes for one issue, by SourceOf: the role the issue's
 // plan in force defines (planned, nil where it defines none), of its type and its model on Oh My
-// Pi; else d's role of that name. For a name of Legion's it answers d's definition where d holds
-// one (the five roles of a step), else a RoleDef of the name alone (the architect, the merger, the
-// controller). A role of the plan names no phase: its step runs as step (RunsAs).
+// Pi; else, for a name of Legion's, d's definition where d holds one (the five roles of a step),
+// else a RoleDef of the name alone (the architect, the merger, the controller). A role of the plan
+// names no phase: its step runs as step (RunsAs).
 func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 	def, deployed := d.Roles[name]
 	source := SourceOf(name, planned != nil)
@@ -359,7 +321,7 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 	return def, source
 }
 
-// RolesOf resolves each plan role once and keeps unchanged deployment definitions as they are.
+// RolesOf resolves each plan role once and keeps Legion's own definitions as they are.
 // Its fresh map is safe for callers to change.
 func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 	planned := rolesByName(p)
@@ -410,8 +372,8 @@ func ReviewWorker(role claim.Role, commits bool) bool {
 }
 
 // RoleCommits is CommitsInPhase read for a claim of an issue: whether role commits in its phase on
-// issue, with the role of its name the plan in force of issue defines, which decides over the
-// deployment's (Deployment.CommitsOf builds it). It serves a reader that holds no read of the
+// issue, with the role of its name the plan in force of issue defines, which decides over
+// Legion's (Deployment.CommitsOf builds it). It serves a reader that holds no read of the
 // plan's role: a claim's machine for a launch whose spec carries no answer, which then writes its
 // answer into the spec for the runtime, and the daemon's held messages. A reader that
 // read the plan's role itself asks CommitsInPhase or ReviewsRecordedHead of that read. A nil
@@ -522,8 +484,8 @@ var builtinRoles = []RoleDef{
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
 }
 
-// IsLegionName is whether name is a name Legion holds already, which no role of a plan and no role
-// of the deployment takes: one of legionNames, the names LegionNames lists. It reads that one list,
+// IsLegionName is whether name is a name Legion holds already, which no role of a plan takes: one
+// of legionNames, the names LegionNames lists. It reads that one list,
 // built from the lists LegionNames reads, so a name Legion adds to any of them is a name of
 // Legion's from that release on. `owner` is none: it is the key of a task's owner, and a step's
 // role and its key are two words, so a role named owner collides with nothing.

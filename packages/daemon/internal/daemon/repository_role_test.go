@@ -455,17 +455,18 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 }
 
 // A role file for a name none of Legion's defines the role register_plan adds to a plan
-// (repositoryRoles.definitions): the file is read at the head commit of the branch given, as a
-// launch reads a role file, and read as the role it defines (prompts.ParseRepositoryRoleDefinition):
-// its type, its model and its prompt. A name the repository holds no file for defines nothing. A
-// file that defines no role — text that is not UTF-8, no type, or a mode — is a refusal
-// naming the file, the repository, the commit and what is wrong, never a role and never a read
-// that fails. A read that fails is the error, naming the file and the repository, whether or not an
-// earlier read of the file is kept: the plan records the role, so a copy GitHub did not answer for
-// this read would pin the plan to a file the repository may have changed since. The control is the
-// mode: a read that judged the file as an overlay of one of Legion's roles
-// (prompts.ParseRepositoryRole) would refuse `mode: merge` as a read that fails, so the second read
-// would answer an error rather than three refusals.
+// (repositoryRoles.definitions): every file of one read is read at one commit, the head of the
+// branch given, read once before any file, so a push during the read cannot mix two commits in one
+// plan; and read as the role it defines (prompts.ParseRepositoryRoleDefinition): its type, its
+// model and its prompt. A name the repository holds no file for defines nothing. A file that
+// defines no role — text that is not UTF-8, no type, or a mode — is a refusal naming the file, the
+// repository, the commit and what is wrong, with the name answered as a role of no type, model or
+// prompt beside it, never a role of its file and never a read that fails. A read that fails is the
+// error, naming the file and the repository, whether or not an earlier read of the file is kept:
+// the plan records the role, so a copy GitHub did not answer for this read would pin the plan to a
+// file the repository may have changed since. The control is the mode: a read that judged the file
+// as an overlay of one of Legion's roles (prompts.ParseRepositoryRole) would refuse `mode: merge` as
+// a read that fails, so the second read would answer an error rather than three refusals.
 func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	t.Parallel()
 	const roles = "/repos/acme/widgets/contents/.legion/roles/"
@@ -490,10 +491,14 @@ func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 			t.Errorf("a read asked %+v, want ref %s, the head commit of release/v7.1", read, releaseHead)
 		}
 	}
+	if heads := github.branchReads(); len(heads) != 1 {
+		t.Fatalf("definitions of two names read the head of release/v7.1 %d times (%v), want once for both files", len(heads), heads)
+	}
 
 	defined, refused, err = files.definitions(ctx, widgets, "release/v7.1", []string{"binary", "untyped", "merged"})
-	if err != nil || len(defined) != 0 || len(refused) != 3 {
-		t.Fatalf("definitions of binary, untyped and merged = %+v, %+v, %v; want three refusals and no role", defined, refused, err)
+	standIns := []stepplan.PlanRole{{Name: "binary"}, {Name: "untyped"}, {Name: "merged"}}
+	if err != nil || !reflect.DeepEqual(defined, standIns) || len(refused) != 3 {
+		t.Fatalf("definitions of binary, untyped and merged = %+v, %+v, %v; want three refusals beside %+v", defined, refused, err, standIns)
 	}
 	for i, names := range [][]string{
 		{".legion/roles/binary.md", "UTF-8"},

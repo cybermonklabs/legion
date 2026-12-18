@@ -226,7 +226,7 @@ type heldMessage struct {
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
+// reviewer, or a role of type review the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
 // the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three

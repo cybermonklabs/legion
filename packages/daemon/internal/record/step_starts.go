@@ -787,7 +787,7 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
 // (plan.RunsAs, as PhaseAt reads it on the task's Line): planning, implementing, testing,
-// reviewing, accepting at the key owner's acceptance, and step at a step of a role the deployment
+// reviewing, accepting at the key owner's acceptance, and step at a step of a role the issue's plan
 // defines. A run keeps the role it started as, so a run whose place a later version of the plan
 // gave another role, or whose step it took off the task's line, is of the phase it ran as. It is
 // "" and false for a run of a step no plan step named when the store's upgrade filled it (store

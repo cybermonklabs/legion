@@ -75,17 +75,26 @@ func ParseRepositoryRole(file string) (RepositoryRole, error) {
 	return role, nil
 }
 
+// MostRoleFileBytes is the most bytes a role file that defines a role of its own may hold: the
+// plan records the role it defines, its prompt whole, with each version of the plan, so a file is
+// bounded as a document a person writes is. 64 KiB holds a role's prompt many times over.
+const MostRoleFileBytes = 64 << 10
+
 // ParseRepositoryRoleDefinition reads file, the text of a repository's role file for name, a name
 // none of Legion's (plan.IsLegionName), into the role it defines, as a plan_role block defines one:
 // the YAML mapping of its front matter (as ParseRepositoryRole cuts it) names the role's `type`, a
 // string, and may name its `model`; the text after the front matter, with the blank lines it opens
 // with dropped, is the role's prompt. The mapping's other keys say nothing to Legion. Whether the
 // type is one a role may have is plan.Validate's, as for a block. Each of these is refused, naming
-// what is wrong: text that is not UTF-8 or holds a NUL byte, which the store's text column cannot
-// hold, no front matter, front matter no line closes or that is no mapping, a `mode` (which says
-// how a file applies to one of Legion's roles, and means nothing for a role of its own), a type that
-// is missing or no string, a model that is no string, and no prompt.
+// what is wrong: a file of more than MostRoleFileBytes, text that is not UTF-8 or holds a NUL byte,
+// which the store's text column cannot hold, no front matter, front matter no line closes or that
+// is no mapping, a `mode` (which says how a file applies to one of Legion's roles, and means
+// nothing for a role of its own), a type that is missing, empty or no string, a model that is no
+// string, and no prompt.
 func ParseRepositoryRoleDefinition(name, file string) (plan.PlanRole, error) {
+	if len(file) > MostRoleFileBytes {
+		return plan.PlanRole{}, fmt.Errorf("it is %d bytes, more than the %d a role file may hold", len(file), MostRoleFileBytes)
+	}
 	if !utf8.ValidString(file) || strings.ContainsRune(file, 0) {
 		return plan.PlanRole{}, errors.New("it is not UTF-8 text with no NUL byte")
 	}
@@ -110,6 +119,9 @@ func ParseRepositoryRoleDefinition(name, file string) (plan.PlanRole, error) {
 	word, isWord := named.(string)
 	if !isWord {
 		return plan.PlanRole{}, fmt.Errorf("its front matter's type is %q, which is no string", fmt.Sprint(named))
+	}
+	if word == "" {
+		return plan.PlanRole{}, errors.New("its front matter's type is empty, and a role of its own has a type")
 	}
 	role := plan.PlanRole{Name: name, Type: plan.Type(word), Prompt: strings.TrimLeft(*body, "\r\n")}
 	if named, held := fields["model"]; held {

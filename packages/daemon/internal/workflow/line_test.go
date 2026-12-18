@@ -76,7 +76,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
+// A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then
 // Legion's own retro and merge. The line is read from each step's role, never from its type.

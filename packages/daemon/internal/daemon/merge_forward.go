@@ -97,8 +97,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
-	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// A review role — the reviewer, or a role of type review the issue's plan defines — is told
+	// that its process starts again at the new head, as the machine relaunches it
 	// (record.MergeForwardMessage.MessageOf). Whether it is one is read once for the attempt, for the
 	// row's issue (supervise.Deps.RoleCommits), and the delivery takes that answer
 	// (heldMessage.reviews); a read that fails leaves the row to its next attempt.

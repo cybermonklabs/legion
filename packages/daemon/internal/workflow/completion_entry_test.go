@@ -190,7 +190,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 	}
 }
 
-// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
+// The checker, a role of the issue's plan, runs as step, which ends with no handoff record: its
 // completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
 // commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
 // step 2. The control completes the entry that stands, starting merging with the retro beside it.

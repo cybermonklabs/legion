@@ -78,7 +78,7 @@ type Facts struct {
 	// Root is whether the issue is the root of its own tree, and Tree is the tree it is in.
 	Root bool
 	Tree string
-	// StepBars is the hours on the bar of each role the deployment defines that the issue stood
+	// StepBars is the hours on the bar of each role an issue's plan defines that the issue stood
 	// at a step of, by role, with a role whose bar holds no measured time left out.
 	StepBars map[string]float64
 }

@@ -147,7 +147,7 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 // The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
 // selecting a's checker instead of b's critic. The fence then fails to tell crit-b to wait, and
 // its ready holds nothing. The independent ready control is holdSentWorker passing "" instead
-// of task to e.mergeForwardWorker: the aggregate's first worker is a's checker, which does not
+// of task to record.MergeForwardWorker: the aggregate's first worker is a's checker, which does not
 // match crit-b's role, so b's ready receives no hold.
 func TestTheHoldOfOneTaskAtStepFencesAndHoldsAgainThatTasksAgentAlone(t *testing.T) {
 	t.Parallel()

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedRoles is what a state body serves of the roles a deployment defines: the issues by key, the
+// servedRoles is what a state body serves of the roles the issues' plans define: the issues by key, the
 // admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
 // issue.
 type servedRoles struct {
@@ -173,7 +173,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // A caller older than deploymentRolesContract's entry reads a pending task's phase as a strict list
 // without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
 // for implementing below the contract and for step at it. The task is the architect's because no
-// worker of a role of the deployment, whose task a step queues, reaches such a caller at all
+// worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
 // (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	state := populatedState(t)
@@ -200,7 +200,7 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 // and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
 // to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
 // nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
-// six, is served, so the band takes the role of the deployment alone. At the entry the checker is
+// six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
 // served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	state := populatedState(t)
@@ -379,7 +379,7 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 // The four rows of a claim's role that deploymentRolesContract's entry opens (its openedFields),
 // one subtest each: the role of a stranded claim, of a registration, of a waiting wake and of a
 // pause stop. Below the entry each row's domain is Legion's six, and a caller there is served the
-// field's role of the six and no role of the deployment: the checker is held back (the state's
+// field's role of the six and no role of the issue's plan: the checker is held back (the state's
 // band drops the entry, the registration is refused), while a role of the six is still served,
 // which is the control that the field reaches that caller at all. At the entry the row is open
 // from its number, the record of that number holds no domain of the field, and the checker is

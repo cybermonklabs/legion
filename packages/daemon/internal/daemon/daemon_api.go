@@ -122,7 +122,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
 		workingCopyArg = workflow.engine.WorkingCopyArg
-		repositoryRoles = workflow.repositoryRoleDefinitions(planRoleOf(st))
+		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.

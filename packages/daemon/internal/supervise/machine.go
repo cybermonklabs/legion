@@ -793,7 +793,7 @@ type Claim struct {
 	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
 	// commit the review role's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
 	// process runs. spawnSpec sets both for the reviewer and every role of type review the
-	// deployment or the claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
+	// claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
 	// the store with the write that records the process the launch started (launchNow), so a daemon
 	// that restarts and re-adopts a live review role knows which head its process reads
 	// (reviewHeadHolds). A generation other than the

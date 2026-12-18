@@ -310,46 +310,21 @@ test.skipIf(skip)(
 // plan may name (daemon.ModelsFragment), as a pattern.
 const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
 
-// The end of the sentence of the roles a step of an owner's plan may name
-// (daemon.DeploymentRolesFragment): acceptance, Legion's last role, then the role files of the
-// issue's repository, as a pattern.
-const ROLES_END = String.raw`acceptance \(review\); and a file \.legion/roles/<role>\.md of the issue's repository defines a role of its own\.`;
-
-// Every architect owns a plan, so its addressing goes on with the roles a step of its plan may
-// name: Legion's five, each with its type, acceptance last, and that a role file of the issue's
-// repository defines a role of its own, then with the models a role of its plan can name, of which
-// the rig's deployment lists none. Its production check line comes after them (the row below).
-test.skipIf(skip)(
-  "tells an architect the roles a step of its plan may name after its addressing",
-  () => {
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, ${ROLES_END} ${NO_MODELS} Production check: [^\n]+\.$`
-      )
-    );
-  },
-  600_000
-);
-
-// Every architect's addressing ends with the project's production check line, after the roles a
-// step of its plan may name and its models and, for a root's architect, after the design gate
-// steps, as a launch's does (workerSpawnSpec). The rig's deployment leaves `production_check`
-// unset, so the line names the tester.
+// Every architect's addressing ends with the project's production check line, after its models
+// and, for a root's architect, after the design gate steps, as a launch's does (workerSpawnSpec).
+// The rig's deployment leaves `production_check` unset, so the line names the tester.
 test.skipIf(skip)(
   "ends an architect's addressing with the production check line of a deployment that leaves it unset",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
       new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* ${ROLES_END} ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+        String.raw`\n\nLegion addressing: [^\n]* ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
       )
     );
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* ${ROLES_END} ${NO_MODELS} Production check: tester\.$`
-      )
+      new RegExp(String.raw`\n\nLegion addressing: [^\n]* ${NO_MODELS} Production check: tester\.$`)
     );
   },
   600_000

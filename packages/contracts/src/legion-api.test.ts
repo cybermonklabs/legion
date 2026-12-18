@@ -1458,11 +1458,11 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
   ).toBeTrue();
 });
 
-// A step of a role of the deployment runs as the phase `step`, and the issue names the role that
+// A step of a role of the issue's plan runs as the phase `step`, and the issue names the role that
 // works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
 // was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
 // holds no claim of it; a held issue keeps the failed claim of that role as its worker.
-test("the state golden carries an issue at step and the role of the deployment that works it", () => {
+test("the state golden carries an issue at step and the role of the issue's plan that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
@@ -2681,7 +2681,7 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "controller-grant-1", key: "legion-outbox:41" },
     ],
     [
-      "claim recovery of a deployment role",
+      "claim recovery of a role of the issue's plan",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
     ],
@@ -3942,7 +3942,7 @@ test("a reader at the previous contract parses the state body this daemon serves
   const builtin = new Set<string>(LEGION_ROLES);
   // The golden carries all three kinds: a failed claim, a claim the operator suspended — the
   // entry a `suspendedBy` would have ridden on — and the retired claim contract 56 added. Every
-  // entry but the retired one and a deployment role's (below) is read by the 45 reader as it
+  // entry but the retired one and a plan role's (below) is read by the 45 reader as it
   // stands.
   const older = state.strandedClaims.filter(
     (stranded) => stranded.state !== "retired" && builtin.has(stranded.role)
@@ -4251,7 +4251,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // the start-waits-for-pod entry's (dispatch://INFRA-4333), entry 20261201150105's, which
   // serves each issue without its `startWaitsForPod` (`withoutStartWaitsForPod`); the roles of a
   // deployment's, entry 20261202111020's (`deploymentRolesContract`), which serves the state
-  // golden's issues at step and its claims of a role of the deployment as a caller below that entry
+  // golden's issues at step and its claims of a role of the issue's plan as a caller below that entry
   // reads them (`belowDeploymentRoles`); the start-wait token's, entry 20261203092931's
   // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
   // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
@@ -4647,7 +4647,7 @@ test("the state golden shows a claim's capability report beside its locator", ()
 // one entry for each claim state the rule names: LEGION-210's failed implementer, whose issue is
 // held, LEGION-218's tree architect, which the operator suspended, LEGION-219's tree architect,
 // which the close of the run before retired and which only its tree's admission would start
-// again (contract 56), and LEGION-241's failed checker, a role of the deployment (the deployment
+// again (contract 56), and LEGION-241's failed checker, a role of the issue's plan (the deployment
 // roles' contract entry) — three keys each, neither the suspended nor the retired one wider than
 // the failed one — and a state with none carries an empty list rather than none.
 test("the state golden names the claims nothing will wake, and the list may be left out", () => {
@@ -5378,7 +5378,7 @@ test("a claim's registration and the controller's are told apart by their schema
 // operator acts on it, and the state names it among the claims nothing will wake, the wakes the
 // pacing holds and the stops an open pause waits on. The controller's claim holds no issue, so no
 // request of a claim recovery may name it.
-test("a claim, a registration and an operator's claim take a role of the deployment", () => {
+test("a claim, a registration and an operator's claim take a role of the issue's plan", () => {
   const registration = { ...fixtureBody("register.json"), role: "checker" };
   expect(LegionRegisterResponse.safeParse(registration).error?.issues ?? []).toEqual([]);
 
@@ -5554,12 +5554,12 @@ test("a state change names a role exactly for a claim, and a value of its own fi
   ).toBeTrue();
 });
 
-// A move between two steps of roles the deployment defines moves no phase, so the step role is the
+// A move between two steps of roles the issues' plans define moves no phase, so the step role is the
 // field its change names, from one role to the other, and the move out of the step names it going to
 // null. A claim of such a role names it as the claim's role. A step role is a name of the step
 // grammar, `^[a-z][a-z0-9-]{0,31}$`, which a phase's name fits too: a name outside it (`Checker`)
 // is refused, and so is a claim of the controller, which is no role of an issue's claim.
-test("a state change carries the step role and a claim of a role the deployment defines", () => {
+test("a state change carries the step role and a claim of a role the issue's plan defines", () => {
   expect(
     legionStateMessage.safeParse(
       changeMessage({ field: "stepRole", old: "checker", new: "linter" })

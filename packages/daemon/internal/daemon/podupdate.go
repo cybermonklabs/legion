@@ -4846,7 +4846,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // legacy or injected alias. A start in a slot of another name whose role's read failed adds no
 // reason of the first kind (podPlanRoles.judged); a start in its role's own slot needs no read.
 // Between the two it gives one where the start's role is a review role on the issue
-// (podPlanRoles.reviews: a role of type review the deployment or the issue's plan defines) and
+// (podPlanRoles.reviews: a role of type review the issue's plan defines) and
 // the runtime still says the issue's live pod is pod and lacks the role-init that prepares its
 // recorded review commits, with the runtime's one reason for it (reviewCommitsLack). A
 // start of which the pod lacks nothing, its review commits among them, answers none. It is the one

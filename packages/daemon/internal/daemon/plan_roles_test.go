@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -323,6 +324,56 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	held, found, err := planRoleOnPool(r.st.Pool())(context.Background(), pinned, planFuzzer)
 	if err != nil || !found || strings.TrimSpace(held.Prompt) != planFuzzerPrompt || held.Type != stepplan.TypeTesting {
 		t.Fatalf("the plan in force of %s defines fuzzer as %+v (found %t, %v), want the definition of version 1: type testing, prompt %q", pinned, held, found, err, planFuzzerPrompt)
+	}
+}
+
+// A role a block of the plan in force defines is no role a role file gave it: a later version
+// that drops the block reads the role's file, and is judged with the role the file defines, never
+// with the block's role the plan in force records. On each of two issues, version 1 defines
+// fuzzer by a block (type testing, the block's prompt) for task b, `implementer fuzzer`, which
+// waits on task a, and version 2 drops the block. Where the repository's file defines fuzzer (type
+// review, the file's prompt), version 2 is taken and the plan in force defines fuzzer as the file
+// does. Where the repository holds no file for fuzzer, version 2 is refused, naming fuzzer and the
+// three places a role comes from, and the plan in force still defines fuzzer as the block did.
+func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	const blockPrompt, filePrompt = "# Fuzzer by its block", "# Fuzzer by its file"
+	fuzzerFile := atomic.Pointer[string]{}
+	fuzzerFile.Store(new("---\ntype: review\n---\n" + filePrompt + "\n"))
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
+		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
+	withFile, withoutFile := r.issues[0].key, r.issues[1].key
+	r.makePlanRoleCreatable()
+	// dropBlock registers version 1 of key's plan, with fuzzer's block, then version 2 without it,
+	// and answers register_plan's answer to version 2 and the fuzzer the plan in force then defines.
+	dropBlock := func(key string) (int, string, record.PlanRole) {
+		r.on(key)
+		document := r.document("plan.md", ":::plan_role{#fuzzer type=\"testing\"}\n"+blockPrompt+"\n:::\n\n"+deploymentPlanOf("implementer", "tester")+
+			":::plan_task{#b needs=\"dispatch://"+key+"/artifact/plan-md#b-a\" steps=\"implementer fuzzer\"}\nWrite what b adds.\n:::\n")
+		if status, body := r.registerPlan(document, 1); status != http.StatusOK {
+			t.Fatalf("register_plan of %s's version 1, whose block defines fuzzer = %d %s, want 200", key, status, body)
+		}
+		r.editPlan(document, map[string]any{"op": "delete", "block": "fuzzer"}, 2)
+		status, body := r.registerPlan(document, 2)
+		held, found, err := planRoleOnPool(r.st.Pool())(context.Background(), key, planFuzzer)
+		if err != nil || !found {
+			t.Fatalf("the plan in force of %s defines no fuzzer after version 2 (found %t, %v)", key, found, err)
+		}
+		return status, body, held
+	}
+
+	status, body, held := dropBlock(withFile)
+	if status != http.StatusOK || held.Type != stepplan.TypeReview || strings.TrimSpace(held.Prompt) != filePrompt {
+		t.Fatalf("version 2 of %s, which drops fuzzer's block, with fuzzer's file in the repository = %d %s, fuzzer %+v; want 200 and the file's fuzzer: type review, prompt %q",
+			withFile, status, body, held, filePrompt)
+	}
+	fuzzerFile.Store(new(""))
+	status, body, held = dropBlock(withoutFile)
+	want := "step 2 of task b names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."
+	if status != http.StatusConflict || !strings.Contains(body, want) || held.Type != stepplan.TypeTesting || strings.TrimSpace(held.Prompt) != blockPrompt {
+		t.Fatalf("version 2 of %s, which drops fuzzer's block, with no file for fuzzer = %d %s, fuzzer %+v; want 409 saying %q and the block's fuzzer in force",
+			withoutFile, status, body, held, want)
 	}
 }
 

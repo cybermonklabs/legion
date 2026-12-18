@@ -131,12 +131,12 @@ type Options struct {
 	// none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// RepositoryRoles is the roles issue's repository defines for names, each a name a step of a
-	// plan register_plan reads names that neither Legion, the deployment nor the plan defines: the
-	// repository's role file `.legion/roles/<name>.md` at the commit the issue's default branch
-	// stands at, read as a launch of the issue reads its repository's role files, as the role it
-	// defines (the daemon's repositoryRoles.definitions). A name the repository holds no file for
-	// defines nothing. A file that defines no role is one refusal, naming the file and what is wrong;
-	// a read that fails is the error. Nil reads none.
+	// plan register_plan reads names that neither Legion nor the plan defines: the repository's role
+	// file `.legion/roles/<name>.md`, every file of one read at one commit of the issue's default
+	// branch, read as the role it defines (the daemon's repositoryRoles.definitions). A name the
+	// repository holds no file for defines nothing. A file that defines no role is one refusal,
+	// naming the file and what is wrong, with its name answered as a role of no type, model or
+	// prompt; a read that fails is the error. Nil reads none.
 	RepositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, []plan.Refusal, error)
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter

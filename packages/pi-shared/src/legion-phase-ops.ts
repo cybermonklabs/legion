@@ -475,7 +475,7 @@ export function legionToolDescription(host: {
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the issue's plan, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
     "refuses, posting nothing, a record of the issue that names no `completionPhase` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no record of yours, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on that branch at origin, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
@@ -581,7 +581,7 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary, read from the daemon's record of the
    * issue (`findHandoffReport` with the pane's environment and Dispatch): the newest record the
    * session wrote of the phase the daemon names for the claim's completion (`completionPhase`),
-   * or `@-` alone where that phase writes none (a role of the deployment or the issue's plan
+   * or `@-` alone where that phase writes none (a role of the issue's plan
    * included), where the claim's run has left it and Dispatch holds none of it, or where the
    * implementer's record of a phase it left names no head. A record that names the plan's tasks
    * hands it the claim's step (`claimStep`), whose working copy and branch it reads. Throws naming

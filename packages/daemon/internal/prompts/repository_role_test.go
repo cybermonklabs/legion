@@ -62,11 +62,12 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 // A role file for a name none of Legion's defines that role, as a plan_role block does: its front
 // matter names the role's type, a string, and may name its model, and the text after the front
 // matter, with the blank lines it opens with dropped, is the role's prompt. Whether the type is
-// one a role may have is plan.Validate's, so any string is taken here, as for a block. Each file
-// that defines no role is refused, naming what is wrong: text that is not UTF-8 or holds a NUL
-// byte, no front matter, front matter no line closes or that is no mapping, a mode, which says how
-// a file applies to one of Legion's roles, a type that is missing or no string, a model that is no
-// string, and no prompt.
+// one a role may have is plan.Validate's, so any string is taken here, as for a block. A file of
+// MostRoleFileBytes is taken. Each file that defines no role is refused, naming what is wrong: a
+// file of more than MostRoleFileBytes, text that is not UTF-8 or holds a NUL byte, no front matter,
+// front matter no line closes or that is no mapping, a mode, which says how a file applies to one
+// of Legion's roles, a type that is missing, empty or no string, a model that is no string, and no
+// prompt.
 func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -80,6 +81,8 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 		{"a type the parser leaves to plan.Validate", "---\ntype: fuzzing\n---\n# Fuzzer\n", plan.PlanRole{Name: "fuzzer", Type: "fuzzing", Prompt: "# Fuzzer\n"}},
 		{"Windows line ends", "---\r\ntype: testing\r\n---\r\n# Fuzzer\r\n", plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Prompt: "# Fuzzer\r\n"}},
 		{"a key that says nothing to Legion", "---\ntype: testing\nowner: platform\n---\n# Fuzzer\n", plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Prompt: "# Fuzzer\n"}},
+		{"a file of the most bytes a role file holds", "---\ntype: testing\n---\n" + strings.Repeat("p", 65536-22),
+			plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Prompt: strings.Repeat("p", 65536-22)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseRepositoryRoleDefinition("fuzzer", tc.file)
@@ -93,6 +96,7 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 		file  string
 		names []string
 	}{
+		{"a file of one byte more than a role file holds", "---\ntype: testing\n---\n" + strings.Repeat("p", 65536-21), []string{"65537 bytes", "65536"}},
 		{"text that is not UTF-8", "---\ntype: testing\n---\n# Fuzzer \xff\n", []string{"UTF-8"}},
 		{"text that holds a NUL byte", "---\ntype: testing\n---\n# Fuzzer \x00\n", []string{"NUL"}},
 		{"no front matter", "# Fuzzer\n", []string{"no front matter", "type"}},
@@ -100,6 +104,7 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 		{"front matter that is no mapping", "---\n- testing\n---\n# Fuzzer\n", []string{"mapping"}},
 		{"a mode", "---\nmode: overlay\ntype: testing\n---\n# Fuzzer\n", []string{"mode", "one of Legion's roles"}},
 		{"no type", "---\nmodel: fuzz-model\n---\n# Fuzzer\n", []string{"names no type"}},
+		{"an empty type", "---\ntype: \"\"\n---\n# Fuzzer\n", []string{"type is empty"}},
 		{"a type that is no string", "---\ntype: [testing]\n---\n# Fuzzer\n", []string{"[testing]", "no string"}},
 		{"a model that is no word", "---\ntype: testing\nmodel: [a, b]\n---\n# Fuzzer\n", []string{"model", "[a b]"}},
 		{"no prompt", "---\ntype: testing\n---\n", []string{"prompt"}},

@@ -310,25 +310,26 @@ It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.
 
-A role the plan defines has a `type`, one of Legion's five (`design`, `planning`,
-`implementation`, `testing` and `review`) or any other word of the role grammar, and may name a
-`model` the deployment lists (`models` in `legion.yaml`). `legion.yaml` defines no role: a
-repository adds to or replaces the text of one of Legion's own roles with its role file,
-`.legion/roles/<role>.md` ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)).
+A role the plan defines, by its block or by a repository's role file, has a `type`, one of Legion's
+five (`design`, `planning`, `implementation`, `testing` and `review`) or any other word of the role
+grammar, and may name a `model` the deployment lists (`models` in `legion.yaml`). `legion.yaml`
+defines no role: a repository adds to or replaces the text of one of Legion's own roles with its
+role file, `.legion/roles/<role>.md` ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)).
 
 A role file for a name none of Legion's defines a role of its own. Its YAML front matter names the
-role's `type`, one of Legion's five or a type the deployment's `role_types` adds, and may name its
-`model`, which the deployment must list; the file's text after the front matter is the role's
-prompt. A `mode` in its front matter, which says how a file applies to one of Legion's roles,
-defines no role. For each role a step of the plan names that neither Legion nor the plan defines,
-`register_plan` reads that file from the issue's repository at the commit its default branch stands
-at, and records the role with that version of the plan, as a role the plan defines: every later
-reader of the plan takes it as one, and a later change of the file reaches the issue only with a
-later version of the plan. A file that defines no role, such as one with no front matter, no type,
-another type or no prompt, refuses the plan with `PLAN_REFUSED`, naming the file, the commit and
-what is wrong; a read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`. Neither
-records anything. A step that names a role neither Legion, the plan nor such a file defines refuses
-the plan.
+role's `type` and may name its `model`; the file's text after the front matter, at most 64 KiB in
+all, is the role's prompt. A `mode` in its front matter, which says how a file applies to one of
+Legion's roles, defines no role. For each role a step of the plan names that neither Legion nor
+the plan defines, `register_plan` reads that file from the issue's repository, every file of one
+give at one commit of its default branch, and records the role with that version of the plan, as a
+role the plan defines: every later reader of the plan takes it as one. A later version keeps the
+definition that the plan in force records for a role a file defined; the file is read again only
+for a version whose plan in force defines no role of that name. `register_plan` judges the plan's
+own causes before it reads any file. A file that defines no role, such as one with no front matter,
+no type or no prompt, refuses the plan with `PLAN_REFUSED`, naming the file, the commit and what is
+wrong, beside the plan's other reasons; a read of GitHub that fails is answered
+`502 REPOSITORY_READ_FAILED`. Neither records anything. A step that names a role neither Legion,
+the plan nor such a file defines refuses the plan.
 
 A step of a role of the plan reads no pull request, so a plan may put it at any place, except that
 a role of the type implementation stands before the `implementer` step, since Legion's retro is

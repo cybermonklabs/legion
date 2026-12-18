@@ -78,7 +78,7 @@ describe("role token grammar", () => {
     expect(parseRoleToken("omp", "legion-omp-legion-42-")).toBeUndefined();
   });
 
-  test("a role token of a deployment role parses by its fields", () => {
+  test("a role token of a role of the issue's plan parses by its fields", () => {
     expect(parseRoleToken("acme", "legion-acme-acme-1-code-checker")).toEqual({
       project: "acme",
       issue: "ACME-1",

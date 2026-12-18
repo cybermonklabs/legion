@@ -865,9 +865,9 @@ const checker: ClaimCapability = {
   claimToken: "legion-legion-legion-208-checker",
 };
 
-// A role of the deployment ends its step with its verdict and the commit its workspace stands on,
+// A role of the issue's plan ends its step with its verdict and the commit its workspace stands on,
 // `@-`; it writes no handoff record, so none is looked up in Dispatch.
-test("a deployment role's completion sends its verdict and the commit it stands on, and no handoff record", async () => {
+test("a plan role's completion sends its verdict and the commit it stands on, and no handoff record", async () => {
   const standing = "c".repeat(40);
   const looked: string[] = [];
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"), {
@@ -883,7 +883,7 @@ test("a deployment role's completion sends its verdict and the commit it stands 
         jj: async () => standing,
         latestHandoff: async (issue, word) => {
           looked.push(`${issue} ${word}`);
-          throw new Error("a deployment role's step writes no handoff record");
+          throw new Error("a plan role's step writes no handoff record");
         },
       }),
   };

@@ -1510,8 +1510,8 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // is one too, since it works on a branch whose pull request is open. The issue keeps that phase
 // while the role asked merges.
 //
-// It reads the place and never the phase, because every step of a role the deployment or the
-// issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
+// It reads the place and never the phase, because every step of a role the issue's plan defines
+// runs as step: `checker implementer linter` reads step at place 1 and at
 // place 3, and only the place says that the checker's comes before the implementer's and the
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
 // it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the

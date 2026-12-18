@@ -246,8 +246,8 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewRolePods holds the tasks and held messages of a review role the deployment or the
-	// issue's plan defines in an issue pod whose role-init prepares no recorded review commits for
+	// reviewRolePods holds the tasks and held messages of a review role the issue's plan defines
+	// in an issue pod whose role-init prepares no recorded review commits for
 	// it (reviewer_pod.go, Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a
 	// runtime without issue pods.
 	reviewRolePods *reviewRolePods

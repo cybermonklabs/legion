@@ -160,8 +160,8 @@ func ValidateRoleToken(token string) error {
 
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
 // legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
-// (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment or the
-// issue's plan defines. A token ValidateRoleToken refuses reads as neither.
+// (legionclaim.CutClaimToken), the role one of Legion's six or a role the issue's plan defines. A
+// token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""

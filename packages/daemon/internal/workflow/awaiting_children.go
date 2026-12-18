@@ -1018,8 +1018,8 @@ func (e *Engine) ownerStart(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 
 // goBack takes the task of c back from awaiting_children to where the return takes the start c
 // holds (ReturnFromChildren), and composes what the return starts there. It moves the task and
-// fills in its pull request, role and task, or marks a step whose role the deployment no longer
-// defines (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the
+// fills in its pull request, role and task, or marks a step no role may start, one of a role the
+// plan defines on a model the deployment no longer lists (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the
 // issue and its status once, and then stops that task (stopLostRole).
 func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	s, held := c.back, c.held

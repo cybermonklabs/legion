@@ -20,7 +20,7 @@ const (
 )
 
 // The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for each
-// role the deployment defines that worked a step of an issue, holding that role's spans of `step`
+// role the issue's plan defines that worked a step of an issue, holding that role's spans of `step`
 // (barsOf), and the bar for the phases no role works. "A seventh bar, 'no role', holds the phases
 // no role works: `awaiting_person` and `held`", and the spec's "Phase boundaries before
 // observations" holds it to those two alone — a handoff starts the next phase, so no hour falls
@@ -41,7 +41,7 @@ const barNoRole = "no_role"
 // names it retro (the spec's metric 2 and "Phase words in tables").
 var mergerPhases = []string{legion.PhaseMerging, legion.PhaseAwaitingMerge}
 
-// bar is one bar of metric 2: its role and the phases it holds, or, for a role the deployment
+// bar is one bar of metric 2: its role and the phases it holds, or, for a role an issue's plan
 // defines (step), that role's spans of `step` (PhaseSpan.Role).
 type bar struct {
 	Role   string
@@ -77,7 +77,7 @@ var bars = []bar{
 	{Role: barNoRole, Phases: []string{legion.PhaseAwaitingPerson, legion.PhaseAwaitingChildren, legion.PhaseVerifying, legion.PhaseHeld}},
 }
 
-// barsOf is the bars of metric 2 where roles are the roles the deployment defines that worked a
+// barsOf is the bars of metric 2 where roles are the roles the issues' plans define that worked a
 // step, in the order a fold lists them: Legion's six (bars), then one for each of roles, by name,
 // then the bar of no role. A `step` span whose role no read named is on the bar of the role "",
 // which holds its hours rather than letting them fall off every bar.
@@ -104,7 +104,7 @@ func stepRolesOf(timeline []PhaseSpan) []string {
 	return roles
 }
 
-// ownBar is whether role names one of the seven bars (bars), not the bar of a role the deployment
+// ownBar is whether role names one of the seven bars (bars), not the bar of a role an issue's plan
 // defines: what tells the bars of such roles apart in an issue's parts and in a day's
 // (PhaseTimeDay, FoldPhaseTime).
 func ownBar(role string) bool {
@@ -430,7 +430,7 @@ func firstWorkerEvent(issue *Issue) (time.Time, bool) {
 // and every phase an issue can be in is on one of the bars but `queued` and `done`, the
 // queue and the time out of the workflow before the close, whose hours the work time leaves out
 // (queuedSpans, outOfWorkflowSpans): `step` is on the bar of the role each of its spans names
-// (barsOf), so the issue's parts are keyed by Legion's six roles, each role of the deployment
+// (barsOf), so the issue's parts are keyed by Legion's six roles, each role of the issue's plan
 // whose step its timeline holds, and no_role.
 //
 // A bar's spans are the issue's bar spans (barSpansOf) in the phases the bar holds. HoldsHours
@@ -545,7 +545,7 @@ func reviewRounds(issue *Issue, timeline phaseTimeline) int {
 // (`request_backward_move`, the daemon workflow's TriggerBackward rows) out of any of them. Before
 // cybermonklabs/legion#4464 a head that started conflicting with its base sent the issue back out
 // of any of them too, and the history this reads holds those moves. `step` is not one of them: a
-// step of a role the deployment defines that stands before the implementer moves to implementing
+// step of a role the issue's plan defines that stands before the implementer moves to implementing
 // when it passes, a forward move, and a step after the implementer moves there when it fails, so
 // a move from `step` to implementing says neither. Its run does (StepRun.Returned), and
 // sentBackOnce reads that.

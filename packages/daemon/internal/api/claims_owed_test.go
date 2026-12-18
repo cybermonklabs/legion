@@ -835,7 +835,7 @@ var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kin
 
 // At step the role that works the issue is the role of its running step, which the issue names
 // (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
-// step, and the claim of another role of the deployment, or of one of Legion's own, serving the
+// step, and the claim of another role of the issue's plan, or of one of Legion's own, serving the
 // same run, owes nothing there. The fault is a rule that reads the phase alone, which names no
 // role at step, so the running step's own claim would owe nothing.
 func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {

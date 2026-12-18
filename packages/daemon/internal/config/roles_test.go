@@ -8,10 +8,9 @@ import (
 )
 
 // `role_types` adds types of a step to Legion's five, in the file's order, and a file that names
-// none reads none (nil); the types a role may have (StepTypes) are the five, then those. A type is
-// a word of the role grammar (roleWordShape), so one outside it, a token's run or a run of 16
-// letters and digits among them, is refused by its place alone (roleEntryAt); a type that is one
-// of the five, or one named twice, is named.
+// none reads none (nil). A type is a word of the role grammar (roleWordShape), so one outside it, a
+// token's run or a run of 16 letters and digits among them, is refused by its place alone
+// (roleEntryAt); a type that is one of the five, or one named twice, is named.
 func TestRoleTypesAreReadAndRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -28,10 +27,6 @@ func TestRoleTypesAreReadAndRefused(t *testing.T) {
 			}
 			if !reflect.DeepEqual(cfg.RoleTypes, tc.types) {
 				t.Errorf("RoleTypes = %v, want %v", cfg.RoleTypes, tc.types)
-			}
-			five := []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
-			if got, want := cfg.StepTypes(), append(five, tc.types...); !reflect.DeepEqual(got, want) {
-				t.Errorf("StepTypes = %v, want %v", got, want)
 			}
 		})
 	}
@@ -65,23 +60,15 @@ func TestRoleTypesAreReadAndRefused(t *testing.T) {
 }
 
 // The deployment a plan is judged against holds Legion's own roles (plan.BuiltinRoles) and no other
-// role: a role an issue's plan defines is added by the reader of that plan (plan.RolesOf). The
-// types a role of a plan may have are Legion's five, then each `role_types` adds.
+// role: a role an issue's plan defines is added by the reader of that plan (plan.RolesOf).
 func TestTheDeploymentHoldsLegionsOwnRoles(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := plan.Deployment{Roles: plan.BuiltinRoles(), Types: plan.LegionTypes(), GHDirBesideFiles: true}
+	want := plan.Deployment{Roles: plan.BuiltinRoles(), GHDirBesideFiles: true}
 	if got := cfg.Deployment(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Deployment() = %+v, want Legion's own roles %+v", got, want)
-	}
-	added, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("Load with role_types: %v", err)
-	}
-	if got, want := added.Deployment().Types, append(plan.LegionTypes(), "security"); !reflect.DeepEqual(got, want) {
-		t.Errorf("Deployment().Types with role_types [security] = %v, want %v", got, want)
 	}
 }
 

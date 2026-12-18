@@ -27,21 +27,24 @@ package api
 // a read of the harness a claim's role runs on: that harness is the configuration's alone, and
 // nothing is read for it.
 //
-// `POST /legion/v1/plans/register` (register_plan) takes a step whose role neither Legion nor the
-// plan defines where the issue's repository defines it in a role file, `.legion/roles/<role>.md`
-// at its default branch's head, and records that role with the plan as a role the plan defines;
-// a file that defines no role is a `409 PLAN_REFUSED` reason naming the file, the commit and what
-// is wrong, a read of the file that fails is `502 REPOSITORY_READ_FAILED`, and the reason for a
-// step whose role nobody defines reads `step <n> of task <id> names the role <role>, which neither
-// Legion, the plan nor the repository's .legion/roles defines.`, where it read `… which neither the
-// deployment nor the plan defines.`. A version that names again a role the plan in force defines
-// keeps that definition rather than read the file again. A role of a plan, by a block or a file,
-// whose type is none of the deployment's types is a `409 PLAN_REFUSED` reason `the plan defines
-// the role <role> with the type <type>, which is none of this deployment's types (<types>).`,
-// unless the plan in force gives the role that type already; a role file that is not UTF-8 text
-// with no NUL byte is a reason naming the file. A project's `default_steps` naming a role none of
-// Legion's is refused at load with `… which is none of the roles of Legion's a project's default
-// steps may name (planner, implementer, tester, reviewer, acceptance).`.
+// `POST /legion/v1/plans/register` (register_plan) judges a plan's own causes before it reads any
+// role file, and takes a step whose role neither Legion nor the plan defines where the issue's
+// repository defines it in a role file, `.legion/roles/<role>.md`, every file of one give read at
+// one commit of its default branch, and records that role with the plan as a role the plan
+// defines; a file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text
+// with no NUL byte or one whose front matter's type is missing or empty, is a `409 PLAN_REFUSED`
+// reason naming the file, the commit and what is wrong, answered with the plan's other reasons and
+// bounded as they are (`Legion leaves out <n> more of the role files of the issue's repository that
+// define no role: this answer names the first 20.`), a read of the file that fails is
+// `502 REPOSITORY_READ_FAILED`, and the reason for a step whose role nobody defines reads `step <n>
+// of task <id> names the role <role>, which neither Legion, the plan nor the repository's
+// .legion/roles defines.`, where it read `… which neither the deployment nor the plan defines.`. A
+// later version keeps the definition the plan in force records for a role a file defined, and
+// reads the file again only for a version whose plan in force defines no role of that name. A
+// role's type is a label: a block's or a file's is refused only outside the record's form, as
+// before. A project's `default_steps` naming a role none of Legion's is refused at load with `…
+// which is none of the roles of Legion's a project's default steps may name (planner, implementer,
+// tester, reviewer, acceptance).`.
 const deploymentRolesSettingRemovedContract = 20261217170432
 
 func init() {

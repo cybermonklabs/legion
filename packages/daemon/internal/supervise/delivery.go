@@ -624,8 +624,8 @@ type sentences struct{ abandoned, ended bool }
 // apart, since two such texts can be the same word for word. The relaunch's record is no task,
 // and gets no such sentences.
 //
-// Each prompt to a review role — the reviewer, or a role of type review the deployment or the
-// claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
+// Each prompt to a review role — the reviewer, or a role of type review the claim's issue's plan
+// defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
 // full commit ID: a reviewer's task names it just before its two closing sentences, which

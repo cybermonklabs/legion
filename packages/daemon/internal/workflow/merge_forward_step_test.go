@@ -1,10 +1,10 @@
 package workflow
 
 // A merge forward is asked at step as at the phases of Legion's own workers that read the head: an
-// issue whose task runs a step of a role the deployment defines after the implementer, with its
+// issue whose task runs a step of a role the issue's plan defines after the implementer, with its
 // head confirmed in conflict with its base, keeps its step, the implementer is asked to merge the
 // base forward, and the role of that step is told to hold (classify.MergeForwardStands,
-// mergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
+// record.MergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
 // landed. Its completion at the head the merge replaced is then refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
 // (mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
@@ -117,7 +117,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 		steps  []string
 		worker claim.Role
 	}{
-		{name: "a step of a role the deployment defines", at: phase.Step, status: "in_progress", steps: []string{"implementer", "checker"}, worker: "checker"},
+		{name: "a step of a role the issue's plan defines", at: phase.Step, status: "in_progress", steps: []string{"implementer", "checker"}, worker: "checker"},
 		{name: "control: a tester's step", at: phase.Testing, status: "testing", steps: []string{"implementer", "tester"}, worker: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,14 +178,14 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 	}
 }
 
-// A merge forward is asked at a step of a role the deployment defines only where that step stands
+// A merge forward is asked at a step of a role the issue's plan defines only where that step stands
 // after the implementer on its task's line, as at a planner's step: before the implementer the
 // branch holds no implementation to merge the base into. The task `checker implementer linter`
 // runs two steps at step, the checker's before the implementer and the linter's after it, so its
 // line reads step at place 1 and at place 3, and only the place the task stands at tells them
 // apart (classify.MergeForwardStands, which the workflow hands that place). At the checker's place
 // 1 a confirmed conflict asks nothing and tells nobody; at the linter's place 3 the conflict asks
-// the implementer and tells the linter to hold, the role of the running step (mergeForwardWorker).
+// the implementer and tells the linter to hold, the role of the running step (record.MergeForwardWorker).
 // A push to the head or to the base asks the read of GitHub's merge state at either place, as it
 // does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
 // from its phase finds a step after the implementer on that line at either place, and fails place
@@ -326,7 +326,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 // pass at its step moves the task to the checker's step. The control is Legion's implementer in
 // `implementer checker`, whose completion in implementing moves the task to the checker's step.
 // No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the step moved to
-// is a step of a role of the deployment, where a move asks again.
+// is a step of a role of the issue's plan, where a move asks again.
 func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

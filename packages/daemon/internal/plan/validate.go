@@ -21,12 +21,17 @@ import (
 // of at most MostReasons needs, of two ids each (chainOf).
 
 // Refusals is every reason Legion does not take p: Supported's, what this release does not carry
-// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
-// two share none, so joining their reasons bounds each kind of the refusal. Every caller that takes
-// or refuses a plan reads it here: register_plan, the configuration loader's check of a project's
-// default steps, and CanMoveBack.
-func Refusals(p Plan, d Deployment) []Refusal {
-	return append(Supported(p, d), Validate(p, d)...)
+// out yet, then Validate's, what no release can, then roleFiles, one reason for each role file of
+// the issue's repository that defines no role (register_plan's read of them). Each check bounds its
+// own kinds (reasons), and the three share none, so joining their reasons bounds each kind of the
+// refusal. Every caller that takes or refuses a plan reads it here: register_plan, the
+// configuration loader's check of a project's default steps, and CanMoveBack.
+func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	var files reasons
+	for _, file := range roleFiles {
+		files.add(roleFile, file.Task, func() string { return file.Reason })
+	}
+	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -117,7 +122,6 @@ const (
 	roleName
 	roleTaken
 	roleType
-	unlistedType
 	numberedRole
 	slotName
 	slotVolume
@@ -133,6 +137,7 @@ const (
 	longKey
 	joinKey
 	needsItself
+	roleFile
 	causes // how many kinds there are
 )
 
@@ -155,7 +160,6 @@ var causeWords = [causes]string{
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
 	roleTaken:              "roles the plan defines whose name Legion defines already",
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
-	unlistedType:           "roles the plan defines whose type is none of the deployment's types",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
 	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
@@ -171,6 +175,7 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	roleFile:               "role files of the issue's repository that define no role",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -256,9 +261,9 @@ func (r *reasons) refusals() []Refusal {
 }
 
 // Validate is what Legion cannot carry out in any release: a plan with no task; each role the plan
-// defines whose name or type Dispatch's step record cannot hold, or whose name the deployment or
-// Legion holds already (IsLegionName), and each role the plan defines that would share a name with
-// an agent of another role (numberedRoleRefusals), in the order of its role blocks; each role whose
+// defines whose name or type Dispatch's step record cannot hold, or whose name Legion holds already
+// (IsLegionName), and each role the plan defines that would share a name with an agent of another
+// role (numberedRoleRefusals), in the order of its role blocks; each role whose
 // model the deployment does not list, at the first step of each task that names it, or for the
 // whole plan where no step names it; each agent (AgentOf) whose steps name roles of two models,
 // once, and each role the key owner does at a step of a task whose model is not the
@@ -273,10 +278,11 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses no plan
-// for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
-// is judged here although Supported refuses every public join in this release, so that no release
-// takes such a key. The other refusals of a plan no release carries out need an attribute or a
+// task. A type of that form, whatever word it is, and a role with no type or no model, are taken.
+// It refuses no plan for a step the plan lacks, and it holds a role's prompt to no bound of its own.
+// The key of a join is judged here although Supported refuses every public join in this release,
+// so that no release takes such a key. The other refusals of a plan no release carries out need an
+// attribute or a
 // block that Supported refuses in this release, so the release that lifts that refusal adds them
 // here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
@@ -286,7 +292,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		return found.refusals()
 	}
 	roles := RolesOf(p, d)
-	roleReasons(p, d, &found)
+	roleReasons(p, &found)
 	numberedRoleRefusals(p, d, &found)
 	if d.PodSlots || len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
 		agents := planAgents(p)
@@ -480,9 +486,9 @@ func AssignedSlotRefusals(p Plan, d Deployment, slots map[claim.Agent]claim.Role
 
 // roleReasons adds to found Validate's causes in the roles p defines, in the document's order and,
 // for each role, in this order: a name outside the record's form (claim.IsRoleName), a name of
-// Legion's (IsLegionName), a type that is set and outside that form, and a type of that form that
-// is none of d's types (Deployment.TakesType).
-func roleReasons(p Plan, d Deployment, found *reasons) {
+// Legion's (IsLegionName), and a type that is set and outside that form. A type is a label: any
+// word of that form is taken.
+func roleReasons(p Plan, found *reasons) {
 	for _, role := range p.Roles {
 		if !claim.IsRoleName(role.Name) {
 			found.add(roleName, "", func() string {
@@ -495,16 +501,9 @@ func roleReasons(p Plan, d Deployment, found *reasons) {
 					quoted(role.Name))
 			})
 		}
-		switch {
-		case role.Type == "":
-		case !claim.IsRoleName(string(role.Type)):
+		if role.Type != "" && !claim.IsRoleName(string(role.Type)) {
 			found.add(roleType, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s with the type %s, which %s", quoted(role.Name), quoted(string(role.Type)), recordForm)
-			})
-		case !d.TakesType(role.Name, role.Type):
-			found.add(unlistedType, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s with the type %s, which is none of this deployment's types (%s).",
-					quoted(role.Name), quoted(string(role.Type)), typeWords(d.types()))
 			})
 		}
 	}

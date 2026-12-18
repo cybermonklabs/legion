@@ -10,7 +10,7 @@ import (
 )
 
 // A move decided on an older run entry cannot send the task's newer work back. The same fence
-// applies to the built-in tester and to a deployment role running as phase.Step.
+// applies to the built-in tester and to a role of the issue's plan running as phase.Step.
 func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	t.Parallel()
 	type entryCase struct {

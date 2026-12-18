@@ -2402,7 +2402,7 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 // `checker implementer linter` back at the checker's step asks nobody. The control is Legion's
 // implementer in `implementer checker`, asked while the checker is held, as before. No conflict
 // interrupts a tester's round (classify.ConflictDefersForRound), so each case stands at a step of
-// a role of the deployment, where a confirmed conflict is acted on.
+// a role of the issue's plan, where a confirmed conflict is acted on.
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
@@ -2468,7 +2468,7 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 // plan defines of the type implementation, key a's agent ran the coder's step and runs the
 // tester's, so the ask made in testing (asksWhereItStands) is the coder's and reaches that agent's
 // claim alone. The ready of its launch 2 names the role of its step now, the tester, which is
-// neither the implementer, nor the merger, nor a role of the deployment: that launch is asked the
+// neither the implementer, nor the merger, nor a role of the issue's plan: that launch is asked the
 // merge again, and held by nothing.
 func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *testing.T) {
 	t.Parallel()

@@ -227,7 +227,7 @@ var heldForChildren = map[string]bool{
 
 // ChildWork are the phases of a child that keep its root's held slot busy: the phases in which
 // the child's change is being built or checked (implementing, testing, reviewing), and a step of
-// a role the deployment defines (PhaseStep). A reader of SlotUse answers its childWorks from this
+// a role the issue's plan defines (PhaseStep). A reader of SlotUse answers its childWorks from this
 // set over the children of the tree it holds.
 var ChildWork = map[string]bool{
 	PhaseImplementing: true,

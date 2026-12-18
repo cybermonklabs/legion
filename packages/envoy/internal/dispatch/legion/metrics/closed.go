@@ -146,7 +146,7 @@ func growthBetween(first, later IssueFacts) Growth {
 //     what ends the wait.
 //   - A root's time waiting on its children is its children's working phases over their work
 //     time (waitingOnChildrenSpans), so a root reads each child's role events, handoffs, statuses,
-//     runs of steps of roles the deployment defines, `phase` and `slot` observations and close,
+//     runs of steps of roles the issues' plans define, `phase` and `slot` observations and close,
 //     which are the whole of what those spans are made of (Phases and workedOf).
 //
 // An input of another issue that no rule of this one reads moves nothing of its facts, and is
@@ -236,7 +236,7 @@ func (c *computation) newestInput(issue *Issue) time.Time {
 
 // takeWork hands take every moment of the issue's work its phase timeline and its work time read
 // besides the observations: its role events, its handoffs, its statuses, and the start and the
-// end, where it has one, of each run of a step of a role the deployment defines (Issue.Runs),
+// end, where it has one, of each run of a step of a role the issue's plan defines (Issue.Runs),
 // which the fallback timeline marks (fallbackMarks), the step's own `in_progress` is told by
 // (Issue.stepStatus) and a send-back reads (sentBackOnce).
 func takeWork(issue *Issue, take func(time.Time)) {

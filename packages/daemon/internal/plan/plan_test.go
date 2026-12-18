@@ -161,8 +161,8 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 }
 
 // How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the deployment or of the plan, runs as the phase
-// step, in the line too. No type is read, so a role of the deployment whose type is review still
+// own phase, and every other role, a role of the issue's plan or of the plan, runs as the phase
+// step, in the line too. No type is read, so a role of the issue's plan whose type is review still
 // runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
@@ -467,7 +467,7 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // implementer's pull request come after it. Among the 41: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
 // implementer (planning-implementing, on implementer planner), the merge's move back to the
-// retro, and the moves of a step of a role the deployment defines, which may stand before the
+// retro, and the moves of a step of a role the issue's plan defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
 // implementer) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {

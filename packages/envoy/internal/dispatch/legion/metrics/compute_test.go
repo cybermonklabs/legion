@@ -1040,7 +1040,7 @@ func TestAStepBeforeObservationsIsOnItsRolesBar(t *testing.T) {
 	}
 }
 
-// TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow: the bar of a role the deployment defines
+// TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow: the bar of a role the issue's plan defines
 // runs its median over every finished issue of the window, as every other bar does (the spec's
 // metric 2: "an issue no worker of that role touched counts as zero hours"), and not over the
 // issues that worked its step. Two of the four issues below work the checker's step, for two hours

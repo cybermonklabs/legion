@@ -85,7 +85,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
 	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, worker: askedBy}}
-	if worker, held := e.mergeForwardWorker(issue, runs, s.walk.Task, at, record.MergeForwardHold); held && !own && worker != asker {
+	if worker, held := record.MergeForwardWorker(record.MergeForwardHold, issue, runs, s.walk.Task, at); held && !own && worker != asker {
 		to, err := mergeForwardAskedWorker(s, worker, runs)
 		if err != nil {
 			return err
@@ -419,7 +419,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 		return fmt.Errorf("hold the sent worker of task %s of %s: the plan holds no such task", task, issue.Key)
 	}
 	at := held.standsAt()
-	if worker, reaches := e.mergeForwardWorker(issue, runs, task, at, record.MergeForwardHold); !reaches || worker != role {
+	if worker, reaches := record.MergeForwardWorker(record.MergeForwardHold, issue, runs, task, at); !reaches || worker != role {
 		return nil
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, held)
@@ -957,7 +957,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 //
 // The worker of the phase the issue stands in, when the landed reaches it - the planner, the
 // tester, the reviewer, the merger or, at step, the role of the running step, a role the
-// issue's plan defines (mergeForwardWorker, record.MergeForwardWorker) - is told the old
+// issue's plan defines (record.MergeForwardWorker) - is told the old
 // head and the new one and to read what the merge changed before it goes on
 // (record.MergeForwardLanded), unless that worker's claim is the claim of the agent of the task's
 // implementation step (pushedMerge): that agent was asked for the merge and pushed it, at its own
@@ -984,12 +984,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	at := s.standsAt()
 	var recipients []roleRecipient
 	// The landed reaches the role of the open run of pr's task where the issue stands
-	// (mergeForwardWorker).
+	// (record.MergeForwardWorker).
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
-	worker, told := e.mergeForwardWorker(issue, runs, pr.Task, at, record.MergeForwardLanded)
+	worker, told := record.MergeForwardWorker(record.MergeForwardLanded, issue, runs, pr.Task, at)
 	if told && record.MergeForwardOwedAt(*asked, issue, runs, pr.Task, at) {
 		pushed, err := pushedMerge(s, runs, at, worker)
 		if err != nil {
@@ -1047,12 +1047,6 @@ func pushedMerge(s TaskScope, runs []record.Run, at phase.Phase, worker claim.Ro
 	return oneAgent(s, runs, worker, pusher)
 }
 
-// mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
-// message of step reaches on this task's open runs.
-func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task string, at phase.Phase, step record.MergeForwardStep) (claim.Role, bool) {
-	return record.MergeForwardWorker(step, issue, runs, task, at)
-}
-
 // MergeForwardAt reads in tx what a merge-forward message msg (record.MergeForwardMessage) of issue
 // key is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull request
 // the message is about (messagePullRequest), and, for a withdrawal of an ask that pull request no
@@ -1065,7 +1059,7 @@ func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task 
 // queued row by this rule, and no row outlives the state it was written for. The workflow calls
 // neither this nor leftMergeForwardAt: it writes these rows only in states the rule accepts. The
 // rule is kept beside mergeForward and mergeForwardLanded, which write the rows,
-// mergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops the ask
+// record.MergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops the ask
 // they are about, since it restates their states for a row already queued. It is exported for that
 // executor. The pull request is its row alone (record.Store.PullRequestRowByNumber; for a row that
 // names no number, TaskPullRequestRows' row whose ask names msg's head, else MergePullRequestRow):

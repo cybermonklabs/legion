@@ -77,7 +77,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 // The resume task made because the stored text is empty (a clear emptied it, and no entry was
 // raised since) names no entry, `none`, since no review of that entry moves the commit. A task of
 // any other of Legion's roles names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
-// A review step of a role of the deployment or of the plan names its commit alone
+// A review step of a role of the issue's plan or of the plan names its commit alone
 // (namingTheReviewRound).
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 	t.Parallel()

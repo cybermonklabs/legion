@@ -339,6 +339,26 @@ func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
 	}
 }
 
+// The reasons of the role files that define no role (Refusals' roleFiles) follow Supported's and
+// Validate's in one refusal, and are bounded as every kind of cause is: the first MostReasons named
+// in the order given, then one reason that counts the rest. At the bound all are named.
+func TestRoleFileReasonsAreBoundedAsEveryKindIs(t *testing.T) {
+	t.Parallel()
+	files := make([]Refusal, MostReasons+7)
+	for i := range files {
+		files[i] = Refusal{Reason: fmt.Sprintf(".legion/roles/r%02d.md of acme/widgets at 7a1c0de5 defines no role: its front matter names no type.", i)}
+	}
+	d := Deployment{Roles: BuiltinRoles()}
+	twice := oneTask("a", "implementer tester tester")
+	want := slices.Concat(Refusals(twice, d), files[:MostReasons], []Refusal{{Reason: "Legion leaves out 7 more of the role files of the issue's repository that define no role: this answer names the first 20."}})
+	if got := Refusals(twice, d, files...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Refusals with %d role files that define no role =\n%+v\nwant\n%+v", len(files), got, want)
+	}
+	if got := Refusals(twice, d, files[:MostReasons]...); !reflect.DeepEqual(got, slices.Concat(Refusals(twice, d), files[:MostReasons])) {
+		t.Fatalf("Refusals with %d role files at the bound = %+v, want each named", MostReasons, got)
+	}
+}
+
 // A key holds at most MostKeyBytes, the most an agent's name holds.
 func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 	t.Parallel()
@@ -360,11 +380,11 @@ func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 
 // Validate refuses each role of a plan that Legion cannot run, each with its own reason: a name
 // Dispatch's step record cannot hold, a name Legion holds already, a type the step record cannot
-// hold, a type none of the deployment's types (Legion's five and each it adds) unless the plan in
-// force gives the role of that name that type already, and a model the deployment does not list, at
-// the first step of each task that names the role, or for the whole plan where no step names it. A
-// name nothing holds (agent, owner), a role with no type or no model, and a prompt of 900,000 bytes
-// are taken: the launch's own bound decides a prompt.
+// hold, and a model the deployment does not list, at the first step of each task that names the
+// role, or for the whole plan where no step names it. A type is a label: any word of the record's
+// form is taken, one of Legion's five or not. A name nothing holds (agent, owner), a role with no
+// type or no model, and a prompt of 900,000 bytes are taken: the launch's own bound decides a
+// prompt.
 func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	listing := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one", "m-two"}, ModelsShown: []string{"m-one", "m-two"}}
 	withRoles := func(steps string, roles ...PlanRole) Plan {
@@ -377,19 +397,6 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	const form = " is not of the form [a-z][a-z0-9-]* with at most 32 characters: Dispatch's step record takes no other."
 	collides := func(name string) []Refusal {
 		return []Refusal{{Task: "", Reason: "the plan defines the role " + name + ", which Legion defines already; a role of a plan takes a name of its own."}}
-	}
-	unlisted := func(name, typ, types string) []Refusal {
-		return []Refusal{{Task: "", Reason: "the plan defines the role " + name + " with the type " + typ + ", which is none of this deployment's types (" + types + ")."}}
-	}
-	typed := func(types ...Type) Deployment {
-		d := listing
-		d.Types = append(LegionTypes(), types...)
-		return d
-	}
-	holding := func(name string, typ Type) Deployment {
-		d := listing
-		d.HeldTypes = map[string]Type{name: typ}
-		return d
 	}
 	// tmux keeps a claim's GitHub directory beside its files as `<claim>-gh`; a pod keeps it in a
 	// volume of its own, and carries the operator's pod volumes beside its slots' volumes.
@@ -430,17 +437,7 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 			want: []Refusal{{Task: "", Reason: "the plan defines the role prober with the type Fuzzing, which" + form}}},
 		{name: "a type of 33 characters", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: longType}),
 			want: []Refusal{{Task: "", Reason: "the plan defines the role prober with the type " + longType + ", which" + form}}},
-		{name: "a type none of the deployment's types", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"}),
-			want: unlisted("prober", "fuzzing", "design, planning, implementation, testing, review")},
-		{name: "a type the deployment adds", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "security"}), d: typed("security")},
-		{name: "a type the deployment does not add, though it adds another", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"}),
-			d: typed("security"), want: unlisted("prober", "fuzzing", "design, planning, implementation, testing, review, security")},
-		{name: "a type the plan in force gives the role already", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"}),
-			d: holding("prober", "fuzzing")},
-		{name: "a type the plan in force gives another role", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"}),
-			d: holding("cache", "fuzzing"), want: unlisted("prober", "fuzzing", "design, planning, implementation, testing, review")},
-		{name: "a type other than the one the plan in force gives the role", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"}),
-			d: holding("prober", "linting"), want: unlisted("prober", "fuzzing", "design, planning, implementation, testing, review")},
+		{name: "a type none of Legion's five", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: "fuzzing"})},
 		{name: "no type", plan: withRoles("implementer prober", PlanRole{Name: "prober"})},
 		{name: "a model the deployment does not list", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: TypeTesting, Model: "m-three"}),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names the role prober, whose model m-three the deployment does not list; it lists m-one, m-two."}}},
@@ -750,7 +747,7 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 // control, today's rule of refusing every task with no implementer: stepReasons's
 // `case len(t.Needs) == 0:` read as `case true:`, under which the example plan is refused with
 // "task e has no step implementer and needs no task, so its steps have no work to read."), and a
-// task whose only step of the type implementation is a deployment role's taken (its control:
+// task whose only step of the type implementation is a plan role's taken (its control:
 // stepReasons's `case implementsAt > 0:` read as `case false:`, under which `coder tester` needing
 // a is taken).
 func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
@@ -954,7 +951,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00001 r00002", "needs": strings.Join(numbered("x", 25), " ")}},
 		Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00003", "needs": strings.Join(numbered("y", 3), " ")}})
 	const past = MostReasons + 7
-	// coders are roles the deployment defines of the type implementation: each step of one after
+	// coders are roles the issues' plans define of the type implementation: each step of one after
 	// the implementer is a cause of its own.
 	coders := numbered("coder", past)
 	for _, coder := range coders {

@@ -29,7 +29,7 @@ func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return root
 }
 
-// stepVerdict applies the completion of role, a role the deployment defines, of key at its
+// stepVerdict applies the completion of role, a role the issue's plan defines, of key at its
 // generation 1 with verdict and summary, at stepHead and with no handoff record, as the route
 // hands it to the engine, and fails the test on a refusal.
 func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, verdict, summary string) {
@@ -78,7 +78,7 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 	return *last
 }
 
-// A step of a role the deployment defines runs as step whatever its type: checker of the type
+// A step of a role the issue's plan defines runs as step whatever its type: checker of the type
 // testing, critic of the type review and audit of a type of the deployment's own. After the
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
@@ -252,7 +252,7 @@ func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
 	lacks(t, "reviewer after the return", told, "The first attempt missed rollback.", "reported: fail.")
 }
 
-// The fail of a step of a role the deployment defines that names an earlier step (returnTo)
+// The fail of a step of a role the issue's plan defines that names an earlier step (returnTo)
 // returns the work there, as a tester's fail does: in `planner implementer checker`, the
 // checker's fail naming step 1 returns the task to the planner's step, which no row of the table
 // moves a fail to, and starts the planner.
@@ -275,7 +275,7 @@ func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	}
 }
 
-// A role the deployment defines reports pass or fail and opens no pull request, so in `critic
+// A role the issue's plan defines reports pass or fail and opens no pull request, so in `critic
 // implementer` the critic's pass, with no pull request recorded, starts the implementer.
 func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	t.Parallel()
@@ -294,7 +294,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	}
 }
 
-// The start of a step of a role the deployment defines names that role's claim as its agent: the
+// The start of a step of a role the issue's plan defines names that role's claim as its agent: the
 // checker's at step 2 of `implementer checker`, the role read on the walk of the task that stands
 // there (standingScope, Walk.endingRole).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
@@ -322,7 +322,7 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 }
 
-// The start of a step of a role the deployment defines names the role of its own task's step, even
+// The start of a step of a role the issue's plan defines names the role of its own task's step, even
 // where another task stands at step too: of tasks a, `implementer checker`, and b, `implementer
 // critic`, each running at its step 2, the start of b's step names the critic's claim, the role of
 // b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
@@ -352,7 +352,7 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// Every role the deployment defines runs as the phase step, so the phase alone does not say whose
+// Every role the issue's plan defines runs as the phase step, so the phase alone does not say whose
 // step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role of
 // the deployment that runs no step of the task, is of no step the task stands at
 // (TaskScope.stepIsOf). It is refused HANDOFF_NOT_CURRENT_PHASE and moves nothing. The control
@@ -376,7 +376,7 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 }
 
-// stepFailsTo applies the fail of role, a role the deployment defines, of key at its generation 1
+// stepFailsTo applies the fail of role, a role the issue's plan defines, of key at its generation 1
 // with summary, naming step returnTo as the one its task returns to, as the route hands it to the
 // engine, and fails the test on a refusal.
 func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary string, returnTo int) {
@@ -389,7 +389,7 @@ func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-// Two steps of roles the deployment defines are two places of one phase, and a task walks both:
+// Two steps of roles the issues' plans define are two places of one phase, and a task walks both:
 // in `implementer checker linter` the checker's pass starts the linter, the issue stays at step
 // with the linter running, a late completion of the checker moves nothing, and the linter's fail
 // naming step 2 starts the checker again. In `implementer checker linter critic`, the critic's
@@ -910,7 +910,7 @@ func TestAReturnOntoAStepWhoseModelTheDeploymentLostWritesTheStatusOfStep(t *tes
 	}
 }
 
-// The owner's stop_task of a task at a step of a role the deployment defines names that role, the
+// The owner's stop_task of a task at a step of a role the issue's plan defines names that role, the
 // one the plan gives the step (record.RunningStep.Role), where the phase step names none: at step 2 of
 // `implementer checker`, the issue is held from step, the checker's process is stopped
 // (step_stop), and the task-stopped notice names the checker.
@@ -1150,7 +1150,7 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// A retry or a restart of a step of a role the deployment defines starts that role: the
+// A retry or a restart of a step of a role the issue's plan defines starts that role: the
 // architect's retry of an issue held from step for its checker's failed claim restarts the checker
 // and puts the issue back at step; the operator's restart of the checker on an issue at step
 // restarts it, and a restart of a role that works no step of it is refused; and a person's todo on
@@ -1206,7 +1206,7 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	})
 }
 
-// Each notice of a step of a role the deployment defines names that role: the failed claim of the
+// Each notice of a step of a role the issue's plan defines names that role: the failed claim of the
 // checker that runs the issue's step holds the issue from step, and the held notice names the
 // checker; the held notice of an issue held from step (HeldNotice) names its running role; and the
 // checker's pass writes one phase-finished notice, which names the checker.
@@ -1309,7 +1309,7 @@ func TestABackwardMoveNamesItsPlaceWithReturnTo(t *testing.T) {
 	}
 }
 
-// A role the deployment defines moves its own task back: the checker at step 2 of `implementer
+// A role the issue's plan defines moves its own task back: the checker at step 2 of `implementer
 // checker` asks to go back to implementing, and the task goes to step 1 and starts the implementer.
 func TestADeploymentRoleMovesItsTaskBack(t *testing.T) {
 	t.Parallel()
@@ -1329,7 +1329,7 @@ func TestADeploymentRoleMovesItsTaskBack(t *testing.T) {
 }
 
 // A move back of one task of several reads the role of that task's own step. Tasks a and b run at
-// steps of roles the deployment defines, and c, which needs both, waits: a at its critic's step 2,
+// steps of roles the issues' plans define, and c, which needs both, waits: a at its critic's step 2,
 // and b, `implementer checker linter audit`, at its audit's step 4, so the copy of the issue read
 // for b stands at step, where a's critic runs too. The audit's move of b back to step, which two
 // earlier steps of b run as, is refused naming the audit alone as the role that names one with
@@ -1400,7 +1400,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 	}
 }
 
-// A close reaches every claim its issue may hold, the claim of a role the deployment defines
+// A close reaches every claim its issue may hold, the claim of a role the issue's plan defines
 // among them, read from the roles the issue's phases rows name. A merge stands the issue in
 // verifying and retires nobody (TestAMergedChildWaitsInVerifyingAndRetiresNobody), so each close
 // below comes after the merge: a merged child's close on its checks retires the checker's claim
@@ -1470,7 +1470,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	}
 }
 
-// A linger's end closes the claim of a role the deployment defines of each member, beside the six.
+// A linger's end closes the claim of a role the issue's plan defines of each member, beside the six.
 // The root's close on its checks after its merge begins the linger.
 func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
@@ -1499,7 +1499,7 @@ func passingRead(key string, generation uint64) intake.CloseChecksRead {
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}
 }
 
-// The owner's stop_task while a role the deployment defines runs stops that role's process and
+// The owner's stop_task while a role the issue's plan defines runs stops that role's process and
 // names it in the notice.
 func TestAStopReachesTheDeploymentRoleThatRuns(t *testing.T) {
 	t.Parallel()

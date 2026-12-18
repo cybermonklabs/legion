@@ -962,7 +962,7 @@ func startsFrom(needs []string) string {
 // reportsBefore is one report line for each step of w's task before the step at place. A step of
 // Legion's own roles that runs as a phase ending with a handoff record (phase.Handoff) is
 // ` Step <j> (<step>) reported: <word> version <v>.`, the record its completion named, which
-// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the deployment
+// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the issue's plan
 // defines runs as step and writes no record, so its line is its verdict and summary
 // (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words),
 // and its role is the one that works its place (record.PlaceRole). Its report is that role's row of

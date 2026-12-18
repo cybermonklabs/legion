@@ -7,8 +7,8 @@ import (
 )
 
 // IssueRoles is every role whose claim an issue may hold, read from rows, its phases rows:
-// Legion's six (claim.Roles), whether or not each ever ran, then each role the deployment or the
-// issue's plan defines that the rows name, once, in the order the rows come (by role). A start
+// Legion's six (claim.Roles), whether or not each ever ran, then each role the issue's plan
+// defines that the rows name, once, in the order the rows come (by role). A start
 // raises an entry on its role's row (workflow's enter), so a role that ran on the issue has a row,
 // one for each step it ran where it stands at two steps of a task under the key by step, and the
 // row stays when a later version of the plan drops the task that named the role. It is the one

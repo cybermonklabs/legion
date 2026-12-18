@@ -717,7 +717,7 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 
 // A join keeps the return target that a failed tester's report on the pull request's head names
 // while a stale step of the join runs again, and discards the target of a stale tester's report.
-// The plan `builder implementer tester+reviewer acceptance:owner` has a step of a deployment role
+// The plan `builder implementer tester+reviewer acceptance:owner` has a step of a role of the issue's plan
 // of the type implementation before the built-in implementer, so a kept target lost to 0 returns
 // the work to the builder, before the implementer the tester named, and a stale target kept
 // returns it to the implementer, which the tester's report on the current head no longer names.

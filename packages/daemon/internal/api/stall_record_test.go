@@ -49,7 +49,7 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 	if len(wantCalls) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a step record; this test proves nothing", full)
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
 	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds, and every pod a
 	// row places is below that contract.
 	_, olderViews := stepsServed(t, withoutDeploymentRoleKeys(t, full))

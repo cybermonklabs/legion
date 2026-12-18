@@ -15,26 +15,25 @@ import (
 )
 
 // A role file of the issue's repository defines a role whose name, type and model nothing else in
-// Legion carries, of a type the deployment adds and a model it lists. The daemon composes the whole
-// prompt of each launch, as the runtime starts it (runtime.ComposePrompt), and every owner's prompt,
-// the root architect's and a child's architect's, holds that role's name with its type once, with
-// its model in the same entry, while no prompt of Legion's other roles holds the name. The test
-// compares no words of Legion's own texts: it reads only the planted marks, the `<name> (<type>)`
-// form the composer writes each role in, and the `, ` and `.` that end an entry. A role of a type
-// the deployment does not add, or of a model it does not list, is told to no owner, since
-// register_plan refuses a plan that names it. Taking out the line of workerSpawnSpec that gives an
-// owner's launch its repository's roles fails it, since no owner's prompt then names the planted
-// role.
+// Legion carries, of a model the deployment lists; a type is a label, any word of the role grammar.
+// The daemon composes the whole prompt of each launch, as the runtime starts it
+// (runtime.ComposePrompt), and every owner's prompt, the root architect's and a child's architect's,
+// holds that role's name with its type once, with its model in the same entry, while no prompt of
+// Legion's other roles holds the name. The test compares no words of Legion's own texts: it reads
+// only the planted marks, the `<name> (<type>)` form the composer writes each role in, and the `, `
+// and `.` that end an entry. A role of a model the deployment does not list is told to no owner,
+// since register_plan refuses a plan that names it. Taking out the line of workerSpawnSpec that
+// gives an owner's launch its repository's roles fails it, since no owner's prompt then names the
+// planted role.
 func TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const name, kind, model, unlisted, foreign = "zqplantedrole", "zqplantedtype", "zqplantedmodel", "zqunlistedrole", "zqforeignrole"
+	const name, kind, model, foreign = "zqplantedrole", "zqplantedtype", "zqplantedmodel", "zqforeignrole"
 	repo := ghrepo.MustParse("acme/widgets")
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer,
-		types:       append(stepplan.LegionTypes(), kind),
 		models:      []string{model},
 		designSteps: config.DesignGateRootIssues.Steps(),
 		repository: func(context.Context, string) (launchRepository, error) {
@@ -44,7 +43,7 @@ func TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository(t *testing.
 			if read != repo || branch != "main" {
 				t.Errorf("the repository's roles were read of %s at %s, want acme/widgets at main", read, branch)
 			}
-			return []stepplan.PlanRole{{Name: name, Type: kind, Model: model, Prompt: "# Planted"}, {Name: unlisted, Type: "zqothertype", Prompt: "# Other"},
+			return []stepplan.PlanRole{{Name: name, Type: kind, Model: model, Prompt: "# Planted"},
 				{Name: foreign, Type: kind, Model: "zqforeignmodel", Prompt: "# Foreign"}}, nil
 		}}
 	composed := func(issue string, role claim.Role) string {
@@ -72,10 +71,8 @@ func TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository(t *testing.
 		} else if entry, _, _ := strings.Cut(prompt[strings.Index(prompt, planted):], ", "); !strings.Contains(strings.SplitN(entry, ".", 2)[0], model) {
 			t.Errorf("%s's composed prompt tells the planted role as %q, want its model %q in the same entry", owner.what, entry, model)
 		}
-		for _, other := range []string{unlisted, foreign} {
-			if strings.Contains(prompt, other) {
-				t.Errorf("%s's composed prompt names %q, whose type the deployment does not add or whose model it does not list", owner.what, other)
-			}
+		if strings.Contains(prompt, foreign) {
+			t.Errorf("%s's composed prompt names %q, whose model the deployment does not list", owner.what, foreign)
 		}
 	}
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {

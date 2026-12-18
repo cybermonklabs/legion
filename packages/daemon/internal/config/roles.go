@@ -45,13 +45,7 @@ func roleEntryAt(key string, index int, what string) error {
 }
 
 // builtinTypes are Legion's five types of a step, in the order a refusal lists them.
-var builtinTypes = plan.LegionTypes()
-
-// StepTypes are the types a role an issue's plan or a repository's role file defines may have:
-// Legion's five, then each type `role_types` adds, in that order. The answer is the caller's own.
-func (c Config) StepTypes() []plan.Type {
-	return append(slices.Clone(builtinTypes), c.RoleTypes...)
-}
+var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
 // readRoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, each a
 // word of the role grammar Dispatch's step record takes (roleWordShape), none of the five and none
@@ -148,8 +142,8 @@ func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.R
 }
 
 // Deployment is what a plan is judged against: the roles a step of a plan may name, Legion's own
-// (plan.BuiltinRoles), each with its type and its harness (BackendFor); the types a role of a plan
-// may have (StepTypes); the models a role may name (ListedModels), with their safe display names
+// (plan.BuiltinRoles), each with its type and its harness (BackendFor); the models a role may name
+// (ListedModels), with their safe display names
 // (ModelsShown); under the kubernetes runtime the names of the operator's pod volumes
 // (runtime.kubernetes.pod.volumes), which every issue pod carries beside its slots' volumes; and
 // whether the runtime keeps a claim's GitHub directory beside the claim's files, as tmux does
@@ -161,7 +155,7 @@ func (c Config) Deployment() plan.Deployment {
 		role.Backend = string(c.BackendFor(claim.Role(name)))
 		roles[name] = role
 	}
-	d := plan.Deployment{Roles: roles, Types: c.StepTypes(), Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
+	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
 	if c.Runtime.Kubernetes != nil {
 		d.PodSlots = true
 		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {

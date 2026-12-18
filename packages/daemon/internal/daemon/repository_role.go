@@ -311,38 +311,62 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 }
 
 // definitions is the role each of names, a name none of Legion's, that repo's role file for it
-// defines at the commit branch stands at: register_plan's read (api.Options.RepositoryRoles,
-// workflowRuntime.repositoryRoleDefinitions). Each file is read at that commit as a launch reads a
-// role file, but never answered from the copy kept where GitHub's read fails (readCurrent): the
-// plan records the role it defines, so a copy GitHub did not answer for this read would pin the
-// plan to a file the repository may have changed since. The files are read one after another: the
-// first read learns the commit the branch stands at (learnHead), waiting out GitHub's lag behind a
-// push where it must, so each later one reads its file at that commit and no head again. Each is
-// read as the role it defines (prompts.ParseRepositoryRoleDefinition), whose type plan.Validate
-// judges as a block's. A name whose file GitHub answers missing, or whose file holds no text,
-// defines nothing. A file that defines no role is one refusal of the plan, naming the file, the
-// repository, the commit and what is wrong. A read that fails is the error, naming the file and the
-// repository, and so is a 404 that says neither that the commit holds no such file nor that GitHub
-// knows no such commit, since the plan would then be judged on a guess; register_plan answers
-// either as one to retry.
+// defines, every file read at one commit: register_plan's read (api.Options.RepositoryRoles,
+// workflowRuntime.repositoryRoleDefinitions). The commit is the one the daemon holds branch at
+// (knownHead), else GitHub's answer for its head (readCurrentHead), read once before any file, so
+// a push during the read cannot give one plan the files of two commits. No file is answered from a
+// copy kept from an earlier read: the plan records the role it defines, so a copy GitHub did not
+// answer for this read would record a file the repository may have changed since. Each is read
+// as the role it defines (prompts.ParseRepositoryRoleDefinition). A name whose file GitHub answers
+// missing, or whose file holds no text, defines nothing. A file that defines no role is one
+// refusal of the plan, naming the file, the repository, the commit and what is wrong, and its name
+// is answered as a role of no type, model or prompt beside it, so the plan's refusal names the file
+// and not a role nobody defines (api's withRepositoryRoles). A read that
+// fails is the error, naming the file and the repository, and so is GitHub's answer, asked again,
+// that it knows no such commit, and a 404 that says neither that the commit holds no such file nor
+// that GitHub knows no such commit, since the plan would then be judged on a guess; register_plan
+// answers each as one to retry.
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
+	ctx = githubrate.WithCaller(ctx, callerRoleFile)
+	github, err := r.readClient(ctx, repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	commit := r.knownHead(repo, branch)
+	if commit == "" {
+		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
+			paths := make([]string, len(names))
+			for i, name := range names {
+				paths[i] = repositoryRolePath(claim.Role(name))
+			}
+			return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
+		}
+		r.learnHead(repo, branch, commit)
+	}
 	var defined []stepplan.PlanRole
 	var refused []stepplan.Refusal
 	for _, name := range names {
 		role := claim.Role(name)
-		file, err := r.readCurrent(ctx, repo, branch, role)
+		text, err := r.readRoleFileAt(ctx, github, role, commit)
+		_, is404 := roleFileNotFound(err)
 		switch {
-		case err != nil:
-			return nil, nil, fmt.Errorf("read %s of %s: %w", repositoryRolePath(role), repo, err)
-		case file.unsure:
+		case roleFileMissing(err):
+			continue
+		case commitUnknown(err):
+			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
+				repositoryRolePath(role), repo, commit)
+		case is404:
 			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
-				repositoryRolePath(role), repo, file.commit)
-		case file.text == "":
+				repositoryRolePath(role), repo, commit)
+		case err != nil:
+			return nil, nil, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+		case text == "":
 			continue
 		}
-		definition, err := prompts.ParseRepositoryRoleDefinition(name, file.text)
+		definition, err := prompts.ParseRepositoryRoleDefinition(name, text)
 		if err != nil {
-			refused = append(refused, stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, file.commit, err)})
+			refused = append(refused, stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, commit, err)})
+			defined = append(defined, stepplan.PlanRole{Name: name})
 			continue
 		}
 		defined = append(defined, definition)
@@ -350,53 +374,29 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 	return defined, refused, nil
 }
 
+// readClient is a client of repo's REST API under the implement App's read token for the
+// repository GitHub serves repo under (repositories.serving).
+func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
+	served := r.repos.serving(repo)
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	if err != nil {
+		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+	}
+	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}, nil
+}
+
 // repositoryRoleDefinitions is register_plan's read of the roles an issue's repository defines
-// (api.Options.RepositoryRoles), in the order of names. A name the plan in force of the issue
-// defines already keeps that definition (planRole), so the first version that names a role of a
-// file pins it for the issue's generation: a later change of the file, or its deletion, changes no
-// later version's roles, and so no task a later version leaves alone. Each other name is read from
-// its role file in the repository and at the default branch a launch of the issue works
-// (issueRepository, which reads Dispatch for an issue the workflow does not record yet;
-// repositoryRoles.definitions).
-func (w *workflowRuntime) repositoryRoleDefinitions(planRole planRoleReader) func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
+// (api.Options.RepositoryRoles), in the order of names: each name's role file in the repository
+// and at the default branch a launch of the issue works (issueRepository, which reads Dispatch for
+// an issue the workflow does not record yet; repositoryRoles.definitions). register_plan asks it
+// for no name whose role a role file gave the plan in force, which keeps that role.
+func (w *workflowRuntime) repositoryRoleDefinitions() func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
 	return func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
-		held := make(map[string]stepplan.PlanRole, len(names))
-		var unread []string
-		for _, name := range names {
-			row, found, err := planRole.of(ctx, issue, claim.Role(name))
-			if err != nil {
-				return nil, nil, err
-			}
-			if found {
-				held[name] = row.PlanRole()
-				continue
-			}
-			unread = append(unread, name)
+		repo, branch, err := w.issueRepository(ctx, issue)
+		if err != nil {
+			return nil, nil, err
 		}
-		read := map[string]stepplan.PlanRole{}
-		var refused []stepplan.Refusal
-		if len(unread) > 0 {
-			repo, branch, err := w.issueRepository(ctx, issue)
-			if err != nil {
-				return nil, nil, err
-			}
-			var defined []stepplan.PlanRole
-			if defined, refused, err = w.roleFiles.definitions(ctx, repo, branch, unread); err != nil {
-				return nil, nil, err
-			}
-			for _, role := range defined {
-				read[role.Name] = role
-			}
-		}
-		roles := make([]stepplan.PlanRole, 0, len(names))
-		for _, name := range names {
-			if role, ok := held[name]; ok {
-				roles = append(roles, role)
-			} else if role, ok := read[name]; ok {
-				roles = append(roles, role)
-			}
-		}
-		return roles, refused, nil
+		return w.roleFiles.definitions(ctx, repo, branch, names)
 	}
 }
 
@@ -474,12 +474,10 @@ func (r *repositoryRoles) definedRoleNames(ctx context.Context, repo ghrepo.Repo
 // role file's is (fetch). Any other refusal fails the read.
 func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Repository, branch, commit string) (roleListing, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
-	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	github, err := r.readClient(ctx, repo)
 	if err != nil {
-		return roleListing{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+		return roleListing{}, err
 	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}
 	if commit == "" {
 		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
 			return roleListing{}, err
@@ -632,12 +630,10 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 // the repository, the role, the path, the commit and GitHub's answer.
 func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
-	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	github, err := r.readClient(ctx, repo)
 	if err != nil {
-		return roleFile{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+		return roleFile{}, err
 	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}
 	held := commit != ""
 	if !held {
 		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
