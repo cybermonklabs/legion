@@ -931,17 +931,8 @@ describe("a relay socket", () => {
     await relay.drain();
     expect(relay.isClosed()).toBe(true);
     expect(server.handled.filter((one) => one.frame.startsWith("unsub "))).toHaveLength(1);
-    expect(
-      (
-        await settled(
-          "relay subscription to end on close",
-          subscription[Symbol.asyncIterator]().next()
-        )
-      ).done
-    ).toBe(true);
-    expect((await settled("relay status iterator to end on close", statuses.next())).done).toBe(
-      true
-    );
+    expect((await subscription[Symbol.asyncIterator]().next()).done).toBe(true);
+    expect((await statuses.next()).done).toBe(true);
   });
 });
 
