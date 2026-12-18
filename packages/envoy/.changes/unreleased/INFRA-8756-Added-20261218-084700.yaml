@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A person's Rewrite of an ask can carry their own instructions. `POST /api/v1/asks/{id}/rewrites`
+  (and `/api/v2`) takes an optional body `{"instructions": …}`, trimmed; more than 2,000
+  characters, counted as code points, is `400 REWRITE_INSTRUCTIONS_TOO_LONG` before a run starts,
+  and no body, `{}` or white space is the Rewrite of before. Both model calls of the run get the
+  instructions in the input's second part (`<reader_instructions>`) and one prompt section; a call
+  without them sends the input and schema of before. What a rewrite keeps still holds: a rewrite
+  that breaks a rule fails with that rule's sentence first, and a reply to instructions names the
+  rules it kept against them (`kept`), which the applied edit records. The edit's `reason` holds
+  the instructions. Migration `20261218003627_ask_rewrite_instructions` adds the nullable
+  `ask_rewrites.instructions`, which each new run resets; the release before writes rows without
+  naming it.
+time: 2026-12-18T08:47:00Z
+custom:
+  Issue: INFRA-8756
