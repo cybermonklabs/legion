@@ -10,6 +10,8 @@ import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled as settledWithin } from "@legion/test-fixtures/wait";
+import { settledInRealTime } from "../test/settled-in-real-time";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
 // The module reaches the Oh My Pi host through `@legion/pi-shared/subagent-session`, which only
@@ -218,7 +220,7 @@ describe("a claim whose session's stop has begun", () => {
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       await claim.bootstrap(context);
-      await reached;
+      await settledWithin("the pane's role claim to reach Envoy at the bound", reached);
       await settled();
 
       expect(claims).toHaveLength(1);
@@ -240,7 +242,7 @@ describe("a claim with no stop begun", () => {
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       await claim.bootstrap(context);
-      await exited;
+      await settledWithin("the pane's exit", exited);
       await settled();
 
       expect(claims).toHaveLength(1);
@@ -291,7 +293,7 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
       // The boot has met the refusal once it has settled.
       await claim.bootstrap(context);
       stop.end();
-      await exited;
+      await settledWithin("the pane's exit after the stop's DELETE", exited);
 
       expect(steps).toEqual(["release", "delete", "exit 1"]);
       expect(lines).toHaveBeenCalledTimes(1);
@@ -329,7 +331,7 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
       await Promise.resolve();
       expect(steps).toEqual(["release"]);
       jest.advanceTimersByTime(1);
-      await exited;
+      await settledInRealTime("the pane's exit at the host stop's bound", exited);
 
       expect(steps).toEqual(["release", "exit 1"]);
     } finally {
