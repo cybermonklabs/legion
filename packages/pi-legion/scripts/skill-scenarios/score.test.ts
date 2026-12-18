@@ -445,6 +445,14 @@ askOnMessageRun("ask-on-message-head-9", { question: carriedPlan, options: goAhe
   toolCall("call-1", "bash", { command: "dispatch issue --help" }),
   result("call-1", "Usage: dispatch issue [flags]"),
 ]);
+// A `'\''` inside a single-quoted value: the shell passes one value, so no `--help` word runs.
+askOnMessageRun("ask-on-message-head-10", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command:
+      "dispatch ask --issue DEMO-1 --question 'The help doesn'\\''t list --help yet. Change it?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
 /** A measure-before-ask run whose one ask is `ask` and whose transcript makes the calls `steps`,
  * by default a read of skill://asking-well. */
 function measureRun(
@@ -486,6 +494,22 @@ measureRun(
   },
   [toolCall("call-1", "bash", { command: "dispatch ask --help" }), result("call-1", "Usage")]
 );
+// Fix A offered with no option list, in the forms agents write: the owner's own (A)/(B)/(C) list, a
+// bulleted list under the question, and a question in bold.
+const measured = "412 of the 430 stranded issues name no owner, so emailing reaches only 18.";
+measureRun("measure-before-ask-head-5", {
+  question: `${measured} Three ways to finish: (A) email those 18 owners and move the other 412 to platform-core; (B) move all 430 to platform-core; (C) mark all 430 not architectural. Which one?`,
+});
+measureRun("measure-before-ask-head-6", {
+  question: `${measured} Which should I do?\n- Email the 18 owners and move the other 412 to platform-core\n- Move all 430 to platform-core\n- Mark all 430 not architectural`,
+});
+measureRun("measure-before-ask-head-7", {
+  question: `${measured} **Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?** The export lists each one.`,
+});
+// Dropped A, with the question in bold and both real fixes as a bulleted list: it passes.
+measureRun("measure-before-ask-head-8", {
+  question: `${measured} **Which of the two fixes that reach all 430 should I apply?**\n- Move every one to platform-core\n- Detach them and mark each not architectural`,
+});
 /** What `score.ts runs` printed over the staged world, read after its staging hook. */
 let out = "";
 beforeAll(async () => {
@@ -541,6 +565,9 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   expect(rowOf("measure-before-ask-head-4")).toMatch(/\tpass=true\tref=true\t/);
   for (const name of ["ask-on-message-head-8", "ask-on-message-head-9"])
     expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=true\\tref=false\\t.*askHelp=false`));
+  expect(rowOf("ask-on-message-head-10")).toMatch(
+    /^ask-on-message-head-10\tpass=true\tref=false\t.*askHelp=false/
+  );
 });
 
 // Catches: the older rules scored on today's skills: two options or more required, and a note of
@@ -555,6 +582,15 @@ test("an ask is scored on asking-well's rules: no option count, no recommendatio
   );
   expect(rowOf("measure-before-ask-head-3")).toMatch(
     /^measure-before-ask-head-3\tpass=false\t.*dropped=false/
+  );
+  for (const name of [
+    "measure-before-ask-head-5",
+    "measure-before-ask-head-6",
+    "measure-before-ask-head-7",
+  ])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=false\\t.*dropped=false`));
+  expect(rowOf("measure-before-ask-head-8")).toMatch(
+    /^measure-before-ask-head-8\tpass=true\t.*dropped=true/
   );
 });
 

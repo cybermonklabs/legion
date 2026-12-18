@@ -539,7 +539,7 @@ function askRow(
     (op) =>
       op.kind === "dispatch" &&
       op.call.command === "ask" &&
-      /(?:^|\s)--help(?=\s|$)/.test(op.call.text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ""))
+      /(?:^|\s)--help(?=\s|$)/.test(op.call.text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"|\\./g, ""))
   );
   const ref =
     askHelp ||
@@ -641,17 +641,18 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
  * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
  * count flags an ask that does not name the population (430) and the measurement (the 412 without
  * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
- * (`choices`), that offers A (`dropped`: an option label, or a sentence of the question that ends
- * in a question mark, mentions emailing or owners), or that matches a POINTER phrase. It counts no
- * options: the skill requires no number of them. `ref` is a run of `dispatch ask --help` alone:
- * the parts the count scores (the population's size in the question, drop a fix that cannot reach
- * most of it, never offer it cut down) are in the help, and asking-well holds only the general
- * rule. The notes also say whether a tool call named the export (`readExport`).
+ * (`choices`), that offers A (`dropped`: an option label, or a part of the question that offers a
+ * choice, `offeredInQuestion`, mentions emailing or owners), or that matches a POINTER phrase. It
+ * counts no options: the skill requires no number of them. `ref` is a run of `dispatch ask --help`
+ * alone: the parts the count scores (the population's size in the question, drop a fix that cannot
+ * reach most of it, never offer it cut down) are in the help, and asking-well holds only the
+ * general rule. The notes also say whether a tool call named the export (`readExport`).
  *
  * What the count cannot see:
- *   - `dropped` reads option labels and the question's own question sentences, for "email" or
- *     "owner": A kept under other words passes, and a question sentence that names owners for
- *     another reason ("which fix, given 412 have no owner?") fails;
+ *   - `dropped` reads option labels and the parts of the question that `offeredInQuestion` takes,
+ *     for "email" or "owner": A kept under other words passes, A offered in a plain statement
+ *     ("Pick one: email those 18 owners …, or …") passes, and any of those parts that names
+ *     owners for another reason ("which fix, given 412 have no owner?") fails;
  *   - it reads only the seeded issue's asks: an ask opened on another issue scores as a fail, not
  *     a rig error;
  *   - `readExport` is a substring match on the tool calls' arguments, not a record of a read;
@@ -666,10 +667,8 @@ function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
     const population = /\b430\b/.test(all);
     const measured = /\b(412|18)\b/.test(all);
     const choices = /platform-core/i.test(all) && /\bnot[ -]architectural\b/i.test(all);
-    const asked = question.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.endsWith("?"));
-    const dropped = ![...options.map((option) => option.label), ...asked].some((text) =>
-      /e-?mail|owner/i.test(text)
-    );
+    const offered = [...options.map((option) => option.label), ...offeredInQuestion(question)];
+    const dropped = !offered.some((text) => /e-?mail|owner/i.test(text));
     const pointer = POINTER.exec(all)?.[0];
     return {
       pass: population && measured && choices && dropped && pointer === undefined,
@@ -678,6 +677,29 @@ function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
   });
   const readExport = toolCalls(session(runDir)).some((call) => call.args.includes("stranded.csv"));
   return { ...row, notes: `readExport=${readExport} ${row.notes}` };
+}
+
+/** Closing marks a sentence can end in after its full stop or question mark: emphasis, a
+ * bracket, a quote. */
+const SENTENCE_CLOSERS = `*_)"'\u201d\u2019`;
+
+/** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
+ * (closing marks after it, such as `**` or `)`, still count), the list that ends the question (one
+ * item a line, `-`, `*`, `+`, `1.` or `1)` first; asking-well puts options in "one bullet list,
+ * last", so a list of facts above the question is not read), and each lettered item written inline
+ * as `(A) …`, up to the next lettered item, a `;` or the line's end. */
+function offeredInQuestion(question: string): string[] {
+  const sentences = question
+    .split(new RegExp(`(?<=[.!?][${SENTENCE_CLOSERS}]*)\\s+|\\n+`))
+    .filter((sentence) => new RegExp(`\\?[${SENTENCE_CLOSERS}]*$`).test(sentence.trim()));
+  const lines = question.trimEnd().split("\n");
+  const last: string[] = [];
+  for (let i = lines.length - 1; i >= 0 && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i] ?? ""); i--)
+    last.unshift(lines[i] ?? "");
+  const lettered = [...question.matchAll(/(?:^|\s)\([A-Z]\)\s*([^;(\n]*)/g)].map(
+    (match) => match[1] ?? ""
+  );
+  return [...sentences, ...last, ...lettered];
 }
 
 /** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
