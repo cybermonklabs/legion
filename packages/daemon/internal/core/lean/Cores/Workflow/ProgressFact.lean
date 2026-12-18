@@ -22,19 +22,19 @@ open Close (Excluded CloseProgressExcluded closeProgressExcluded_step)
 keeps the invariant, keeps it; and where its result holds none of the excluded configurations and each notice the
 result owes reaches its recipient, every open task of an issue that wants agents has a next move. -/
 def FactKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time),
-    Inv s → FactActs stepFn «at» s [] acts →
-    Inv (factOf stepFn s acts «at») ∧
-      (Excluded (factOf stepFn s acts «at») →
-        (∀ t n, NoticeOwed (factOf stepFn s acts «at») t n → reaches n) →
-        Progressing reaches (factOf stepFn s acts «at»))
+  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
+    Inv s → FactActs stepFn «at» mid s [] acts →
+    Inv (factOf stepFn s acts «at» mid) ∧
+      (Excluded (factOf stepFn s acts «at» mid) →
+        (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
+        Progressing reaches (factOf stepFn s acts «at» mid))
 
 /-- **Progress over a run, the close's exclusions carried**: at every state a run of facts reaches from one that keeps
 the invariant, where that state holds none of the excluded configurations and each notice it owes reaches its
 recipient, every open task of an issue that wants agents has a next move. -/
 def RunKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time)), Inv s → FactsOK stepFn s facts →
-    ∀ k, 0 < k → k ≤ facts.length →
+  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s →
+    FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
       Excluded (runFacts stepFn s (facts.take k)) →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
@@ -42,15 +42,15 @@ def RunKeepsProgressExcluded (stepFn : State → Event → State × List Effect)
 /-- Progress over a fact, the close's exclusions carried, from its three parts, for any step function. -/
 theorem fact_keeps_progress_excluded_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
     (hW : WriteKeeps) (hC : CloseProgressExcluded stepFn) : FactKeepsProgressExcluded stepFn := by
-  intro reaches s acts «at» h hF
-  obtain ⟨h', h1, h2⟩ := acts_keep hE hW «at» acts s [] h hF
-  have hI := close_inv hE (runActs stepFn s acts) «at» h' h1 h2
-  exact ⟨hI, fun hX hR => hC reaches (runActs stepFn s acts) «at» h' hI h1 h2 hX hR⟩
+  intro reaches s acts «at» mid h hF
+  obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
+  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
+  exact ⟨hI, fun hX hR => hC reaches (runActs stepFn s acts) «at» mid h' hI hc hX hR⟩
 
 /-- Progress over a run, the close's exclusions carried, from progress over a fact. -/
 theorem run_keeps_progress_excluded_of {stepFn : State → Event → State × List Effect}
     (hF : FactKeepsProgressExcluded stepFn) : RunKeepsProgressExcluded stepFn := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time)) (s : State), Inv s →
+  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
       FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts stepFn s (facts.take k)) ∧
           (0 < k → Excluded (runFacts stepFn s (facts.take k)) →
@@ -65,14 +65,14 @@ theorem run_keeps_progress_excluded_of {stepFn : State → Event → State × Li
       exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
     | cons f facts ih =>
       intro s h hok k hk
-      obtain ⟨acts, «at»⟩ := f
+      obtain ⟨acts, «at», mid⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       cases k with
       | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hk
-        have hfact := hF reaches s acts «at» h hF1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at») hfact.1 hrest k hk'
+        have hfact := hF reaches s acts «at» mid h hF1
+        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) hfact.1 hrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hX hR => ?_⟩
         cases k with
         | zero =>
