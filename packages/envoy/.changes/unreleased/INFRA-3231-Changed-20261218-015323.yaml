@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Rewrite and Define mark the end of their system prompt for the provider's prompt cache, so the
+  part every press shares, the prompt with its rules, is read back on a press of any ask instead
+  of being written again with that ask's record; the record's own part keeps its mark after it,
+  for the next call about the same record. `agentloop.Request.CacheSystem` asks for the mark, and
+  a run that sets it marks one boundary fewer in its history, so a call still carries at most the
+  four marks Anthropic allows. Each run record now logs `first_piece_ms`, how long after the run
+  began the model began to answer, beside `first_text_ms`, when the page could draw the words.
+time: 2026-12-18T01:53:23Z
+custom:
+  Issue: INFRA-3231

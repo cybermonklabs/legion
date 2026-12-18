@@ -244,8 +244,11 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 		System:  p.system,
 		History: history,
 		Input:   input,
-		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:   schema,
+		// Every call about every record sends the same system prompt, so its mark is read back
+		// on each one, while the record's part is written for the next call about that record.
+		CacheSystem: true,
+		Bounds:      agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
+		Final:       schema,
 		OnPartial: func(call int, snapshot json.RawMessage) error {
 			if piece.IsZero() {
 				piece = clk.Now()

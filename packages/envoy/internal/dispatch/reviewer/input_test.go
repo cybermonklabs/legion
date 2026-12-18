@@ -282,3 +282,69 @@ func TestAnInputWithNothingAfterTheCutIsOneMessage(t *testing.T) {
 		t.Errorf("the request's user turn = %+v, want the whole input as one part, with the cache mark", parts)
 	}
 }
+
+// systemParts are the text blocks of the system prompt of an Anthropic Messages request body, in
+// order: the provider keeps it before the messages, as a prefix of its own.
+func systemParts(t *testing.T, body []byte) []userPart {
+	t.Helper()
+	var request struct {
+		System []struct {
+			Text         string          `json:"text"`
+			CacheControl json.RawMessage `json:"cache_control"`
+		} `json:"system"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("read the request body: %v", err)
+	}
+	parts := make([]userPart, len(request.System))
+	for i, block := range request.System {
+		parts[i] = userPart{text: block.Text, marked: len(block.CacheControl) > 0}
+	}
+	return parts
+}
+
+// defineRequest is the one request a Define of markerRecord's MARK-WORDS makes on an Anthropic
+// stand-in, with text as the record's own text.
+func defineRequest(t *testing.T, text string) []byte {
+	t.Helper()
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"definitions":[{"words":"MARK-WORDS","meaning":"A marker.","links":[]}]}`}})
+	record := markerRecord()
+	record.Text.Body = text
+	if _, err := Define(t.Context(), anthropicModel(stand.URL, "definer"), []RuleSet{RuleNoslop, RuleReaderWords},
+		record, []string{"MARK-WORDS"}, Answer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	requests := stand.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("the stand-in got %d requests, want 1", len(requests))
+	}
+	return requests[0].Body
+}
+
+// The system prompt is the part every call shares, whatever it is about, so the call marks its
+// end for the cache: two Defines of two records send the same system blocks, the last of them
+// marked and no other, and no marker of either record is among them. The record's parts keep
+// their own marks after it, so each call carries three in all, inside the four Anthropic allows.
+func TestTheSystemPromptIsOneMarkedPartEveryCallShares(t *testing.T) {
+	first, second := defineRequest(t, "MARK-TEXT"), defineRequest(t, "MARK-OTHER-TEXT")
+	shared, again := systemParts(t, first), systemParts(t, second)
+	if len(shared) == 0 || len(shared) != len(again) {
+		t.Fatalf("the two Defines send %d and %d system blocks, want the same blocks, at least one", len(shared), len(again))
+	}
+	for i, block := range shared {
+		if block != again[i] {
+			t.Errorf("system block %d differs between the two Defines:\n%+v\n%+v", i, block, again[i])
+		}
+		if marked := i == len(shared)-1; block.marked != marked {
+			t.Errorf("system block %d is marked %t, want %t: the mark goes at the prompt's end alone", i, block.marked, marked)
+		}
+		for _, marker := range append(append([]string{"MARK-OTHER-TEXT"}, stableMarkers...), restMarkers...) {
+			if strings.Contains(block.text, marker) {
+				t.Errorf("system block %d holds %s, which belongs to one record alone:\n%s", i, marker, block.text)
+			}
+		}
+	}
+	if marks := strings.Count(string(first), `"cache_control"`); marks != 3 {
+		t.Errorf("the Define's request carries %d cache marks, want 3: the system prompt's, the record's and the new message's", marks)
+	}
+}
