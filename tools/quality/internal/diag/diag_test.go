@@ -116,28 +116,76 @@ func TestKeyIgnoresLine(t *testing.T) {
 	}
 }
 
-// A metric linter's message carries what it measured; a function the base already flags stays the
-// same finding while it grows, and a function of another name, or a measure in another place of the
-// message, is another finding.
-func TestKeyReadsEachRunOfDigitsInTheMessageAsOne(t *testing.T) {
-	f := diag.Finding{Tool: "golangci-lint", Rule: "funlen", Path: "a.go", Line: 3, Message: "Function 'serve' is too long (85 > 60)", Anchor: "func serve() {"}
+// A Measured finding's message carries what the rule measured: a function the base already flags
+// stays the same finding while it grows. Its anchor names the function, so a function of another
+// name is another finding, digits and all, and so is a measure in another place of the message.
+func TestKeyReadsEachRunOfDigitsInAMeasuredMessageAsOne(t *testing.T) {
+	f := diag.Finding{Tool: "golangci-lint", Rule: "funlen", Path: "a.go", Line: 3, Message: "Function 'serve1' is too long (85 > 60)", Anchor: "serve1", Measured: true}
 	grown := f
-	grown.Message = "Function 'serve' is too long (1204 > 60)"
+	grown.Message = "Function 'serve1' is too long (1204 > 60)"
 	if f.Key() != grown.Key() {
 		t.Fatalf("a function that grew has keys %q and %q", f.Key(), grown.Key())
 	}
-	for _, message := range []string{"Function 'serve2' is too long (85 > 60)", "Function 'serve' is too long (85 >)", "Function 'serve' has too many statements (85 > 60)"} {
-		other := f
-		other.Message = message
-		if other.Key() == f.Key() {
+	other := f
+	other.Message, other.Anchor = "Function 'serve2' is too long (85 > 60)", "serve2"
+	if other.Key() == f.Key() {
+		t.Errorf("functions serve1 and serve2 have one key %q", f.Key())
+	}
+	for _, message := range []string{"Function 'serve1' is too long (85 >)", "Function 'serve1' has too many statements (85 > 60)"} {
+		moved := f
+		moved.Message = message
+		if moved.Key() == f.Key() {
 			t.Errorf("%q and %q have one key", f.Message, message)
 		}
 	}
-	// The anchor is the flagged line's text, where a number is code: it is not read as a mark.
-	anchored := f
-	anchored.Anchor = "func serve2() {"
-	if anchored.Key() == f.Key() {
-		t.Errorf("anchors %q and %q have one key", f.Anchor, anchored.Anchor)
+}
+
+// A message that is not Measured keeps its digits: "SA1019" and "SA4006", or "$1" and "$2", tell
+// findings apart.
+func TestKeyKeepsTheDigitsOfAMessageThatIsNotMeasured(t *testing.T) {
+	a := diag.Finding{Tool: "golangci-lint", Rule: "staticcheck", Path: "a.go", Line: 3, Message: "SA1019: x is deprecated", Anchor: "x()"}
+	b := a
+	b.Message = "SA4006: x is deprecated"
+	if a.Key() == b.Key() {
+		t.Fatalf("messages %q and %q have one key", a.Message, b.Message)
+	}
+	// The control: the same pair, Measured, is one finding.
+	a.Measured, b.Measured = true, true
+	if a.Key() != b.Key() {
+		t.Fatalf("Measured messages %q and %q have two keys", a.Message, b.Message)
+	}
+}
+
+// One cycle reads the same from whichever member a tool starts it at.
+func TestCycleFindingStartsAtItsLeastMember(t *testing.T) {
+	a := diag.CycleFinding("dependency-cruiser", "no-circular", "cycle", []string{"p/c.ts", "p/a.ts", "p/b.ts"})
+	b := diag.CycleFinding("dependency-cruiser", "no-circular", "cycle", []string{"p/a.ts", "p/b.ts", "p/c.ts"})
+	if a != b || a.Path != "p/a.ts" || a.Anchor != "p/a.ts -> p/b.ts -> p/c.ts" || !a.Cycle {
+		t.Fatalf("cycles %+v and %+v; want both at p/a.ts", a, b)
+	}
+}
+
+// A change that renames a member of a cycle, the least one too, creates no cycle: the base's cycle
+// maps through the rename and stays unchanged, and a cycle the change makes is new.
+func TestCompareMapsTheMembersOfACycleThroughRenames(t *testing.T) {
+	cycle := func(members ...string) diag.Finding {
+		return diag.CycleFinding("dependency-cruiser", "no-circular", "cycle", members)
+	}
+	base := []diag.Finding{cycle("p/a.ts", "p/b.ts", "p/c.ts")}
+	for name, c := range map[string]struct {
+		head    []diag.Finding
+		renames map[string]string
+		want    [3]int
+	}{
+		"a middle member renamed":  {[]diag.Finding{cycle("p/a.ts", "p/b2.ts", "p/c.ts")}, map[string]string{"p/b.ts": "p/b2.ts"}, [3]int{0, 0, 1}},
+		"the least member renamed": {[]diag.Finding{cycle("p/a-renamed.ts", "p/b.ts", "p/c.ts")}, map[string]string{"p/a.ts": "p/a-renamed.ts"}, [3]int{0, 0, 1}},
+		"renamed past the others":  {[]diag.Finding{cycle("p/z.ts", "p/b.ts", "p/c.ts")}, map[string]string{"p/a.ts": "p/z.ts"}, [3]int{0, 0, 1}},
+		// The control: the same head without the rename is a new cycle and a fixed one.
+		"no rename": {[]diag.Finding{cycle("p/a-renamed.ts", "p/b.ts", "p/c.ts")}, nil, [3]int{1, 1, 0}},
+	} {
+		if got := counts(diag.Compare(base, c.head, c.renames)); got != c.want {
+			t.Errorf("%s: new, fixed, unchanged = %v, want %v", name, got, c.want)
+		}
 	}
 }
 

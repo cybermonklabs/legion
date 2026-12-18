@@ -55,10 +55,11 @@ func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.P
 }
 
 // depcruiseParse reads dependency-cruiser's JSON. Exit 0 is a result, any other exit is not. Each
-// violation of no-circular is one finding, keyed by its cycle rotated to start at its smallest
-// module path, so the same cycle reported from two of its edges counts once. A graph with no
-// TypeScript module means the TypeScript compiler did not load, and the TypeScript was not read.
-// It returns the findings and the count of modules cruised.
+// violation of no-circular is one finding, a diag.CycleFinding: keyed by its cycle rotated to
+// start at its least module path, so the same cycle reported from two of its edges counts once,
+// and a renamed member keeps it. A graph with no TypeScript module means the TypeScript compiler
+// did not load, and the TypeScript was not read. It returns the findings and the count of modules
+// cruised.
 func depcruiseParse(out output) ([]diag.Finding, int, error) {
 	if out.Exit != 0 {
 		return nil, 0, &run.Unreadable{Reason: fmt.Sprintf("dependency-cruiser exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
@@ -99,22 +100,15 @@ func depcruiseParse(out output) ([]diag.Finding, int, error) {
 			continue
 		}
 		names := make([]string, len(v.Cycle))
-		first := 0
 		for i, m := range v.Cycle {
 			names[i] = m.Name
-			if m.Name < names[first] {
-				first = i
-			}
 		}
-		names = append(append(make([]string, 0, len(names)), names[first:]...), names[:first]...)
-		anchor := strings.Join(names, " -> ")
-		if seen[anchor] {
+		f := diag.CycleFinding(census.Depcruise, "no-circular", "cycle", names)
+		if seen[f.Anchor] {
 			continue
 		}
-		seen[anchor] = true
-		findings = append(findings, diag.Finding{
-			Tool: census.Depcruise, Rule: "no-circular", Path: names[0], Message: "cycle", Anchor: anchor,
-		})
+		seen[f.Anchor] = true
+		findings = append(findings, f)
 	}
 	return findings, doc.Summary.TotalCruised, nil
 }

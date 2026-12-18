@@ -5,10 +5,12 @@ go_library(
     srcs = [
         "all.go",
         "biome.go",
+        "biome_identity.go",
         "depcruise.go",
         "docker.go",
         "exec.go",
         "golangci.go",
+        "golangci_identity.go",
         "golangci_warm.go",
         "jsenv.go",
         "knip.go",

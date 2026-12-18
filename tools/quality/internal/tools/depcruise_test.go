@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ func TestDepcruiseRotatesAndCountsACycleOnce(t *testing.T) {
 	data := depcruiseCaptured(t, "cycle.json")
 	want := []diag.Finding{{
 		Tool: census.Depcruise, Rule: "no-circular", Path: "packages/x/src/a.ts", Message: "cycle",
-		Anchor: "packages/x/src/a.ts -> packages/x/src/b.ts -> packages/x/src/c.ts",
+		Anchor: "packages/x/src/a.ts -> packages/x/src/b.ts -> packages/x/src/c.ts", Cycle: true,
 	}}
 	got, inputs, err := depcruiseParse(output{Stdout: data})
 	if err != nil {
@@ -77,6 +78,31 @@ func TestDepcruiseRotatesAndCountsACycleOnce(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("one cycle reported twice gives %#v, want it once: %#v", got, want)
+	}
+}
+
+// A change that renames a member of a cycle creates no cycle: the captured three-module cycle,
+// with a.ts, its least member, renamed past the others, is the base's cycle unchanged.
+func TestDepcruiseCycleWithARenamedMemberIsUnchanged(t *testing.T) {
+	data := depcruiseCaptured(t, "cycle.json")
+	base, _, err := depcruiseParse(output{Stdout: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, err := depcruiseParse(output{Stdout: bytes.ReplaceAll(data, []byte("packages/x/src/a.ts"), []byte("packages/x/src/z-renamed.ts"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head[0].Path != "packages/x/src/b.ts" {
+		t.Fatalf("head cycle %+v; want it to start at b.ts, its least member after the rename", head[0])
+	}
+	renames := map[string]string{"packages/x/src/a.ts": "packages/x/src/z-renamed.ts"}
+	if d := diag.Compare(base, head, renames); len(d.New) != 0 || len(d.Fixed) != 0 || len(d.Unchanged) != 1 {
+		t.Fatalf("delta %+v; want the cycle unchanged", d)
+	}
+	// The control: without the rename it is a new cycle and a fixed one.
+	if d := diag.Compare(base, head, nil); len(d.New) != 1 || len(d.Fixed) != 1 {
+		t.Fatalf("delta %+v without the rename; want one new and one fixed", d)
 	}
 }
 
@@ -149,7 +175,7 @@ func TestIntegrationDepcruise(t *testing.T) {
 	added := prepareJSNew(before.Findings, after.Findings)
 	want := []diag.Finding{{
 		Tool: census.Depcruise, Rule: "no-circular", Path: "packages/dispatch/src/a.ts", Message: "cycle",
-		Anchor: "packages/dispatch/src/a.ts -> packages/dispatch/src/b.ts",
+		Anchor: "packages/dispatch/src/a.ts -> packages/dispatch/src/b.ts", Cycle: true,
 	}}
 	if !reflect.DeepEqual(added, want) {
 		t.Fatalf("new findings %#v, want exactly %#v", added, want)

@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -28,13 +26,16 @@ const biomeConfig = ".biome-quality.json"
 // ["@biomejs/biome@2.5.15", ...]`. A nested copy is keyed `"<dependent>/@biomejs/biome"`.
 var biomeLockEntry = regexp.MustCompile(`(?m)^\s*"@biomejs/biome":\s*\["@biomejs/biome@([^"]+)"`)
 
+// The rules of the policy whose messages state a measure (a length, a complexity), which change
+// as the code does without making the finding another: their findings are Measured.
 const (
 	// biomeLinesPerFile is about a whole file, though Biome places it on line 1: its finding has no
 	// line, so that its identity does not hold the text of line 1.
 	biomeLinesPerFile = "style/noExcessiveLinesPerFile"
-	// biomeCognitiveComplexity spans the function's name where it has one, which anchors the
-	// finding in place of the function's first line, so that a change of its signature keeps it.
+	// biomeCognitiveComplexity and biomeLinesPerFunction are about a function: their findings are
+	// anchored by the function's qualified identity (biomeIdentities).
 	biomeCognitiveComplexity = "complexity/noExcessiveCognitiveComplexity"
+	biomeLinesPerFunction    = "complexity/noExcessiveLinesPerFunction"
 )
 
 // NewBiome reports the changed TypeScript and JavaScript files with the head's Biome and the
@@ -59,13 +60,15 @@ func (biomeTool) Plan(_ context.Context, env run.Env, _, _ []string, whole bool)
 	return run.Plan{Pin: pin, Whole: whole}, nil
 }
 
-// Run installs the head's tree (PrepareJS) and runs its Biome over the side's files (biomeLint):
-// both sides run the head's Biome with the base's policy.
+// Run installs the head's tree (PrepareJS) and runs its Biome over the side's files, and reads the
+// functions of its findings with its TypeScript (biomeLint): both sides run the head's tools with
+// the base's policy.
 func (biomeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	if err := PrepareJS(ctx, env.HeadRoot); err != nil {
 		return run.Result{}, err
 	}
-	return biomeLint(ctx, env, side, plan.Pin, filepath.Join(env.HeadRoot, "node_modules", "@biomejs", "biome", "bin", "biome"))
+	modules := filepath.Join(env.HeadRoot, "node_modules")
+	return biomeLint(ctx, env, side, plan.Pin, filepath.Join(modules, "@biomejs", "biome", "bin", "biome"), filepath.Join(modules, "typescript"))
 }
 
 // biomeLockVersion is the version a root bun.lock resolves for its top-level @biomejs/biome.
@@ -78,9 +81,10 @@ func biomeLockVersion(lock []byte) (string, error) {
 }
 
 // biomeLint runs script, Biome's CLI, which must be at pin, over the side's files in their isolated
-// tree (biomeTree). --max-diagnostics=none prints every diagnostic, where Biome's default prints
-// the first 20; `--` keeps a path that starts with "-" from reading as an option.
-func biomeLint(ctx context.Context, env run.Env, side run.Side, pin, script string) (run.Result, error) {
+// tree (biomeTree), and anchors each finding of a function rule with the TypeScript package at
+// typescript (biomeIdentities). --max-diagnostics=none prints every diagnostic, where Biome's
+// default prints the first 20; `--` keeps a path that starts with "-" from reading as an option.
+func biomeLint(ctx context.Context, env run.Env, side run.Side, pin, script, typescript string) (run.Result, error) {
 	root, config, err := biomeTree(env, side)
 	if err != nil {
 		return run.Result{}, err
@@ -99,8 +103,11 @@ func biomeLint(ctx context.Context, env run.Env, side run.Side, pin, script stri
 	if err != nil {
 		return run.Result{}, err
 	}
-	findings, err := biomeParse(out, root)
+	findings, spots, err := biomeParse(out, root)
 	if err != nil {
+		return run.Result{}, err
+	}
+	if err := biomeIdentities(ctx, env, side.Name, root, typescript, findings, spots); err != nil {
 		return run.Result{}, err
 	}
 	return run.Result{Version: version, Inputs: len(side.Files), Findings: findings}, nil
@@ -164,41 +171,45 @@ type biomePosition struct {
 	Column int `json:"column"`
 }
 
-// biomeDiagnostic is one diagnostic of Biome's JSON reporter.
+// biomeDiagnostic is one diagnostic of Biome's JSON reporter, where Biome placed it.
 type biomeDiagnostic struct {
 	Category string `json:"category"`
 	Message  string `json:"message"`
 	Location *struct {
 		Path  string         `json:"path"`
 		Start *biomePosition `json:"start"`
-		End   *biomePosition `json:"end"`
 	} `json:"location"`
 }
 
 // biomeParse reads the output of Biome's JSON reporter run in root, the isolated tree: each
-// diagnostic is what biomeFinding makes of it. An exit other than 0 or 1 is *run.Unreadable, and
-// so is an exit 1 with no finding: every rule of the policy is an error, so Biome exits 1 only
-// with a finding or when it read nothing.
-func biomeParse(out output, root string) ([]diag.Finding, error) {
+// diagnostic is what biomeFinding makes of it, and spots holds where Biome placed each finding of a
+// function rule, for biomeIdentities. An exit other than 0 or 1 is *run.Unreadable, and so is an
+// exit 1 with no finding: every rule of the policy is an error, so Biome exits 1 only with a
+// finding or when it read nothing.
+func biomeParse(out output, root string) ([]diag.Finding, []biomeSpot, error) {
 	diagnostics, err := biomeDecode(out)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	contents := map[string][]byte{}
 	var findings []diag.Finding
+	var spots []biomeSpot
 	for _, d := range diagnostics {
-		f, ok, err := biomeFinding(d, root, contents)
+		f, ok, err := biomeFinding(d, root)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if ok {
-			findings = append(findings, f)
+		if !ok {
+			continue
 		}
+		if f.Rule == biomeCognitiveComplexity || f.Rule == biomeLinesPerFunction {
+			spots = append(spots, biomeSpot{Index: len(findings), Column: d.Location.Start.Column})
+		}
+		findings = append(findings, f)
 	}
 	if out.Exit == 1 && len(findings) == 0 {
-		return nil, &run.Unreadable{Reason: "biome exited 1 with no finding: " + lastLines(out.Stderr, 20)}
+		return nil, nil, &run.Unreadable{Reason: "biome exited 1 with no finding: " + lastLines(out.Stderr, 20)}
 	}
-	return findings, nil
+	return findings, spots, nil
 }
 
 // biomeDecode is the diagnostics of Biome's output: an exit other than 0 or 1, output that is no
@@ -222,9 +233,11 @@ func biomeDecode(out output) ([]biomeDiagnostic, error) {
 
 // biomeFinding is the finding of one diagnostic. One of `suppressions/...` is none (ok false):
 // Biome says a biome-ignore comment for a rule the policy does not enable has no effect. Every
-// other diagnostic must be a rule's (biomeRule) on a path inside root (biomeRelative). contents
-// holds each file biomeIdentity read.
-func biomeFinding(d biomeDiagnostic, root string, contents map[string][]byte) (diag.Finding, bool, error) {
+// other diagnostic must be a rule's (biomeRule) on a path inside root (biomeRelative). A finding
+// of a measure is Measured; a file-length finding names no line, so the text of line 1 is no part
+// of it; a function rule's finding needs the column Biome placed it at, where biomeIdentities
+// reads its function.
+func biomeFinding(d biomeDiagnostic, root string) (diag.Finding, bool, error) {
 	if strings.HasPrefix(d.Category, "suppressions/") {
 		return diag.Finding{}, false, nil
 	}
@@ -237,8 +250,14 @@ func biomeFinding(d biomeDiagnostic, root string, contents map[string][]byte) (d
 		return diag.Finding{}, false, err
 	}
 	f := diag.Finding{Tool: census.Biome, Rule: rule, Path: filepath.ToSlash(rel), Line: d.Location.Start.Line, Message: d.Message}
-	if err := biomeIdentity(&f, d, root, rel, contents); err != nil {
-		return diag.Finding{}, false, err
+	switch rule {
+	case biomeLinesPerFile:
+		f.Line, f.Measured = 0, true
+	case biomeCognitiveComplexity, biomeLinesPerFunction:
+		f.Measured = true
+		if d.Location.Start.Column < 1 {
+			return diag.Finding{}, false, &run.Unreadable{Reason: fmt.Sprintf("biome JSON has a %s diagnostic on %q with no column", rule, d.Location.Path)}
+		}
 	}
 	return f, true, nil
 }
@@ -277,86 +296,4 @@ func biomeRelative(root, path string) (string, error) {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("biome names %q, a path outside the tree it read", path)}
 	}
 	return rel, nil
-}
-
-// biomeIdentity sets what keys f beyond its rule, path and message: a file-length finding names no
-// line, so the text of line 1 is no part of it; a cognitive-complexity finding takes the
-// function's name as its anchor where Biome's span is a name (biomeAnchor), read from the file
-// rel of root once per file through contents.
-func biomeIdentity(f *diag.Finding, d biomeDiagnostic, root, rel string, contents map[string][]byte) error {
-	switch f.Rule {
-	case biomeLinesPerFile:
-		f.Line = 0
-	case biomeCognitiveComplexity:
-		if d.Location.End == nil {
-			return nil
-		}
-		content, ok := contents[rel]
-		if !ok {
-			var err error
-			if content, err = os.ReadFile(filepath.Join(root, rel)); err != nil {
-				return &run.Unreadable{Reason: fmt.Sprintf("biome finding's file: %v", err)}
-			}
-			contents[rel] = content
-		}
-		f.Anchor = biomeAnchor(content, *d.Location.Start, *d.Location.End)
-	}
-	return nil
-}
-
-// biomeAnchor is the text of content from start to end, Biome's span (end excluded), with
-// surrounding white space trimmed, where the span lies on one line and its text is a name
-// (biomeName). Else it is "", which the report fills with the line's text: Biome spans an arrow
-// function's `=>` and an anonymous function expression's `function` keyword, which would give every
-// such function of a file one identity.
-func biomeAnchor(content []byte, start, end biomePosition) string {
-	if start.Line != end.Line || start.Line < 1 || start.Column < 1 || end.Column <= start.Column {
-		return ""
-	}
-	line := content
-	for i := 1; i < start.Line; i++ {
-		next := bytes.IndexByte(line, '\n')
-		if next < 0 {
-			return ""
-		}
-		line = line[next+1:]
-	}
-	if next := bytes.IndexByte(line, '\n'); next >= 0 {
-		line = line[:next]
-	}
-	chars := []rune(string(bytes.TrimSuffix(line, []byte("\r"))))
-	if end.Column-1 > len(chars) {
-		return ""
-	}
-	text := strings.TrimSpace(string(chars[start.Column-1 : end.Column-1]))
-	if !biomeName(text) {
-		return ""
-	}
-	return text
-}
-
-// biomeName reports whether s names a function: an identifier, a #private name or a [computed]
-// key. The keyword `function` is no name.
-func biomeName(s string) bool {
-	switch {
-	case strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"):
-		return len(s) > 2
-	case strings.HasPrefix(s, "#"):
-		return biomeIdentifier(s[1:])
-	default:
-		return s != "function" && biomeIdentifier(s)
-	}
-}
-
-// biomeIdentifier reports whether s is a JavaScript identifier: a letter, `$` or `_`, then letters,
-// digits, combining marks, connector punctuation, `$`, and the zero-width joiners.
-func biomeIdentifier(s string) bool {
-	for i, r := range s {
-		start := unicode.IsLetter(r) || unicode.Is(unicode.Nl, r) || r == '$' || r == '_'
-		part := unicode.In(r, unicode.Mn, unicode.Mc, unicode.Nd, unicode.Pc) || r == '\u200c' || r == '\u200d'
-		if !start && (i == 0 || !part) {
-			return false
-		}
-	}
-	return s != ""
 }

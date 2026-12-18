@@ -74,10 +74,13 @@ The job fails when the head adds a finding its base does not have, by each tool'
 A finding the base already has never fails it.
 On every event but a pull request the job is skipped by its own `if:`, which `ci-ok` reads as any other skip ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
-A finding is the same finding on both sides when its tool, rule, path, message and anchor match (`tools/quality/internal/diag`), with each run of digits in the message read as one mark, so "Function 'serve' is too long (85 > 60)" stays the finding it was when the change makes it 97 lines long.
+A finding is the same finding on both sides when its tool, rule, path, message and anchor match (`tools/quality/internal/diag`).
 The anchor is the flagged line's text, so a line moved by the change keeps its finding and a line it edits makes the finding new.
-A golangci-lint funlen, gocognit or cyclop finding is keyed by the function its message names rather than by its first line, so a change of the function's signature keeps it, and a revive file-length-limit finding names no line.
-Biome's cognitive-complexity finding is keyed by the function's name where Biome's span is a name.
+A size or complexity finding states its measure in its message, so its tool marks it Measured and the comparison reads each run of digits in that message as one mark: "Function 'serve' is too long (85 > 60)" stays the finding it was when the change makes it 97 lines long.
+Its anchor names what it is about, never the measure, so a digit that tells two names apart is never folded: golangci-lint's funlen, gocognit and cyclop findings are anchored by the function the declaration at their line names, `serve1`, or `(*B).Handle` for a method, which funlen's and cyclop's messages do not hold; Biome's cognitive-complexity and function-length findings by the function's qualified name, read with the head's TypeScript compiler (`K.run`, `obj.prop`, `register("/a")` for a callback, numbered `#1`, `#2` where two functions of a file share one).
+A change of a function's parameters or results therefore keeps its finding, and so does its growth; a function of another name, or another class's method of the same name, is another finding.
+nestif's finding keeps the flagged `if` line as its anchor, and a file-length finding names no line.
+A dependency-cruiser cycle is anchored by its members, starting at the least, and the comparison maps each member of a base cycle through the change's renames, so renaming a member file keeps its cycle.
 A PARTIAL row, a tool that read some of the change but not all of it, with no new finding in what it read, is neutral and passes; its summary names each file the tool did not read, such as a test file behind a build tag.
 
 ### What it measured while it was advisory
@@ -161,8 +164,9 @@ The report gives `GH_TOKEN` only to its read of the job's record and removes it 
 The report's golangci-lint reads `.golangci.yml` and its Biome reads `.biome-quality.json`, each from the base.
 The count is what each rule found on main 91611d77 at its limit, which the ratchet leaves until a change fixes it.
 funlen's, cyclop's and nestif's limits are golangci-lint's defaults; cognitive complexity 15 is Biome's default (`biome explain noExcessiveCognitiveComplexity`), and gocognit takes the same limit so the two languages share one.
-The 1,000-line file limit has no tool default: 255 Go files and 56 TypeScript files outside tests exceed it, against 867 and 243 at 500 lines.
-Function size and complexity are not held in test files (`_test.go`; `*.test.*` and `*.spec.*` in TypeScript), where a table of cases is long and every assertion is a branch: tests held 76% of cyclop's findings at its limit, 78% of gocognit's, 85% of funlen's by lines and 78% of Biome's function-length ones; Biome's cognitive complexity follows Go's rule there, though tests held 40% of its findings.
+Function size and complexity are not held in test files, where a table of cases is long and every assertion is a branch: in Go a `_test.go` file; in TypeScript and JavaScript a file named `*.test.*`, `*.spec.*` or `*.e2e.*` (Playwright's tests) or under a directory named `test`, `tests`, `__tests__` or `e2e` (`.biome-quality.json`'s override).
+At the limits below, tests held 76% of cyclop's findings, 78% of gocognit's, 85% of funlen's by lines, 79% of Biome's function-length ones and 41% of Biome's cognitive-complexity ones.
+The 1,000-line file limit, which test files are held to as well, has no tool default: 255 Go files and 56 TypeScript and JavaScript files outside tests exceed it, against 867 and 243 at 500 lines.
 
 | Tool | Rule | Limit | Findings on main |
 | --- | --- | --- | ---: |
@@ -171,8 +175,8 @@ Function size and complexity are not held in test files (`_test.go`; `*.test.*` 
 | golangci-lint | cyclop | cyclomatic complexity 10 (tests exempt) | 4,441 |
 | golangci-lint | nestif | nested `if` complexity 5 | 645 |
 | golangci-lint | revive file-length-limit | 1,000 lines | 833 |
-| Biome | complexity/noExcessiveCognitiveComplexity | 15 (tests exempt) | 1,837 |
-| Biome | complexity/noExcessiveLinesPerFunction | 60 lines (tests exempt) | 1,964 |
+| Biome | complexity/noExcessiveCognitiveComplexity | 15 (tests exempt) | 1,298 |
+| Biome | complexity/noExcessiveLinesPerFunction | 60 lines (tests exempt) | 768 |
 | Biome | complexity/noExcessiveNestedTestSuites | Biome's 5 | 0 |
 | Biome | style/noExcessiveLinesPerFile | 1,000 lines | 370 |
 

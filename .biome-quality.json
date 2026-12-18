@@ -61,7 +61,19 @@
         "**/*.spec.js",
         "**/*.spec.jsx",
         "**/*.spec.mjs",
-        "**/*.spec.cjs"
+        "**/*.spec.cjs",
+        "**/*.e2e.ts",
+        "**/*.e2e.tsx",
+        "**/*.e2e.mts",
+        "**/*.e2e.cts",
+        "**/*.e2e.js",
+        "**/*.e2e.jsx",
+        "**/*.e2e.mjs",
+        "**/*.e2e.cjs",
+        "**/test/**",
+        "**/tests/**",
+        "**/__tests__/**",
+        "**/e2e/**"
       ],
       "linter": {
         "rules": {

@@ -18,6 +18,14 @@ type Finding struct {
 	Line    int    // 1-based; 0 when the tool names no line
 	Message string
 	Anchor  string // the flagged line's text with surrounding white space trimmed; for a finding with no line, the tool's own identity (a cycle, an export name)
+	// Measured says the message states measures of what the rule flags (a function's length, a
+	// file's length, a complexity), which change as the code does without making it another
+	// finding: Key reads each run of digits in the message as one '#'. A tool sets it only where
+	// the path and anchor alone name what the finding is about, so a digit of a name in the
+	// message ("serve1") is never all that tells two findings apart.
+	Measured bool `json:",omitempty"`
+	// Cycle says Anchor is a cycle of paths (CycleFinding), which Compare maps through renames.
+	Cycle bool `json:",omitempty"`
 }
 
 // Delta is what a change did to one tool's findings. New and Unchanged carry head values;
@@ -28,11 +36,15 @@ type Delta struct {
 
 // Key is a finding's identity on both sides: its tool, rule, path, message and anchor, joined
 // with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
-// finding. Each run of digits in the message reads as one '#': a message that measures what it
-// flags ("Function 'f' is too long (85 > 60)", "This file has too many lines (1204)") keeps its
-// identity while the measure moves, so a finding the base already has is never new for growing.
+// finding. In a Measured finding's message each run of digits reads as one '#', so a finding the
+// base already has is never new for growing ("Function 'serve' is too long (85 > 60)" and "(97 >
+// 60)" are one finding).
 func (f Finding) Key() string {
-	return strings.Join([]string{f.Tool, f.Rule, f.Path, countless(f.Message), f.Anchor}, "\x00")
+	message := f.Message
+	if f.Measured {
+		message = countless(message)
+	}
+	return strings.Join([]string{f.Tool, f.Rule, f.Path, message, f.Anchor}, "\x00")
 }
 
 // countless is s with each run of ASCII digits replaced by one '#'.
@@ -56,19 +68,55 @@ func countless(s string) string {
 	return b.String()
 }
 
-// Compare matches base and head findings as multisets of Key, after mapping each base Path
-// through renames (old path to new path). Of b equal findings at the base and h at the head,
-// min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each list is in
-// path and line order, and within one key the findings earliest in the file are the matched ones.
+// cycleSep joins the members of a Cycle finding's Anchor.
+const cycleSep = " -> "
+
+// CycleFinding is the finding of a cycle of paths, members in the cycle's order: its Anchor is
+// every member from the least on, in the cycle's order, joined with " -> ", so one cycle reads the
+// same from whichever member the tool started it at, and its Path is that least member. Compare
+// maps each member of a base cycle through the change's renames and starts it again at its least.
+func CycleFinding(tool, rule, message string, members []string) Finding {
+	first := 0
+	for i, m := range members {
+		if m < members[first] {
+			first = i
+		}
+	}
+	order := append(slices.Clone(members[first:]), members[:first]...)
+	return Finding{Tool: tool, Rule: rule, Path: order[0], Message: message, Anchor: strings.Join(order, cycleSep), Cycle: true}
+}
+
+// renamed is the base finding f as the head names its paths: its Path mapped through renames,
+// or, for a Cycle finding, each member of its cycle.
+func renamed(f Finding, renames map[string]string) Finding {
+	if !f.Cycle {
+		if to, ok := renames[f.Path]; ok {
+			f.Path = to
+		}
+		return f
+	}
+	members := strings.Split(f.Anchor, cycleSep)
+	for i, m := range members {
+		if to, ok := renames[m]; ok {
+			members[i] = to
+		}
+	}
+	mapped := CycleFinding(f.Tool, f.Rule, f.Message, members)
+	mapped.Line, mapped.Measured = f.Line, f.Measured
+	return mapped
+}
+
+// Compare matches base and head findings as multisets of Key, after mapping each base finding's
+// paths through renames (old path to new path; renamed). Of b equal findings at the base and h at
+// the head, min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each
+// list is in path and line order, and within one key the findings earliest in the file are the
+// matched ones.
 func Compare(base, head []Finding, renames map[string]string) Delta {
 	base, head = sorted(base), sorted(head)
 	baseKeys := make([]string, len(base))
 	unmatched := make(map[string]int, len(base))
 	for i, f := range base {
-		if to, ok := renames[f.Path]; ok {
-			f.Path = to
-		}
-		baseKeys[i] = f.Key()
+		baseKeys[i] = renamed(f, renames).Key()
 		unmatched[baseKeys[i]]++
 	}
 	var d Delta

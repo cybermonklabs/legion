@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -135,16 +136,32 @@ func biomeFixture() map[string]string {
 const biomeComplexity = "Excessive complexity of 21 detected (max: 15)."
 
 // biomeFindings are the findings of biomeFixture under the policy, in the order findings.stdout
-// holds them. The suppression and the test file have none.
+// holds them, as biomeParse reads them: the function rules' anchors are biomeIdentities' to set.
+// The suppression and the test file have none.
 var biomeFindings = []diag.Finding{
-	{Tool: census.Biome, Rule: "style/noExcessiveLinesPerFile", Path: "src/big.ts", Message: "This file has too many lines (1001). Maximum allowed is 1000."},
-	{Tool: census.Biome, Rule: "complexity/noExcessiveLinesPerFunction", Path: "src/long.ts", Line: 1, Message: "This function has too many lines (62). Maximum allowed is 60."},
+	{Tool: census.Biome, Rule: "style/noExcessiveLinesPerFile", Path: "src/big.ts", Message: "This file has too many lines (1001). Maximum allowed is 1000.", Measured: true},
+	{Tool: census.Biome, Rule: "complexity/noExcessiveLinesPerFunction", Path: "src/long.ts", Line: 1, Message: "This function has too many lines (62). Maximum allowed is 60.", Measured: true},
 	{Tool: census.Biome, Rule: "complexity/noExcessiveNestedTestSuites", Path: "src/suites.test.ts", Line: 6, Message: "Excessive `describe()` nesting detected."},
-	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Anchor: "tangled"},
-	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 20, Message: biomeComplexity},
-	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 40, Message: biomeComplexity, Anchor: "#walk"},
-	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 59, Message: biomeComplexity, Anchor: "[Symbol.iterator]"},
+	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Measured: true},
+	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 20, Message: biomeComplexity, Measured: true},
+	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 40, Message: biomeComplexity, Measured: true},
+	{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 59, Message: biomeComplexity, Measured: true},
 }
+
+// biomeSpots are where findings.stdout places each function rule's finding of biomeFindings: the
+// `function` keyword of long's declaration, tangled's name, the arrow's `=>`, and the names of the
+// two methods.
+var biomeSpots = []biomeSpot{{Index: 1, Column: 8}, {Index: 3, Column: 17}, {Index: 4, Column: 63}, {Index: 5, Column: 3}, {Index: 6, Column: 3}}
+
+// biomeAnchored are biomeFindings with each function rule's finding anchored by the qualified
+// identity of its function, as biomeLint returns them.
+var biomeAnchored = func() []diag.Finding {
+	out := slices.Clone(biomeFindings)
+	for i, anchor := range map[int]string{1: "long", 3: "tangled", 4: "arrow", 5: "Walker.#walk", 6: "Walker.[Symbol.iterator]"} {
+		out[i].Anchor = anchor
+	}
+	return out
+}()
 
 // biomeWrite writes files into a new directory and returns it.
 func biomeWrite(t *testing.T, files map[string]string) string {
@@ -197,64 +214,40 @@ func requireUnreadable(t *testing.T, err error, want ...string) {
 }
 
 func TestBiomeParsesFindings(t *testing.T) {
-	got, err := biomeParse(biomeCapture(t, "findings.stdout", 1), biomeWrite(t, biomeFixture()))
+	got, spots, err := biomeParse(biomeCapture(t, "findings.stdout", 1), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, biomeFindings) {
 		t.Fatalf("findings =\n%#v\nwant\n%#v", got, biomeFindings)
 	}
+	if !reflect.DeepEqual(spots, biomeSpots) {
+		t.Fatalf("spots = %+v, want %+v", spots, biomeSpots)
+	}
 }
 
 // TestBiomeLinesPerFileFindingHasNoLine: Biome places noExcessiveLinesPerFile on line 1, but the
 // finding is about the whole file, so its identity must not hold that line's text.
 func TestBiomeLinesPerFileFindingHasNoLine(t *testing.T) {
-	findings, err := biomeParse(biomeCapture(t, "findings.stdout", 1), biomeWrite(t, biomeFixture()))
+	findings, _, err := biomeParse(biomeCapture(t, "findings.stdout", 1), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := biomeAt(t, findings, "style/noExcessiveLinesPerFile", "src/big.ts", 0)
-	if f.Anchor != "" {
-		t.Fatalf("anchor %q, want none: the report anchors no finding of line 0", f.Anchor)
+	if f.Anchor != "" || !f.Measured {
+		t.Fatalf("finding %+v, want no anchor, as the report anchors no finding of line 0, and Measured", f)
 	}
 }
 
 // TestBiomeDropsSuppressions: a biome-ignore comment for a rule the policy does not enable makes
 // Biome say the comment has no effect, which is no finding of the policy.
 func TestBiomeDropsSuppressions(t *testing.T) {
-	got, err := biomeParse(biomeCapture(t, "suppressed.stdout", 0), biomeWrite(t, biomeFixture()))
+	got, spots, err := biomeParse(biomeCapture(t, "suppressed.stdout", 0), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 0 {
-		t.Fatalf("findings = %+v, want none", got)
-	}
-}
-
-func TestBiomeAnchorIsOnlyAName(t *testing.T) {
-	for _, c := range []struct {
-		name, line string
-		start, end int // columns of the line as Biome counts them: from 1, in characters, end excluded
-		want       string
-	}{
-		{"declaration", "export function tangled(items) {", 17, 24, "tangled"},
-		{"columns count characters, not bytes or UTF-16 units", "/* é😀 */ export default function grüße() {", 34, 39, "grüße"},
-		{"private method", "  #walk(items) {", 3, 8, "#walk"},
-		{"computed key", "  [Symbol.iterator]() {", 3, 20, "[Symbol.iterator]"},
-		{"arrow function", "export const arrow = (items) => {", 30, 33, ""},
-		{"anonymous function", "[1].map(function (item) {", 9, 18, ""},
-		{"empty span", "export function tangled(items) {", 17, 17, ""},
-		{"span past the line", "f() {", 1, 40, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got := biomeAnchor([]byte("// before\n"+c.line+"\r\n// after\n"), biomePosition{Line: 2, Column: c.start}, biomePosition{Line: 2, Column: c.end})
-			if got != c.want {
-				t.Fatalf("anchor = %q, want %q", got, c.want)
-			}
-		})
-	}
-	if got := biomeAnchor([]byte("export function\ntangled() {\n"), biomePosition{Line: 1, Column: 8}, biomePosition{Line: 2, Column: 8}); got != "" {
-		t.Fatalf("anchor of a span over two lines = %q, want none", got)
+	if len(got) != 0 || len(spots) != 0 {
+		t.Fatalf("findings = %+v, spots %+v; want none", got, spots)
 	}
 }
 
@@ -263,56 +256,11 @@ func biomeDiagnostics(diagnostic string) []byte {
 	return []byte(`{"summary":{"errors":1},"diagnostics":[` + diagnostic + `],"command":"lint"}`)
 }
 
-// biomeComplexityAt is the JSON of a complexity diagnostic on path whose span is columns start to
-// end of line 1.
-func biomeComplexityAt(path string, start, end int) string {
-	return fmt.Sprintf(`{"severity":"error","message":%q,"category":"lint/complexity/noExcessiveCognitiveComplexity","location":{"path":%q,"start":{"line":1,"column":%d},"end":{"line":1,"column":%d}},"advices":[]}`, biomeComplexity, path, start, end)
-}
-
-// TestBiomeNamedFunctionKeepsItsIdentityAcrossASignatureChange: the anchor of a named function's
-// complexity is its name, so changing its signature, which moves the name too, keeps its key; an
-// arrow function has no name in its span, so the report keys it by its line.
-func TestBiomeNamedFunctionKeepsItsIdentityAcrossASignatureChange(t *testing.T) {
-	for _, c := range []struct {
-		name, before, after   string
-		beforeSpan, afterSpan [2]int
-		want                  string
-	}{
-		{
-			"named", "export function tangled(items: number[], flag: boolean): number {",
-			"export default function tangled(items: readonly number[], flag = false): number {",
-			[2]int{17, 24}, [2]int{25, 32}, "tangled",
-		},
-		{
-			"arrow", "export const arrow = (items: number[], flag: boolean): number => {",
-			"export const arrow = (items: readonly number[], flag = false): number => {",
-			[2]int{63, 66}, [2]int{71, 74}, "",
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			before, err := biomeParse(output{Stdout: biomeDiagnostics(biomeComplexityAt("a.ts", c.beforeSpan[0], c.beforeSpan[1])), Exit: 1}, biomeWrite(t, map[string]string{"a.ts": c.before + "\n"}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			after, err := biomeParse(output{Stdout: biomeDiagnostics(biomeComplexityAt("a.ts", c.afterSpan[0], c.afterSpan[1])), Exit: 1}, biomeWrite(t, map[string]string{"a.ts": c.after + "\n"}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(before) != 1 || len(after) != 1 || before[0].Anchor != c.want || after[0].Anchor != c.want {
-				t.Fatalf("before %+v, after %+v; want one finding each anchored %q", before, after, c.want)
-			}
-			if c.want != "" && before[0].Key() != after[0].Key() {
-				t.Fatalf("keys differ: %q and %q", before[0].Key(), after[0].Key())
-			}
-		})
-	}
-}
-
 func TestBiomeExitOtherThan0Or1IsUnreadable(t *testing.T) {
 	for _, exit := range []int{2, 134} {
 		out := biomeCapture(t, "findings.stdout", exit)
 		out.Stderr = []byte("first\nthe last line\n")
-		_, err := biomeParse(out, biomeWrite(t, biomeFixture()))
+		_, _, err := biomeParse(out, t.TempDir())
 		requireUnreadable(t, err, fmt.Sprintf("exited %d", exit), "the last line")
 	}
 }
@@ -320,7 +268,7 @@ func TestBiomeExitOtherThan0Or1IsUnreadable(t *testing.T) {
 // TestBiomeConfigurationErrorIsUnreadable: Biome refuses a configuration it cannot read with exit
 // 1 and nothing on standard output; the reason names what it said on standard error.
 func TestBiomeConfigurationErrorIsUnreadable(t *testing.T) {
-	_, err := biomeParse(biomeCapture(t, "config-error.stderr", 1), t.TempDir())
+	_, _, err := biomeParse(biomeCapture(t, "config-error.stderr", 1), t.TempDir())
 	requireUnreadable(t, err, "configuration resulted in errors")
 }
 
@@ -334,14 +282,14 @@ func TestBiomeOtherCategoryIsUnreadable(t *testing.T) {
 		{"missing.stdout", `"internalError/io"`, "src/missing.ts"},
 	} {
 		t.Run(c.capture, func(t *testing.T) {
-			_, err := biomeParse(biomeCapture(t, c.capture, 1), t.TempDir())
+			_, _, err := biomeParse(biomeCapture(t, c.capture, 1), t.TempDir())
 			requireUnreadable(t, err, c.category, c.path)
 		})
 	}
 }
 
 func TestBiomeIncompleteDiagnosticIsUnreadable(t *testing.T) {
-	root := biomeWrite(t, map[string]string{"a.ts": "export function f() {}\n"})
+	root := t.TempDir()
 	diagnostic := func(category, path, message, location string) string {
 		return fmt.Sprintf(`{"severity":"error","message":%q,"category":%q,"location":{"path":%q%s},"advices":[]}`, message, category, path, location)
 	}
@@ -353,6 +301,7 @@ func TestBiomeIncompleteDiagnosticIsUnreadable(t *testing.T) {
 		"absolute outside":    diagnostic(rule, "/elsewhere/a.ts", "m", span),
 		"no start":            diagnostic(rule, "a.ts", "m", ""),
 		"line 0":              diagnostic(rule, "a.ts", "m", `,"start":{"line":0,"column":0},"end":{"line":0,"column":0}`),
+		"no column":           diagnostic(rule, "a.ts", "m", `,"start":{"line":1,"column":0},"end":{"line":1,"column":0}`),
 		"no message":          diagnostic(rule, "a.ts", "", span),
 		"no location":         `{"severity":"error","message":"m","category":"` + rule + `"}`,
 		"rule with no name":   diagnostic("lint/complexity/", "a.ts", "m", span),
@@ -360,7 +309,7 @@ func TestBiomeIncompleteDiagnosticIsUnreadable(t *testing.T) {
 		"rule nested too far": diagnostic("lint/complexity/a/b", "a.ts", "m", span),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := biomeParse(output{Stdout: biomeDiagnostics(d), Exit: 1}, root)
+			_, _, err := biomeParse(output{Stdout: biomeDiagnostics(d), Exit: 1}, root)
 			requireUnreadable(t, err)
 		})
 	}
@@ -369,7 +318,7 @@ func TestBiomeIncompleteDiagnosticIsUnreadable(t *testing.T) {
 func TestBiomeMalformedOutputIsUnreadable(t *testing.T) {
 	for _, stdout := range []string{"", "broken", "null", "[]", "{}", `{"summary":{}}`, `{"diagnostics":[]}`, `{"summary":{},"diagnostics":null}`} {
 		t.Run(stdout, func(t *testing.T) {
-			_, err := biomeParse(output{Stdout: []byte(stdout)}, t.TempDir())
+			_, _, err := biomeParse(output{Stdout: []byte(stdout)}, t.TempDir())
 			requireUnreadable(t, err)
 		})
 	}
@@ -383,7 +332,7 @@ func TestBiomeExit1WithNoFindingIsUnreadable(t *testing.T) {
 		"only suppressions": biomeCapture(t, "suppressed.stdout", 0).Stdout,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := biomeParse(output{Stdout: stdout, Stderr: []byte("No files were processed in the specified paths.\n"), Exit: 1}, t.TempDir())
+			_, _, err := biomeParse(output{Stdout: stdout, Stderr: []byte("No files were processed in the specified paths.\n"), Exit: 1}, t.TempDir())
 			requireUnreadable(t, err, "No files were processed")
 		})
 	}
@@ -493,28 +442,35 @@ func TestBiomeTreeHoldsOnlyTheSelectedFiles(t *testing.T) {
 	}
 }
 
-// biomeInstalled is the Biome of the repository's node_modules and the version the root bun.lock
-// pins. A test of the real Biome skips where node_modules holds no Biome, as in Bazel's sandbox,
-// whose data holds the policy and the lockfile but no node_modules.
-func biomeInstalled(t *testing.T) (script, pin string) {
+// biomeReal is the real Biome and TypeScript of the repository's node_modules, and the Biome
+// version the root bun.lock pins.
+type biomeReal struct{ script, typescript, pin string }
+
+// biomeInstalled is biomeReal. A test of the real tools skips where node_modules holds no Biome or
+// no TypeScript, as in Bazel's sandbox, whose data holds the policy and the lockfile but no
+// node_modules.
+func biomeInstalled(t *testing.T) biomeReal {
 	t.Helper()
-	script, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "node_modules", "@biomejs", "biome", "bin", "biome"))
+	modules, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "node_modules"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(script); errors.Is(err, fs.ErrNotExist) {
-		t.Skip("node_modules holds no Biome: `bun install` at the repository's root installs it")
-	} else if err != nil {
-		t.Fatal(err)
+	r := biomeReal{script: filepath.Join(modules, "@biomejs", "biome", "bin", "biome"), typescript: filepath.Join(modules, "typescript")}
+	for _, p := range []string{r.script, filepath.Join(r.typescript, "package.json")} {
+		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+			t.Skipf("node_modules holds no %s: `bun install` at the repository's root installs it", p)
+		} else if err != nil {
+			t.Fatal(err)
+		}
 	}
 	lock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pin, err = biomeLockVersion(lock); err != nil {
+	if r.pin, err = biomeLockVersion(lock); err != nil {
 		t.Fatal(err)
 	}
-	return script, pin
+	return r
 }
 
 // biomePolicy is an Env.ConfigSource that gives the repository's own .biome-quality.json.
@@ -527,53 +483,141 @@ func biomePolicy(t *testing.T) func(string) (string, bool, error) {
 	return configAt(config)
 }
 
-// TestBiomeRepositoryPolicyFindsEachRule runs the real Biome with the repository's policy over
-// biomeFixture: each rule fires where findings.stdout says, and the test files' functions are
-// allowed, so the override's globs match them.
-func TestBiomeRepositoryPolicyFindsEachRule(t *testing.T) {
-	script, pin := biomeInstalled(t)
-	files := biomeFixture()
+// biomeRun runs the real tools with the repository's policy over files, as the side named side.
+func biomeRun(t *testing.T, r biomeReal, side string, files map[string]string) run.Result {
+	t.Helper()
 	env := run.Env{Temp: t.TempDir(), ConfigSource: biomePolicy(t)}
-	side := run.Side{Name: "head", Root: biomeWrite(t, files), Files: slices.Sorted(maps.Keys(files))}
-	res, err := biomeLint(context.Background(), env, side, pin, script)
+	res, err := biomeLint(context.Background(), env, run.Side{Name: side, Root: biomeWrite(t, files), Files: slices.Sorted(maps.Keys(files))}, r.pin, r.script, r.typescript)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Version != pin || res.Inputs != len(files) {
-		t.Fatalf("version %q, inputs %d; want the pin %q and %d inputs", res.Version, res.Inputs, pin, len(files))
+	return res
+}
+
+// biomeCompare runs the real tools over base and head, and compares their findings as the report
+// does.
+func biomeCompare(t *testing.T, r biomeReal, base, head map[string]string) (delta diag.Delta, before, after []diag.Finding) {
+	t.Helper()
+	before, after = biomeRun(t, r, "base", base).Findings, biomeRun(t, r, "head", head).Findings
+	return diag.Compare(before, after, nil), before, after
+}
+
+// biomeRekeyed is findings with each anchor changed by anchor, for a control that keys them as a
+// weaker identity would.
+func biomeRekeyed(findings []diag.Finding, anchor func(f diag.Finding) string) []diag.Finding {
+	out := slices.Clone(findings)
+	for i := range out {
+		out[i].Anchor = anchor(out[i])
 	}
-	if got, want := biomeSorted(res.Findings), biomeSorted(biomeFindings); !reflect.DeepEqual(got, want) {
+	return out
+}
+
+// biomeCounts is how many findings delta holds new, fixed and unchanged.
+func biomeCounts(delta diag.Delta) [3]int {
+	return [3]int{len(delta.New), len(delta.Fixed), len(delta.Unchanged)}
+}
+
+// biomeAnchors is the anchors of findings of the two function rules, sorted.
+func biomeAnchors(findings []diag.Finding) []string {
+	var anchors []string
+	for _, f := range findings {
+		if f.Rule == biomeCognitiveComplexity || f.Rule == biomeLinesPerFunction {
+			anchors = append(anchors, f.Anchor)
+		}
+	}
+	slices.Sort(anchors)
+	return anchors
+}
+
+// biomeHeavy is a function too complex and too long for the policy: opener, then biomeBody with 60
+// more lines (Biome 2.5.15 counts 70 of its 77 lines between the braces), and the closing brace
+// with closer after it, each line after indent. A grown one adds a condition and ten lines, which
+// changes both measures.
+func biomeHeavy(indent, opener, closer string, grown bool) string {
+	var body strings.Builder
+	body.WriteString(strings.TrimSuffix(biomeBody, "  return total;\n"))
+	filler := 60
+	if grown {
+		body.WriteString("  if (flag) {\n    total += 2;\n  }\n")
+		filler += 10
+	}
+	for i := 1; i <= filler; i++ {
+		fmt.Fprintf(&body, "  total += %d;\n", i)
+	}
+	body.WriteString("  return total;\n")
+	var b strings.Builder
+	b.WriteString(indent + opener + " {\n")
+	for _, line := range strings.Split(strings.TrimSuffix(body.String(), "\n"), "\n") {
+		b.WriteString(indent + line + "\n")
+	}
+	b.WriteString(indent + "}" + closer + "\n")
+	return b.String()
+}
+
+// biomeShapes is a file of five heavy functions, each taking parameters: a declaration, an arrow
+// bound to a const, a method, an object's property and a call's callback.
+func biomeShapes(parameters string, grown bool) map[string]string {
+	return map[string]string{"src/a.ts": biomeHeavy("", "export function declared"+parameters+": number", "", grown) +
+		biomeHeavy("", "export const arrow = "+parameters+": number =>", ";", grown) +
+		"export class Walker {\n" + biomeHeavy("  ", "run"+parameters+": number", "", grown) + "}\n" +
+		"export const routes = {\n" + biomeHeavy("  ", "handle: "+parameters+": number =>", ",", grown) + "};\n" +
+		biomeHeavy("", `register("/a", `+parameters+": number =>", ");", grown)}
+}
+
+// biomeShapeAnchors are the anchors of biomeShapes' findings: each function's, for both rules.
+var biomeShapeAnchors = []string{"Walker.run", "Walker.run", "arrow", "arrow", "declared", "declared", `register("/a")`, `register("/a")`, "routes.handle", "routes.handle"}
+
+// biomeParameters are biomeShapes' parameters, and the same with one more.
+const (
+	biomeParameters      = "(items: number[], flag: boolean)"
+	biomeParametersAdded = "(items: number[], flag: boolean, unused = false)"
+)
+
+// TestBiomeRepositoryPolicyFindsEachRule runs the real tools with the repository's policy over
+// biomeFixture: each rule fires where findings.stdout says, each function's finding is anchored by
+// its qualified identity, and the test files' functions are allowed, so the override's globs match
+// them.
+func TestBiomeRepositoryPolicyFindsEachRule(t *testing.T) {
+	r := biomeInstalled(t)
+	files := biomeFixture()
+	res := biomeRun(t, r, "head", files)
+	if res.Version != r.pin || res.Inputs != len(files) {
+		t.Fatalf("version %q, inputs %d; want the pin %q and %d inputs", res.Version, res.Inputs, r.pin, len(files))
+	}
+	if got, want := biomeSorted(res.Findings), biomeSorted(biomeAnchored); !reflect.DeepEqual(got, want) {
 		t.Fatalf("findings =\n%#v\nwant\n%#v", got, want)
 	}
 }
 
-// TestBiomeTestFileOverrideCoversEveryExtension runs the real Biome with the repository's policy
+// TestBiomeTestFileOverrideCoversEveryExtension runs the real tools with the repository's policy
 // over a too-complex, too-long function in a file of each TypeScript and JavaScript extension of
-// the census, as a test file named .test.<ext> and .spec.<ext> and as a file that is not one: each
-// test file has no finding of the two rules, and each other file has both.
+// the census, as a test file named .test.<ext>, .spec.<ext> and .e2e.<ext>, as a file under a
+// test/, tests/, __tests__/ or e2e/ directory, and as a file that is neither: each test file has no
+// finding of the two rules, and each other file has both, the control that shows the source draws
+// them. A directory whose name only holds "test" (src/contest) is no test directory.
 func TestBiomeTestFileOverrideCoversEveryExtension(t *testing.T) {
-	script, pin := biomeInstalled(t)
+	r := biomeInstalled(t)
 	// Plain JavaScript with no export statement, which every extension parses: CommonJS reads no
 	// export, and JavaScript no type annotation.
 	source := biomeComplex("", "function tangled(items, flag)", "") + biomeLong("function long()")
-	files := map[string]string{}
+	files := map[string]bool{} // each file, and whether it is a test file
 	for _, ext := range []string{"ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"} {
-		for _, name := range []string{"src/a." + ext, "src/a.test." + ext, "src/a.spec." + ext} {
-			files[name] = source
+		files["src/a."+ext] = false
+		files["src/contest/a."+ext] = false
+		for _, name := range []string{"src/a.test.", "src/a.spec.", "src/a.e2e.", "test/a.", "pkg/tests/a.", "src/__tests__/a.", "pkg/e2e/a."} {
+			files[name+ext] = true
 		}
 	}
-	env := run.Env{Temp: t.TempDir(), ConfigSource: biomePolicy(t)}
-	res, err := biomeLint(context.Background(), env, run.Side{Name: "head", Root: biomeWrite(t, files), Files: slices.Sorted(maps.Keys(files))}, pin, script)
-	if err != nil {
-		t.Fatal(err)
+	sources := map[string]string{}
+	for name := range files {
+		sources[name] = source
 	}
 	got := map[string][]string{}
-	for _, f := range res.Findings {
+	for _, f := range biomeRun(t, r, "head", sources).Findings {
 		got[f.Path] = append(got[f.Path], f.Rule)
 	}
-	for name := range files {
+	for name, test := range files {
 		rules := slices.Sorted(slices.Values(got[name]))
-		test := strings.Contains(name, ".test.") || strings.Contains(name, ".spec.")
 		if want := []string{"complexity/noExcessiveCognitiveComplexity", "complexity/noExcessiveLinesPerFunction"}; !test && !reflect.DeepEqual(rules, want) {
 			t.Errorf("%s: rules %v, want %v", name, rules, want)
 		}
@@ -583,46 +627,168 @@ func TestBiomeTestFileOverrideCoversEveryExtension(t *testing.T) {
 	}
 }
 
-// TestBiomeRealAnchorKeepsANamedFunctionAcrossASignatureChange runs the real Biome over a base and
-// a head that change the signatures of a named function and an arrow function, both too complex:
-// the named function's finding keeps its key, and the arrow's is anchored by its line.
-func TestBiomeRealAnchorKeepsANamedFunctionAcrossASignatureChange(t *testing.T) {
-	script, pin := biomeInstalled(t)
-	base := map[string]string{"src/tangled.ts": biomeFixture()["src/tangled.ts"]}
-	head := map[string]string{"src/tangled.ts": strings.NewReplacer(
-		"export function tangled(items: number[], flag: boolean): number", "export default function tangled(items: readonly number[], flag = false): number",
-		"export const arrow = (items: number[], flag: boolean): number =>", "export const arrow = (items: readonly number[], flag = false): number =>",
-	).Replace(base["src/tangled.ts"])}
-	env := run.Env{Temp: t.TempDir(), ConfigSource: biomePolicy(t)}
-	files := []string{"src/tangled.ts"}
-	before, err := biomeLint(context.Background(), env, run.Side{Name: "base", Root: biomeWrite(t, base), Files: files}, pin, script)
-	if err != nil {
-		t.Fatal(err)
+// TestBiomeFunctionKeepsItsIdentityAcrossASignatureChange: adding a parameter to each of five kinds
+// of function, all too complex and too long, keeps each finding of both rules. The control keys
+// the same findings by each function's first line, as the report keys a finding with no anchor:
+// every one of them is then new and fixed.
+func TestBiomeFunctionKeepsItsIdentityAcrossASignatureChange(t *testing.T) {
+	r := biomeInstalled(t)
+	base, head := biomeShapes(biomeParameters, false), biomeShapes(biomeParametersAdded, false)
+	delta, before, after := biomeCompare(t, r, base, head)
+	if got := biomeAnchors(after); !reflect.DeepEqual(got, biomeShapeAnchors) {
+		t.Fatalf("anchors %q, want %q", got, biomeShapeAnchors)
 	}
-	after, err := biomeLint(context.Background(), env, run.Side{Name: "head", Root: biomeWrite(t, head), Files: files}, pin, script)
-	if err != nil {
-		t.Fatal(err)
+	if got := biomeCounts(delta); got != [3]int{0, 0, 10} {
+		t.Fatalf("new, fixed, unchanged = %v, want [0 0 10]: %+v", got, delta)
 	}
-	const rule = "complexity/noExcessiveCognitiveComplexity"
-	named := [2]diag.Finding{biomeAt(t, before.Findings, rule, "src/tangled.ts", 1), biomeAt(t, after.Findings, rule, "src/tangled.ts", 1)}
-	if named[0].Anchor != "tangled" || named[0].Key() != named[1].Key() {
-		t.Fatalf("named function: base %+v, head %+v; want one key, anchored by its name", named[0], named[1])
+	byLine := func(content string) func(diag.Finding) string {
+		return func(f diag.Finding) string { return diag.AnchorIn([]byte(content), f.Line) }
 	}
-	arrow := [2]diag.Finding{biomeAt(t, before.Findings, rule, "src/tangled.ts", 20), biomeAt(t, after.Findings, rule, "src/tangled.ts", 20)}
-	if arrow[0].Anchor != "" || arrow[1].Anchor != "" {
-		t.Fatalf("arrow function: base %+v, head %+v; want no anchor, so the report anchors its line", arrow[0], arrow[1])
+	control := diag.Compare(biomeRekeyed(before, byLine(base["src/a.ts"])), biomeRekeyed(after, byLine(head["src/a.ts"])), nil)
+	if got := biomeCounts(control); got != [3]int{10, 10, 0} {
+		t.Fatalf("control: keyed by first lines, new, fixed, unchanged = %v, want [10 10 0]", got)
+	}
+}
+
+// TestBiomeGrowingFunctionKeepsItsIdentity: a function that grows longer and more complex keeps its
+// findings, whose messages state the measures. The control is the same findings not Measured, whose
+// changed numbers make each new and fixed.
+func TestBiomeGrowingFunctionKeepsItsIdentity(t *testing.T) {
+	r := biomeInstalled(t)
+	delta, before, after := biomeCompare(t, r, biomeShapes(biomeParameters, false), biomeShapes(biomeParameters, true))
+	if got := biomeCounts(delta); got != [3]int{0, 0, 10} {
+		t.Fatalf("new, fixed, unchanged = %v, want [0 0 10]: %+v", got, delta)
+	}
+	unmeasured := func(findings []diag.Finding) []diag.Finding {
+		out := slices.Clone(findings)
+		for i := range out {
+			out[i].Measured = false
+		}
+		return out
+	}
+	if got := biomeCounts(diag.Compare(unmeasured(before), unmeasured(after), nil)); got != [3]int{10, 10, 0} {
+		t.Fatalf("control: not Measured, new, fixed, unchanged = %v, want [10 10 0]", got)
+	}
+}
+
+// TestBiomeMethodsOfOneNameInTwoClassesDoNotMerge: fixing A.run while B.run grows too complex and
+// too long is one new and one fixed finding of each rule. The control keys them by the method's
+// name alone, under which the change hides.
+func TestBiomeMethodsOfOneNameInTwoClassesDoNotMerge(t *testing.T) {
+	r := biomeInstalled(t)
+	classes := func(aHeavy bool) map[string]string {
+		method := func(heavy bool) string {
+			if heavy {
+				return biomeHeavy("  ", "run"+biomeParameters+": number", "", false)
+			}
+			return "  run" + biomeParameters + ": number {\n    return items.length;\n  }\n"
+		}
+		return map[string]string{"src/a.ts": "export class A {\n" + method(aHeavy) + "}\nexport class B {\n" + method(!aHeavy) + "}\n"}
+	}
+	delta, before, after := biomeCompare(t, r, classes(true), classes(false))
+	if got := biomeCounts(delta); got != [3]int{2, 2, 0} || biomeAnchors(delta.New)[0] != "B.run" || biomeAnchors(delta.Fixed)[0] != "A.run" {
+		t.Fatalf("delta %+v, want B.run's two findings new and A.run's two fixed", delta)
+	}
+	name := func(f diag.Finding) string { return f.Anchor[strings.LastIndex(f.Anchor, ".")+1:] }
+	if got := biomeCounts(diag.Compare(biomeRekeyed(before, name), biomeRekeyed(after, name), nil)); got != [3]int{0, 0, 2} {
+		t.Fatalf("control: keyed by the name alone, new, fixed, unchanged = %v, want [0 0 2]", got)
+	}
+}
+
+// TestBiomeFunctionsWhoseNamesDifferInADigitDoNotMerge: fixing serve1 while serve2 grows too
+// complex and too long is one new and one fixed finding of each rule, though the digits of their
+// messages do not count. The control reads the anchors' digits as the messages' are read, which
+// hides the change.
+func TestBiomeFunctionsWhoseNamesDifferInADigitDoNotMerge(t *testing.T) {
+	r := biomeInstalled(t)
+	serves := func(firstHeavy bool) map[string]string {
+		serve := func(name string, heavy bool) string {
+			if heavy {
+				return biomeHeavy("", "export function "+name+biomeParameters+": number", "", false)
+			}
+			return "export function " + name + biomeParameters + ": number {\n  return items.length;\n}\n"
+		}
+		return map[string]string{"src/a.ts": serve("serve1", firstHeavy) + serve("serve2", !firstHeavy)}
+	}
+	delta, before, after := biomeCompare(t, r, serves(true), serves(false))
+	if got := biomeCounts(delta); got != [3]int{2, 2, 0} || biomeAnchors(delta.New)[0] != "serve2" || biomeAnchors(delta.Fixed)[0] != "serve1" {
+		t.Fatalf("delta %+v, want serve2's two findings new and serve1's two fixed", delta)
+	}
+	digitless := func(f diag.Finding) string { return regexp.MustCompile(`[0-9]+`).ReplaceAllString(f.Anchor, "#") }
+	if got := biomeCounts(diag.Compare(biomeRekeyed(before, digitless), biomeRekeyed(after, digitless), nil)); got != [3]int{0, 0, 2} {
+		t.Fatalf("control: anchors' digits not counted, new, fixed, unchanged = %v, want [0 0 2]", got)
+	}
+}
+
+// TestBiomeFunctionsOfOneIdentityAreNumbered: three callbacks of items.map in one function share
+// an identity, so each takes its place among all three, flagged or not: the two flagged ones are #2
+// and #3, after the one-line callback. The control drops the numbers, which leaves the two flagged
+// callbacks' findings of each rule one key.
+func TestBiomeFunctionsOfOneIdentityAreNumbered(t *testing.T) {
+	r := biomeInstalled(t)
+	source := "export function process(items: number[], flag: boolean): void {\n  items.map(() => 1);\n" +
+		biomeHeavy("  ", "items.map((): number =>", ");", false) + biomeHeavy("  ", "items.map((): number =>", ");", false) + "}\n"
+	var callbacks []diag.Finding
+	for _, f := range biomeRun(t, r, "head", map[string]string{"src/a.ts": source}).Findings {
+		if strings.HasPrefix(f.Anchor, "process.items.map") {
+			callbacks = append(callbacks, f)
+		}
+	}
+	if got, want := biomeAnchors(callbacks), []string{"process.items.map#2", "process.items.map#2", "process.items.map#3", "process.items.map#3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("callback anchors %q, want %q", got, want)
+	}
+	keys := func(findings []diag.Finding) int {
+		distinct := map[string]bool{}
+		for _, f := range findings {
+			distinct[f.Key()] = true
+		}
+		return len(distinct)
+	}
+	unnumbered := func(f diag.Finding) string { a, _, _ := strings.Cut(f.Anchor, "#"); return a }
+	if got, control := keys(callbacks), keys(biomeRekeyed(callbacks, unnumbered)); got != 4 || control != 2 {
+		t.Fatalf("distinct keys %d, %d with the numbers dropped; want 4 and 2", got, control)
+	}
+}
+
+// TestBiomeIdentityCountsCharactersAsBiomeDoes: Biome counts a column in characters, and TypeScript
+// an offset in UTF-16 units, which differ after a character outside the Basic Multilingual Plane.
+// A function after two such characters on its line is still found, for both rules.
+func TestBiomeIdentityCountsCharactersAsBiomeDoes(t *testing.T) {
+	r := biomeInstalled(t)
+	source := biomeHeavy("", `const wide = "😀😀"; function after`+biomeParameters+": number", "", false)
+	if got, want := biomeAnchors(biomeRun(t, r, "head", map[string]string{"src/a.ts": source}).Findings), []string{"after", "after"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("anchors %q, want %q", got, want)
+	}
+}
+
+// TestBiomeIdentityWithNoFunctionIsUnreadable: a finding of a function rule placed where no
+// function is, or a script that cannot run, names the finding's path and line.
+func TestBiomeIdentityWithNoFunctionIsUnreadable(t *testing.T) {
+	r := biomeInstalled(t)
+	root := biomeWrite(t, map[string]string{"src/a.ts": "export const a = 1;\nexport function f() {\n  return a;\n}\n"})
+	findings := []diag.Finding{{Tool: census.Biome, Rule: biomeLinesPerFunction, Path: "src/a.ts", Line: 1, Message: "m", Measured: true}}
+	env := run.Env{Temp: t.TempDir()}
+	err := biomeIdentities(context.Background(), env, "head", root, r.typescript, findings, []biomeSpot{{Index: 0, Column: 8}})
+	requireUnreadable(t, err, "no function at src/a.ts:1")
+	err = biomeIdentities(context.Background(), env, "head", root, t.TempDir(), findings, []biomeSpot{{Index: 0, Column: 8}})
+	requireUnreadable(t, err, "src/a.ts:1", "exited")
+	line2 := []diag.Finding{{Tool: census.Biome, Rule: biomeLinesPerFunction, Path: "src/a.ts", Line: 2, Message: "m", Measured: true}}
+	if err := biomeIdentities(context.Background(), env, "head", root, r.typescript, line2, []biomeSpot{{Index: 0, Column: 8}}); err != nil || line2[0].Anchor != "f" {
+		t.Fatalf("err %v, anchor %q; want f, the control that the same call finds a function", err, line2[0].Anchor)
 	}
 }
 
 // biomeFixturePackage and biomeFixtureLock are the root package.json and bun.lock of the
-// integration test's fixture: Biome 2.5.15. The lockfile is what `bun install` (Bun 1.4.4) wrote
-// for that package.json in an empty directory.
+// integration test's fixture: Biome 2.5.15 and TypeScript 5.9.3, which reads the findings'
+// functions. The lockfile is what `bun install` (Bun 1.4.4) wrote for that package.json in an
+// empty directory.
 const (
 	biomeFixturePackage = `{
   "name": "quality-fixture",
   "private": true,
   "devDependencies": {
-    "@biomejs/biome": "2.5.15"
+    "@biomejs/biome": "2.5.15",
+    "typescript": "5.9.3"
   }
 }
 `
@@ -634,6 +800,7 @@ const (
       "name": "quality-fixture",
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
+        "typescript": "5.9.3",
       },
     },
   },
@@ -655,14 +822,16 @@ const (
     "@biomejs/cli-win32-arm64": ["@biomejs/cli-win32-arm64@2.5.15", "", { "os": "win32", "cpu": "arm64" }, "sha512-2kPKzhNlm8C+Ru3GcO0Me2ODkCBLrVOUNuyi84RJyWDVKAA4+Kjj3jMjL938lF6BRfvltC4vB2nPY9SvN51Ovg=="],
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.5.15", "", { "os": "win32", "cpu": "x64" }, "sha512-yAzh4UqEImV6Hcy0zjUqNfJAsUhoD64FBQCdTG8Md/Z2wQeVP/ZmJ3XRYAs1g8J9fjTFyl2fCtc5FB5til47+g=="],
+
+    "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
   }
 }
 `
 )
 
 // TestIntegrationBiome runs the adapter's Plan and Run as the report does: the pin from the head's
-// root bun.lock, the head's tree prepared with bun install, and the head's Biome over each side
-// with the base's policy, the repository's own.
+// root bun.lock, the head's tree prepared with bun install, and the head's Biome and TypeScript
+// over each side with the base's policy, the repository's own.
 func TestIntegrationBiome(t *testing.T) {
 	requireTools(t, "bun", "git")
 	policy, err := os.ReadFile(filepath.Join("..", "..", "..", "..", biomeConfig))
@@ -696,7 +865,7 @@ func TestIntegrationBiome(t *testing.T) {
 	if plan.Pin != "2.5.15" || before.Version != plan.Pin || after.Version != plan.Pin || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 {
 		t.Fatalf("plan %+v; base %+v; head %+v; want the pin 2.5.15 on both sides, one input each and no base finding", plan, before, after)
 	}
-	want := []diag.Finding{{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Anchor: "tangled"}}
+	want := []diag.Finding{{Tool: census.Biome, Rule: "complexity/noExcessiveCognitiveComplexity", Path: "src/tangled.ts", Line: 1, Message: biomeComplexity, Anchor: "tangled", Measured: true}}
 	if !reflect.DeepEqual(after.Findings, want) {
 		t.Fatalf("head findings %+v, want %+v", after.Findings, want)
 	}
