@@ -3,7 +3,7 @@ body: |-
   The edited-migrations check and the Dispatch store's apply-order test read a base commit's
   migrations in a partial clone, such as CI's checkout, with one fetch of the files the clone
   lacks; they made one request to the remote per such file, so a change that edits hundreds of
-  migrations ran past the check's time limit and failed with any one of those requests.
+  migrations ran past the check's time limit, and failed when any one of those requests failed.
 time: 2026-12-18T21:48:07Z
 custom:
     Issue: pr7055

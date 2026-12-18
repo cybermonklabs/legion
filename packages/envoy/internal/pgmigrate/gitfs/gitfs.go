@@ -13,6 +13,7 @@ import (
 	"io"
 	"os/exec"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"testing/fstest"
@@ -62,14 +63,44 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-// fetchMissing fetches, in one request, every object under tree that repository lacks, from the
-// remote it is a partial clone of. git rev-list --missing=print lists those objects without
-// fetching them, and the fetch is the one git makes for a single missing object, given every id
-// at once. A repository that lacks none, a full clone among them, fetches nothing.
+// fetchMissing fetches every object under tree that repository lacks from the remotes it is a
+// partial clone of, one request to each in the order git's own fetch of a missing object tries
+// them (promisorRemotes), until none is missing. git rev-list --missing=print lists the missing
+// objects without fetching them, and each fetch is the one git makes for a single missing object,
+// given every id at once. A repository that lacks none, a full clone among them, fetches nothing.
 func fetchMissing(repository, tree string) error {
+	missing, err := missingObjects(repository, tree)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	remotes, err := promisorRemotes(repository)
+	if err != nil {
+		return fmt.Errorf("%d objects are missing: %w", len(missing), err)
+	}
+	var failed error
+	for _, remote := range remotes {
+		if _, err := git(repository, strings.NewReader(strings.Join(missing, "\n")+"\n"),
+			"-c", "fetch.negotiationAlgorithm=noop", "fetch", remote,
+			"--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin"); err != nil {
+			failed = err
+			continue
+		}
+		if missing, err = missingObjects(repository, tree); err != nil || len(missing) == 0 {
+			return err
+		}
+	}
+	if failed != nil {
+		return fmt.Errorf("%d objects are missing: %w", len(missing), failed)
+	}
+	return fmt.Errorf("%d objects are missing after a fetch from each promisor remote (%s)", len(missing), strings.Join(remotes, ", "))
+}
+
+// missingObjects answers the ids of the objects under tree that repository lacks, which git
+// rev-list --missing=print lists with a leading "?" and does not fetch.
+func missingObjects(repository, tree string) ([]string, error) {
 	listing, err := git(repository, nil, "rev-list", "--objects", "--missing=print", tree)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var missing []string
 	for _, line := range strings.Split(string(listing), "\n") {
@@ -77,47 +108,47 @@ func fetchMissing(repository, tree string) error {
 			missing = append(missing, id)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
-	}
-	remote, err := promisorRemote(repository)
-	if err != nil {
-		return fmt.Errorf("%d objects are missing: %w", len(missing), err)
-	}
-	_, err = git(repository, strings.NewReader(strings.Join(missing, "\n")+"\n"),
-		"-c", "fetch.negotiationAlgorithm=noop", "fetch", remote,
-		"--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin")
-	return err
+	return missing, nil
 }
 
-// promisorRemote answers the remote repository is a partial clone of, where git's own fetch of
-// a missing object looks: extensions.partialClone, which older clones set, else the first remote
-// whose promisor setting is true, which a fetch with --filter sets.
-func promisorRemote(repository string) (string, error) {
-	out, err := git(repository, nil, "config", "--get-regexp", `^(extensions\.partialclone|remote\..+\.promisor)$`)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		out, err = nil, nil // git config's answer when no key matches
-	}
+// promisorRemotes answers the remotes repository is a partial clone of, in the order git's own
+// fetch of a missing object tries them: each remote whose promisor setting is true as git reads a
+// boolean (a bare key, yes and on among the true ones), in the order of the configuration, then
+// the remote extensions.partialClone names, which older clones set, where it is not among them.
+func promisorRemotes(repository string) ([]string, error) {
+	out, err := gitConfig(repository, "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var promisors []string
+	var remotes []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		key, value, _ := strings.Cut(line, " ")
-		if key == "extensions.partialclone" && value != "" {
-			return value, nil
-		}
-		if name, ok := strings.CutPrefix(strings.TrimSuffix(key, ".promisor"), "remote."); ok {
-			if on, err := strconv.ParseBool(value); err == nil && on {
-				promisors = append(promisors, name)
-			}
+		if value == "true" {
+			remotes = append(remotes, strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor"))
 		}
 	}
-	if len(promisors) == 0 {
-		return "", errors.New("the repository names no promisor remote to fetch them from")
+	out, err = gitConfig(repository, "--get", "extensions.partialclone")
+	if err != nil {
+		return nil, err
 	}
-	return promisors[0], nil
+	if name := strings.TrimSpace(string(out)); name != "" && !slices.Contains(remotes, name) {
+		remotes = append(remotes, name)
+	}
+	if len(remotes) == 0 {
+		return nil, errors.New("the repository names no promisor remote to fetch them from")
+	}
+	return remotes, nil
+}
+
+// gitConfig runs git config with args in repository and answers its output, which is empty where
+// no key matches: git config answers that with exit status 1.
+func gitConfig(repository string, args ...string) ([]byte, error) {
+	out, err := git(repository, nil, append([]string{"config"}, args...)...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil
+	}
+	return out, err
 }
 
 // readBlobs reads each object of ids with one git cat-file --batch, in the order of ids.
