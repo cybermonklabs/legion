@@ -3,9 +3,11 @@ body: |-
   `internal/lint/testsleep` now reads the tests of the Go modules of go.work (`packages/daemon`,
   `packages/envoy`, `packages/envoy/infra` and `tools`, and the root module once go.work names it),
   not the Dispatch server's alone, and follows the structural moves of `tools/moves/registry`, so a
-  list line counts for the paths a map moved its file to. It is no longer an analyzer of
-  `cmd/code-rules`: it reads each test file by
-  its syntax, and the Bazel test `//.github/scripts:check_test_sleeps` runs it through
+  list line counts for the paths a map moved its file to, a file a map takes from a test helper
+  stays a helper's wherever the map puts it, and a map or a rename git reports that takes a file
+  the rule reads to a path it does not read fails the check. It is no longer an analyzer of
+  `cmd/code-rules`: it reads each test file by its syntax, and the Bazel test
+  `//.github/scripts:check_test_sleeps` runs it through
   `.github/scripts/check-test-sleeps.sh`. A sleep inside a function literal passed to
   `synctest.Test` or `testwait.Bubble` advances the bubble's clock and is no longer counted. A
   sleep that stays is a line of `internal/lint/testsleep/sleeps.txt`, `<path> <count> <category>

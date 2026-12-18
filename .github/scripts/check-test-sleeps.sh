@@ -7,9 +7,10 @@
 # counts for the paths a map moved its file to, and judges the tree against the list and the list
 # against the list and the seed at the change's base, TEST_SLEEPS_BASE, which this script reads out
 # of git and hands it as files. It hands it too the renames git finds between the base and HEAD (git
-# diff -M), so that a file's lines follow it across a move, and, where the base holds #6934's list
-# and no seed (the list's first expansion), the seed's files, go.work and the maps as the base holds
-# them, whose census there bounds the seed. Each finding is a line
+# diff -M), so that a file's lines follow it across a move and no rename takes a file it reads to a
+# path it does not read, and, where the base holds #6934's list and no seed (the list's first
+# expansion), the seed's files, go.work and the maps as the base holds them, whose census there
+# bounds the seed. Each finding is a line
 # "<file>:<line>[:<column>]: testsleep: <detail>".
 #
 # The Bazel test //.github/scripts:check_test_sleeps runs it through with-legion-base.sh, which sets
@@ -19,8 +20,9 @@
 # of its runfiles, and this script hands sleeplist the runfiles' root, where each module root of
 # go.work must be, so that a target whose data leave a module out fails naming it; without it, as
 # in a run by hand, this script builds sleeplist with the host go. Either way sleeplist refuses a
-# go.work that drops one of the four modules the rule was widened to, and a module root that gave it
-# no test file to read.
+# go.work that drops one of the four modules the rule was widened to, a module root that gave it
+# no test file to read, and a map of tools/moves/registry that takes a file it reads to a path it
+# does not read; a file a map takes from a test helper stays a helper's wherever the map puts it.
 # git fetches a file of the base that the blobless checkout lacks as it reads it.
 #
 # Exits 0 with no finding, 1 with one, and 2 when it has neither a base nor the no-base fact, when

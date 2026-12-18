@@ -11,13 +11,15 @@
 // tools/moves/registry), the tree (Scope.Census), the list and the seed at the head, and judges the
 // tree against the list (testsleep.Check), a file and the paths the moves carried it to as one, and
 // the modules it read (Scope.Coverage): go.work keeps the four the rule was widened to, each module
-// gave it a test file, and, with -data, the directory of a Bazel test's data, each is there too.
-// With -base it also judges the list against the list and the seed at that commit, which -base-list
-// and -base-seed give as files (an absent -base-seed: the base holds no seed), each renamed file's
-// lines against the base's lines of its old path, which -renames gives as git diff -M --name-status
-// prints them, and, where the base holds #6934's list, the seed against the census of the base's
-// tree, a directory that -base-tree names (testsleep.Compare); with -no-base, for a run that has no
-// base, it judges the list against the seed alone and says that this proves no shrink-only result.
+// gave it a test file, with -data, the directory of a Bazel test's data, each is there too, and no
+// map of tools/moves/registry takes a file it reads to a path it does not read. With -base it also
+// judges the list against the list and the seed at that commit, which -base-list and -base-seed
+// give as files (an absent -base-seed: the base holds no seed), each renamed file's lines against
+// the base's lines of its old path, which -renames gives as git diff -M --name-status prints them,
+// refusing a rename that takes a file it reads to a path it does not read (Scope.RenamesCovered),
+// and, where the base holds #6934's list, the seed against the census of the base's tree, a
+// directory that -base-tree names (testsleep.Compare); with -no-base, for a run that has no base,
+// it judges the list against the seed alone and says that this proves no shrink-only result.
 // Each finding is one line, "<file>:<line>[:<column>]: testsleep: <detail>", on standard error. It
 // exits 0 with no finding, 1 with one, and 2 when it cannot read the scope, the tree, the base's
 // list, seed or tree, or the renames, when the base holds no list, or when it is used wrongly.
@@ -100,7 +102,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	groups := scope.Groups(census)
 	findings := testsleep.Check(census, list, seed, groups)
-	findings = append(findings, scope.Coverage(tests, *data)...)
+	covered, err := scope.Coverage(tests, *data)
+	if err != nil {
+		fmt.Fprintln(stderr, "sleeplist: cannot read the tree:", err)
+		return 2
+	}
+	findings = append(findings, covered...)
 	if *noBase {
 		fmt.Fprintln(stderr, "sleeplist: no base (CI_COMPARISON_KIND=none): the list is judged against the seed alone, which proves no shrink-only result")
 		if seed != nil {
@@ -148,6 +155,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "sleeplist: cannot read -renames %s: %v\n", *renames, err)
 				return 2
 			}
+			findings = append(findings, scope.RenamesCovered(at.Renames)...)
 		}
 		compared, err := testsleep.Compare(list, seed, at, groups)
 		if err != nil {

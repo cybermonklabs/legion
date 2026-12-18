@@ -13,8 +13,11 @@
 // testdata directory, a directory go ignores (a name that starts with . or _), node_modules or a
 // module of its own, and no file go ignores. It reads each file on its syntax alone, whatever its
 // build constraint, so a file no tag set of CI compiles (a //go:build race file, an odatrace one)
-// is read too. It follows the structural moves of tools/moves/registry, so a list line keyed by a
-// moved file's old path counts for the paths a map moved it to (Groups).
+// is read too. It follows the structural moves of tools/moves/registry: a list line keyed by a
+// moved file's old path counts for the paths a map moved it to (Groups), a file a map took from a
+// test helper stays a helper's wherever the map put it (helperFile), and a map that takes a file
+// the rule reads to a path it does not read is a finding (Coverage), as is such a rename git
+// reports between the change's base and its head (RenamesCovered).
 //
 // A real-clock sleep is a call of time.Sleep or of envoy's internal/testwait.Pause; each other
 // reference that takes either function as a value (f := time.Sleep, Sleep: time.Sleep,
