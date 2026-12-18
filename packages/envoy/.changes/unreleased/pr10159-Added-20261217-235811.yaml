@@ -15,7 +15,9 @@ body: |-
   GitHub closed the stack, and `main`'s tree is the staging tree, and when GitHub refuses three
   negative cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a moved
   top head. It refuses `cybermonklabs/legion` and any `--repo` that GitHub answers under another
-  name.
+  name. When `main` requires a code owner's review, it reads CODEOWNERS on `main` before its first
+  write, as GitHub finds it in `.github/`, the root or `docs/`, and refuses when a line owns any of
+  its files or the file cannot be read: an App's approval cannot be a code owner's.
 time: 2026-12-17T23:58:11Z
 custom:
   Issue: pr10159

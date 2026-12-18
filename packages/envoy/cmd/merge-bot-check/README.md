@@ -234,8 +234,21 @@ A rule that requires one approving review stands too, since the run approves eve
 merges, once, as App 5341240. Rules that the three identities cannot meet refuse the run: more than
 one approving review (`required_approving_review_count` above 1), reviewers required by name
 (`required_reviewers`), or another required check pinned to App 5341240, which posts only
-`merge-bot` in the run. The run's files sit under `merge-bot-stack-<nonce>/`, so a code-owner rule
-asks for no code owner's review where `.github/CODEOWNERS` owns no such path, as legion's owns none.
+`merge-bot` in the run.
+
+A rule that requires a code owner's review (`require_code_owner_review`) stands only while no code
+owner owns the run's files, which all sit under `merge-bot-stack-<nonce>/`. A code owner is a user
+or a team, never an App, so App 5341240's approval cannot be a code owner's review, and GitHub would
+refuse every merge. Under such a rule the run reads CODEOWNERS at `main`'s head before its first
+write, from `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` in that order, and judges the
+first one GitHub finds, as GitHub does. A line owns a file when it is the last line whose pattern
+matches that file and it names an owner; a later line with no owner leaves the file unowned. The
+patterns follow gitignore's rules as GitHub keeps them: `*` and `/` match every file, a pattern
+ending in `/*` matches only the files directly in its directory, and `!`, `[ ]` and `\` are plain
+characters. A line that owns any of the run's files refuses the run before its first write, naming
+the file and the pattern, and so does a CODEOWNERS place it cannot read. The record keeps the read:
+`main`'s head, the files the run writes, and each place's HTTP status and text. legion's
+`.github/CODEOWNERS` owns none of those paths.
 
 It acts as three identities, as production's common case does, and reads each one's token from the
 environment; no flag takes a token, and none reaches the record:
@@ -260,8 +273,8 @@ The command refuses `cybermonklabs/legion`. Before it reads anything else, it re
 and refuses it unless GitHub answers it under the `--repo` name: GitHub answers a renamed
 repository's old name with the repository it names now, and sends writes there too. It then reads
 the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and records them; a
-rule above that is not met refuses the run before its first write, and a record of such rules gives
-UNKNOWN.
+rule above that is not met refuses the run before its first write, and so does CODEOWNERS that owns
+the run's files; a record of such rules or such a read gives UNKNOWN.
 
 The group: it reads `main` (the tested main), and with the author's token opens one plain one-file
 pull request on `main` and `--layers` one-file layers (2 through 30), each on the one below it and
@@ -311,11 +324,11 @@ that a missing approval refuses none of them:
   until GitHub answers the moved head (GitHub's read of a pull request can lag a push), approves the
   moved head, posts on every layer's current head, the moved top included, and calls with `sha` at
   the tested top head. GitHub must refuse it by the pinned `sha`: the refusal counts only when its
-  text names the head or its sha (`Head branch was modified`, `head sha`, or one of the two heads),
-  whether it comes as an HTTP 4xx, 400 and 409 included, or as a result that reads `failed`. Any
-  other refusal is UNKNOWN, and a merge fails. Without the read, a call made while GitHub still
-  answered the tested head would be refused for its missing `merge-bot`, and the check could not
-  tell that refusal from the pin's.
+  text names the head or its sha (`Head branch was modified`, `head sha`, or one of the two heads)
+  and names neither `merge-bot` nor an approval, whether it comes as an HTTP 4xx, 400 and 409
+  included, or as a result that reads `failed`. Any other refusal is UNKNOWN, and a merge fails.
+  Without the read, a call made while GitHub still answered the tested head would be refused for
+  its missing `merge-bot`, and the check could not tell that refusal from the pin's.
 
 A refusal is an answer to the call that GitHub judged (an HTTP 4xx other than 401, 403, 404 or 429,
 and for `merge-async` other than 400 and 409 too, except in `moved-head`) or a result that reads
@@ -334,8 +347,9 @@ judge (none, 401, 403, 404, 429 or 5xx, and for `merge-async` 400 and 409) to th
 outcome cannot be read or that did not test what it names (its approvals, each submitted no later
 than its call; its posts, each App 5341240's success posted before its call and right after a read
 of the case's tested main; its call; and for `moved-head` the read of the moved head before the
-first post), and a record with no writes. A replay needs the record's `--layers`. On every exit the
-command keeps the pull requests and refs as evidence.
+first post), a record with no writes, and, under a code-owner rule, a missing or unreadable read of
+CODEOWNERS or one whose file owns the run's files. A replay needs the record's `--layers`. On every
+exit the command keeps the pull requests and refs as evidence.
 
 ## Measure the success window
 
