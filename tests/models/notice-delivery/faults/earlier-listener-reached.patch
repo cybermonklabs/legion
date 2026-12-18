@@ -1,0 +1,16 @@
+# earlier-listener-reached (NT-12): a listener of an earlier release answers 200 once NATS took
+# the publish, before its forward to the holder, and a forward that then fails changes no answer,
+# so the core ends a notice as reached that no session took; violates reachedMeansTaken.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -342,4 +342,4 @@ module notice_delivery {
+     val standing = copies.filter(c => c.lane == r.target and c.key == key and c.state == "kept" and not(expired(c)))
+-    val outcome = if (live and not(forwardFails)) OK_REACHED
++    val outcome = if (live) OK_REACHED
+       else if (live) FAILED
+       else if (keep) OK_HELD
+@@ -351,3 +351,3 @@ module notice_delivery {
+       answers' = if (lose) answers else answers.union(Set({ attempt: r.attempt, target: r.target, outcome: outcome })),
+-      watch' = if (outcome == OK_REACHED) tookOn(watch, r.target, false) else watch,
++      watch' = if (outcome == OK_REACHED and not(forwardFails)) tookOn(watch, r.target, false) else watch,
+       rows' = rows.exclude(Set(r)).union(Set({ ...r, carries: r.carries + 1, mayHaveKept: r.mayHaveKept or (lose and keep) })),

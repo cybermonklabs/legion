@@ -1,0 +1,10 @@
+# level-re-read-keeps-the-sequence: today's issue reconcile (issueStale, issue_reconcile.go:147-153
+# and :313-315) leaves a copy that shows Dispatch's status at its old sequence, so an older event
+# delivered or replayed after it moves the copy back; violates appliedOnce.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -144,3 +144,3 @@ module dispatch_intake {
+     else if (row.status != copy.status) row
+-    else { ...copy, seq: row.seq }
++    else copy
+ 

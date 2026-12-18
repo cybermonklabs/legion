@@ -1,0 +1,12 @@
+# dedupe-by-row (NT-14): the executor gives the core the answer of the row's last carry, as if an
+# answer named only the outbox row, as today's key record.OutboxKey(row.ID) does (outbox.go:3086,
+# :3864): a carry that asked for a keep and lost its answer left a copy, a later carry's 504 then
+# reads as nothing kept, the core moves the notice on, and a role session takes the copy after the
+# controller; violates exactlyOnePair.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -152,3 +152,3 @@ module notice_delivery {
+     if (a.outcome == OK_REACHED) OK_REACHED
+-    else if (a.outcome == OK_HELD or r.mayHaveKept) OK_HELD
++    else if (a.outcome == OK_HELD) OK_HELD
+     else a.outcome
