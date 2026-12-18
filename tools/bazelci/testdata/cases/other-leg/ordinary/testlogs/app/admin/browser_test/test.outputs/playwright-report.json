@@ -1,0 +1,34 @@
+{
+  "config": {},
+  "suites": [
+    {
+      "title": "admin.e2e.ts",
+      "file": "admin.e2e.ts",
+      "specs": [
+        {
+          "title": "lists the users",
+          "file": "admin.e2e.ts",
+          "tests": [
+            { "projectName": "chromium", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "title": "the roles",
+          "file": "admin.e2e.ts",
+          "specs": [
+            {
+              "title": "grants a role",
+              "file": "admin.e2e.ts",
+              "tests": [
+                { "projectName": "chromium", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }
+              ]
+            }
+          ],
+          "suites": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "config": {},
+  "suites": [
+    {
+      "title": "chat.e2e.ts",
+      "file": "chat.e2e.ts",
+      "specs": [
+        {
+          "title": "opens the chat",

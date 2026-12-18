@@ -7,12 +7,10 @@
 #
 #   .github/scripts/dispatch-browser-alone-suite.sh <project>
 #
-# <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
-# the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
-# blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. It is an argument rather than a key of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# <project> is this leg's Playwright project, the one //packages/dispatch:e2e_<project> names, one
+# of the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names
+# the blob report this leg writes, the row count file beside it and the title of the sampler's
+# readings.
 #
 # What Bazel built for the leg reaches it in the variables
 # .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
@@ -21,16 +19,31 @@
 # must allow. These projects select no row of broker-approval.e2e.ts, so this leg starts no
 # run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 #
-# The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
-# is the root the Playwright config path and the reporter path below are read from.
+# The stack's Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
+# (bazel/tools/defs.bzl, postgresql_server), which this script hands the harness as
+# DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries provider). The browsers are the browser
+# image's, under the PLAYWRIGHT_BROWSERS_PATH the target inherits from the container.
 #
-# A target without RUNNER_TEMP writes under a short private directory and keeps its report
-# and record in Bazel's undeclared outputs. With RUNNER_TEMP, the workflow uploads them.
+# Everything it keeps is under the target's undeclared outputs ($TEST_UNDECLARED_OUTPUTS_DIR),
+# which Bazel keeps with the result, a test-browser leg keeps in its bazel-bep artifact and the
+# nightly's alone job restores before its uploads (.github/scripts/dispatch-browser-alone-outputs.sh):
+#   blob-report/report-alone-<project>.zip  the blob report the merge job merges
+#   rows/alone-<project>.txt                the row count the merge job reads against it
+#   playwright-report.json                  the run's JSON report, every try of every row
+#   record/                                 the sampler's readings and the stack's server logs
+#   test-results/                           the traces of the rows that failed
+# What it writes beside them goes under a short directory of its own under /tmp, which it removes
+# when it exits.
 #
-# Run from packages/dispatch with the built-input variables set:
+# e2e/own-network.sh runs the Playwright run in a network namespace of its own, with a veth beside
+# its loopback: the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as
+# false, which changes how a page recovers from a failed script download
+# (web/src/features/shell/DeploymentResilience.tsx). The script's header says what else it avoids.
+# The stack's Postgres is reached on its Unix socket, which the namespace does not change.
+#
+# Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
+# packages/dispatch), with the built-input variables set:
 #   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone
-# CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
-# (${{ matrix.project }})".
 set -euo pipefail
 
 usage() {
@@ -42,48 +55,40 @@ usage() {
 [ "$#" -eq 1 ] || usage "$@"
 project=$1
 : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
+: "${PGBIN:?dispatch-browser-alone-suite.sh starts the stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
+report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets}
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-target="e2e_${project//-/_}"
-if [ -n "${RUNNER_TEMP:-}" ]; then
-  work=$RUNNER_TEMP
-  report=$RUNNER_TEMP/leg-report
-else
-  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
-  # on a unix socket in the run directory, whose path holds at most 107 bytes
-  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
-  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
-  # a link, since the harness resolves its paths; it goes when this script exits, after the record
-  # below is kept.
-  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
-  report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets, unless RUNNER_TEMP reaches it}
-fi
+# A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
+# on a unix socket in the run directory, whose path holds at most 107 bytes
+# (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
+# in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
+# a link, since the harness resolves its paths; it goes when this script exits, after the record
+# below is kept.
+work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
 record=$work/dispatch-e2e-record
-# $work holds everything this step writes, the run directory the stack pool
-# makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
+# $work holds what the run writes beside its outputs, the run directory the stack pool makes
+# (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, from which the record
+# below collects the stack's logs.
 export TMPDIR="$work"
-# The two directories this step's output is sorted into, each of them one artifact
-# below, as the shard job sorts its own and for the same reason: only the first line
-# of a multi-line `path:` is translated into the container's own filesystem.
 mkdir -p "$report/rows" "$record"
-# The sampler, started as a background process of this step's own shell and killed by
+# The sampler, started as a background process of this script's own shell and killed by
 # the trap below, as the shard job starts and kills it. It writes memory-samples.txt
 # and cpu-samples.txt into the directory it is given, which the record below is, and
-# the reading at the end of this step takes them from there.
+# the reading at the end of this script takes them from there.
 "$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
-export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+trap 'kill "$sampler" 2>/dev/null || true; rm -rf -- "$work"' EXIT
+export DISPATCH_E2E_PG_BIN=$PGBIN
+echo "dispatch-browser-alone-suite: the stack's Postgres starts from $DISPATCH_E2E_PG_BIN" >&2
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
+# The JSON report, at the name and place tools/bazelci/cmd/bazel-cache/playwright.go reads a
+# browser target's report from, the name e2e/playwright.config.ts gives the one it writes when
+# no `--reporter` replaces its list.
+export PLAYWRIGHT_JSON_OUTPUT_FILE="$report/playwright-report.json"
 # `--project` and `--workers=1` are the whole selection, and the first of them selects
 # this leg's rows and nothing else. Until dispatch://INFRA-1280 it did not: each
 # `-alone` project named every parallel project in its `dependencies`, so this command
@@ -103,7 +108,8 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
 # job reports against the merged report's own count. No `--shard`: these projects are
-# not sharded, which is the whole reason they have a job.
+# not sharded, which is the whole reason they have a job. `json` beside them: the JSON report the
+# config's own list writes, which this command's list replaces.
 #
 # `./e2e/failure-reporter.ts` beside them, named here for the reason dispatch-browser-shard-suite.sh
 # gives: a `--reporter` on the command line replaces the config's list, so a leg that did not
@@ -111,9 +117,9 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 #
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
-# e2e/test-results/<target> (`--output`), for the reason that script gives too.
+# the outputs' test-results/ (`--output`), for the reason that script gives too.
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" e2e/own-network.sh bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --output "$report/test-results" --reporter=list,blob,json,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")
@@ -123,16 +129,13 @@ kill "$sampler" 2>/dev/null || true
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
   tail -n 1 > "$report/rows/alone-$project.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which
-# machine each is from. After the suite and before the exit below, so this step still
+# machine each is from. After the suite and before the exit below, so this script still
 # ends on the suite's own status.
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$record" "$project"
-# A target with directories of its own collects what its run left behind itself, as the alone
-# job's step after this one does, and keeps the record beside its report. Neither changes how
-# the leg ends.
-if [ -z "${RUNNER_TEMP:-}" ]; then
-  "$root/.github/scripts/dispatch-browser-alone-record.sh" "$work" ||
-    echo "dispatch-browser-alone-suite: the record of what the run left behind is incomplete"
-  cp -R "$record" "$report/record" ||
-    echo "dispatch-browser-alone-suite: could not keep the record beside the report"
-fi
+# What the run left behind, collected into the record, which is kept beside the report. Neither
+# changes how the leg ends.
+"$root/.github/scripts/dispatch-browser-alone-record.sh" "$work" ||
+  echo "dispatch-browser-alone-suite: the record of what the run left behind is incomplete"
+cp -R "$record" "$report/record" ||
+  echo "dispatch-browser-alone-suite: could not keep the record beside the report"
 exit "$status"
