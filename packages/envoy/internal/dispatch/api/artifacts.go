@@ -1845,8 +1845,8 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// A past version's text is read in the version mode: the attributes the server wrote
 		// into that text are part of what that version said (pmdoc.DisplayVersion).
 		//
-		// No write stores that mode - a document's writer stores the latest one, a body's writer
-		// the body one, and the modes read one text into different trees - so this read is where
+		// No write stores that mode - a document's writer stores no tree, a body's writer the
+		// body one, and the modes read one text into different trees - so this read is where
 		// a version's tree first reaches the table: it reads the table, and stores what the table
 		// did not hold on a goroutine of its own, beside the rest of the request. A version is
 		// read again far more often than it is written, which is what makes the first read's
