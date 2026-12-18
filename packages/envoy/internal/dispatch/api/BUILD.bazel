@@ -973,6 +973,13 @@ MODULE_SOURCE_GUARDS = [
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
 ]
 
+# The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
+# (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
+# checkouts). No CI configuration gives that database, so the test runs only in
+# api_corpus_measurement_test, tagged manual, and no CI run reports its skip as a pass.
+# keep
+CORPUS_MEASUREMENTS = ["TestSearchLatencyOnCorpus"]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -2022,7 +2029,7 @@ go_test(
     # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2383,6 +2390,21 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
+# DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
+# (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
+# keep
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CORPUS_MEASUREMENTS),
+    ],
+    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    tags = ["manual"],
 )
 
 # The tests that open no database, run no command and read no checkout (NO_DATABASE,
