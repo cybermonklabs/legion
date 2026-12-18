@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,17 @@ import (
 
 // githubStackBound bounds the wait for a merge-async request to read merged or failed.
 const githubStackBound = 5 * time.Minute
+
+// reviewTokenEnv names the environment variable that holds the reviewer App's installation token.
+// The run reads it from the environment alone, never from a flag, so it stays out of argv and of
+// the record.
+const reviewTokenEnv = "GH_REVIEW_TOKEN"
+
+// reviewerLogin is the reviewer App's login as GitHub answers it: legion-reviewer, App 5341243,
+// whose installation tokens the secrets broker releases from LEGION_REVIEW_APP
+// (docs/deployment.md, "The legion-implementer and legion-reviewer Apps"). The implementer App
+// authors and merges each pull request, and GitHub refuses an author's approval of its own.
+const reviewerLogin = "legion-reviewer[bot]"
 
 // The negative cases of c-github-stack. Each runs on its own two-layer stack, in this order.
 const (
@@ -120,10 +132,14 @@ func (call *mergeAsyncCall) accepted() bool {
 
 func (call *mergeAsyncCall) ended() bool { return call.Result == "merged" || call.Result == "failed" }
 
-// judged is whether GitHub's answer speaks to the stack. No answer, a refused token or permission,
-// a pull request GitHub did not find, a rate limit or a server error does not.
-func (call *mergeAsyncCall) judged() bool {
-	switch s := call.HTTPStatus; {
+// judged is whether GitHub's answer speaks to the stack.
+func (call *mergeAsyncCall) judged() bool { return judgedStatus(call.HTTPStatus) }
+
+// judgedStatus is whether an answer of HTTP status s speaks to the request it answers. No answer, a
+// refused token or permission, a pull request GitHub did not find, a rate limit or a server error
+// does not.
+func judgedStatus(s int) bool {
+	switch {
 	case s == 0, s == http.StatusUnauthorized, s == http.StatusForbidden, s == http.StatusNotFound, s == http.StatusTooManyRequests, s >= 500:
 		return false
 	}
@@ -150,6 +166,18 @@ type writeRequest struct {
 	HTTPStatus int       `json:"http_status"`
 }
 
+// stackReview is one approval the run sent with the reviewer App's token, as GitHub answered it:
+// its id, the login GitHub names as its author, its state, the commit it approves and when GitHub
+// took it.
+type stackReview struct {
+	Number      int       `json:"number"`
+	ID          int64     `json:"id"`
+	Login       string    `json:"login"`
+	State       string    `json:"state"`
+	CommitID    string    `json:"commit_id"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
 // stackGroup is the measured group: one plain pull request and a native stack on main, tested
 // together at the staging commit, then merged plain pull request first.
 type stackGroup struct {
@@ -159,12 +187,15 @@ type stackGroup struct {
 	Stack       []stackPull  `json:"stack"`
 	Staging     *mergeCommit `json:"staging"`
 	// MainReads are main's reads: the tested main, then one before each post.
-	MainReads    []mainRead      `json:"main_reads"`
-	Posts        []mergeBotPost  `json:"posts"`
-	PlainMerge   *pullMerge      `json:"plain_merge"`
-	MergeAsync   *mergeAsyncCall `json:"merge_async"`
-	FailurePosts []mergeBotPost  `json:"failure_posts"`
-	MergeCommits []mergeCommit   `json:"merge_commits"`
+	MainReads  []mainRead      `json:"main_reads"`
+	Posts      []mergeBotPost  `json:"posts"`
+	PlainMerge *pullMerge      `json:"plain_merge"`
+	MergeAsync *mergeAsyncCall `json:"merge_async"`
+	// Reviews are the reviewer App's approvals, one per pull request at its tested head. Nil means
+	// unread.
+	Reviews      []stackReview  `json:"reviews"`
+	FailurePosts []mergeBotPost `json:"failure_posts"`
+	MergeCommits []mergeCommit  `json:"merge_commits"`
 	// StackOpen is the stack's open at the end. Nil means unread.
 	StackOpen *bool        `json:"stack_open"`
 	FinalMain *mergeCommit `json:"final_main"`
@@ -177,12 +208,17 @@ type negativeCase struct {
 	StackNumber int         `json:"stack_number"`
 	Stack       []stackPull `json:"stack"`
 	// MovedHead is moved-head's commit on the top layer after its test.
-	MovedHead    string          `json:"moved_head,omitempty"`
-	MainReads    []mainRead      `json:"main_reads"`
-	Posts        []mergeBotPost  `json:"posts"`
-	MergeAsync   *mergeAsyncCall `json:"merge_async"`
-	FailurePosts []mergeBotPost  `json:"failure_posts"`
-	MergeCommits []mergeCommit   `json:"merge_commits"`
+	MovedHead string `json:"moved_head,omitempty"`
+	// MovedHeadRead is the read of the top layer that first answered MovedHead as its head.
+	MovedHeadRead *mainRead       `json:"moved_head_read,omitempty"`
+	MainReads     []mainRead      `json:"main_reads"`
+	Posts         []mergeBotPost  `json:"posts"`
+	MergeAsync    *mergeAsyncCall `json:"merge_async"`
+	// Reviews are the reviewer App's approvals of each layer at its tested head, and of the moved
+	// head. Nil means unread.
+	Reviews      []stackReview  `json:"reviews"`
+	FailurePosts []mergeBotPost `json:"failure_posts"`
+	MergeCommits []mergeCommit  `json:"merge_commits"`
 }
 
 type githubStackRecord struct {
@@ -199,6 +235,10 @@ type githubStackRecord struct {
 func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubStackRecord) error {
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
+	}
+	reviewToken := os.Getenv(reviewTokenEnv)
+	if reviewToken == "" {
+		return fmt.Errorf("%s is required: the reviewer App's installation token approves each pull request at its tested head before its merge-bot post", reviewTokenEnv)
 	}
 	r.Repo, r.Layers = o.repo, o.layers
 	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
@@ -232,12 +272,12 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	}
 	prefix := "merge-bot-stack-" + hex.EncodeToString(nonce[:])
 	r.Group = &stackGroup{}
-	if err := c.landGroup(ctx, o, prefix+"/group", required, r); err != nil {
+	if err := c.landGroup(ctx, o, prefix+"/group", required, reviewToken, r); err != nil {
 		return err
 	}
 	for _, name := range negativeCases {
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
-		if err := c.runNegative(ctx, o.repo, prefix+"/"+name, required, &r.Negatives[len(r.Negatives)-1]); err != nil {
+		if err := c.runNegative(ctx, o.repo, prefix+"/"+name, required, reviewToken, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
 		}
 	}
@@ -275,7 +315,7 @@ func requiredRuleset(rules []stackRule) (ruleset, error) {
 
 // landGroup opens the group, stages it, then merges it as the route does: the plain pull request
 // with PUT .../merge, then the stack with one squash merge-async call on its top layer.
-func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, required ruleset, r *githubStackRecord) error {
+func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, required ruleset, reviewToken string, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -299,6 +339,12 @@ func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, req
 	}
 	if err := c.awaitRequiredChecks(ctx, repo, required, append([]pullRequest{plain}, testedPulls(g.Stack)...)); err != nil {
 		return err
+	}
+	g.Reviews = []stackReview{}
+	for _, pr := range append([]pullRequest{plain}, testedPulls(g.Stack)...) {
+		if err := c.approve(ctx, repo, reviewToken, pr.Number, pr.Head, &g.Reviews); err != nil {
+			return err
+		}
 	}
 	post, err := c.postAfterRead(ctx, repo, base, plain.Number, plain.Head, &g.MainReads)
 	if err != nil {
@@ -343,7 +389,7 @@ func (c *apiClient) landGroup(ctx context.Context, o options, prefix string, req
 
 // runNegative runs one negative case on a fresh two-layer stack on main: the route's posts and call
 // with the one change the case names.
-func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, required ruleset, n *negativeCase) error {
+func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, required ruleset, reviewToken string, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err
@@ -358,6 +404,12 @@ func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, requir
 	if err := c.awaitRequiredChecks(ctx, repo, required, testedPulls(n.Stack)); err != nil {
 		return err
 	}
+	n.Reviews = []stackReview{}
+	for _, layer := range n.Stack {
+		if err := c.approve(ctx, repo, reviewToken, layer.Number, layer.Head, &n.Reviews); err != nil {
+			return err
+		}
+	}
 	lower, top := n.Stack[0], n.Stack[1]
 	heads := []string{lower.Head, top.Head}
 	if n.Name == caseMovedHead {
@@ -365,6 +417,14 @@ func (c *apiClient) runNegative(ctx context.Context, repo, prefix string, requir
 			return err
 		}
 		heads[1] = n.MovedHead
+		// GitHub's read of a pull request can lag a push by seconds. A call pinned to the tested head
+		// while GitHub still answers it would be refused for its missing merge-bot, not for the pin.
+		if n.MovedHeadRead, err = c.awaitPullHead(ctx, repo, top.Number, n.MovedHead); err != nil {
+			return err
+		}
+		if err := c.approve(ctx, repo, reviewToken, top.Number, n.MovedHead, &n.Reviews); err != nil {
+			return err
+		}
 		moved := top.pullRequest
 		moved.Head = n.MovedHead
 		if err := c.awaitRequiredChecks(ctx, repo, required, []pullRequest{moved}); err != nil {
@@ -600,35 +660,36 @@ func stackBlob(path, content string) map[string]any {
 	return map[string]any{"path": path, "mode": "100644", "type": "blob", "content": content}
 }
 
-// put sends a PUT whose refusal is the outcome being measured: it answers the status and body of
-// any answer below 500, and an error only for no answer or a server error.
-func (c *apiClient) put(ctx context.Context, path string, body any) (int, []byte, error) {
+// measuredWrite sends a write whose refusal is the outcome being measured, with token as its
+// credential: it answers the status and body of any answer below 500, and an error only for no
+// answer or a server error.
+func (c *apiClient) measuredWrite(ctx context.Context, method, path, token string, body any) (int, []byte, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.github+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, method, c.github+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, fmt.Errorf("GitHub request URL is invalid")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.githubToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, errWriteRedirect) {
-			return 0, nil, fmt.Errorf("GitHub PUT %s: %w", path, errWriteRedirect)
+			return 0, nil, fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
 		}
-		return 0, nil, fmt.Errorf("GitHub PUT %s: request failed", path)
+		return 0, nil, fmt.Errorf("GitHub %s %s: request failed", method, path)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 500 {
-		return resp.StatusCode, nil, fmt.Errorf("GitHub PUT %s: HTTP %d", path, resp.StatusCode)
+		return resp.StatusCode, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, path, resp.StatusCode)
 	}
 	b, err = io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
-		return resp.StatusCode, nil, fmt.Errorf("GitHub PUT %s: response unreadable or exceeds %d bytes", path, inputLimit)
+		return resp.StatusCode, nil, fmt.Errorf("GitHub %s %s: response unreadable or exceeds %d bytes", method, path, inputLimit)
 	}
 	return resp.StatusCode, b, nil
 }
@@ -637,7 +698,7 @@ func (c *apiClient) put(ctx context.Context, path string, body any) (int, []byte
 // included.
 func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha string) (*pullMerge, error) {
 	m := &pullMerge{Number: number, SHA: sha, MergeMethod: "squash", CalledAt: time.Now().UTC()}
-	status, b, err := c.put(ctx, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), map[string]string{"merge_method": m.MergeMethod, "sha": sha})
+	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), c.githubToken, map[string]string{"merge_method": m.MergeMethod, "sha": sha})
 	m.AnsweredAt, m.HTTPStatus = time.Now().UTC(), status
 	if err != nil {
 		return m, err
@@ -653,6 +714,57 @@ func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha 
 	return m, nil
 }
 
+// approve approves pull request number at head with the reviewer App's token, and records GitHub's
+// answer. GitHub's refusal of an approval stops the run: a merge without one says nothing about
+// the route.
+func (c *apiClient) approve(ctx context.Context, repo, token string, number int, head string, reviews *[]stackReview) error {
+	status, b, err := c.measuredWrite(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, number), token, map[string]string{"commit_id": head, "event": "APPROVE"})
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		ID   int64 `json:"id"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		State       string    `json:"state"`
+		CommitID    string    `json:"commit_id"`
+		SubmittedAt time.Time `json:"submitted_at"`
+		Message     string    `json:"message"`
+		Errors      []any     `json:"errors"`
+	}
+	decodeErr := json.Unmarshal(b, &answer)
+	if status != http.StatusOK {
+		return fmt.Errorf("GitHub refused the approval of #%d at %s: HTTP %d %s %v", number, head, status, answer.Message, answer.Errors)
+	}
+	if decodeErr != nil {
+		return fmt.Errorf("GitHub's answer to the approval of #%d at %s is unreadable", number, head)
+	}
+	*reviews = append(*reviews, stackReview{Number: number, ID: answer.ID, Login: answer.User.Login, State: answer.State, CommitID: answer.CommitID, SubmittedAt: answer.SubmittedAt})
+	return nil
+}
+
+// awaitPullHead reads pull request number, within requiredChecksWait, until GitHub answers head as
+// its head, and answers that read.
+func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, head string) (*mainRead, error) {
+	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
+	defer cancel()
+	for {
+		pr, err := c.stackPull(bounded, repo, number)
+		if err == nil && pr.Head == head {
+			return &mainRead{At: time.Now().UTC(), SHA: pr.Head}, nil
+		}
+		if err != nil && bounded.Err() == nil {
+			return nil, err
+		}
+		select {
+		case <-bounded.Done():
+			return nil, fmt.Errorf("#%d still answers head %s, not its moved head %s, after %s", number, pr.Head, head, requiredChecksWait)
+		case <-time.After(githubGroupsPoll):
+		}
+	}
+}
+
 // mergeAsync asks GitHub to merge the stack up to number at sha, with method and action where they
 // are set, and records GitHub's answer, a refusal included.
 func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha, method, action string) (*mergeAsyncCall, error) {
@@ -665,7 +777,7 @@ func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha
 		body["merge_action"] = action
 	}
 	call.CalledAt = time.Now().UTC()
-	status, b, err := c.put(ctx, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", repo, number), body)
+	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", repo, number), c.githubToken, body)
 	call.AnsweredAt, call.HTTPStatus = time.Now().UTC(), status
 	if err != nil {
 		return call, err
@@ -938,7 +1050,8 @@ func callJudged(out *result, what string, call *mergeAsyncCall) bool {
 
 // checkStackGroup needs the group to land as the route lands it: the plain pull request first, then
 // one squash commit per layer in stack order, each with one parent and the first on the tested
-// main, every pull request merged by the App, the stack closed, and main's tree the staging tree.
+// main, every pull request merged by the App with the reviewer App's approval at its merged head,
+// the stack closed, and main's tree the staging tree.
 func checkStackGroup(out *result, r *githubStackRecord) {
 	g := r.Group
 	if len(g.Stack) != r.Layers || g.TestedMain == "" || g.Plain == nil {
@@ -950,6 +1063,9 @@ func checkStackGroup(out *result, r *githubStackRecord) {
 	}
 	if g.Staging == nil || g.Staging.Tree == "" {
 		out.unread("the group's staging tree is unread")
+		return
+	}
+	if !reviewsRead(out, "the group", g.Reviews) {
 		return
 	}
 	top := g.Stack[len(g.Stack)-1]
@@ -965,6 +1081,9 @@ func checkStackGroup(out *result, r *githubStackRecord) {
 	switch m := g.PlainMerge; {
 	case m == nil:
 		out.unread("the group's plain merge is unrecorded")
+		return
+	case !m.Merged && !judgedStatus(m.HTTPStatus):
+		out.unread("the plain merge of #%d answered HTTP %d %s: GitHub did not judge it", m.Number, m.HTTPStatus, strings.TrimSpace(m.Message))
 		return
 	case !m.Merged:
 		out.fail("GitHub refused the plain merge of #%d: HTTP %d %s", m.Number, m.HTTPStatus, strings.TrimSpace(m.Message))
@@ -1019,6 +1138,11 @@ func checkStackGroup(out *result, r *githubStackRecord) {
 	}
 	if !merged {
 		return
+	}
+	for i, p := range pulls {
+		if !approvedAt(g.Reviews, p.Number, p.Head) {
+			out.fail("%s merged with no approval from %s at its merged head %s; its reviews: %s", name(i), reviewerLogin, p.Head, reviewsOf(g.Reviews, p.Number))
+		}
 	}
 	switch {
 	case g.StackOpen == nil:
@@ -1082,6 +1206,55 @@ func pullWrite(path string) (int, string) {
 	return number, parts[i+2]
 }
 
+// reviewsRead answers whether every review of what can be read. A record whose review list is nil
+// has not recorded the run's approvals.
+func reviewsRead(out *result, what string, reviews []stackReview) bool {
+	if reviews == nil {
+		out.unread("%s's reviews are unread", what)
+		return false
+	}
+	read := true
+	for _, r := range reviews {
+		if r.ID == 0 || r.Number == 0 || r.Login == "" || r.State == "" || r.CommitID == "" || r.SubmittedAt.IsZero() {
+			out.unread("review %d of #%d is unreadable: it records login %q, state %q, commit %q and time %s", r.ID, r.Number, r.Login, r.State, r.CommitID, r.SubmittedAt.Format(time.RFC3339))
+			read = false
+		}
+	}
+	return read
+}
+
+// approvedAt is whether reviews hold the reviewer App's approval of pull request number at head.
+func approvedAt(reviews []stackReview, number int, head string) bool {
+	return slices.ContainsFunc(reviews, func(r stackReview) bool {
+		return r.Number == number && r.Login == reviewerLogin && r.State == "APPROVED" && r.CommitID == head
+	})
+}
+
+// reviewsOf names each review of pull request number, or "none".
+func reviewsOf(reviews []stackReview, number int) string {
+	var named []string
+	for _, r := range reviews {
+		if r.Number == number {
+			named = append(named, fmt.Sprintf("%s %s at %s", r.Login, r.State, r.CommitID))
+		}
+	}
+	if len(named) == 0 {
+		return "none"
+	}
+	return strings.Join(named, ", ")
+}
+
+// firstPost answers when the run sent its first post of posts.
+func firstPost(posts []mergeBotPost) time.Time {
+	var first time.Time
+	for _, post := range posts {
+		if first.IsZero() || post.PostedAt.Before(first) {
+			first = post.PostedAt
+		}
+	}
+	return first
+}
+
 // negativeSetup answers why n did not test what its name says, or "".
 func negativeSetup(n *negativeCase) string {
 	posted := func(head string) bool {
@@ -1106,6 +1279,14 @@ func negativeSetup(n *negativeCase) string {
 		return fmt.Sprintf("the call named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
 	case n.Name == caseMovedHead && (n.MovedHead == "" || n.MovedHead == top.Head):
 		return "the top layer's head did not move after its test"
+	case n.Name == caseMovedHead && (n.MovedHeadRead == nil || n.MovedHeadRead.SHA != n.MovedHead || n.MovedHeadRead.At.After(firstPost(n.Posts))):
+		return fmt.Sprintf("the pull request #%d never read the moved head %s before the first post", top.Number, n.MovedHead)
+	case !approvedAt(n.Reviews, lower.Number, lower.Head):
+		return fmt.Sprintf("the lower layer #%d has no approval from %s at its head %s", lower.Number, reviewerLogin, lower.Head)
+	case !approvedAt(n.Reviews, top.Number, top.Head):
+		return fmt.Sprintf("the top layer #%d has no approval from %s at its tested head %s", top.Number, reviewerLogin, top.Head)
+	case !approvedAt(n.Reviews, top.Number, topHead):
+		return fmt.Sprintf("the top layer #%d has no approval from %s at its current head %s", top.Number, reviewerLogin, topHead)
 	case n.Name == caseLowerUnchecked && posted(lower.Head):
 		return fmt.Sprintf("merge-bot was posted on the lower layer #%d", lower.Number)
 	case n.Name != caseLowerUnchecked && !posted(lower.Head):
@@ -1119,7 +1300,8 @@ func negativeSetup(n *negativeCase) string {
 }
 
 // checkNegative needs GitHub to refuse n's call with no layer merged. no-merge-method may instead
-// merge, as long as it leaves no merge commit on main.
+// merge, as long as it leaves no merge commit on main. A layer that merged with no approval from the
+// reviewer App at its merged head fails.
 func checkNegative(out *result, n *negativeCase) {
 	if len(n.Stack) != 2 || n.TestedMain == "" {
 		out.unread("%s holds %d of 2 layers and tested main %q", n.Name, len(n.Stack), n.TestedMain)
@@ -1130,6 +1312,19 @@ func checkNegative(out *result, n *negativeCase) {
 	}
 	if n.MergeAsync == nil {
 		out.unread("%s made no merge-async call", n.Name)
+		return
+	}
+	if !reviewsRead(out, n.Name, n.Reviews) {
+		return
+	}
+	unapproved := false
+	for _, layer := range n.Stack {
+		if layer.MergedAt != nil && !approvedAt(n.Reviews, layer.Number, layer.Head) {
+			unapproved = true
+			out.fail("%s: layer #%d merged with no approval from %s at its merged head %s", n.Name, layer.Number, reviewerLogin, layer.Head)
+		}
+	}
+	if unapproved {
 		return
 	}
 	if why := negativeSetup(n); why != "" {
