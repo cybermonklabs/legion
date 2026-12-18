@@ -1,9 +1,10 @@
 /**
  * What the rows of a document's saved edits share: the browser's store of them, read and written
  * raw, the removal of a document in SQL, the page's admission read held across that removal or
- * another change, the panel and the lines that show the rows a page keeps, the test hooks that
- * mark a document deleted and hold or fail its room's store, what Postgres holds of a row's edit,
- * and what a page's document sockets received.
+ * another change, the panel and the lines that show the rows a page keeps, the test hook that holds
+ * its room's store, what Postgres holds of a row's edit, and what a page's document sockets
+ * received. The delete mark, the safe-delete switches, issue events and the newest version's
+ * Markdown are e2e/safe-delete.ts's, which the cross-build rows share.
  *
  * The store is the one `packages/proof-editor/src/pending-edits.ts` keeps: IndexedDB database
  * `dispatch-pending-edits`, object store `edits` at version 1, keyed `[artifactId, clientId, seq]`.
@@ -407,41 +408,6 @@ async function testHook(
   }
 }
 
-/** Marks the document `id` deleted as S1's test hook writes a delete (`_test/delete-mark`): its
- *  count of deletes goes up by one, and the process closes its room of it, a socket of a page of
- *  this build with 4410. S1 serves no delete of a written document, so a row of it deletes here. */
-export function markDeleted(id: string): Promise<void> {
-  return testHook("POST", `/api/v1/artifacts/${id}/_test/delete-mark`, { action: "mark" });
-}
-
-/** Clears the delete mark of the document `id` and keeps its count, as a restore clears it. */
-export function clearDeleteMark(id: string): Promise<void> {
-  return testHook("POST", `/api/v1/artifacts/${id}/_test/delete-mark`, { action: "clear" });
-}
-
-/** Appends to issue `key` an event of `type` with `payload`, as alice, and publishes it to the
- *  pages that follow the issue (`_test/events`): the event a delete of a written document sends,
- *  which S1's delete-mark hook does not append. */
-export function appendIssueEvent(key: string, type: string, payload: object): Promise<void> {
-  return testHook("POST", `/api/v1/issues/${key}/_test/events`, { payload, type }, 201);
-}
-
-/** The safe delete's switches a row sets, in the hook's own names (`safedeletehooks.Settings`). */
-export interface SafeDeleteSwitches {
-  /** The one document whose room's next store of its edits fails. */
-  readonly fail_next_append?: string;
-  /** The one document whose sockets receive each document message before its edits are stored,
-   *  while each frame's SyncStatus still waits for the store. */
-  readonly hold_off_artifact?: string;
-}
-
-/** Sets every switch of the safe delete on the process at once (`_test/safe-delete`), so a switch
- *  `switches` leaves out is back at production's setting: `{}` puts all of them back. The
- *  switches outlive the database's reset, so a row that sets one puts them back as it ends. */
-export function setSafeDeleteSwitches(switches: SafeDeleteSwitches): Promise<void> {
-  return testHook("PUT", "/api/v1/artifacts/_test/safe-delete", switches);
-}
-
 /** Holds every store of the browser edits the process's rooms of document `id` make for `ms` from
  *  now (`_test/hold-persistence`): the room applies and relays an edit meanwhile, and Postgres
  *  holds it only once the hold ends. */
@@ -557,14 +523,6 @@ export async function storedTree(id: string): Promise<string> {
   const doc = new Y.Doc();
   for (const update of await storedUpdates(id)) Y.applyUpdate(doc, update);
   return doc.getXmlFragment("prosemirror").toString();
-}
-
-/** The Markdown of the document `id`'s newest version, "" where it has none. */
-export function newestVersionMarkdown(id: string): Promise<string> {
-  return sql(
-    `select coalesce(markdown, '') from artifact_versions where artifact_id = '${id}'
-     order by number desc limit 1`
-  );
 }
 
 /** The text `rows` insert, each row's in its order, joined: what a person typed into them. */

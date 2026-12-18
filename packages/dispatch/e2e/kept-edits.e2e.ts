@@ -26,7 +26,6 @@ import {
   admissionMeets,
   admissionMeetsRemoval,
   answerOf,
-  clearDeleteMark,
   clocksNotKept,
   clocksNotStored,
   type DocumentSocketReader,
@@ -37,10 +36,8 @@ import {
   keptEditEntry,
   keptEditsPanel,
   keptKey,
-  markDeleted,
   missingCount,
   missingRows,
-  newestVersionMarkdown,
   olderBuildCopies,
   openedOffline,
   openKeptEditsFromInbox,
@@ -53,19 +50,28 @@ import {
   type SavedEditDocument,
   type StoredEditRow,
   seedRows,
-  setSafeDeleteSwitches,
   storedRows,
   storedTree,
   typedOffline,
   typeRows,
 } from "./kept-edits";
 import { sql } from "./psql";
+import {
+  type DocumentApi,
+  deleteDocument,
+  newestVersionMarkdown,
+  restoreDocument,
+  setSafeDeleteSwitches,
+} from "./safe-delete";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 /** What each document holds before anything is typed into it. */
 const SHOWS = "Written before the edits.";
+
+/** The one Dispatch process of this one-stack run, which every safe-delete hook goes to. */
+const stack: DocumentApi = { process: "a" };
 
 /** How long the stored text is watched once a page holds kept rows: longer than a settlement's
  *  delay and a room's write, so a row the page sent has landed by its end. */
@@ -575,8 +581,8 @@ test("residual R-2: a writable restore drops a saved row whose text the document
 
 // The safe delete's rows (verification c-rows): a page holds a saved row whose edit Postgres does
 // not hold, and keeps it through each case. S1 serves no delete of a written document, so each
-// row deletes with S1's test hook (`markDeleted`, `clearDeleteMark`), which writes the mark and
-// closes the room as a delete does.
+// row deletes with S1's test hook (`deleteDocument`, `restoreDocument` of e2e/safe-delete.ts),
+// which writes the mark and closes the room as a delete does.
 
 /** A tab of `alice` types `text` into `document` offline and closes: the rows it saved, whose edit
  *  Postgres does not hold. */
@@ -633,7 +639,7 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
       page,
       document.id,
       () => page.goto(document.path),
-      () => markDeleted(document.id)
+      () => deleteDocument(stack, document.id)
     );
     await rowsStay(page, document.id, rows, "the row stays");
     expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
@@ -650,7 +656,7 @@ test("safe delete: rows: the deleted-document page keeps the row", async ({ brow
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
-    await markDeleted(document.id);
+    await deleteDocument(stack, document.id);
     const page = await alice.newPage();
     await page.goto(document.path);
     await rowsStay(page, document.id, rows, "the row stays");
@@ -673,8 +679,8 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
-    await markDeleted(document.id);
-    await clearDeleteMark(document.id);
+    await deleteDocument(stack, document.id);
+    await restoreDocument(stack, document.id);
     const page = await alice.newPage();
     await openWritable(page, document);
     await rowsStay(page, document.id, rows, "the row stays");
@@ -781,7 +787,7 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
         message: "tab X's replay paused after its first row",
       })
       .toBe(true);
-    await markDeleted(document.id);
+    await deleteDocument(stack, document.id);
     await expect
       .poll(async () => (await records())[0]?.closedWith, {
         message: "the delete closed tab X's socket",
@@ -847,7 +853,7 @@ async function addsNothing(
   sockets: DocumentSocketReader;
   x: Page;
 }> {
-  await setSafeDeleteSwitches({ hold_off_artifact: document.id });
+  await setSafeDeleteSwitches(stack.process, { hold_off_artifact: document.id });
   const y = await alice.newPage();
   const yTransport = await documentTransport(y);
   await openWritable(y, document);
@@ -931,7 +937,7 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
     ).toBeGreaterThanOrEqual(rows.length);
   } finally {
     await gate?.close();
-    await setSafeDeleteSwitches({});
+    await setSafeDeleteSwitches(stack.process, {});
     await alice.close();
   }
 });
@@ -958,7 +964,10 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
     holdReconnects();
     // The room's held append asks once its hold ends, and fails; the room closes its sockets. The
     // document's lock stays held, so no settlement stores the edit meanwhile.
-    await setSafeDeleteSwitches({ fail_next_append: document.id, hold_off_artifact: document.id });
+    await setSafeDeleteSwitches(stack.process, {
+      fail_next_append: document.id,
+      hold_off_artifact: document.id,
+    });
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, {
         message: "the failed store closed tab X's socket",
@@ -972,7 +981,7 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
     await rowsStay(x, document.id, unstored, "the row stays");
   } finally {
     await gate?.close();
-    await setSafeDeleteSwitches({});
+    await setSafeDeleteSwitches(stack.process, {});
     await alice.close();
   }
 });
@@ -1050,12 +1059,12 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     expect(await storedTree(document.id), "F is not stored").not.toContain(typed);
 
     const reads = await holdTextReads(page, document.id);
-    await markDeleted(document.id);
+    await deleteDocument(stack, document.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
     await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
-    await clearDeleteMark(document.id);
+    await restoreDocument(stack, document.id);
     await page.evaluate(() => {
       Object.assign(window, { __dispatchHoldSocketSends: undefined });
     });

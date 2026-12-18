@@ -11,23 +11,24 @@ import type { Artifact } from "../web/src/api/types";
 import { createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
 import {
-  appendIssueEvent,
-  clearDeleteMark,
   holdTextReads,
   insertedText,
   keptEditsPanel,
-  markDeleted,
   openWritable,
   recordDocumentSockets,
   type SavedEditDocument,
   storedRows,
   storedTree,
 } from "./kept-edits";
+import { appendIssueEvent, type DocumentApi, deleteDocument, restoreDocument } from "./safe-delete";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** What each document holds before anything is typed into it. */
 const SHOWS = "Written before the input.";
+
+/** The one Dispatch process of this one-stack run, which every safe-delete hook goes to. */
+const stack: DocumentApi = { process: "a" };
 
 /** A document a row types into, with its issue's key and the document as its upload answered it:
  *  what the delete's event carries. */
@@ -322,12 +323,12 @@ for (const input of INPUTS) {
         }, input.text);
       }
       const reads = await holdTextReads(page, document.id);
-      await markDeleted(document.id);
+      await deleteDocument(stack, document.id);
       await expect
         .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
         .toBe(DOCUMENT_DELETED_CLOSE_CODE);
       await expectSavedRow(page, document.id, input.text, input.saved);
-      await clearDeleteMark(document.id);
+      await restoreDocument(stack, document.id);
       await reads.release();
       await page.getByTestId("kept-edits-link").click();
       const panel = keptEditsPanel(page);
@@ -362,7 +363,7 @@ for (const input of INPUTS) {
       if (input.kind === "composition") {
         await openComposition(page, document.id, "the switch");
       }
-      await markDeleted(document.id);
+      await deleteDocument(stack, document.id);
       if (input.kind === "character") {
         // Typed in the task in which the delete's event reaches the page: the page reads the
         // issue again from that event and draws the deleted page in the editor's place, so the
@@ -472,7 +473,7 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     });
     await page.keyboard.type(REFUSED);
     await expect(documentEditor(page)).toContainText(REFUSED);
-    await markDeleted(notes.id);
+    await deleteDocument(stack, notes.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
