@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `warm-wake-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -19,12 +19,13 @@ Each item below names a function, then what it does.
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
   `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
-- `kind_sandbox_create NAME WORK [VOLUMES]`
+- `kind_sandbox_create NAME WORK [VOLUMES [CSI_VOLUMES]]`
 
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
   creates the `legion` namespace and checks kind's `standard` storage class.
   `VOLUMES`, where given, is a host directory that holds the node's local-path volumes, the ones that class makes: a kind `extraMounts` entry puts it at `/var/local-path-provisioner`, where kind's provisioner writes each volume, so a proof whose volumes outgrow the disk of docker's own storage puts them on a disk with room (`issue-pod-start-kind.sh`).
-  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk
+  `CSI_VOLUMES`, given with `VOLUMES`, is a host directory a second `extraMounts` entry puts at `/var/lib/csi-hostpath-data`, where the CSI hostpath driver keeps its volumes and snapshots ([`lib/kind-csi-hostpath.sh`](./kind-csi-hostpath.md#libkind-csi-hostpathsh), `warm-wake-kind.sh`).
+  `kind delete cluster` leaves the volumes' files in both, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk
 
 - `kind_k ARGS…`
 

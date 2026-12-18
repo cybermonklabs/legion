@@ -99,6 +99,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
 
+## [warm-wake-kind.sh](docs/warm-wake-kind.md)
+
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
 ## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
@@ -418,6 +420,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
+
+## [lib/kind-csi-hostpath.sh](docs/lib/kind-csi-hostpath.md)
 
 ## [lib/repository-head.sh](docs/lib/repository-head.md)
 

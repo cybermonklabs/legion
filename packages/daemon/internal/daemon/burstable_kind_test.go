@@ -116,8 +116,16 @@ func checkBurstableLiveStopEviction(t *testing.T, name string, pod *corev1.Pod, 
 // kubeContext, and extra appended to its runtime.kubernetes block (a `resources` block here, the
 // share proof's `pod` block in share_volumes_kind_test.go). Its project names no repository in the
 // file, which the loader refuses; the repository the proof launches on is the runtime's cache set
-// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders.
+// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders. Its issue volumes
+// are on kind's own class, standard (writeKindLiveConfig).
 func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string) string {
+	t.Helper()
+	return writeKindLiveConfig(t, dir, project, streamHost, image, kubeconfig, kubeContext, "standard", extra)
+}
+
+// writeKindLiveConfig is writeBurstableLiveConfig with the issue volumes on storageClass: the warm
+// wake proof's are on a class whose CSI driver takes snapshots (warm_wake_kind_test.go).
+func writeKindLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, storageClass, extra string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -148,12 +156,12 @@ runtime:
   kubernetes:
     namespace: legion
     image: %[4]s
-    storage_class: standard
+    storage_class: %[8]s
     kubeconfig: %[5]s
     context: %[6]s
     session_store: postgres
     session_dsn_secret: SESSION_DSN
-%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra)
+%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra, storageClass)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -393,12 +401,19 @@ func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository
 // kindProofOptionsWith checks the configured runtime with the supplied option overrides.
 func kindProofOptionsWith(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
 	t.Helper()
+	return kindProofOptionsOn(t, project, slug, "standard", repo, defaultBranch, resources, options, issues...)
+}
+
+// kindProofOptionsOn is kindProofOptionsWith with the issue volumes on storageClass
+// (writeKindLiveConfig).
+func kindProofOptionsOn(t *testing.T, project, slug, storageClass string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	server := httptest.NewServer(newIssueSandboxAPI())
 	t.Cleanup(func() { cancel(); server.Close() })
 	dir := t.TempDir()
-	path := writeBurstableLiveConfig(t, filepath.Join(dir, slug), project, "192.0.2.10",
-		"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), writeKubeconfig(t, server.URL, ""), "test", resources)
+	path := writeKindLiveConfig(t, filepath.Join(dir, slug), project, "192.0.2.10",
+		"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), writeKubeconfig(t, server.URL, ""), "test", storageClass, resources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("load %s: %v", path, err)

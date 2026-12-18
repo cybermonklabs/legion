@@ -1175,6 +1175,10 @@
     {
       "script": "with-managed-settings.sh",
       "needs": "a host whose kernel grants an unprivileged user and mount namespace (unshare -rm), and a command to run in it; it is a harness another proof runs, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "warm-wake-kind.sh",
+      "needs": "a throwaway kind cluster with gVisor and the CSI hostpath driver, whose images are registry.k8s.io's and no copy of .github/ci-images.yaml, on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, 40 GB free for its volumes, and a worker image by digest that holds the warm workspace's adoption (LEGION_E2E_IMAGE, the registry's image of HEAD, or WARM_WAKE_LOCAL_IMAGE=1)"
     }
   ]
 }
