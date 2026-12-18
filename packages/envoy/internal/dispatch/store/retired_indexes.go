@@ -5,28 +5,19 @@ import "slices"
 // An index a release retires is one no statement of the release reads any longer. A build of the
 // release before may still read it, and two builds serve one database while a release rolls, so
 // the index is dropped only by the release after the one that stopped reading it, and only once
-// every process of the earlier builds has stopped. A rollback onto a build that reads it builds it
-// again first, with the statement each entry's build part writes. This release retires none.
+// every process of the earlier builds has stopped. This release retires none.
 
-// retiredIndex is one index a release retires: its table, its name, and the definition by which
-// its drop knows a leftover of a concurrent rebuild of it.
+// retiredIndex is one index a release retires, by its schema and name.
 type retiredIndex struct {
-	schema, table, name string
-	// definition is pg_get_indexdef's text of the index with %I where its name stands, which
-	// format() fills with the name of the index it is compared with: a leftover of REINDEX
-	// CONCURRENTLY (<name>_ccnew, <name>_ccold) is the index under another name.
-	definition string
-	// build is the text after the table of the statement that builds the index: the access
-	// method, the column and its operator class, and the predicate, as the migration wrote them.
-	build string
+	schema, name string
 }
 
 // retiredIndexes is every index this release retires.
 var retiredIndexes = []retiredIndex{}
 
-// qualified is the schema-qualified name of the index name of r's table, as IndexRetired reads one.
-func (r retiredIndex) qualified(name string) string {
-	return r.schema + "." + name
+// qualified is the index's schema-qualified name, as IndexRetired reads one.
+func (r retiredIndex) qualified() string {
+	return r.schema + "." + r.name
 }
 
 // RetiredIndexes is the schema-qualified name of every index this release retires, in the form
@@ -36,7 +27,7 @@ func (r retiredIndex) qualified(name string) string {
 func RetiredIndexes() []string {
 	names := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		names[i] = index.qualified(index.name)
+		names[i] = index.qualified()
 	}
 	return names
 }
@@ -48,6 +39,6 @@ func RetiredIndexes() []string {
 // is no retired index's.
 func IndexRetired(qualifiedName string) bool {
 	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return index.qualified(index.name) == qualifiedName
+		return index.qualified() == qualifiedName
 	})
 }

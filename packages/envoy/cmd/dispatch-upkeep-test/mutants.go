@@ -28,14 +28,18 @@ const (
 	upkeepGuards    = "dispatch/indexupkeep/guards.go"
 	upkeepLeftover  = "dispatch/indexupkeep/leftover.go"
 	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
+	upkeepConfig    = "dispatch/indexupkeep/config.go"
+	upkeepNaming    = "dispatch/indexupkeep/naming.go"
+	upkeepWants     = "dispatch/indexupkeep/wants.go"
+	upkeepWarnings  = "dispatch/indexupkeep/warnings.go"
 	fixedGauge      = "dispatch/dbgauge/fixed.go"
 	lockWatch       = "pgmigrate/lock.go"
 	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's twenty-one wrong builds, each named as Verification's negative
-// control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its
-// named predicate.
+// rebuildWrongBuilds are cf-rebuild's twenty-five wrong builds, each named as Verification's
+// negative control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
+// fail on its named predicate.
 var rebuildWrongBuilds = []wrongBuild{
 	// The option goes off once the cycle is due, before its rebuilds.
 	{"option-before-rebuilds", []substitution{{upkeepWorker,
@@ -51,8 +55,8 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\tif false && index.predicate != \"\" {\n"}}},
 	// A partition's inserts count as its updates.
 	{"counts-inserts", []substitution{{upkeepCatalog,
-		"coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),",
-		"coalesce(s.n_tup_upd + s.n_tup_ins, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),"}}},
+		"coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0),",
+		"coalesce(s.n_tup_upd + s.n_tup_ins, 0), coalesce(s.n_tup_del, 0),"}}},
 	// Every graph is due at first sight.
 	{"rebuild-new-graph", []substitution{{upkeepWorker,
 		"upd: t.upd, del: t.del, dueNow: row.firstSeenOff && !row.optionOwned}",
@@ -81,8 +85,8 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\t\tproduced = \"\"\n"}}},
 	// The leftover check drops a leftover while another build runs on its table.
 	{"drops-during-build", []substitution{{upkeepLeftover,
-		"\t\tbuilding := slices.Contains(built, l.tableOID)\n",
-		"\t\tbuilding := false && slices.Contains(built, l.tableOID)\n"}}},
+		"\t\tbuilding := unknown || slices.Contains(built, l.tableOID)\n",
+		"\t\tbuilding := unknown || false && slices.Contains(built, l.tableOID)\n"}}},
 	// A maintenance statement takes no key: the try answers held without taking it.
 	{"no-maintenance-key", []substitution{{upkeepKey,
 		"`select pg_try_advisory_lock($1, 0)`",
@@ -112,23 +116,23 @@ var rebuildWrongBuilds = []wrongBuild{
 		{upkeepWorker,
 			"const LinePass = \"dispatch: index upkeep pass\"\n",
 			"const LinePass = \"dispatch: index upkeep pass\"\n\nvar processStart = time.Now()\n"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"!Overdue(*row.cycleDueAt, now, deadline) {",
 			"!Overdue(processStart, now, deadline) {"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"\"due_at\", row.cycleDueAt.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,",
 			"\"due_at\", processStart.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"\tif state.firstPassAt != nil {\n\t\tfirst = *state.firstPassAt\n\t}\n",
 			"\tfirst = processStart\n"},
 	}},
 	// A process forgets what held each cycle when it starts.
 	{"forgets-hold-reason", []substitution{{upkeepWorker,
-		"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n",
+		"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)\n",
 		"\t_ = u.exec(ctx, \"forget what held each cycle\", `update public.index_upkeep_tables set held = null`)\n" +
-			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n"}}},
+			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)\n"}}},
 	// The overdue warning cancels the cycle's running statement.
-	{"cancels-past-deadline", []substitution{{upkeepWorker,
+	{"cancels-past-deadline", []substitution{{upkeepWarnings,
 		"\t\theld, heldAt, heldReading := heldFields(row.held)\n",
 		"\t\t_, _ = u.store.Pool.Exec(ctx, `select pg_catalog.pg_cancel_backend(pid) from pg_catalog.pg_locks\n" +
 			"\t\t\twhere locktype = 'advisory' and granted and classid = $1 and objid = 0 and objsubid = 2`, uint32(KeyNamespace))\n" +
@@ -138,6 +142,25 @@ var rebuildWrongBuilds = []wrongBuild{
 	{"retries-lock-timeouts-only", []substitution{{lockDeadlock,
 		"\treturn errors.As(err, &deadlock)\n",
 		"\treturn false && errors.As(err, &deadlock)\n"}}},
+	// A recorded table this server's setting does not name is named by no server at once, whatever
+	// another server's stamp says.
+	{"resets-named-elsewhere", []substitution{{upkeepNaming,
+		"\treturn !u.namedQualified(row.name) && now.Sub(row.namedAt) >= NamedSettle\n",
+		"\treturn !u.namedQualified(row.name)\n"}}},
+	// No recorded table is ever named by no server, however long no server has stamped it.
+	{"never-settles", []substitution{{upkeepNaming,
+		"\treturn !u.namedQualified(row.name) && now.Sub(row.namedAt) >= NamedSettle\n",
+		"\treturn false\n"}}},
+	// The settle is the production stamp's own interval, so a table whose last stamp is a few
+	// minutes old is already named by no server.
+	{"settle-too-short", []substitution{{upkeepConfig,
+		"\tNamedSettle = 10 * time.Minute\n",
+		"\tNamedSettle = Interval\n"}}},
+	// A process stamps the tables its setting names only at the start of each of its own passes,
+	// so a server whose ticks never come first in a pass's period never stamps them.
+	{"stamps-only-when-passing", []substitution{
+		{upkeepWorker, "\tgo u.stampEvery(ctx, u.config.Interval)\n", ""},
+		{upkeepWorker, "func (u *Upkeep) Pass(ctx context.Context) {\n", "func (u *Upkeep) Pass(ctx context.Context) {\n\t_ = u.stamp(ctx)\n"}}},
 }
 
 // cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With

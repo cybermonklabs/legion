@@ -276,8 +276,7 @@ type Locking struct {
 	// GiveWay, where it is set, has the lock watch of every statement this Locking runs cancel a
 	// maintenance backend that holds that statement up, so neither a release's migration nor the
 	// server's own index builds and drops wait for a rebuild or a cleanup vacuum (GiveWay says which
-	// backend is one). Nil cancels no blocker: the broker's runner and every Locking a test builds
-	// leave it so.
+	// backend is one). Nil cancels no blocker.
 	GiveWay *GiveWay
 	// firstLockMode is the mode Exec's first lock takes, as LOCK TABLE's IN … MODE clause writes
 	// it; empty is share update exclusive, production's (FirstLockTimeout says why). A test sets

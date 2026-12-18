@@ -17,7 +17,7 @@ const gib = int64(1) << 30
 const RefuseBar = 0.2
 
 // HandRead is the reading a person read from the capture's files, with jq as testdata/README.md
-// records, field by field as R8 defines each, never through the gauge's decoder.
+// records, field by field as the rebuild guards define each, never through the gauge's decoder.
 func HandRead(t testing.TB, capture string) dbgauge.Reading {
 	t.Helper()
 	switch capture {
@@ -64,7 +64,7 @@ func HandRead(t testing.TB, capture string) dbgauge.Reading {
 	return dbgauge.Reading{}
 }
 
-// PassingReading is a reading that passes every guard of R8 at the default settings, its newest
+// PassingReading is a reading that passes every rebuild guard at the default settings, its newest
 // sample at now: 700 GiB of 1 TiB free, which less the 25 GiB reserve covers a rebuild of an index
 // of up to 337.5 GiB at the default disk factor (2.0 times the index); 4 busy cores of 32, well
 // under the bar of 0.6 × 32 with a 4-worker build's 5 cores beside them; and nothing growable.

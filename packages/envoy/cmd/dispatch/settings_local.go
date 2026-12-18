@@ -135,6 +135,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Absolute transaction-ID age of the oldest relation the freeze may vacuum at which a test process's index upkeep cancels a running rebuild, whose snapshot holds that freeze back. A positive int64, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT", Default: "`" + indexupkeep.OptionWait.String() + "`", Required: "no",
 			Description: "How long a test process's change of a named table's `vacuum_index_cleanup` waits for the table's lock before it is tried again at the next pass, in place of a deployment's 30 seconds. A Go duration of at least `1ms` and at most `30s`. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES", Default: "unset", Required: "no",
+			Description: "`1` makes a test process's index upkeep stamp the tables its setting names every pass interval and make no pass, as a server does whose ticks never come first in a pass's period. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_INDEX_UPKEEP_RETIRED", Default: "none", Required: "no",
 			Description: "Comma-separated `<schema>.<index>` names a test process's index upkeep treats as retired beside the server's own list, so it rebuilds none of them and no cycle waits for them. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",

@@ -697,8 +697,9 @@ func TestAGraphAddedInMidCycleIsRebuiltBeforeTheCleanup(t *testing.T) {
 }
 
 // TestATableThatLeavesTheSettingMidRebuildStartsNothingMore: a table that leaves the setting while
-// its rebuild runs keeps its option and its rows while that rebuild runs; once the rebuild has
-// ended, the next pass resets its option and removes its rows, and no pass starts its other graph.
+// its rebuild runs, and that no process has stamped for NamedSettle, keeps its option and its rows
+// while that rebuild runs; once the rebuild has ended, the next pass resets its option and removes
+// its rows, and no pass starts its other graph.
 func TestATableThatLeavesTheSettingMidRebuildStartsNothingMore(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -709,6 +710,7 @@ func TestATableThatLeavesTheSettingMidRebuildStartsNothingMore(t *testing.T) {
 	h.passOf(first)
 	h.waiting(store.MaintenanceReindexApplication)
 	after := h.buildWith(Config{})
+	h.unname("leave")
 	h.passOf(after)
 	if option := h.option("leave"); option != "off" {
 		t.Errorf("while the table's rebuild runs the pass left its option %q, want it untouched, off", option)
@@ -850,5 +852,48 @@ func TestTheNearLimitCancelsNoVacuum(t *testing.T) {
 	h.idle(h.upkeep)
 	if cleaned := h.cleaned("nv_cycle"); len(cleaned) != 1 {
 		t.Errorf("the cycle's cleanup logged %q, want one completion", cleaned)
+	}
+}
+
+// TestAStartLostToTheSlotRecordsNoTurnAndNoHold (cf-want): a want of one table and a due cycle of
+// another, each statement with a recorded duration, so the want's rebuild goes first. A pass made
+// while the process's maintenance slot is still taken, as by a statement whose connection is still
+// closing, starts nothing, and records neither the turn (cycle_turn) nor the want as what held the
+// due cycle, and logs no held want: no statement began. The control frees the slot: the next pass
+// starts the wanted rebuild and records both.
+func TestAStartLostToTheSlotRecordsNoTurnAndNoHold(t *testing.T) {
+	// Not parallel: the want has priority only while no older transaction runs on the server.
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.ls_due", "public.ls_want")})
+	h.graphTable("ls_due", true, "a")
+	h.graphTable("ls_want", false, "a")
+	h.record()
+	h.timed("ls_due", "ls_want")
+	wanted := h.want("ls_want")
+	h.noOlderTransaction(wanted)
+	turn := func() bool {
+		t.Helper()
+		var turn bool
+		if err := h.db.Pool.QueryRow(h.ctx, `select cycle_turn from index_upkeep_state`).Scan(&turn); err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	h.upkeep.slot <- struct{}{}
+	h.pass()
+	if got := h.started(StatementRebuild); len(got) != 0 {
+		t.Fatalf("with the slot taken the pass started %q, want nothing", got)
+	}
+	if held, cycleTurn, logged := h.held("ls_due"), turn(), h.lines(LineWantHeld); held["reason"] == "want" || cycleTurn || len(logged) != 0 {
+		t.Errorf("after a pass whose wanted rebuild did not begin the due cycle's hold is %v, cycle_turn is %t and the held wants logged are %q, "+
+			"want no want's hold, false and none", held, cycleTurn, logged)
+	}
+	<-h.upkeep.slot
+	h.passAndSettle()
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.ls_want_a"}) {
+		t.Fatalf("control: with the slot free the pass started %q, want the wanted rebuild public.ls_want_a", got)
+	}
+	if held, cycleTurn := h.held("ls_due"), turn(); held["reason"] != "want" || held["wanted_xid"] != float64(wanted) || !cycleTurn {
+		t.Errorf("control: after the wanted rebuild began the due cycle's hold is %v and cycle_turn is %t, want the want %d and true", held, cycleTurn, wanted)
 	}
 }

@@ -20,7 +20,7 @@ func TestNoIndexIsRetiredYet(t *testing.T) {
 
 	kept := retiredIndexes
 	t.Cleanup(func() { retiredIndexes = kept })
-	retiredIndexes = []retiredIndex{{schema: "public", table: "embeddings", name: "embeddings_cosine"}}
+	retiredIndexes = []retiredIndex{{schema: "public", name: "embeddings_cosine"}}
 	if got := RetiredIndexes(); !slices.Equal(got, []string{"public.embeddings_cosine"}) {
 		t.Errorf("control: RetiredIndexes() with one entry = %q, want [public.embeddings_cosine]", got)
 	}

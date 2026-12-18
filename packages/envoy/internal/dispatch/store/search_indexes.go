@@ -448,8 +448,7 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 // IndexBuildLocking is the lock discipline the store's own concurrent index builds and drops run
 // under: the store's (locking), its give-way among it (WithGiveWay), with the lock watch and a
 // holder's diagnosis reading on a second connection of the shared pool (searchIndexWatchConn), so
-// a build or a drop adds no connection to ConnectionsPerProcess. A drop of an index a release
-// retires runs under it too (pgmigrate.Locking.ExecIndexDrop).
+// a build or a drop adds no connection to ConnectionsPerProcess.
 func (s *Store) IndexBuildLocking() pgmigrate.Locking {
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn

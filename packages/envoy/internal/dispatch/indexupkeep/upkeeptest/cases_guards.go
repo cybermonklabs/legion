@@ -172,8 +172,8 @@ func (h Harness) caseD(ctx context.Context) (err error) {
 	if err = p.Stop(); err != nil {
 		return err
 	}
-	// A table past R1's threshold: the freezing guard reads the freeze's own threshold, here one
-	// every relation passes, and the freeze runs beside the refusals.
+	// A table past the freeze's threshold: the freezing guard reads the freeze's own threshold, here
+	// one every relation passes, and the freeze runs beside the refusals.
 	if err = h.SetPaused(ctx, false); err != nil {
 		return err
 	}

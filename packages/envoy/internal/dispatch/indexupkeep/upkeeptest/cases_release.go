@@ -567,6 +567,18 @@ func (h Harness) caseH(ctx context.Context) (err error) {
 	if past.Age < bound {
 		return fmt.Errorf("the oldest relation's age %d did not reach the bound %d", past.Age, bound)
 	}
+	// The advance the case judges is the one the give-way lets the freeze make, so the relation's
+	// frozen transaction id is read before the cancel: a vacuum freezes nothing a snapshot still
+	// sees, so while the rebuild holds its own the freeze gets no further than that, and once the
+	// rebuild is cancelled it gets as far as the harness's held snapshot, which it reaches within a
+	// pass. The release that follows lets the next freeze pass go further still, which this case
+	// does not wait for: the oldest age after the first advance is what the case consumed, and the
+	// threshold it set is the age the database already carried plus that, so a later pass may have
+	// nothing above the threshold to do.
+	frozenBefore, err := h.relfrozenxid(ctx, past.Name)
+	if err != nil {
+		return err
+	}
 	mark := from(p)
 	ended, err := h.endLine(ctx, p, mark, name, index)
 	if err != nil {
@@ -576,35 +588,6 @@ func (h Harness) caseH(ctx context.Context) (err error) {
 		return failed("freezing_cancel", "the rebuild ended %d passes after the bound was reached, not within one", n)
 	}
 	atEnd, err := h.leftovers(ctx, name, t.hnswNames())
-	if err != nil {
-		return err
-	}
-	frozenBefore, err := h.relfrozenxid(ctx, past.Name)
-	if err != nil {
-		return err
-	}
-	// A REINDEX CONCURRENTLY holds old snapshots through its build and its validation, and a vacuum
-	// removes and freezes nothing a snapshot still sees, so the freeze cannot advance any relation
-	// while the cycle's next rebuild of h_t runs. The cycle is paused before the snapshot goes, and
-	// the rebuild that the cancel left running is waited out, so the only snapshots left are the
-	// freeze's own.
-	if err = h.SetPaused(ctx, true); err != nil {
-		return err
-	}
-	if err = release(); err != nil {
-		return err
-	}
-	if err = h.waitNoLeftover(ctx, p, mark, name, t.hnswNames(), atEnd); err != nil {
-		return err
-	}
-	quietCtx, cancelQuiet := bounded(ctx, 2*time.Minute)
-	err = h.wait(quietCtx, "no rebuild on "+name, func() (bool, error) {
-		var running bool
-		err := h.DB.Pool.QueryRow(quietCtx, `select exists (select from pg_catalog.pg_stat_activity
-			where application_name = $1 and state = 'active' and query like '%' || $2 || '%')`, storeReindex, t.name).Scan(&running)
-		return !running, err
-	})
-	cancelQuiet()
 	if err != nil {
 		return err
 	}
@@ -618,6 +601,12 @@ func (h Harness) caseH(ctx context.Context) (err error) {
 	})
 	if judged := judgeFreezingCancel(ended, h.gaveWay(p), frozenBefore, frozenAfter); judged != nil {
 		return errors.Join(judged, err)
+	}
+	if err = release(); err != nil {
+		return err
+	}
+	if err = h.waitNoLeftover(ctx, p, mark, name, t.hnswNames(), atEnd); err != nil {
+		return err
 	}
 	return h.record("h", map[string]any{"bound": bound, "relation": past.Name, "ended": ended,
 		"relfrozenxid_before": frozenBefore, "relfrozenxid_after": frozenAfter})

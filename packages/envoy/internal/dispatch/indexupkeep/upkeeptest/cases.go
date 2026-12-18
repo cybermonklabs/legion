@@ -15,7 +15,7 @@ import (
 )
 
 // Cases are the cases of cf-rebuild, in Verification's order.
-var Cases = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"}
+var Cases = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"}
 
 // schema holds every table a case makes, so no case reads or writes a table of the server's own.
 const schema = "upkeep_proof"
@@ -39,7 +39,7 @@ func (h Harness) Rebuild(ctx context.Context, which string) error {
 	cases := map[string]func(context.Context) error{
 		"a": h.caseA, "b": h.caseB, "c": h.caseC, "d": h.caseD, "e": h.caseE, "f": h.caseF, "g": h.caseG,
 		"h": h.caseH, "i": h.caseI, "j": h.caseJ, "k": h.caseK, "l": h.caseL, "m": h.caseM, "n": h.caseN,
-		"o": h.caseO, "p": h.caseP,
+		"o": h.caseO, "p": h.caseP, "q": h.caseQ,
 	}
 	run, ok := cases[which]
 	if !ok {
@@ -449,8 +449,13 @@ func (h Harness) caseA(ctx context.Context) (err error) {
 	if err = judgeUntouched(beforeOther, afterFirst, upkeepLines(naming(firstLogs, qualified(other.name)))); err != nil {
 		return err
 	}
-	// a_off leaves the setting while another session holds a lock its option's reset waits for: the
-	// change waits its 30 s, leaves the option, and the next pass after the lock is gone resets it.
+	// a_off leaves the setting: no server stamps it once the first has stopped, and the record dates
+	// its last stamp an hour back, past the settle. Another session holds a lock its option's reset
+	// waits for: the change waits its 30 s, leaves the option, and the next pass after the lock is
+	// gone resets it.
+	if err = h.stampedAgo(ctx, qualified(off.name), time.Hour); err != nil {
+		return err
+	}
 	lock, err := h.DB.Pool.Begin(ctx)
 	if err != nil {
 		return err

@@ -1,7 +1,7 @@
 // Command dispatch-upkeep-test drives the index upkeep's proofs against DATABASE_URL's scratch
 // loopback PostgreSQL 18 server with pgvector, each in a migrated database of its own.
 //
-//   - rebuild runs cf-rebuild's cases (--case a to p, or all) against real servers built from the
+//   - rebuild runs cf-rebuild's cases (--case a to q, or all) against real servers built from the
 //     head (--binary), with the fixed gauge.
 //   - cycle-copy runs cf-cycle-copy: the production-shaped copy built in the migrated embeddings table
 //     with the ported copy harness (scripts/e2e/index-upkeep-copy) at --live-rows, its writer at --mix
@@ -67,7 +67,7 @@ func run(ctx context.Context, args []string) (code int) {
 	var o options
 	flags := flag.NewFlagSet("dispatch-upkeep-test", flag.ContinueOnError)
 	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs, mutants or want-mutants")
-	flags.StringVar(&o.which, "case", "all", "rebuild: a through p, or all")
+	flags.StringVar(&o.which, "case", "all", "rebuild: a through q, or all")
 	flags.StringVar(&o.binary, "binary", "", "rebuild and cycle-copy: the head's envoy-dispatch binary")
 	flags.StringVar(&o.root, "root", "", "checkout root")
 	flags.StringVar(&o.output, "output", "", "durable evidence directory")
@@ -228,7 +228,7 @@ func (o options) refusal(positional int) string {
 	case o.mode != "copy-inputs" && o.binary == "":
 		return "--binary is required for " + o.mode
 	case o.mode == "rebuild" && o.which != "all" && !slices.Contains(upkeeptest.Cases, o.which):
-		return "--case must be a through p or all"
+		return "--case must be a through q or all"
 	case o.mode == "rebuild":
 		return ""
 	case o.pgvectorVersion == "":

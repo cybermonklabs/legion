@@ -27,8 +27,13 @@
 -- cleanup's end as a rebuild's does; the last progress sample of that cleanup; when the end of
 -- the table's last rebuild or cleanup was decided, from which, as from its own last rebuild, the
 -- restart window of every other table's cycle runs, so time one table's statement held the key
--- counts for no other cycle's restart; and the duration of its last completed cleanup, taken as a
--- rebuild's is, the other term of a cycle's remaining time.
+-- counts for no other cycle's restart; the duration of its last completed cleanup, taken as a
+-- rebuild's is, the other term of a cycle's remaining time; and when a server last named it
+-- (named_at): every server process stamps it once a minute for each table its own setting names,
+-- and a pass takes a recorded table as named by no server, resets its option and forgets it only
+-- once that stamp is older than the settle (indexupkeep.NamedSettle), so a roll that changes the
+-- setting runs servers of the old setting beside servers of the new without either undoing the
+-- other.
 --
 -- index_upkeep_wants keeps one row for each transaction that wants a rebuild of a table's HNSW
 -- indexes (store.WantIndexUpkeep): its transaction ID and time, and when a pass first held it behind
@@ -87,7 +92,8 @@ create table public.index_upkeep_tables (
   cleanup_index_scans bigint,
   cleanup_sampled_at timestamptz,
   statement_ended_at timestamptz,
-  cleanup_seconds double precision
+  cleanup_seconds double precision,
+  named_at timestamptz not null default now()
 );
 create table public.index_upkeep_wants (
   table_name text not null,

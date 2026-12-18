@@ -182,6 +182,48 @@ func judgeOptionLockBounded(waited time.Duration, during string, lines []Line, a
 	return nil
 }
 
+// judgeNamedElsewhereKept: while another server, one that makes no pass, stamps a table that this
+// server's setting does not name, as during a roll that adds the table, this server's passes leave
+// its option off and write no option line for it, and the record keeps the table as first seen with
+// its option off.
+func judgeNamedElsewhereKept(option string, record *TableRecord, lines []Line) error {
+	return keptAsFirstSeen("named_elsewhere_kept", option, record, lines)
+}
+
+// judgeInsideSettleKept: once no server stamps a recorded table, a server whose setting does not
+// name it still leaves its option off, writes no option line for it and keeps its record while the
+// table's last stamp is younger than the settle.
+func judgeInsideSettleKept(option string, record *TableRecord, lines []Line) error {
+	return keptAsFirstSeen("inside_settle_kept", option, record, lines)
+}
+
+// keptAsFirstSeen fails predicate unless the option reads off, lines holds no option line, and the
+// record holds the table as first seen with its option off.
+func keptAsFirstSeen(predicate, option string, record *TableRecord, lines []Line) error {
+	if option != "off" || len(lines) > 0 {
+		return failed(predicate, "the option reads %q, and the server that does not name the table wrote the option lines %q", option, lines)
+	}
+	if record == nil || !record.FirstSeenOptionOff {
+		return failed(predicate, "the record holds %+v, want the table first seen with its option off", record)
+	}
+	return nil
+}
+
+// judgeSettledReset: once no server has stamped a recorded table for longer than the settle, a pass
+// of a server that does not name it resets its option to its default and forgets the table: no row
+// of it stays in index_upkeep_tables or index_upkeep.
+func judgeSettledReset(option string, tableRows, indexRows int, lines []Line) error {
+	if option != "" || !slices.ContainsFunc(lines, func(l Line) bool {
+		return l.Field("action") == "reset" && l.Field("outcome") == "done"
+	}) {
+		return failed("settled_reset", "the option reads %q with the option lines %q", option, lines)
+	}
+	if tableRows > 0 || indexRows > 0 {
+		return failed("settled_reset", "the record still holds %d table row(s) and %d index row(s) of the table", tableRows, indexRows)
+	}
+	return nil
+}
+
 // judgeNoStart: in a phase where no rule makes the index due, nothing starts on it and it keeps
 // its OID.
 func judgeNoStart(predicate string, started []Line, before, after TableState) error {

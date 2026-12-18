@@ -186,6 +186,13 @@ func (h *harness) recorded(table string) (tables, indexes int) {
 	return tables, indexes
 }
 
+// unname dates public.<table>'s last naming an hour back, past NamedSettle, as when no process has
+// named it since: the record's stamp is what a pass reads, and a test's upkeeps run no stamp loop.
+func (h *harness) unname(table string) {
+	h.t.Helper()
+	h.exec(`update index_upkeep_tables set named_at = now() - interval '1 hour' where table_name = $1`, "public."+table)
+}
+
 // held is public.<table>'s held, the record of what last held its cycle, nil where none is.
 func (h *harness) held(table string) map[string]any {
 	h.t.Helper()

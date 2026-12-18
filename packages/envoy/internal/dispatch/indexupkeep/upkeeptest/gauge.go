@@ -27,7 +27,7 @@ type GaugeSample struct {
 	ReservedCores float64 `json:"reserved_cores"`
 }
 
-// Passing is a reading every guard of R8 admits at the default settings: 724 GiB of a 1 TiB disk
+// Passing is a reading every rebuild guard admits at the default settings: 724 GiB of a 1 TiB disk
 // free, which less its 25 GiB reserve covers the rebuild of any index of a scratch case at a disk
 // factor of 2.0; and 32 reserved cores at 5% for 15 minutes, 1.6 busy cores, under the bar of
 // 0.6 × 32 with a five-core rebuild beside them, its newest sample a minute old.

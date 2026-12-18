@@ -41,6 +41,7 @@ type tableRow struct {
 	cleanupSampledAt     *time.Time
 	statementEndedAt     *time.Time // when the end of the table's last rebuild or cleanup was decided
 	cleanupSeconds       *float64   // the duration of its last completed cleanup (recordedSeconds)
+	namedAt              time.Time  // when a process last stamped it as one its setting names (stamp)
 }
 
 // indexRow is one index's row of index_upkeep.
@@ -80,7 +81,6 @@ type startReadings struct {
 	NewFilenode uint32         `json:"new_filenode,omitempty"`
 }
 
-// readings decodes a start's readings, the zero value where they do not decode.
 func readings(raw []byte) startReadings {
 	var r startReadings
 	_ = json.Unmarshal(raw, &r)
@@ -130,7 +130,7 @@ func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 	rows, err := u.store.Pool.Query(ctx, `select table_name, option_owned, first_seen_option_off, cycle_due_at, held, rebuilt,
 		last_rebuild_at, cleanup_started_at, cleanup_instance_start, cleanup_backend, cleanup_backend_start, cleanup_readings,
-		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at, statement_ended_at, cleanup_seconds
+		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at, statement_ended_at, cleanup_seconds, named_at
 		from public.index_upkeep_tables`)
 	if err != nil {
 		return nil, fmt.Errorf("read the upkeep's tables: %w", err)
@@ -139,7 +139,8 @@ func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 		t := &tableRow{}
 		err := row.Scan(&t.name, &t.optionOwned, &t.firstSeenOff, &t.cycleDueAt, &t.held, &t.rebuilt, &t.lastRebuildAt,
 			&t.cleanupStartedAt, &t.cleanupInstanceStart, &t.cleanupBackend, &t.cleanupBackendStart, &t.cleanupReadings,
-			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt, &t.statementEndedAt, &t.cleanupSeconds)
+			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt, &t.statementEndedAt, &t.cleanupSeconds,
+			&t.namedAt)
 		return t, err
 	})
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // catalogTable is a table a pass reads from the catalog: its option, its counters, whether it is a
@@ -22,7 +23,6 @@ type catalogTable struct {
 	oid          uint32
 	option       string // vacuum_index_cleanup as the catalog holds it, "" where it is not set
 	upd, del     int64
-	vacuumCount  int64
 	partition    bool
 	graphs       []catalogIndex
 }
@@ -45,7 +45,7 @@ func (i catalogIndex) qualified() string { return i.schema + "." + i.name }
 const catalogTables = `select n.nspname, c.relname, c.oid,
 	coalesce((select o.option_value from pg_catalog.pg_options_to_table(c.reloptions) o
 		where o.option_name = 'vacuum_index_cleanup'), ''),
-	coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0), coalesce(s.vacuum_count, 0),
+	coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0),
 	exists (select from pg_catalog.pg_inherits i join pg_catalog.pg_class p on p.oid = i.inhparent
 		join pg_catalog.pg_namespace pn on pn.oid = p.relnamespace
 		where i.inhrelid = c.oid and pn.nspname = 'public' and p.relname = 'meaning_vectors')
@@ -78,18 +78,18 @@ func leftoverOf(name string) string {
 	return ""
 }
 
-// readCatalog reads the tables a pass decides on: each table that holds an HNSW index and the
-// setting names, and each table the record names, by its schema-qualified name. A graph is a
-// valid HNSW index that the retired list does not name and that is no leftover of another graph of
+// readCatalog reads, through q, the tables a pass decides on: each table that holds an HNSW index
+// and the setting names, and each table the record names, by its schema-qualified name. A graph is
+// a valid HNSW index that the retired list does not name and that is no leftover of another graph of
 // its table, as a _ccold that a cancelled swap left valid would be.
-func (u *Upkeep) readCatalog(ctx context.Context, recorded []string) (map[string]*catalogTable, error) {
-	rows, err := u.store.Pool.Query(ctx, catalogTables, recorded)
+func (u *Upkeep) readCatalog(ctx context.Context, q store.Queryer, recorded []string) (map[string]*catalogTable, error) {
+	rows, err := q.Query(ctx, catalogTables, recorded)
 	if err != nil {
 		return nil, fmt.Errorf("read the named tables: %w", err)
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*catalogTable, error) {
 		t := &catalogTable{}
-		err := row.Scan(&t.schema, &t.name, &t.oid, &t.option, &t.upd, &t.del, &t.vacuumCount, &t.partition)
+		err := row.Scan(&t.schema, &t.name, &t.oid, &t.option, &t.upd, &t.del, &t.partition)
 		return t, err
 	})
 	if err != nil {
@@ -109,7 +109,7 @@ func (u *Upkeep) readCatalog(ctx context.Context, recorded []string) (map[string
 	if len(oids) == 0 {
 		return tables, nil
 	}
-	rows, err = u.store.Pool.Query(ctx, catalogGraphs, oids)
+	rows, err = q.Query(ctx, catalogGraphs, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read the named tables' graphs: %w", err)
 	}
@@ -213,9 +213,11 @@ func (u *Upkeep) backendAlive(ctx context.Context, pid uint32, backendStart time
 }
 
 // otherBuilds counts the index builds of this database, pg_stat_progress_create_index's rows, and
-// answers the tables they build on.
+// answers the tables they build on, 0 for a build whose table PostgreSQL does not show this login:
+// it shows another role's relid as null unless the login holds pg_read_all_stats or that role's
+// privileges.
 func (u *Upkeep) otherBuilds(ctx context.Context) ([]uint32, error) {
-	rows, err := u.store.Pool.Query(ctx, `select relid from pg_catalog.pg_stat_progress_create_index
+	rows, err := u.store.Pool.Query(ctx, `select coalesce(relid, 0) from pg_catalog.pg_stat_progress_create_index
 		where datname = pg_catalog.current_database()`)
 	if err != nil {
 		return nil, fmt.Errorf("read the index builds of this database: %w", err)

@@ -208,6 +208,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_RETIRED": "public.a_all"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES": func(t *testing.T) {
+		if resolveWith(t, hooks(nil)).IndexUpkeep.NoPasses {
+			t.Error("unset: no passes = true, want false")
+		}
+		if !resolveWith(t, hooks(map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES": " 1 "})).IndexUpkeep.NoPasses {
+			t.Error("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES=1: no passes = false, want true")
+		}
+		for _, raw := range []string{"0", "true", "yes"} {
+			refusedWith(t, hooks(map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES": raw}), "DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 })
 
 // TestADeploymentGaugeBesideTheFixedGaugeIsRefused: a test process's fixed gauge stands in for

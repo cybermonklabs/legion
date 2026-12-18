@@ -62,13 +62,14 @@ func (u *Upkeep) abandon(b *begun) {
 }
 
 // startRebuild records the start of graph's rebuild, logs it and sends the REINDEX INDEX
-// CONCURRENTLY on a goroutine of its own, which ends it (runRebuild); it answers once the statement
-// is on its way, or where it could not begin. wanted is the transaction ID of the want the rebuild
-// is for, 0 for a cycle's rebuild.
-func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph catalogIndex, population float64, reading map[string]any, wanted uint64) error {
+// CONCURRENTLY on a goroutine of its own, which ends it (runRebuild). It answers whether the
+// statement began: true once it is on its way, false where begin could not take the slot or the key,
+// or a step before the statement failed. wanted is the transaction ID of the want the rebuild is
+// for, 0 for a cycle's rebuild.
+func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph catalogIndex, population float64, reading map[string]any, wanted uint64) (bool, error) {
 	b, ok, err := u.begin(ctx, store.MaintenanceReindexApplication, table, reading)
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 	// The OID the rebuild starts from is read on its own session right before it, so an operator's
 	// earlier rebuild, which the record never saw, is not taken for this one.
@@ -76,7 +77,7 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 	if err := b.conn.QueryRow(ctx, `select c.oid from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = $1 and c.relname = $2`, graph.schema, graph.name).Scan(&oid); err != nil {
 		u.abandon(b)
-		return fmt.Errorf("read the OID of %s: %w", graph.qualified(), err)
+		return false, fmt.Errorf("read the OID of %s: %w", graph.qualified(), err)
 	}
 	// The horizon is the snapshot xmin of the rebuild's own session, read after its start and before
 	// its REINDEX. The build's scan and its validation each take a snapshot after this read, and
@@ -87,25 +88,25 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 	var horizonText string
 	if err := b.conn.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizonText); err != nil {
 		u.abandon(b)
-		return fmt.Errorf("read the horizon of %s's rebuild: %w", graph.qualified(), err)
+		return false, fmt.Errorf("read the horizon of %s's rebuild: %w", graph.qualified(), err)
 	}
 	horizon, err := strconv.ParseUint(horizonText, 10, 64)
 	if err != nil {
 		u.abandon(b)
-		return fmt.Errorf("read the horizon %q of %s's rebuild: %w", horizonText, graph.qualified(), err)
+		return false, fmt.Errorf("read the horizon %q of %s's rebuild: %w", horizonText, graph.qualified(), err)
 	}
 	encoded, err := json.Marshal(startReadings{Reading: reading, SizeBefore: graph.size, Population: population, Memory: u.config.BuildMemory,
 		Wanted: wanted != 0, Horizon: horizon})
 	if err != nil {
 		u.abandon(b)
-		return fmt.Errorf("encode the readings of %s's rebuild: %w", graph.qualified(), err)
+		return false, fmt.Errorf("encode the readings of %s's rebuild: %w", graph.qualified(), err)
 	}
 	if err := u.exec(ctx, "record the start of "+graph.qualified(), `update public.index_upkeep set rebuild_started_at = $2,
 		rebuild_instance_start = $3, rebuild_backend = $4, rebuild_backend_start = $5, rebuild_workers = $6, rebuild_readings = $7,
 		index_oid = $8 where index_name = $1`, graph.qualified(), b.at, b.instanceStart, b.backend, b.backendStart, u.config.BuildWorkers,
 		encoded, oid); err != nil {
 		u.abandon(b)
-		return err
+		return false, err
 	}
 	line := []any{"table", table.qualified(), "statement", StatementRebuild, "index", graph.qualified(), "workers", u.config.BuildWorkers,
 		"memory", u.config.BuildMemory, "horizon", horizon}
@@ -116,7 +117,7 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 	end := rebuildEnd{table: table.qualified(), index: graph.qualified(), oid: oid, sizeBefore: graph.size, population: population,
 		workers: u.config.BuildWorkers, memory: u.config.BuildMemory, reading: reading, started: b.at, horizon: horizon}
 	go u.runRebuild(ctx, b, graph, end)
-	return nil
+	return true, nil
 }
 
 // runRebuild runs graph's REINDEX INDEX CONCURRENTLY on b's connection, pinned with the cycle's
@@ -130,7 +131,7 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 func (u *Upkeep) runRebuild(ctx context.Context, b *begun, graph catalogIndex, end rebuildEnd) {
 	defer u.release()
 	locking := u.store.IndexBuildLocking()
-	locking.IndexBuildTimeout = u.rebuildWait()
+	locking.IndexBuildTimeout = u.config.RebuildWait
 	// UPKP keeps any other maintenance statement from running beside this one, so the watch of the
 	// rebuild's own waits has no maintenance backend to give way to.
 	locking.GiveWay = nil
@@ -394,33 +395,34 @@ const cycleCleanupSession = `select set_config('lock_timeout', $1, false), set_c
 const CycleCleanupLockWait = 30 * time.Second
 
 // startCleanup records the start of table's cycle cleanup with its vacuum_count, logs it and sends
-// the VACUUM on a goroutine of its own, which ends it (runCleanup).
-func (u *Upkeep) startCleanup(ctx context.Context, table *catalogTable, reading map[string]any) error {
+// the VACUUM on a goroutine of its own, which ends it (runCleanup). It answers whether the statement
+// began, as startRebuild does.
+func (u *Upkeep) startCleanup(ctx context.Context, table *catalogTable, reading map[string]any) (bool, error) {
 	b, ok, err := u.begin(ctx, store.MaintenanceCleanupApplication, table, reading)
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 	var count int64
 	if err := b.conn.QueryRow(ctx, `select coalesce(pg_catalog.pg_stat_get_vacuum_count($1), 0)`, table.oid).Scan(&count); err != nil {
 		u.abandon(b)
-		return fmt.Errorf("read the vacuum count of %s: %w", table.qualified(), err)
+		return false, fmt.Errorf("read the vacuum count of %s: %w", table.qualified(), err)
 	}
 	encoded, err := json.Marshal(startReadings{Reading: reading})
 	if err != nil {
 		u.abandon(b)
-		return fmt.Errorf("encode the readings of %s's cleanup: %w", table.qualified(), err)
+		return false, fmt.Errorf("encode the readings of %s's cleanup: %w", table.qualified(), err)
 	}
 	if err := u.exec(ctx, "record the cleanup start of "+table.qualified(), `update public.index_upkeep_tables set cleanup_started_at = $2,
 		cleanup_instance_start = $3, cleanup_backend = $4, cleanup_backend_start = $5, cleanup_readings = $6, cleanup_vacuum_count = $7,
 		cleanup_phase = null, cleanup_index_scans = null, cleanup_sampled_at = null where table_name = $1`,
 		table.qualified(), b.at, b.instanceStart, b.backend, b.backendStart, encoded, count); err != nil {
 		u.abandon(b)
-		return err
+		return false, err
 	}
 	u.log().Info(LineStarted, append(append([]any{"table", table.qualified(), "statement", StatementCleanup},
 		readingFields(reading)...), "backend", b.backend)...)
 	go u.runCleanup(ctx, b)
-	return nil
+	return true, nil
 }
 
 // runCleanup runs the cycle's VACUUM (INDEX_CLEANUP ON, PARALLEL 0) of b's table on b's connection,
@@ -534,12 +536,4 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) bool {
 		u.log().Info(LineCleanup, fields...)
 	}
 	return false
-}
-
-// rebuildWait is a rebuild's lock_timeout: the configuration's RebuildWait, or the constant.
-func (u *Upkeep) rebuildWait() time.Duration {
-	if u.config.RebuildWait > 0 {
-		return u.config.RebuildWait
-	}
-	return RebuildWait
 }

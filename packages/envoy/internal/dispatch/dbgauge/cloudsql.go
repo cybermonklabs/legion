@@ -93,8 +93,8 @@ func ParseConnectionName(name string) (CloudSQL, error) {
 	return CloudSQL{Project: name[:regionAt], Region: name[regionAt+1 : instanceAt], Instance: name[instanceAt+1:]}, nil
 }
 
-// connectionName is the instance's connection name.
-func (g CloudSQL) connectionName() string { return g.Project + ":" + g.Region + ":" + g.Instance }
+// ConnectionName is the instance's connection name, <project>:<region>:<instance>.
+func (g CloudSQL) ConnectionName() string { return g.Project + ":" + g.Region + ":" + g.Instance }
 
 // databaseID is the database_id label of the instance's monitored resource, <project>:<instance>.
 func (g CloudSQL) databaseID() string { return g.Project + ":" + g.Instance }
@@ -141,7 +141,7 @@ func (g CloudSQL) Capture(ctx context.Context, dir string) (Reading, error) {
 	if len(entries) != 0 {
 		return Reading{}, fmt.Errorf("the capture directory %s is not empty; a capture never overwrites one", dir)
 	}
-	rec := &recorder{dir: dir, record: CaptureRecord{ConnectionName: g.connectionName(), PageSize: g.pageSize()}}
+	rec := &recorder{dir: dir, record: CaptureRecord{ConnectionName: g.ConnectionName(), PageSize: g.pageSize()}}
 	reading, readErr := g.read(ctx, rec)
 	return reading, errors.Join(readErr, rec.close())
 }
@@ -235,10 +235,10 @@ func (g CloudSQL) read(ctx context.Context, rec *recorder) (Reading, error) {
 	}
 	cores, err := tierCores(instance.Settings.Tier)
 	if err != nil {
-		return Reading{}, fmt.Errorf("the Cloud SQL Admin API's instance %s: %w", g.connectionName(), err)
+		return Reading{}, fmt.Errorf("the Cloud SQL Admin API's instance %s: %w", g.ConnectionName(), err)
 	}
 	if instance.Settings.DataDiskSizeGB <= 0 {
-		return Reading{}, fmt.Errorf("the Cloud SQL Admin API's instance %s carries no settings.dataDiskSizeGb", g.connectionName())
+		return Reading{}, fmt.Errorf("the Cloud SQL Admin API's instance %s carries no settings.dataDiskSizeGb", g.ConnectionName())
 	}
 	cpuStart := end.Add(-Window)
 	utilization, err := g.series(ctx, client, token, rec, cpuUtilizationMetric, cpuStart, end)
@@ -362,7 +362,7 @@ type adminInstance struct {
 // instance is the Admin API's instance: projects.instances.get.
 func (g CloudSQL) instance(ctx context.Context, client *http.Client, token string, rec *recorder) (adminInstance, error) {
 	endpoint := orDefault(g.AdminBase, defaultAdminBase) + "/v1/projects/" + url.PathEscape(g.Project) + "/instances/" + url.PathEscape(g.Instance)
-	read := fmt.Sprintf("the Cloud SQL Admin API's read of instance %s (cloudsql.instances.get)", g.connectionName())
+	read := fmt.Sprintf("the Cloud SQL Admin API's read of instance %s (cloudsql.instances.get)", g.ConnectionName())
 	body, err := get(ctx, client, token, endpoint, "instance.json", read, rec)
 	if err != nil {
 		return adminInstance{}, err
@@ -428,8 +428,7 @@ type timeSeriesAnswer struct {
 }
 
 // series is the instance's aligned points of one metric from start to end, oldest first, through
-// projects.timeSeries.list, following its pages. A window with no point is the empty slice, which
-// each caller refuses.
+// projects.timeSeries.list, following its pages.
 func (g CloudSQL) series(ctx context.Context, client *http.Client, token string, rec *recorder, metric string, start, end time.Time) ([]point, error) {
 	endpoint := orDefault(g.MonitoringBase, defaultMonitoringBase) + "/v3/projects/" + url.PathEscape(g.Project) + "/timeSeries"
 	read := fmt.Sprintf("Cloud Monitoring's read of %s for %s (monitoring.timeSeries.list)", metric, g.databaseID())

@@ -19,7 +19,10 @@ body: |-
   snapshot xmin it read before its `REINDEX`, and a wanted table's rebuilds take turns with a due
   cycle's until that cycle has been due for half `_CYCLE_DEADLINE`, and only while the last
   recorded durations of the wanted rebuild and of the cycle's statements left show room before
-  `_CYCLE_DEADLINE`: while one of them has none, the cycle goes first.
+  `_CYCLE_DEADLINE`: while one of them has none, the cycle goes first. Every server process records
+  once a minute which tables its own setting names, and a pass resets the option of a table, and
+  forgets it, only once no server has stamped it for 10 minutes, so while a roll that changes the
+  setting runs servers of the old setting beside servers of the new, neither undoes the other.
 time: 2026-12-17T14:01:01Z
 custom:
   Issue: INFRA-8789

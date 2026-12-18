@@ -90,7 +90,11 @@ func TestTheFreezePopulationHoldsEveryVacuumableTableAndNoSharedCatalog(t *testi
 // TOAST table is frozen, that table is the oldest relation, at its TOAST table's age, which is
 // older than its own relfrozenxid; a read of the main table alone, the control, gives the smaller
 // age. Both reads run in one transaction, whose age() reads one stable transaction ID, since the
-// other tests' databases on the same server take transaction IDs meanwhile.
+// other tests' databases on the same server take transaction IDs meanwhile. A session that holds a
+// snapshot in the test's database, as an autoanalyze of a catalog the fixture changed does, holds
+// back the horizon a VACUUM freezes to, so a freeze can leave another relation at the TOAST table's
+// age, which Oldest would then break by name; the fixture freezes again until every other relation
+// is younger.
 func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -122,12 +126,24 @@ func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `vacuum (freeze) `+strings.Join(others, ", ")); err != nil {
-		t.Fatalf("freeze every other relation: %v", err)
+	freeze := func() bool {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, `vacuum (freeze) `+strings.Join(others, ", ")); err != nil {
+			t.Fatalf("freeze every other relation: %v", err)
+		}
+		if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toasty`); err != nil {
+			t.Fatalf("freeze toasty's heap alone: %v", err)
+		}
+		var younger bool
+		if err := db.Pool.QueryRow(ctx, `select (select age(t.relfrozenxid) from pg_class c join pg_class t on t.oid = c.reltoastrelid
+				where c.oid = 'toasty'::regclass)
+			> (select max(greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0))) from pg_class c left join pg_class t on t.oid = c.reltoastrelid
+				where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and c.oid <> 'toasty'::regclass)`).Scan(&younger); err != nil {
+			t.Fatal(err)
+		}
+		return younger
 	}
-	if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toasty`); err != nil {
-		t.Fatalf("freeze toasty's heap alone: %v", err)
-	}
+	testwait.Eventually(t, "every relation but toasty's TOAST table frozen younger than it", freeze)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

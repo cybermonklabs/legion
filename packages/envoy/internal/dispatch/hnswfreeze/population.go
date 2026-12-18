@@ -16,7 +16,7 @@ const FreezePopulation = `c.relkind in ('r', 'm') and c.relpersistence <> 't' an
 	pg_catalog.has_table_privilege(c.oid, 'MAINTAIN') or pg_catalog.pg_has_role(
 		(select d.datdba from pg_catalog.pg_database d where d.datname = pg_catalog.current_database()), 'USAGE'))`
 
-// HNSWIndexed is the condition, over pg_class c, that c holds an HNSW index (R1 and R3's tables).
+// HNSWIndexed is the condition, over pg_class c, that c holds an HNSW index.
 const HNSWIndexed = `exists (select 1 from pg_catalog.pg_index i
 	join pg_catalog.pg_class idx on idx.oid = i.indexrelid
 	join pg_catalog.pg_am am on am.oid = idx.relam
