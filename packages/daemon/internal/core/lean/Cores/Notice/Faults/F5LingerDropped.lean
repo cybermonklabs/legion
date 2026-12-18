@@ -30,11 +30,11 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
-def treeDone : Event := .holder r1 ⟨.running, false⟩ 1
+def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1]
+def treeDone : Event := .holder r1 ⟨.running, false⟩ 2
 
-/-- The notice `before` holds: published once to role 1, at 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+/-- The notice `before` holds: published once to role 1, at 0, and that publish answered. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, false⟩
 
 /-- Clause 1 fails for the plant at the holder event: it removes the held notice with no session
 having taken it and with no outage write. -/

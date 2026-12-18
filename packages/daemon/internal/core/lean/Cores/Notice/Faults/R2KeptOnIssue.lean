@@ -26,11 +26,11 @@ def rules : Rules :=
 
 def step : StepFn := rules.step
 
-def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0]
+def before : State := after [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1]
 def hour : Event := .tick 15
 
-/-- The notice `before` holds: published once to role 1, at 0. -/
-def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0⟩
+/-- The notice `before` holds: published once to role 1, at 0, and that publish answered. -/
+def waiting : Notice := ⟨1, r1, .plain, 0, 1, false, 0, false⟩
 
 /-- Clause 1 fails for the plant at the tick that ends the recipient's bound: it removes the plain
 notice with an issue write only, with no session having taken it and with no outage write. -/

@@ -77,35 +77,58 @@ theorem mid_split {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice}
             exact absurd (hyx ▸ hxa) ha
           · rfl
         exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
-  | expired m tm =>
+  | expired m t' tm =>
     cases hf : find m s.notices with
     | none =>
-      have hm : mid l s (.expired m tm) = (clocked s (.expired m tm), []) := by
+      have hm : mid l s (.expired m t' tm) = (clocked s (.expired m t' tm), []) := by
         simp [mid, Rules.apply, find_clocked, hf]
       have hmx : m ≠ x.id := by
         rintro rfl; rw [hxn] at hf; rw [hf] at hx; cases hx
-      have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
+      have hev : evolve l s (.expired m t' tm) x = (some x, []) := by simp [evolve, hmx]
       exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
     | some y =>
       have hym := (find_some hf).2
-      have hm : mid l s (.expired m tm) =
-          ({ clocked s (.expired m tm) with
-              notices := update m (expire l (clocked s (.expired m tm)) y).1 s.notices },
-            (expire l (clocked s (.expired m tm)) y).2) := by
+      have hm : mid l s (.expired m t' tm) =
+          ({ clocked s (.expired m t' tm) with
+              notices := update m (expire l (clocked s (.expired m t' tm)) y t').1 s.notices },
+            (expire l (clocked s (.expired m t' tm)) y t').2) := by
         simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩
       by_cases hmn : m = n
       · subst hmn
         have hyx : y = x := Option.some.inj (hf.symm.trans hx)
         subst hyx
-        have hev : evolve l s (.expired m tm) y = expire l (clocked s (.expired m tm)) y := by
+        have hev : evolve l s (.expired m t' tm) y = expire l (clocked s (.expired m t' tm)) y t' := by
           simp [evolve, hym]
         exact ⟨[], by rw [hm, hev]; simp, by simp⟩
       · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
-        have hev : evolve l s (.expired m tm) x = (some x, []) := by simp [evolve, hmx]
-        have hky := keeps_expire l (clocked s (.expired m tm)) y
-        refine ⟨(expire l (clocked s (.expired m tm)) y).2, by rw [hm, hev]; rfl, ?_⟩
+        have hev : evolve l s (.expired m t' tm) x = (some x, []) := by simp [evolve, hmx]
+        have hky := keeps_expire l (clocked s (.expired m t' tm)) y t'
+        refine ⟨(expire l (clocked s (.expired m t' tm)) y t').2, by rw [hm, hev]; rfl, ?_⟩
         intro g hg hgn
         exact absurd (hym.symm.trans ((hky.2 g hg).symm.trans hgn)) hmn
+  | taken m t' tm =>
+    cases hf : find m s.notices with
+    | none =>
+      have hm : mid l s (.taken m t' tm) = (clocked s (.taken m t' tm), []) := by
+        simp [mid, Rules.apply, find_clocked, hf]
+      have hmx : m ≠ x.id := by
+        rintro rfl; rw [hxn] at hf; rw [hf] at hx; cases hx
+      have hev : evolve l s (.taken m t' tm) x = (some x, []) := by simp [evolve, hmx]
+      exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
+    | some y =>
+      have hym := (find_some hf).2
+      have hm : mid l s (.taken m t' tm) =
+          ({ clocked s (.taken m t' tm) with notices := update m none s.notices }, []) := by
+        simp [mid, Rules.apply, find_clocked, hf]; exact ⟨rfl, rfl⟩
+      by_cases hmn : m = n
+      · subst hmn
+        have hyx : y = x := Option.some.inj (hf.symm.trans hx)
+        subst hyx
+        have hev : evolve l s (.taken m t' tm) y = (none, []) := by simp [evolve, hym, takeCopy]
+        exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
+      · have hmx : m ≠ x.id := fun h => hmn (h.trans hxn)
+        have hev : evolve l s (.taken m t' tm) x = (some x, []) := by simp [evolve, hmx]
+        exact ⟨[], by rw [hm, hev]; rfl, by simp⟩
   | holder t h tm =>
     refine ⟨holderStarts s.notices t h, rfl, fun g hg hgn => ?_⟩
     obtain ⟨-, z, -, -, rfl⟩ := mem_holderStarts hg
@@ -290,9 +313,9 @@ theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Ou
     · rw [moveOn_some_plain h] at hk; cases hk
     · simp at h; subst h; rfl
 
-theorem expire_upgrade_target {l : Limits} {σ : State} {x y : Notice}
-    (h : (expire l σ x).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
-  rcases expire_cases l σ x with ⟨-, -, he⟩ | he <;> rw [he] at h
+theorem expire_upgrade_target {l : Limits} {σ : State} {x y : Notice} {t : Target}
+    (h : (expire l σ x t).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
+  rcases expire_cases l σ x t with ⟨-, -, he⟩ | he <;> rw [he] at h
   · rw [moveOn_some_plain h] at hk; cases hk
   · simp at h; subst h; rfl
 
@@ -301,7 +324,8 @@ theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
     (hpre : ∀ x ∈ s.notices, x.kind = .upgrade → x.target ≠ .controller) :
     ∀ z ∈ (mid l s e).1.notices, z.kind = .upgrade → z.target ≠ .controller := by
   rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, hf, -, hm⟩ |
-      ⟨n, tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] <;> intro z hz hk
+      ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨n, t', tm, x, rfl, hf, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+      rw [hm] <;> intro z hz hk
   · rcases List.mem_append.mp hz with hz | hz
     · exact hpre z hz hk
     · have hz' := Option.mem_toList.mp hz
@@ -321,7 +345,10 @@ theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
   · rcases mem_update hz with hz | hz
     · exact hpre z hz hk
     · rw [expire_upgrade_target hz hk]; exact hpre x (find_some hf).1 (by
-        have := ((keeps_expire l _ x).1 z hz).2.2.1; rw [← this]; exact hk)
+        have := ((keeps_expire l _ x t').1 z hz).2.2.1; rw [← this]; exact hk)
+  · rcases mem_update hz with hz | hz
+    · exact hpre z hz hk
+    · simp at hz
   · have hz' : z ∈ (setHolder (clocked s _) t h).notices := hz
     rw [setHolder_notices] at hz'
     exact hpre z hz' hk

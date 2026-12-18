@@ -47,6 +47,10 @@ open Notice Notice.Cases
 /-- The conflict notice raised to role 1, whose session runs: published there. -/
 def raised : List Event := [ctlUp, role1 up, .raise 1 r1 .plain 0]
 
+/-- The same, with Envoy's answer `held` to the publish, at 1: a notice whose publish has no answer
+stays put (#10368), so a holder change moves it on only once its publish is answered. -/
+def answered : List Event := raised ++ [.result 1 1 .held 1]
+
 /-- Each notice the core holds after `es`, with where it waits. -/
 def waiting (es : List Event) : List (Id × Target) :=
   (after es).notices.map fun x => (x.id, x.target)
@@ -56,10 +60,10 @@ def states : List HolderState :=
   [.running, .startable, .notStartable, .suspended, .notAdmitted, .none]
 
 /-- A project pause told while the notice waits: the controller running and not eligible. -/
-def ctlPaused : Event := .holder .controller ⟨.running, false⟩ 1
+def ctlPaused : Event := .holder .controller ⟨.running, false⟩ 2
 
 /-- A project pause told while the notice waits: role 1's session running and not eligible. -/
-def rolePaused : Event := .holder r1 ⟨.running, false⟩ 1
+def rolePaused : Event := .holder r1 ⟨.running, false⟩ 2
 
 /-- #9473's "live session" (`smLive`): the role's session takes the forward. Core input: Envoy's
 answer `reached` to the publish to the running holder. The core publishes at the raise and removes
@@ -79,14 +83,16 @@ info: 'Notice.ConflictRows.live_reached' does not depend on any axioms
 `notify.ErrNotDelivered` with reason `receipt_timeout` or `delivery_failed`,
 `stall_model_delivery_test.go:747-750`). Core input: Envoy's answer `failed`, for both. The core
 publishes the notice again to the role at once. It still waits there under the bound of its first
-publish (sent at 0), so it goes to the controller at the first event at or past that bound (tick
-15), not at 16, 15 ms after the second publish. -/
+publish (sent at 0): once Envoy answers the second publish (`held`, at 2), it goes to the controller
+at the first event at or past that bound (tick 15), not at 16, 15 ms after the second publish. -/
 theorem not_delivered_publishes_again :
     lastEffects (raised ++ [.result 1 1 .failed 1]) = [.deliver 1 1 2] ∧
     waiting (raised ++ [.result 1 1 .failed 1]) = [(1, r1)] ∧
-    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 14]) = [] ∧
-    lastEffects (raised ++ [.result 1 1 .failed 1, .tick 14, .tick 15]) = [.escalate 1 3] ∧
-    waiting (raised ++ [.result 1 1 .failed 1, .tick 14, .tick 15]) = [(1, .controller)] := by
+    lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14]) = [] ∧
+    lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14, .tick 15]) =
+      [.escalate 1 3] ∧
+    waiting (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14, .tick 15]) =
+      [(1, .controller)] := by
   decide
 
 /--
@@ -141,13 +147,13 @@ info: 'Notice.ConflictRows.no_subscriber_kept_then_controller' does not depend o
 
 /-- A role with no claim (holder `none`, eligible or not). The core sends the notice to the
 controller at once: at the raise (attempt 1), and when the claim goes while the notice waits at the
-role (attempt 2). -/
+role, its publish answered (attempt 2). -/
 theorem no_claim_to_controller :
     (∀ el ∈ [false, true],
       lastEffects [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
       waiting [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [(1, .controller)] ∧
-      lastEffects (raised ++ [.holder r1 ⟨.none, el⟩ 1]) = [.escalate 1 2] ∧
-      waiting (raised ++ [.holder r1 ⟨.none, el⟩ 1]) = [(1, .controller)]) := by
+      lastEffects (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [.escalate 1 2] ∧
+      waiting (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [(1, .controller)]) := by
   decide
 
 /--
@@ -176,13 +182,14 @@ info: 'Notice.ConflictRows.released_delivers_and_starts' does not depend on any 
 /-- #9473's active pause (`smActivePause`, and a case whose model state is paused,
 `stall_model_delivery_test.go:1211-1238`): the project is paused. Core input: the role's holder not
 eligible, whatever its state. With the controller running and eligible, the core sends the notice to
-the controller at once: at the raise, and when the pause comes while the notice waits at the role. -/
+the controller at once: at the raise, and when the pause comes while the notice waits at the role,
+its publish answered. -/
 theorem paused_to_controller :
     (∀ st ∈ states,
       lastEffects [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
       waiting [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [(1, .controller)] ∧
-      lastEffects (raised ++ [.holder r1 ⟨st, false⟩ 1]) = [.escalate 1 2] ∧
-      waiting (raised ++ [.holder r1 ⟨st, false⟩ 1]) = [(1, .controller)]) := by
+      lastEffects (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [.escalate 1 2] ∧
+      waiting (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [(1, .controller)]) := by
   decide
 
 /--
@@ -208,15 +215,15 @@ info: 'Notice.ConflictRows.paused_with_controller_to_outage' does not depend on 
 
 /-- One project pause makes the owner and the controller not eligible (R14; `State.lean`'s
 `Holder`). The runner tells the core the controller's holder event first, and then each role's. While
-the notice waits at the owner, the controller's event changes nothing, since the owner still takes
-the notice; the owner's event writes it into the outage item. No event of the run publishes the
-notice to the controller. -/
+the notice waits at the owner, its publish answered, the controller's event changes nothing, since
+the owner still takes the notice; the owner's event writes it into the outage item. No event of the
+run publishes the notice to the controller. -/
 theorem paused_controller_first_never_published :
-    lastEffects (raised ++ [ctlPaused]) = [] ∧
-    waiting (raised ++ [ctlPaused]) = [(1, r1)] ∧
-    lastEffects (raised ++ [ctlPaused, rolePaused]) = [.outage 1] ∧
-    waiting (raised ++ [ctlPaused, rolePaused]) = [] ∧
-    ∀ i ∈ List.range 5, ∀ f ∈ effectsAt step l (raised ++ [ctlPaused, rolePaused]) i,
+    lastEffects (answered ++ [ctlPaused]) = [] ∧
+    waiting (answered ++ [ctlPaused]) = [(1, r1)] ∧
+    lastEffects (answered ++ [ctlPaused, rolePaused]) = [.outage 1] ∧
+    waiting (answered ++ [ctlPaused, rolePaused]) = [] ∧
+    ∀ i ∈ List.range 6, ∀ f ∈ effectsAt step l (answered ++ [ctlPaused, rolePaused]) i,
       f.escalates 1 = false := by
   decide
 
@@ -226,12 +233,13 @@ info: 'Notice.ConflictRows.paused_controller_first_never_published' depends on a
 #guard_msgs in #print axioms paused_controller_first_never_published
 
 /-- Why the runner tells the controller's pause first: told the other way, the owner's event sends
-the notice to the paused controller (attempt 2), and the controller's event then writes it into the
-outage item. -/
+the notice to the paused controller (attempt 2), and once Envoy answers that publish, the notice
+goes into the outage item. -/
 theorem paused_owner_first_publishes :
-    lastEffects (raised ++ [rolePaused]) = [.escalate 1 2] ∧
-    lastEffects (raised ++ [rolePaused, ctlPaused]) = [.outage 1] ∧
-    waiting (raised ++ [rolePaused, ctlPaused]) = [] := by
+    lastEffects (answered ++ [rolePaused]) = [.escalate 1 2] ∧
+    lastEffects (answered ++ [rolePaused, ctlPaused]) = [] ∧
+    lastEffects (answered ++ [rolePaused, ctlPaused, .result 1 2 .held 2]) = [.outage 1] ∧
+    waiting (answered ++ [rolePaused, ctlPaused, .result 1 2 .held 2]) = [] := by
   decide
 
 /--

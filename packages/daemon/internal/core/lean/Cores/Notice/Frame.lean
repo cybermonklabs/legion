@@ -40,10 +40,12 @@ theorem step_effOk (l : Limits) (s : State) (e : Event) :
   rw [step_snd, List.mem_append] at hg
   rcases hg with hg | hg
   · rcases mid_cases l s e with ⟨n, t, k, tm, rfl, -, hm⟩ | ⟨n, a, o, tm, x, rfl, -, -, hm⟩ |
-        ⟨n, tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;> rw [hm] at hg ⊢
+        ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨n, t', tm, x, rfl, -, hm⟩ | ⟨t, h, tm, rfl, hm⟩ | ⟨-, hm⟩ <;>
+        rw [hm] at hg ⊢
     · exact (effOk_congr rfl rfl g).mpr (effOk_publish l _ _ g hg)
     · exact (effOk_congr rfl rfl g).mpr (effOk_onResult l _ x o g hg)
-    · exact (effOk_congr rfl rfl g).mpr (effOk_expire l _ x g hg)
+    · exact (effOk_congr rfl rfl g).mpr (effOk_expire l _ x t' g hg)
+    · simp at hg
     · obtain ⟨hs, x, -, -, rfl⟩ := mem_holderStarts hg
       show (holderOf (setHolder (clocked s _) t h) t).startable = true
       rw [holderOf_setHolder_self]; exact hs

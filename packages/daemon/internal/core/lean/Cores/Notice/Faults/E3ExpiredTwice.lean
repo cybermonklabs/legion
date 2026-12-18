@@ -4,16 +4,16 @@ import Cores.Notice.Cases
 # E3: a dead letter escalated twice
 
 LEGION's rule of 2026-12-18 04:39Z: "a dead letter that arrives after the bound's escalation, or a
-second dead letter, changes nothing". A dead letter is of the recipient's copy, so once the notice
-went to the controller, the controller got it; a step that publishes it to the controller again at
-a later dead letter tells the controller twice.
+second dead letter, changes nothing". A dead letter of the recipient's copy that comes once the
+notice went to the controller is late: the controller got the notice, and a step that publishes it
+to the controller again at that dead letter tells the controller twice.
 
 The plant: the model with its expire rule publishing a notice at the controller to the controller
-again. It breaks `EscalatedAtMostOnce` clause 2 at a second dead letter (`refutes`: dead letters at
-12 and 13) and at a dead letter after the bound's escalation (`refutes_late`: the bound at 15, the
-dead letter at 18): each publishes the notice to the controller a second time at an event that is no
-answer that the publish there failed. `control` and `control_late` prove that the model meets the
-same instances: the later dead letter changes nothing.
+again at a dead letter of the recipient's copy. It breaks `EscalatedAtMostOnce` clause 2 at a second
+dead letter (`refutes`: dead letters at 12 and 13) and at a dead letter after the bound's escalation
+(`refutes_late`: the bound at 15, the dead letter at 18): each publishes the notice to the controller
+a second time at an event that is no answer that the publish there failed. `control` and
+`control_late` prove that the model meets the same instances: the later dead letter changes nothing.
 -/
 
 namespace Notice.Faults.E3ExpiredTwice
@@ -22,21 +22,22 @@ open Notice Notice.Cases
 
 def rules : Rules :=
   { Rules.model with
-    expire := fun l s x =>
-      match x.target with
-      | .role _ => moveOn l s x
-      | .controller => (some (bump x), sendTo (bump x)) }
+    expire := fun l s x t =>
+      match x.target, t with
+      | .controller, .role _ => (some (bump x), sendTo (bump x))
+      | _, _ => expire l s x t }
 
 def step : StepFn := rules.step
 
-/-- Published to role 1 at 0, kept by Envoy at 1, Envoy's dead letter at 12, and a second one at 13. -/
+/-- Published to role 1 at 0, kept by Envoy at 1, Envoy's dead letter of role 1's copy at 12, and a
+second one at 13. -/
 def evs : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .expired 1 12, .expired 1 13]
+  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .expired 1 r1 12, .expired 1 r1 13]
 
 /-- Published to role 1 at 0, kept by Envoy at 1, no dead letter by the bound at 15, and Envoy's dead
-letter late, at 18. -/
+letter of role 1's copy late, at 18. -/
 def evsLate : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 15, .expired 1 18]
+  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 15, .expired 1 r1 18]
 
 /-- Clause 2 fails for the plant in `evs`: it publishes the notice to the controller at event 4, the
 first dead letter, and again at event 5, the second, which is no answer that a publish failed. -/

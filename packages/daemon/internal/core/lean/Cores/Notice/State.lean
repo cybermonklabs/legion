@@ -148,22 +148,28 @@ inductive Outcome where
 - `result`: Envoy's answer to publish `attempt` of notice `n`.
 - `holder`: the state of `t`'s holder changed to `h` (the controller's too).
 - `tick`: the runner's clock event.
-- `expired`: Envoy's dead letter of notice `n`'s kept copy: Envoy dropped the copy it kept for `n`'s
-  role, and no session took it (`endKeptCopyWithDeadLetter`, `packages/envoy/cmd/listener/
-  role_keep.go:2562-2607` on #10289's head `2d385593`, which writes the drop's claim to the lane's
-  cursor before it publishes the dead letter, `endKeptCopyWithPublish`, `:2654-2680`). The daemon
-  raises it from the dead letter its own session `legion-daemon:<P>` receives; the dead letter
-  names the copy's key, which names the notice. -/
+- `expired`: Envoy's dead letter of notice `n`'s copy kept for target `t` (its recipient's role, or
+  the controller): Envoy dropped the copy it kept for that target, and no session took it
+  (`endKeptCopyWithDeadLetter`, `packages/envoy/cmd/listener/role_keep.go:2562-2607` on #10289's
+  head `2d385593`, which writes the drop's claim to the lane's cursor before it publishes the dead
+  letter, `endKeptCopyWithPublish`, `:2654-2680`). The daemon raises it from the dead letter its own
+  session `legion-daemon:<P>` receives; the dead letter names the copy's key, which names the notice,
+  and its role topic, which names the target.
+- `taken`: Envoy's receipt that a session of target `t` took notice `n`'s kept copy, which a later
+  holder of the role took from the kept lane (LEGION, 2026-12-18 08:25Z: Envoy tells the sender, and
+  the core reads it as `reached`). Today's listener sends no such receipt (`role_keep.go:1631`: "no
+  holder answers a receipt"); LEGION's NoticeCore lane adds it to Envoy. -/
 inductive Event where
   | raise (n : Id) (to : Target) (k : Kind) (at_ : Time)
   | result (n : Id) (attempt : Nat) (o : Outcome) (at_ : Time)
   | holder (t : Target) (h : Holder) (at_ : Time)
   | tick (at_ : Time)
-  | expired (n : Id) (at_ : Time)
+  | expired (n : Id) (t : Target) (at_ : Time)
+  | taken (n : Id) (t : Target) (at_ : Time)
   deriving DecidableEq, Repr
 
 def Event.time : Event → Time
-  | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t | .expired _ t => t
+  | .raise _ _ _ t | .result _ _ _ t | .holder _ _ t | .tick t | .expired _ _ t | .taken _ _ t => t
 
 /-- The core's outputs.
 
@@ -203,25 +209,27 @@ inductive Effect where
   (`roleKeepScanMax`, `role_keep.go:100`), and a listener that is down walks nothing. The one
   bound the code names is the age it reports at WARN: a copy an hour past its window is "one no
   handover ends" (`keptCopySweepWarnAge`, `role_keep_sweep.go:38-46`). So `lag` is a parameter:
-  every statement holds for every lag, and `RecipientNotAfterController` assumes of Envoy that it
-  drops each copy by the raise's time plus `keep` plus `lag`.
+  every statement holds for every lag, and `EnvoyKeeps` assumes of Envoy that it drops each copy
+  by its publish's time plus `keep` plus `lag`. LEGION chose the deployed lag at 2026-12-18 08:25Z:
+  one hour, that warning's age; the sweep's WARN at that age is the production signal that a copy
+  outlived the bound.
 
-At a role the core's bound is `keep + lag`: it sends a notice on from its recipient on Envoy's dead
-letter, and at `keep + lag` only where no dead letter came. At the controller it is `keep`. -/
+At either target the core's bound is `keep + lag`: it sends a notice on from its target on Envoy's
+dead letter of that target's copy (LEGION, 2026-12-18 04:39Z for the recipient, 08:25Z for the
+controller), and at `keep + lag` only where no dead letter came. -/
 structure Limits where
   keep : Time
   lag : Time
   deriving DecidableEq, Repr
 
-/-- Envoy's one-hour keep, and the hour `keptCopySweepWarnAge` names as Envoy's longest expiry lag
-(`role_keep_sweep.go:38-46`). -/
+/-- Envoy's one-hour keep, and the hour `keptCopySweepWarnAge` names (`role_keep_sweep.go:38-46`),
+the deployed lag LEGION chose. -/
 def Limits.default : Limits := ⟨3_600_000, 3_600_000⟩
 
-/-- The core's bound at target `t`: Envoy's keep plus its longest expiry lag at a role, where the
-core waits for Envoy's dead letter; the keep at the controller. -/
-def Limits.bound (l : Limits) : Target → Time
-  | .role _ => l.keep + l.lag
-  | .controller => l.keep
+/-- The core's bound at target `t`: Envoy's keep plus its longest expiry lag, where the core waits
+for Envoy's dead letter of `t`'s copy. It is the same at both targets; it names the target so that a
+statement reads which stage it bounds. -/
+def Limits.bound (l : Limits) (_t : Target) : Time := l.keep + l.lag
 
 /-- The first notice of id `n`. -/
 def find (n : Id) : List Notice → Option Notice

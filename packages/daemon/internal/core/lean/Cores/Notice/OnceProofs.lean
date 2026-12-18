@@ -44,7 +44,7 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
     (ht : y.target = .controller) (m : Id) :
     (∀ z, (evolve l s e y).1 = some z → z.target = .controller) ∧
       ∀ a, Effect.escalate m a ∈ (evolve l s e y).2 → FailedBy e y := by
-  rcases evolve_cases l s e y with he | ⟨o, tm, rfl, he⟩ | ⟨tm, -, hne, -⟩
+  rcases evolve_cases l s e y with he | ⟨o, tm, rfl, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩
   · rw [he]; exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), by simp⟩
   · rw [he]
     cases o with
@@ -62,7 +62,10 @@ theorem evolve_at_controller {l : Limits} {s : State} {e : Event} {y : Notice}
           (σ := clocked s (.result y.id y.attempts .failed tm)) ht m
         exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a ha => absurd ha (hesc a)⟩
       · exact ⟨(fun z hz => by simp at hz; subst hz; exact ht), fun _ _ => ⟨rfl, rfl⟩⟩
-  · exact absurd ht hne
+  · obtain ⟨hn, hesc⟩ := moveOn_at_controller (l := l) (σ := clocked s e) ht m
+    rw [he]
+    exact ⟨(fun z hz => by rw [hn] at hz; cases hz), fun a ha => absurd ha (hesc a)⟩
+  · rw [he]; exact ⟨(fun z hz => by simp at hz), by simp⟩
 
 /-- With one notice of each id, a step on a notice at the controller leaves it there or ends it. -/
 theorem controller_stays {l : Limits} {s : State} {e : Event} {n : Id} {y : Notice} (hu : Unique s)
@@ -200,7 +203,7 @@ theorem countP_escalates_settle (l : Limits) (σ : State) (x : Notice) (n : Id) 
 
 theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (n : Id) :
     (evolve l s e x).2.countP (Effect.escalates n) ≤ 1 := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ <;> rw [he]
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
   · simp
   · cases o with
     | reached => simp [onResult]
@@ -211,6 +214,7 @@ theorem countP_escalates_evolve (l : Limits) (s : State) (e : Event) (x : Notice
       · exact countP_escalates_moveOn l _ x n
       · rw [← publish_of_canSend (l := l) hc]; exact countP_escalates_publish l _ x n
   · exact countP_escalates_moveOn l _ x n
+  · simp
 
 theorem escalates_of_countP {L : List Effect} {n : Id} (h : 0 < L.countP (Effect.escalates n)) :
     ∃ a, Effect.escalate n a ∈ L := by

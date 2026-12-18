@@ -19,10 +19,10 @@ def RefusedBy (e : Event) (x : Notice) : Prop :=
   | .result n a (.refused _) _ => n = x.id ∧ a = x.attempts
   | _ => False
 
-/-- Event `e` is Envoy's dead letter of `x`'s kept copy. -/
+/-- Event `e` is Envoy's dead letter of the copy of `x` it kept for `x`'s current target. -/
 def ExpiredBy (e : Event) (x : Notice) : Prop :=
   match e with
-  | .expired n _ => n = x.id
+  | .expired n t _ => n = x.id ∧ t = x.target
   | _ => False
 
 /-- What a result event or a dead letter can do to held notice `x`. -/
@@ -31,13 +31,13 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
     ((∀ t h tm, e ≠ .holder t h tm) ∧
       ((AnswerOf e x ∧ evolve l s e x = (some (answered x), [])) ∨
        (RefusedBy e x ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
-       (ExpiredBy e x ∧ x.target ≠ .controller ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
+       (ExpiredBy e x ∧ x.awaiting = false ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
        (AnswerOf e x ∧ canSend (clocked s e) x = true ∧
          ¬ x.sent + l.bound x.target ≤ (clocked s e).now ∧
          evolve l s e x = (some (bump x), sendTo (bump x) ++ startFor (clocked s e) (bump x))) ∨
        (AnswerOf e x ∧ mustMove l (clocked s e) (answered x) = true ∧
          evolve l s e x = moveOn l (clocked s e) x))) := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ht, he⟩
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ha, he⟩ | ⟨t, tm, rfl, -⟩
   · exact Or.inl he
   · have hne := result_not_holder x.id x.attempts o tm
     have hans : AnswerOf (.result x.id x.attempts o tm) x := ⟨rfl, rfl⟩
@@ -50,7 +50,8 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
           ⟨hc, hb, hf⟩
       · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inr ⟨hans, hm, by rw [he, hf]⟩)))⟩
       · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inl ⟨hans, hc, hb, by rw [he, hf]⟩)))⟩
-  · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inr (Or.inl ⟨rfl, ht, he⟩))⟩
+  · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inr (Or.inl ⟨⟨rfl, rfl⟩, ha, he⟩))⟩
+  · exact absurd rfl hr
 
 theorem bump_fields (x : Notice) :
     (bump x).id = x.id ∧ (bump x).target = x.target ∧ (bump x).sent = x.sent ∧ (bump x).kind = x.kind :=
@@ -182,16 +183,16 @@ theorem moveEff_not_send {σ : State} {y : Notice} {g : Effect} (h : MoveEff y.i
       exact (startFor_not σ y y.id).2.2.2 a hg
 
 /-- A move on from its target happens only where the target no longer takes the notice, at a
-refusal of its current publish, at Envoy's dead letter of a notice at its recipient, or at or past
+refusal of its current publish, at Envoy's dead letter of the copy for that target, or at or past
 its bound. -/
 theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu : Unique s)
     (hx : find n s.notices = some x) (hm : MovesOn n x.target x.kind (step l s e).2) :
-    ¬ MayWait (step l s e).1 x.target x.kind ∨ RefusedBy e x ∨
-      (ExpiredBy e x ∧ x.target ≠ .controller) ∨ x.sent + l.bound x.target ≤ max s.now e.time := by
+    ¬ MayWait (step l s e).1 x.target x.kind ∨ RefusedBy e x ∨ ExpiredBy e x ∨
+      x.sent + l.bound x.target ≤ max s.now e.time := by
   refine (Classical.em (MayWait (step l s e).1 x.target x.kind)).elim (fun hw => ?_) Or.inl
   by_cases hf : RefusedBy e x
   · exact Or.inr (Or.inl hf)
-  by_cases hd : ExpiredBy e x ∧ x.target ≠ .controller
+  by_cases hd : ExpiredBy e x
   · exact Or.inr (Or.inr (Or.inl hd))
   by_cases hk : x.sent + l.bound x.target ≤ max s.now e.time
   · exact Or.inr (Or.inr (Or.inr hk))
@@ -210,7 +211,7 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     apply settle_of_stay
     apply mustMove_false.mpr
     exact Or.inr ⟨hcz, by rw [hzs, hzt, hmn]; exact hk⟩
-  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨hrf, -⟩ | ⟨hexp, hxt, -⟩ |
+  rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨hrf, -⟩ | ⟨hexp, -, -⟩ |
       ⟨-, -, -, he⟩ | ⟨-, hmv, -⟩⟩
   · rw [he] at hsrc
     rcases hsrc with h | ⟨z, hz, h⟩
@@ -223,7 +224,7 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     · simp at hz; subst hz
       rw [stays (answered x) rfl rfl rfl (by rw [canSend_answered]; exact hcm)] at h; simp at h
   · exact hf hrf
-  · exact hd ⟨hexp, hxt⟩
+  · exact hd hexp
   · rw [he] at hsrc
     rcases hsrc with h | ⟨z, hz, h⟩
     · exact moveEff_not_send (y := bump x) hge h
@@ -287,7 +288,8 @@ theorem outage_none_settle {l : Limits} {σ : State} {x : Notice} {m : Id}
 
 theorem outage_none_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {m : Id}
     (h : Effect.outage m ∈ (evolve l s e x).2) : (evolve l s e x).1 = none := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ <;> rw [he] at h ⊢
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;>
+    rw [he] at h ⊢
   · simp at h
   · cases o with
     | reached => rfl

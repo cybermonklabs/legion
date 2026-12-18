@@ -25,7 +25,7 @@ theorem publish_some_awaiting {l : Limits} {σ : State} {x z : Notice}
 /-- A decision of the event that leaves a notice awaiting no answer emits nothing. -/
 theorem evolve_not_awaiting {l : Limits} {s : State} {e : Event} {x z : Notice}
     (hz : (evolve l s e x).1 = some z) (ha : z.awaiting = false) : (evolve l s e x).2 = [] := by
-  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩
+  rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩
   · rw [he]
   · rw [he] at hz ⊢
     cases o with
@@ -42,6 +42,7 @@ theorem evolve_not_awaiting {l : Limits} {s : State} {e : Event} {x z : Notice}
   · rw [he] at hz
     obtain ⟨rfl, -⟩ := moveOn_some hz
     simp [toController] at ha
+  · rw [he] at hz; simp at hz
 
 /-- A settle that leaves a notice awaiting no answer leaves it as it was, with no effect. -/
 theorem settle_not_awaiting {l : Limits} {σ : State} {z y : Notice}
@@ -103,29 +104,32 @@ theorem sends_awaiting {l : Limits} {s : State} {e : Event} {n : Id} {y : Notice
   · rfl
 
 /-- The event's own change leaves a notice that awaits an answer as it is, at every event but that
-answer. -/
+answer and Envoy's receipt that a session took it. -/
 theorem evolve_awaiting {l : Limits} {s : State} {e : Event} {x : Notice} (ha : x.awaiting = true)
-    (hna : ¬ AnswerOf e x) : evolve l s e x = (some x, []) := by
+    (hna : ¬ AnswerOf e x) (hnr : ¬ ReachedBy e x) : evolve l s e x = (some x, []) := by
   cases e with
   | result n a o tm =>
     have : ¬ (n = x.id ∧ x.attempts = a) := fun h => hna ⟨h.1, h.2.symm⟩
     simp [evolve, this]
-  | expired n tm =>
+  | expired n t tm =>
     by_cases hn : n = x.id
     · subst hn
-      cases ht : x.target with
-      | role r => simp [evolve, expire, ht, ha]
-      | controller => simp [evolve, expire, ht]
+      simp [evolve, expire, ha]
     · simp [evolve, hn]
+  | taken n t tm =>
+    have hn : n ≠ x.id := hnr
+    simp [evolve, hn]
   | _ => rfl
 
 /-- Clause 2: with one notice of each id, a notice that awaits an answer stays as it is, and the step
-names it only to start its target, until the event that answers its current publish. -/
+names it only to start its target, until the event that answers its current publish or Envoy's
+receipt that a session took it. -/
 theorem awaiting_stays {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (hu : Unique s)
-    (hx : find n s.notices = some x) (ha : x.awaiting = true) (hna : ¬ AnswerOf e x) :
+    (hx : find n s.notices = some x) (ha : x.awaiting = true) (hna : ¬ AnswerOf e x)
+    (hnr : ¬ ReachedBy e x) :
     find n (step l s e).1.notices = some x ∧ ∀ g ∈ (step l s e).2, g.id = n → ∃ t, g = .start n t := by
   obtain ⟨hf, -, -, hnamed⟩ := step_held (l := l) (e := e) hu hx
-  have hev := evolve_awaiting (l := l) (s := s) ha hna
+  have hev := evolve_awaiting (l := l) (s := s) ha hna hnr
   have hst : settle l (mid l s e).1 x = (some x, []) :=
     settle_of_stay (by simp [mustMove, ha])
   refine ⟨by rw [hf, hev]; simp [hst], fun g hg hgn => ?_⟩
@@ -137,6 +141,6 @@ theorem awaiting_stays {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice
 /-- `no_move_while_awaiting`. -/
 theorem noMoveWhileAwaiting : NoMoveWhileAwaiting step :=
   ⟨fun _ _ _ _ _ hu hy hs => sends_awaiting hu hy hs,
-   fun _ _ _ _ _ hu hx ha hna => awaiting_stays hu hx ha hna⟩
+   fun _ _ _ _ _ hu hx ha hna hnr => awaiting_stays hu hx ha hna hnr⟩
 
 end Notice
