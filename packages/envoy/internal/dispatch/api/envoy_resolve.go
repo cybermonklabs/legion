@@ -224,11 +224,15 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 		}
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
+		var roles []string
+		if err == nil {
+			roles = target.Roles
+		}
+		if (err == nil || errors.Is(err, dispatchenvoy.ErrNotFound)) && !s.sessionReach(ctx, writer, route.ID, roles) {
+			return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
+		}
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
 			return unknownSessionTarget(route.ID, err)
-		}
-		if err == nil && !s.sessionReach(ctx, writer, target.Roles) {
-			return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
 		}
 	}
 	if err != nil {
@@ -356,13 +360,27 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 	return role, known, s.writerSeesProject(ctx, writer, token, project)
 }
 
-// sessionReach reports whether writer may reach a session that holds roles, the roles the
-// listener's record of the session names: every one of them that is a Legion role it may reach
-// (roleReach). A session that holds a Legion role of a project writer may not reach is that
-// project's agent, so a send to it by its id would reach the agent a send to the role may not.
-func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []string) bool {
+// sessionReach reports whether writer may reach sessionID, a session that holds roles, the roles
+// the listener's record of the session names: every one of them that is a Legion role it may reach
+// (roleReach), and every project whose Legion daemon's claim names the session, as Dispatch last
+// observed it (legion.SessionProjects), one writer may reach (writerSeesProject). A session that
+// holds a Legion role of a project writer may not reach, or that such a project's claim names, is
+// that project's agent, so a send to it by its id would reach the agent a send to the role may
+// not: a stopped session's record names no roles, and the claim still names it. A read that fails
+// reaches nothing.
+func (s *server) sessionReach(ctx context.Context, writer postWriter, sessionID string, roles []string) bool {
 	for _, token := range roles {
 		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
+			return false
+		}
+	}
+	claimed, err := legion.SessionProjects(ctx, s.deps.Store.Pool, []string{sessionID})
+	if err != nil {
+		slog.Warn("dispatch: read the projects whose Legion claims name a session a delivery names", "session", sessionID, "error", err)
+		return false
+	}
+	for _, project := range claimed[sessionID] {
+		if !s.writerSeesProject(ctx, writer, "session:"+sessionID, project) {
 			return false
 		}
 	}
@@ -371,10 +389,11 @@ func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []st
 
 // routeReached reports whether writer may reach route, a route a write stores rather than sends
 // to - an issue's route, or a party an answer names - by the rule a send is held to: a Legion
-// role it may reach (roleReach), and a session whose listener record holds no role it may not
-// reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
-// and no read is made for it. A session the listener holds no record of names no role, and is
-// reached; a listener read that fails is err, which the caller refuses.
+// role it may reach (roleReach), and a session that holds no role, and that no Legion claim of a
+// project names, it may not reach (sessionReach). A writer that sees every project
+// (seesEveryProject) reaches every route, and no read is made for it. A session the listener
+// holds no record of names no role, and is judged by the claims alone; a listener read that fails
+// is err, which the caller refuses.
 func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
 	if route.Kind == "role" {
 		_, _, reached := s.roleReach(ctx, writer, route.ID)
@@ -391,13 +410,10 @@ func (s *server) routeReached(ctx context.Context, writer postWriter, route mode
 		return true, nil
 	}
 	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
-	if errors.Is(err, dispatchenvoy.ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return false, err
 	}
-	return s.sessionReach(ctx, writer, session.Roles), nil
+	return s.sessionReach(ctx, writer, route.ID, session.Roles), nil
 }
 
 // seesEveryProject is whether viewer reads every project Dispatch holds: the server's own read, and

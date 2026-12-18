@@ -45,6 +45,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "board_rules_test.go",
+        "claim_session_test.go",
         "client_test.go",
         "crowded_test.go",
         "forced_order_quiet_test.go",

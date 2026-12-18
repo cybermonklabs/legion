@@ -375,7 +375,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 // A subscriber whose session is no longer live is shown with the last heartbeat the listener still
 // knows for it, which is later than its interest row's updated_at, and with that updated_at when
 // the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
-// straight from the listener, so this asks the handler body with no database behind it.
+// from the listener, and a database with no Legion claim behind it names no subscriber's project.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
@@ -387,7 +387,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
 	})
 	listener.lastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
+	s := &server{deps: Deps{Envoy: envoy.New(envoyURL), Store: storetest.Open(t)}}
 
 	response := httptest.NewRecorder()
 	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))

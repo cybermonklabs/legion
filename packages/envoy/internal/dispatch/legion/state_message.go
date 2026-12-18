@@ -189,22 +189,25 @@ type stateEvent struct {
 }
 
 // stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last.
+// route serves at that issue. A claim and a claim's session name their role. The old value is not
+// read: legion_current holds what Dispatch observed last.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
 	New   json.RawMessage `json:"new"`
 }
 
-// The fields a change event names (packages/contracts' legionStateChange).
+// The fields a change event names (packages/contracts' legionStateChange). changeClaimSession is
+// the session a claim names (api.ClaimView's session), which a daemon that sends it sends beside
+// the claim's state; a daemon that does not leaves the session to the whole read.
 const (
-	changePhase     = "phase"
-	changeTree      = "tree"
-	changeSlot      = "slot"
-	changeWaitingOn = "waitingOn"
-	changeClaim     = "claim"
-	changeStepRole  = "stepRole"
+	changePhase        = "phase"
+	changeTree         = "tree"
+	changeSlot         = "slot"
+	changeWaitingOn    = "waitingOn"
+	changeClaim        = "claim"
+	changeClaimSession = "claimSession"
+	changeStepRole     = "stepRole"
 )
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
@@ -346,6 +349,19 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			claim = *state
 		}
 		observation.Field, observation.Value = ClaimFieldPrefix+change.Role, claimValue(claim)
+	case changeClaimSession:
+		if change.Role == "" {
+			return Observation{}, false, errors.New("a claim's session names no role")
+		}
+		var session *string
+		if err := decodeNew(change.New, &session); err != nil {
+			return Observation{}, false, err
+		}
+		named := ""
+		if session != nil {
+			named = *session
+		}
+		observation.Field, observation.Value = ClaimSessionFieldPrefix+change.Role, claimSessionValue(named)
 	case changeStepRole:
 		var role *string
 		if err := decodeNew(change.New, &role); err != nil {

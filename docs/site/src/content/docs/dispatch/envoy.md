@@ -537,8 +537,11 @@ fails at once with `no holder for role <role>`, whether the listener would name 
 unresponsive, lapsed or gone holder or none, and Dispatch reads, sends and publishes nothing for
 it: the attempt names no session, no title and no holder state. A Legion role of a project
 Dispatch does not hold is no project's role, so it goes to the listener. A send to a session by
-its id is held to the same rule by the roles the listener's record of the session names: a
-session that holds a role the writer may not reach fails with `no live session <id>`, naming no
+its id is held to the same rule by the roles the listener's record of the session names, and by
+the projects whose Legion claims name the session: Dispatch keeps the session each claim names,
+as the daemon's whole state read and its `claimSession` change send it, so a stopped agent, whose
+record names no roles, is still its project's agent. A session that holds a role the writer may
+not reach, or that such a project's claim names, fails with `no live session <id>`, naming no
 session, and nothing is sent or queued for it. An answer to an ask is sent to no role, and no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
@@ -550,7 +553,9 @@ of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`
 `GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
 out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
 issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
-no holder (`route_status` `no_holder`, `route_holder` null).
+no holder (`route_status` `no_holder`, `route_holder` null). A subscriber list also leaves out a
+session that such a project's Legion claim names, a stopped agent's included, whose record the
+listener no longer lists.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

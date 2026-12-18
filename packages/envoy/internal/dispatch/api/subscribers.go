@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -300,16 +301,27 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		result = append(result, entry)
 	}
 	// A session that holds a Legion role of a project the caller does not see is that project's
-	// agent, which the caller reads nothing of (hiddenSessions). The caller's projects are read
-	// only where a listed session holds a Legion role.
+	// agent, which the caller reads nothing of (hiddenSessions), and so is a session that project's
+	// Legion claim names (legion.SessionProjects): the registry lists no stopped session, so only
+	// the claim tells a stopped agent's project. The caller's projects are read only where a listed
+	// session holds a Legion role or a claim names it.
 	listed := make([]envoy.Session, len(result))
+	ids := make([]string, len(result))
 	for index, entry := range result {
-		listed[index] = envoy.Session{SessionID: entry.SessionID}
+		listed[index], ids[index] = envoy.Session{SessionID: entry.SessionID}, entry.SessionID
 		if session, ok := registered[entry.SessionID]; ok {
 			listed[index] = session
 		}
 	}
-	if holdALegionRole(listed) {
+	var claimed map[string][]string
+	if len(ids) > 0 {
+		var err error
+		if claimed, err = legion.SessionProjects(r.Context(), s.deps.Store.Pool, ids); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+	}
+	if holdALegionRole(listed) || len(claimed) > 0 {
 		viewer, err := s.callerViewer(r)
 		var hidden map[string]bool
 		if err == nil {
@@ -319,7 +331,11 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-		result = slices.DeleteFunc(result, func(entry subscriber) bool { return hidden[entry.SessionID] })
+		result = slices.DeleteFunc(result, func(entry subscriber) bool {
+			return hidden[entry.SessionID] || slices.ContainsFunc(claimed[entry.SessionID], func(project string) bool {
+				return !viewerReads(viewer, project)
+			})
+		})
 	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {

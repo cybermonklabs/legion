@@ -991,6 +991,7 @@ go_test(
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
         "agent_create_recipient_test.go",
+        "agent_claim_reach_test.go",
         "agent_create_v2_test.go",
         "agent_dismissed_root_race_test.go",
         "agent_interrupts_test.go",
