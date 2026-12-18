@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { Actor } from "../../api/types";
 import {
@@ -389,7 +391,7 @@ test("a row standing for a deeper branch is never marked", () => {
 /** The page's writer and the point it holds over `root`, every read the writer makes answered
  *  before it mounts, so nothing asks the network (`statement-target.test.tsx`). */
 function renderPoint(root: TreeNode) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   for (const read of ["asks", "comments", "issue-messages"]) client.setQueryData([read, KEY], []);

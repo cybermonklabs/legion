@@ -3,8 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { drawsLoading } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -85,7 +86,7 @@ export function VersionView({
   const { createEditor } = useContext(DocumentRuntime);
   const versionQuery = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
   const { define, popover: definition } = useDocumentDefine(
@@ -258,7 +259,7 @@ export function VersionView({
 
   usePageReadsPending(versionQuery.isPending);
 
-  if (versionQuery.isPending) {
+  if (drawsLoading(versionQuery)) {
     return <p>Loading version…</p>;
   }
   // The message is for a version there is no text of: a read that failed, or an answer that is
@@ -295,10 +296,15 @@ export function VersionView({
         <div ref={root} />
         {/* The read-only editor paints the version itself and draws its references as
             decorations: why the renderer has no mount here is the reading list's
-            `document-version-body` (`DISPATCH_READING_SURFACES`). Its link titles and ask blocks
-            read their records together (`ReadTogether`), as the live document's do. */}
+            `document-version-body` (`DISPATCH_READING_SURFACES`). Its editor is on its way
+            unless its build has failed (`renderError`). Its link titles and ask blocks read their
+            records together (`ReadTogether`), as the live document's do. */}
         <ReadTogether waiting={renderError === undefined}>
-          <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentReferences
+            editor={editorHandle}
+            opening={renderError === undefined}
+            source={textSource}
+          />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
             return (

@@ -1,8 +1,8 @@
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   AskApprovalDocument,
   Comment,
@@ -270,7 +270,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
 export const openAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
+    queryFn: (context) => readerOf(context).listIssueAsks(key, "open"),
   });
 
 /** The comments of one document a decision of the issue stands in, which hold the Changes asked
@@ -280,7 +280,7 @@ export const openAsksQuery = (key: string) =>
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
-    queryFn: () => api.listComments(key, artifact),
+    queryFn: (context) => readerOf(context).listComments(key, artifact),
   });
 
 /** The comments of every document a Change can be anchored in, once each has answered. */
@@ -298,7 +298,7 @@ function everyDocumentsChanges(
 const dashboardRepliesQuery = (key: string) =>
   queryOptions({
     queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+    queryFn: (context) => readerOf(context).listMyReplies({ issue: key, state: "unread" }),
   });
 
 export { dashboardRepliesQuery, isDaemon };

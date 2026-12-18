@@ -1,10 +1,13 @@
-import { beforeAll, expect, jest, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
+import { http } from "msw";
 
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { answerRequests } from "./__tests__/network";
 import { wholeText } from "./__tests__/whole-text";
-import { ApiError } from "./api/client";
+import { type Admission, backgroundAdmission } from "./api/background-admission";
+import { ApiError, DispatchApiClient } from "./api/client";
 import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
@@ -105,6 +108,64 @@ test("the writes held for a tab that went go on once whoami still names the pers
     ).toEqual(["CORE-1 set to done"]);
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
   } finally {
+    realClock();
+    signer.close();
+    app.teardown();
+  }
+});
+
+// The writes held for a tab that went wait on this tab's reads of who is signed in, and only
+// their answers let the writes go or drop them. So those reads are the person's, and wait for no
+// budget of background starts. Here the budget hands out none, as where the browser's storage
+// refused it: both reads go at once as the person's, and the writes go on.
+test("the reads of who is signed in that decide the writes held for a tab that went are the person's, past a budget that admits nothing", async () => {
+  jest.useFakeTimers();
+  // What each read of who is signed in named itself for (`Dispatch-Web-Read`).
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/auth/whoami", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json({ event_head: "0", kind: "user", login: "alice" });
+    })
+  );
+  const app = renderApp({
+    // Sent as the page sends it, so a background read waits for the budget's start.
+    whoAmI: function (this: DispatchApiClient) {
+      return DispatchApiClient.prototype.whoAmI.call(this);
+    },
+  });
+  const signer = otherTab("tab-2");
+  let admit: { mockRestore(): void } | undefined;
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await waitFor(() =>
+      expect(signer.told).toContainEqual(expect.objectContaining({ here: true }))
+    );
+    const attempts: string[] = [];
+    void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
+    await waitFor(() => expect(attempts.length).toBeGreaterThan(0));
+    signer.say({ signingOut: "alice" });
+    await screen.findByText("CORE-1 set to done — Waiting for a sign-out in another tab");
+    const held = attempts.length;
+    // From here the budget hands out no start: a background read waits until its read lets it go.
+    admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      if (signal?.aborted === true) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    named.length = 0;
+    signer.close();
+
+    await waitFor(() => expect(named, "the first read was not sent").toHaveLength(1));
+    await tick(SIGN_OUT_SETTLE_MS);
+    await waitFor(() =>
+      expect(attempts.length, "the held write did not go on").toBeGreaterThan(held)
+    );
+    expect(named).toEqual(["interactive", "interactive"]);
+    expect(screen.queryByText(/Waiting for a sign-out in another tab/)).not.toBeInTheDocument();
+  } finally {
+    admit?.mockRestore();
     realClock();
     signer.close();
     app.teardown();

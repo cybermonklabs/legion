@@ -1,18 +1,20 @@
-import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { expect, jest, spyOn, test } from "bun:test";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { settle } from "../../__tests__/fake-clock";
-import { api, NetworkError } from "../../api/client";
+import { jump, realClock, settle } from "../../__tests__/fake-clock";
+import { api } from "../../__tests__/shared-api";
+import { NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { writePin } from "./pin-write";
 import { pinnedItemMarker } from "./pins";
 
 /** A page's query client, signed in as `login`. */
 function signedIn(login: string): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   return client;
 }
@@ -105,13 +107,16 @@ const pinAnswer: UserIssueState = { ...fresh, dismissed: [pinnedItemMarker("ask:
 
 // A read of the issue states asked while a pin was out reached Dispatch before the pin did. When
 // it lands after the pin's answer went in, the item the reader pinned must not show unpinned
-// again.
+// again. The page's client holds the state's reads back while the pin is out (`holdBackReads`),
+// and lets them go `SEND_DEADLINE_MS` after the press with the pin still out, so the row reads
+// again past that deadline, on the fake clock: a read asked then reaches Dispatch before the pin.
 test("a read asked before a pin's answer does not unpin the item when it answers", async () => {
   const client = signedIn("alice");
   const reads = heldStateReads();
   const write = Promise.withResolvers<UserIssueState>();
   const put = spyOn(api, "putIssueState").mockReturnValue(write.promise);
   const stopReading = readStates(client);
+  jest.useFakeTimers();
   try {
     await settle();
     reads.asked[0]?.resolve({ "CORE-1": fresh });
@@ -124,6 +129,7 @@ test("a read asked before a pin's answer does not unpin the item when it answers
     await settle();
     expect(put).toHaveBeenCalledTimes(1);
 
+    await jump(SEND_DEADLINE_MS);
     readStatesAgain(client);
     await settle();
     expect(reads.asked).toHaveLength(3);
@@ -137,6 +143,7 @@ test("a read asked before a pin's answer does not unpin the item when it answers
   } finally {
     stopReading();
     writesOf(client).clear();
+    realClock();
     reads.getMyState.mockRestore();
     put.mockRestore();
   }

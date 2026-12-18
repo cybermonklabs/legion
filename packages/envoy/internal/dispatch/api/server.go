@@ -1259,7 +1259,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it, with the person's read
 		// of the document's project (signInStillReadsRoom), and the check of the document's project
-		// at the upgrade reads that same sign-in (seenDocumentSocket).
+		// at the upgrade reads that same sign-in (seenDocumentSocket). Its mounted pattern
+		// (accesslog.DocumentSocketRoute) is the one whose line reads the page's build, browser and
+		// tab off the query beside the live socket's.
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
 			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
@@ -1478,8 +1480,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	return handler
 }
 
-// liveSocketPattern is the path of the live socket, which register mounts beside the table: the
-// route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
+// liveSocketPattern is the path of the live socket, which register mounts beside the table: one of
+// the two routes, with a document's socket, whose request line reads the page's build, browser and
+// tab off the query (accesslog.LiveSocketRoute).
 const liveSocketPattern = accesslog.LiveSocketRoute
 
 // liveSocketHandler is the chain register mounts GET /ws/live behind, around serve, which is

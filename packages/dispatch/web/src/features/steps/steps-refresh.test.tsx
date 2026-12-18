@@ -4,10 +4,11 @@ import { act, render, screen, within } from "@testing-library/react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, createApiClient, type ReadAdmission } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { openInteractiveScope, watchReadGestures } from "../../api/read-purpose";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
 import { StepsTab } from "./StepsTab";
 import { stepRecord } from "./step-record-fixture";
@@ -46,16 +47,27 @@ const released: DispatchEvent = {
 };
 
 /** The Steps tab of CORE-1, shown or not, reading through `read`, which may hold its answer;
- *  `fetchedAt` holds the fake clock's time at each read. The client is the page's own, with its
- *  retry policy: a failed read is asked again twice, 500 ms apart, where nothing stops it
- *  (`main.tsx`). */
+ *  `fetchedAt` holds the fake clock's time at each read, and `listSteps` counts the tab's calls of
+ *  its read. The client is the page's own, with its retry policy: a failed read is asked again
+ *  twice, 500 ms apart, where nothing stops it (`main.tsx`). Its reads take the page's request
+ *  path to a transport of the row's own, where `read` answers each: so a read is out, its answer
+ *  being composed (`ReadOwner.composing`), from the moment it is handed to transport until `read`
+ *  gives its answer, and a refusal `read` throws (`ApiError`) is Dispatch's answer of its status
+ *  and code. */
 function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
   const fetchedAt: number[] = [];
-  const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
+  const api = createApiClient(async () => {
     fetchedAt.push(Date.now());
-    return read();
+    try {
+      return Response.json(await read());
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return Response.json({ code: error.code, error: error.message }, { status: error.status });
+    }
   });
+  const listSteps = spyOn(api, "listSteps");
   const client = new DispatchQueryClient({
+    api,
     defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
   });
   const tab = (active: boolean) => (
@@ -65,15 +77,14 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   );
   const view = render(tab(shown));
   return {
-    deliver: () => refreshQueries(client, eventRefreshTargets(released)),
+    deliver: () => act(() => refreshQueries(client, eventRefreshTargets(released))),
     /** The feed's refresh of the whole cache after a gap, which names no target. */
-    deliverAll: () => refreshQueries(client),
+    deliverAll: () => act(() => refreshQueries(client)),
     fetchedAt,
     listSteps,
     restore: () => {
       view.unmount();
       client.clear();
-      listSteps.mockRestore();
     },
     show: (active: boolean) => view.rerender(tab(active)),
   };
@@ -510,6 +521,178 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
     } finally {
+      tab.restore();
+    }
+  });
+});
+
+/** The Steps tab of CORE-1, shown, on a page whose budget of background starts hands out none,
+ *  as where the browser's storage refused it: each background attempt waits until its read lets
+ *  it go, and `waited` counts the attempts that waited. Each request the tab sends is answered by
+ *  `answer` at once, and `sent` keeps what each named itself for (`Dispatch-Web-Read`). A press's
+ *  scope is open as the tab is drawn, as the press that showed it opened one. */
+function renderBudgetlessTab(answer: () => Response | Promise<Response>) {
+  const sent: (string | null)[] = [];
+  let waited = 0;
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (_path, init) => {
+        sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return answer();
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const tab = (active: boolean) => (
+    <QueryClientProvider client={client}>
+      <StepsTab active={active} issueKey="CORE-1" />
+    </QueryClientProvider>
+  );
+  openInteractiveScope(client);
+  const stopGestures = watchReadGestures(client, window);
+  const view = render(tab(true));
+  return {
+    client,
+    restore: () => {
+      view.unmount();
+      stopGestures();
+      client.clear();
+    },
+    sent,
+    show: (active: boolean) => view.rerender(tab(active)),
+    waited: () => waited,
+  };
+}
+
+/** The steps of CORE-1 as the server answers them: one passed run of the task `default`. */
+function answeredSteps(): Response {
+  return Response.json({
+    issue: "CORE-1",
+    tasks: [{ needs: null, steps: [stepRecord({ id: "implement-1" })], task: "default" }],
+  } satisfies IssueSteps);
+}
+
+// The tab's first read, as it is shown, is the read its loading line waits on: the query holds no
+// steps until it answers. So it is the person's read, which waits for no budget of background
+// starts, and the tab draws its steps past a budget that hands out none. The catch-up's next read,
+// 2 s on, finds the steps held: the person waits on nothing, so it is a background read, which
+// waits for that budget and is not sent.
+test("the tab's first read is the person's past a budget that hands out none and draws the steps, and a catch-up read with the steps held waits as a background read", async () => {
+  await onFakeClock(async () => {
+    const tab = renderBudgetlessTab(answeredSteps);
+    try {
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 0,
+      });
+
+      await tick(2_000, 1_000);
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 1,
+      });
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+// A first read that failed leaves the tab with no steps, under the failure and its Retry. The
+// catch-up's next read, 2 s on, is a background read, which waits for a budget that hands out
+// none. The person leaves the tab and shows it again. The tab still holds no steps, so the person
+// waits on that read: it is promoted, goes at once as the person's read, and draws the steps.
+test("a tab shown again with no steps held while a catch-up read waits for the budget sends that read at once as the person's, and draws the steps", async () => {
+  await onFakeClock(async () => {
+    let failing = true;
+    const tab = renderBudgetlessTab(() =>
+      failing
+        ? Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 })
+        : answeredSteps()
+    );
+    try {
+      await tick(0);
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn't load the steps of CORE-1: the database is busy"
+      );
+      failing = false;
+      await tick(2_000, 1_000);
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 1,
+      });
+
+      tab.show(false);
+      openInteractiveScope(tab.client);
+      tab.show(true);
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 1,
+      });
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("a failed first read keeps its failure and free Retry while catch-up waits, and Retry promotes that same fetch", async () => {
+  await onFakeClock(async () => {
+    const answer = Promise.withResolvers<Response>();
+    let failing = true;
+    const tab = renderBudgetlessTab(() =>
+      failing
+        ? Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 })
+        : answer.promise
+    );
+    try {
+      await tick(0);
+      const message = "Couldn't load the steps of CORE-1: the database is busy";
+      expect(screen.getByRole("alert")).toHaveTextContent(message);
+      failing = false;
+      await tick(2_000, 1_000);
+      const query = tab.client.getQueryCache().find({
+        exact: true,
+        queryKey: ["issue", "CORE-1", "steps"],
+      });
+      const out = query?.promise;
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 1,
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByText("Loading steps…")).toBeNull();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(retry).not.toHaveAttribute("aria-disabled");
+
+      await userOnFakeClock().click(retry);
+      await tick(0);
+      expect(query?.promise).toBe(out);
+      expect({ sent: tab.sent, waited: tab.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 1,
+      });
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answer.resolve(answeredSteps()));
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      answer.resolve(answeredSteps());
       tab.restore();
     }
   });

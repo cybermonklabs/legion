@@ -30,7 +30,7 @@ import {
   signedInAsReader,
 } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";

@@ -15,11 +15,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { createContext, useContext, useLayoutEffect, useRef } from "react";
 
 import {
   ApiError,
-  api,
   artifactVersionPath,
   isArtifactDeleted,
   isNoRoute,
@@ -35,6 +34,12 @@ import {
   usersQuery,
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
+import {
+  openInteractiveScope,
+  promoteFetchOutOf,
+  readContextOf,
+  readerOf,
+} from "../../api/read-purpose";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -144,28 +149,6 @@ export const EVENT_FRESH = {
  */
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
   return useMarginDrawer() === undefined ? undefined : EVENT_FRESH;
-}
-
-/**
- * Whether a read stands failed, by its state (TanStack Query's; a read's observer gives the same
- * fields): it holds no answer, and a fetch of it has failed (`errorUpdateCount`). That count goes
- * back to 0 only when the read is reset or made afresh, never with an answer. A read loses its
- * answer only then, the same moment its count goes back to 0, so a failure it counts while it holds
- * no answer came after it last held one.
- *
- * The read's status is not the rule, for two reasons. A read that holds an answer and whose
- * refresh failed reads `error`, though its rows are still drawn from that answer: it is not
- * failed, and draws no line, which would stand over rows that are all drawn and take the page's
- * opening. And TanStack sets a read that holds no answer back to `pending`, its error cleared,
- * the moment it fetches again: a failed read goes on standing failed while it runs again - its
- * Retry, or window focus - so its line stays, with the focus its Retry holds, until the read
- * answers.
- */
-export function standsFailed(state: {
-  readonly data: unknown;
-  readonly errorUpdateCount: number;
-}): boolean {
-  return state.data === undefined && state.errorUpdateCount > 0;
 }
 
 export interface ReferenceTarget {
@@ -410,10 +393,53 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
         if (sibling !== undefined) return sibling.state.data;
       }
       // The member is the single read's own body, the data the query's own function answers: the
-      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-      return together.read(read, enables, refresh);
+      // route answers it by that read's handler (`GET /api/v1/reference-reads`), sent for the
+      // fetch's own read (`ReadsTogether`).
+      return together.read(read, enables, refresh, {
+        read: readContextOf(context),
+        reader: readerOf(context),
+      });
     },
   } as TOptions;
+}
+
+/**
+ * A person's reach for what a hover card draws: the target `RefPreviewHost` mints for each hover
+ * and each keyboard focus that opens a card, which a reposition keeps, and which `PreviewCard`
+ * provides to everything under it. A card the keyboard opens over one already open - on the
+ * anchor the pointer just left, or on another block of the same document - keeps the references
+ * it has drawn mounted, and a mounted observer joins a background fetch of its read already out
+ * without promoting it (`read-purpose.ts`), so each read below promotes it once the card it is
+ * drawn in is reached again (`usePromotedOnReach`). Undefined outside a card, where no read
+ * changes what it does.
+ */
+export const ReadReach = createContext<object | undefined>(undefined);
+
+/**
+ * Promotes the fetch out of each of `queries` - the exact reads the calling component selects
+ * now, never a disabled one - as a person's read when `reach` changes while it is mounted: it
+ * opens a person's scope, then promotes each read by its key (`promoteFetchOutOf`). A component
+ * that mounts under a reach promotes nothing for it, since a new observer inside the scope that
+ * reach opened promotes its own query's fetch out already; and a refresh that starts later under
+ * the same reach stays the background read it is. `reach` is read for its identity alone: it goes
+ * into no query's options, no cache entry and no request.
+ */
+export function usePromotedOnReach(
+  reach: object | undefined,
+  queries: readonly { readonly queryKey: QueryKey }[]
+): void {
+  const client = useQueryClient();
+  const seen = useRef(reach);
+  // The reads of this render, which the reach's effect reads: it runs on a change of reach alone.
+  const selected = useRef(queries);
+  selected.current = queries;
+  useLayoutEffect(() => {
+    if (seen.current === reach) return;
+    seen.current = reach;
+    if (reach === undefined || selected.current.length === 0) return;
+    openInteractiveScope(client);
+    for (const { queryKey } of selected.current) promoteFetchOutOf(client, queryKey);
+  }, [client, reach]);
 }
 
 /**
@@ -430,13 +456,16 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
  * (`ReadTogether`), the read goes with the page's others (`readTogetherOptions`). Its retries
  * and its window focus are its own rules, else the client's, with a target Dispatch answered
  * does not exist taken out (`referenceRetry`, `referenceFocus`). Undefined while there is no read.
+ * The read is promoted on a change of `reach`, the caller's own reach where it names one, else
+ * the card's it is drawn in (`ReadReach`, `usePromotedOnReach`).
  */
 export function useReferenceQuery<
   TQueryFnData,
   TData = TQueryFnData,
   TQueryKey extends QueryKey = QueryKey,
 >(
-  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
+  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined,
+  reach?: object
 ): UseQueryResult<TData, Error> | undefined {
   const held = useContext(ReferenceReadsHeld);
   const together = useReadsTogether();
@@ -457,6 +486,8 @@ export function useReferenceQuery<
             together
           ),
         ];
+  const card = useContext(ReadReach);
+  usePromotedOnReach(reach ?? card, queries);
   const [result] = useQueries({ queries, subscribed: !held });
   return result as UseQueryResult<TData, Error> | undefined;
 }
@@ -477,7 +508,7 @@ export function answerStillOut(
 export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
-    queryFn: () => api.getIssueSummary(key ?? ""),
+    queryFn: (context) => readerOf(context).getIssueSummary(key ?? ""),
     ...singleRead("/api/v1/issues/{key}/summary", { key }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
@@ -489,7 +520,7 @@ export const issueSummaryQuery = (key: string | undefined) =>
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    queryFn: (context) => readerOf(context).getProjectDocumentSummary(project ?? "", slug ?? ""),
     ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
@@ -501,7 +532,7 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
+    queryFn: (context) => readerOf(context).getMessage(key ?? "", id ?? ""),
     ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
   });
 
@@ -511,7 +542,7 @@ export const messageQuery = (key: string | undefined, id: string | undefined) =>
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
-    queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
+    queryFn: (context) => readerOf(context).getAgentArtifact(session ?? "", slug ?? ""),
     ...singleRead(
       "/api/v1/agents/{session_id}/artifacts/{slug}",
       { session_id: session, slug },
@@ -526,24 +557,24 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
 export const agentArtifactsQuery = (session: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session],
-    queryFn: () => api.listAgentArtifacts(session ?? ""),
+    queryFn: (context) => readerOf(context).listAgentArtifacts(session ?? ""),
   });
 
 /** A document's live text, or one immutable version of it when the reference pins a version. */
 export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>
   queryOptions<ArtifactText | ArtifactVersionContent>({
     queryKey: ["artifact", id, version ?? "text"],
-    queryFn: () =>
+    queryFn: (context) =>
       version === undefined
-        ? api.getArtifactText(id ?? "")
-        : api.getArtifactVersion(id ?? "", version),
+        ? readerOf(context).getArtifactText(id ?? "")
+        : readerOf(context).getArtifactVersion(id ?? "", version),
   });
 
 /** One ask with its thread, followers, and edits. */
 export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["ask", id],
-    queryFn: () => api.getAsk(id ?? ""),
+    queryFn: (context) => readerOf(context).getAsk(id ?? ""),
     ...singleRead("/api/v1/asks/{id}", { id }),
   });
 
@@ -551,7 +582,7 @@ export const askQuery = (id: string | undefined) =>
 export const commentQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["comment", id],
-    queryFn: () => api.getComment(id ?? ""),
+    queryFn: (context) => readerOf(context).getComment(id ?? ""),
     ...singleRead("/api/v1/comments/{id}", { id }),
   });
 
@@ -582,7 +613,7 @@ const messageReferenceQuery = (key: string | undefined, id: string | undefined) 
 export const architectureQuery = (project: string | undefined) =>
   queryOptions({
     queryKey: ["architecture", project],
-    queryFn: () => api.getArchitecture(project ?? ""),
+    queryFn: (context) => readerOf(context).getArchitecture(project ?? ""),
     ...singleRead("/api/v1/projects/{key}/architecture", { key: project }),
   });
 
@@ -591,7 +622,7 @@ export const architectureQuery = (project: string | undefined) =>
 export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference] as const,
-    queryFn: () => api.getReferences(reference ?? ""),
+    queryFn: (context) => readerOf(context).getReferences(reference ?? ""),
     ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
@@ -635,13 +666,13 @@ export const blockQuery = (reference: string | undefined) => {
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
+    queryFn: async (context) => {
       // `useQuestionMap` enables the read only for a text that names its source, so an absent
       // one never reaches Dispatch.
       if (source === undefined) {
         throw new Error("the question map is read for one named source");
       }
-      return await api.getReferenceQuestions(source.kind, source.id);
+      return await readerOf(context).getReferenceQuestions(source.kind, source.id);
     },
     ...singleRead(
       "/api/v1/references/questions",
@@ -673,13 +704,19 @@ interface QuestionMapRead {
  * source's until then. A source whose document the page already holds (`TextSource.document`,
  * an ask block's document) reads that document's map alone, the read its source's answer would
  * have named, so the ask blocks of a document cost that document's one read. Both are reads a
- * drawn reference makes (`useReferenceQuery`). `awaiting` holds while either read is out.
+ * drawn reference makes (`useReferenceQuery`), promoted on a change of `reach` as it says.
+ * `awaiting` holds while either read is out.
  */
-export function useQuestionMap(source: TextSource | undefined, enabled: boolean): QuestionMapRead {
+export function useQuestionMap(
+  source: TextSource | undefined,
+  enabled: boolean,
+  reach?: object
+): QuestionMapRead {
   const held = useContext(ReferenceReadsHeld);
   const known = source?.kind === "artifact" ? undefined : source?.document;
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined,
+    reach
   );
   // A document's own text is that document's read. Any other source names its document in its
   // own read's answer, which it makes only where the page does not already hold the document.
@@ -688,7 +725,8 @@ export function useQuestionMap(source: TextSource | undefined, enabled: boolean)
   const documentRead = useReferenceQuery(
     document === undefined
       ? undefined
-      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+      : questionsQuery({ id: document, issue: undefined, kind: "artifact" }),
+    reach
   );
   return {
     answer: documentRead?.data ?? sourceRead?.data,
@@ -952,10 +990,11 @@ export interface WholeRouteRead {
  * The read itself is returned beside it, for the surfaces that show an ambiguous prefix's
  * matches (`ArtifactDocument`, `useItemLanding`); a caller that wants the route alone reads
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
- * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Under a hold
- * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends. It is a read
- * of its own on every page, a page that gathers its reads (`ReadTogether`) among them, never a
- * member of a read of several records. On such a page it holds the page's reads while it is out
+ * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Inside a hover card the read
+ * is promoted when the card is reached again (`ReadReach`). Under a hold (`ReferenceReadsHeld`)
+ * the read's observer stays unsubscribed until the hold ends. It is a read of its own on every
+ * page, a page that gathers its reads (`ReadTogether`) among them, never a member of a read of
+ * several records. On such a page it holds the page's reads while it is out
  * (`useHoldReadsTogether`), so the record behind it, read under its whole id in the render the
  * answer lands in, goes in the page's last request, which it held back, however late it answers.
  */
@@ -965,12 +1004,9 @@ export function useWholeRouteRead(
 ): WholeRouteRead {
   const prefix = route === undefined ? undefined : prefixReference(route);
   const held = useContext(ReferenceReadsHeld);
-  const resolution = useQuery({
-    ...referencesQuery(prefix),
-    ...observer,
-    enabled: prefix !== undefined,
-    subscribed: !held,
-  });
+  const prefixRead = { ...referencesQuery(prefix), ...observer, enabled: prefix !== undefined };
+  const resolution = useQuery({ ...prefixRead, subscribed: !held });
+  usePromotedOnReach(useContext(ReadReach), prefix === undefined ? [] : [prefixRead]);
   useHoldReadsTogether(!held && answerStillOut(resolution));
   return {
     prefix,
@@ -1287,7 +1323,8 @@ export function useReferenceData(
 /** The document a block reference names, as the hover card shows it: the spec or the issue
  *  document from the issue's summary, or the project document's summary. Undefined until read, and
  *  for a route that names no block of a document: a block of a comment or message names its item,
- *  never a document, so it reads no summary. */
+ *  never a document, so it reads no summary. The summary it reads is promoted when the card is
+ *  reached again (`ReadReach`). */
 export function useBlockDocument(
   route: DispatchReferenceRoute | undefined
 ): ReferenceArtifact | undefined {
@@ -1298,16 +1335,22 @@ export function useBlockDocument(
   const project = named?.kind === "document" ? named : undefined;
   const issueKey =
     named !== undefined && named.kind !== "document" && "key" in named ? named.key : undefined;
-  const issue = useQuery({
+  const issueRead = {
     ...issueSummaryQuery(issueKey),
     ...REFERENCE_READ,
     enabled: issueKey !== undefined,
-  });
-  const projectDocument = useQuery({
+  };
+  const issue = useQuery(issueRead);
+  const projectRead = {
     ...documentSummaryQuery(project?.project, project?.slug),
     ...REFERENCE_READ,
     enabled: project !== undefined,
-  });
+  };
+  const projectDocument = useQuery(projectRead);
+  usePromotedOnReach(useContext(ReadReach), [
+    ...(issueKey === undefined ? [] : [issueRead]),
+    ...(project === undefined ? [] : [projectRead]),
+  ]);
   switch (named?.kind) {
     case "document":
       return projectDocument.data;
@@ -1736,7 +1779,8 @@ export function needsSpecSlug(
  *  so its path reads the issue's summary (the query an issue reference's title and the block's
  *  card already share), through the page's gathered reads where it has them; until it is read,
  *  and while a reference that holds its reads (`ReferenceReadsHeld`) finds no summary in the
- *  cache, it is the live spec at the block. No other reference's path reads anything. */
+ *  cache, it is the live spec at the block. No other reference's path reads anything. That
+ *  summary is promoted when the card it is drawn in is reached again (`ReadReach`). */
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
   const issue = useReferenceQuery(specKey === undefined ? undefined : issueSummaryQuery(specKey));

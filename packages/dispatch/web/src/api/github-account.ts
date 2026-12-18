@@ -3,12 +3,12 @@ import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
-import { api } from "./client";
+import { readerOf } from "./read-purpose";
 
 export const githubAccountQuery = (principalKey: string | undefined) =>
   queryOptions({
     queryKey: ["github-account", principalKey],
-    queryFn: () => api.getGitHubAccount(),
+    queryFn: (context) => readerOf(context).getGitHubAccount(),
     enabled: principalKey !== undefined,
   });
 

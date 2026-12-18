@@ -15,6 +15,7 @@ import {
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
+import { useReadScopeHold } from "../../api/read-purpose";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
@@ -178,41 +179,61 @@ function sameAnswers(
  * `source` is the record the text is - the document itself - whose question map the server
  * answers for, so a `#id` in the editor resolves exactly as it does in a rendered body
  * (`useTextReferences`). Text of no record resolves no `#id`.
+ *
+ * The reads of the references an editor's text holds as it opens are what the page that mounted
+ * it reads, however long the editor takes to open, so the scope open at this mount stays open
+ * (`useReadScopeHold`) until the editor has opened: until it has read its whole text and the
+ * first reads of what it found have subscribed, or it found nothing. Those reads keep the scope
+ * open while they are out, as any read does, so what each answer leads to - a question map's
+ * ask, a short id's whole one - is read in it too; what the editor offers after that is read as
+ * any later mount is. `opening` says whether the host is opening the editor for what the page
+ * shows now; false lets the scope go before the editor has opened: once the host's load has
+ * failed, its admission was refused or its socket is down, and while it shows something else in
+ * the editor's place.
  */
 export const DocumentReferences = memo(function DocumentReferences({
   editor,
+  opening,
   source,
 }: {
   editor: EditorHandle | undefined;
+  opening: boolean;
   source: TextSource | undefined;
 }): ReactNode {
   // The references the editor last offered: every candidate its reader found in the document,
   // which is what this resolves - never the markdown the page loaded, which a typed reference is
-  // not in.
+  // not in. `offering` is what it offered last, which `offered` holds from the next render on.
+  const offering = useRef<readonly OfferedReference[]>(NO_OFFERS);
   const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
+  // The editor that has opened (the effect below sets it), which holds no scope from then on.
+  const [opened, setOpened] = useState<EditorHandle | undefined>(undefined);
+  useReadScopeHold(opening && (editor === undefined || opened !== editor));
   // How many times the editor has reported its candidates, and the report the rendered titles
   // were drawn from: the page's reads are let go once the titles of the editor's last report have
-  // mounted (below). They are counted only until then (`opened`): letting the reads go a second
-  // time does nothing, so a later report that names the same candidates renders nothing.
+  // mounted (below). They are counted only until then (`wavesLetGo`): letting the reads go a
+  // second time does nothing, so a later report that names the same candidates renders nothing.
   const reports = useRef(0);
-  const opened = useRef(false);
+  const wavesLetGo = useRef(false);
   const [drawnReport, setDrawnReport] = useState(0);
   const firstWaveMounted = useFirstWaveMounted();
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
-    if (!opened.current) {
+    if (!wavesLetGo.current) {
       reports.current += 1;
       setDrawnReport(reports.current);
     }
-    setOffered((current) =>
+    const current = offering.current;
+    if (
       current.length === keys.length &&
       current.every(
         (one, index) => one.key === keys[index]?.key && one.mention === keys[index]?.mention
       )
-        ? current
-        : [...keys]
-    );
+    ) {
+      return;
+    }
+    offering.current = [...keys];
+    setOffered(offering.current);
   }, []);
   // The names reported since the last frame, handed to the editor together at the next one: the
   // titles of a document's references answer one read at a time, and each handover redraws the
@@ -370,16 +391,28 @@ export const DocumentReferences = memo(function DocumentReferences({
     () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
-  // Each new set of answers replaces the last in place. The editor is told to draw none only as
-  // this host lets it go: told none between two sets, it would drop every title and read every
-  // block of the document again for the next.
-  useEffect(() => {
-    editor?.setReferences(references);
-  }, [editor, references]);
+  // The editor draws its references from these while it is this one: an answer replaces them in
+  // place, and the editor keeps the candidates it read for the same `scan` and reads no text
+  // again (`setReferences`). Only its own teardown, or another editor, takes them off.
   useEffect(() => {
     if (editor === undefined) return;
     return () => editor.setReferences(null);
   }, [editor]);
+  useEffect(() => {
+    editor?.setReferences(references);
+  }, [editor, references]);
+  // The editor has opened once what its first reading found is drawn here. The first
+  // `setReferences` an editor is handed reads its whole text and offers what it found before it
+  // returns, or offers nothing for a text that cites nothing, so the commit that renders that
+  // offer - this one, where it offered nothing new - has subscribed the first read of each
+  // reference in it: this component's own, in the hooks above, and each title's, whose effects
+  // run before their parent's.
+  useEffect(() => {
+    if (editor !== undefined && opened !== editor && offered === offering.current) {
+      setOpened(editor);
+    }
+  }, [editor, offered, opened]);
+
   // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
   // the titles of every candidate it reported have mounted, so the link titles, the reads of the
   // ask blocks drawn while it built and the key and question-map reads of its text go in one
@@ -391,7 +424,7 @@ export const DocumentReferences = memo(function DocumentReferences({
   // last request for, so they join it.
   useEffect(() => {
     if (editor === undefined || drawnReport !== reports.current) return;
-    opened.current = true;
+    wavesLetGo.current = true;
     firstWaveMounted?.();
   }, [drawnReport, editor, firstWaveMounted]);
 

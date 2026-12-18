@@ -3,7 +3,7 @@ import { focusManager, hashKey, QueryClient, QueryObserver } from "@tanstack/rea
 
 import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
-import { api } from "./client";
+import { api } from "../__tests__/shared-api";
 import { eventRefreshTargets } from "./event-refresh";
 import {
   asksWaitingCountQuery,

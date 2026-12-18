@@ -1,14 +1,15 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -28,7 +29,7 @@ beforeAll(async () => {
 });
 
 function createQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }

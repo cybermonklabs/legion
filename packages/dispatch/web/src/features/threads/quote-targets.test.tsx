@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -8,8 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { MountedLiveViews } from "../agent-view/MountedLiveViews";
@@ -298,7 +299,7 @@ test("a session's live view offers no Quote reply", async () => {
       v: 1,
     }),
   ];
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   const quoted: (readonly string[])[] = [];

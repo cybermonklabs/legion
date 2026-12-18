@@ -24,6 +24,9 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readInBackground } from "../../api/read-purpose";
+import { useKeptReadError, useReadRetries } from "../../api/read-retry";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -35,6 +38,8 @@ import { useMotionHold } from "./motion-hold";
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
+/** A failed read can be mounted after a background retry cleared its last observer's error. */
+const UNKNOWN_READ_ERROR = new Error("network error");
 
 /** Done's Agree marks as its reads of them answered: the reader's own marks, by the event id of
  *  the answer each endorses - a mark written through a personal token (`through_token`) is the
@@ -112,11 +117,12 @@ export interface InboxThreadRows {
   readonly rows: readonly InboxListRow[];
   /** The next Done cursor, exposed to automatic paging once its rows are in the list. */
   readonly nextCursor: string | undefined;
-  /** Reads the next page of Done, of whichever of its two reads is behind, or undefined where
-   *  there is none to read: the Inbox's own list is unpaged, and Done's reads are at their
-   *  ends. */
+  /** Automatically prefetches whichever Done source is behind as a background read. */
+  readonly prefetchMore: (() => void) | undefined;
+  /** Reads the next page of Done for a person's press, promoting and joining an automatic
+   *  next-page read already out. Undefined where neither source has another page. */
   readonly showMore: (() => void) | undefined;
-  /** Whether the page **Show more** asks for is already on its way. */
+  /** Whether a person waits on the next page, not an automatic prefetch waiting for admission. */
   readonly showingMore: boolean;
   /** In Done, the refusal of its answers read, the dismissed threads standing without the asks
    *  the reader answered; undefined while it has none, and in every other view. */
@@ -275,6 +281,8 @@ export function useInboxThreadRows({
   /** Which of the reader's two lists is showing. */
   show: InboxShow;
 }): InboxThreadRows {
+  const client = useQueryClient();
+  const nextPageRead = useReadRetries();
   // Whether each read stands refused, from the outcomes of its fetches: asked before either read's
   // observer, so the cache listener that keeps those outcomes comes first (`useFetchRefusal`).
   const threadsRefused = useFetchRefusal(THREADS_HASH);
@@ -289,11 +297,17 @@ export function useInboxThreadRows({
     enabled: human && !asksOnly && show === "inbox",
   });
   const done = show === "done";
+  const dismissedRead = dismissedThreadsQuery();
   const dismissed = useInfiniteQuery({
-    ...dismissedThreadsQuery(),
+    ...dismissedRead,
     enabled: human && !asksOnly && done,
   });
-  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
+  const answersRead = myAnswersQuery();
+  const answers = useInfiniteQuery({ ...answersRead, enabled: human && !asksOnly && done });
+  const dismissedError = useKeptReadError(dismissed, dismissedRead.queryKey);
+  const answersError = useKeptReadError(answers, answersRead.queryKey);
+  const dismissedFailed = dismissed.isError || standsFailed(dismissed);
+  const answersFailed = answers.isError || standsFailed(answers);
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
   // The marks of the asks each page of the answers read holds, one read per page, so a page
@@ -316,8 +330,8 @@ export function useInboxThreadRows({
   // draw no list, as a refused Inbox read draws none.
   const doneRead = useMemo(() => {
     if (!done) return undefined;
-    if (paged === undefined && !dismissed.isError) return undefined;
-    if (answered === undefined && !answers.isError) return undefined;
+    if (paged === undefined && !dismissedFailed) return undefined;
+    if (answered === undefined && !answersFailed) return undefined;
     if (paged === undefined && answered === undefined) return undefined;
     return doneRows({
       answers: answered ?? [],
@@ -328,9 +342,9 @@ export function useInboxThreadRows({
   }, [
     answered,
     answers.hasNextPage,
-    answers.isError,
+    answersFailed,
     dismissed.hasNextPage,
-    dismissed.isError,
+    dismissedFailed,
     done,
     keptAt,
     paged,
@@ -349,7 +363,7 @@ export function useInboxThreadRows({
   const reads = human && !asksOnly;
   const readRefused = reads && (done ? dismissedRefused : threadsRefused);
   const fetched = done
-    ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
+    ? (dismissed.isFetched || dismissedFailed) && (answers.isFetched || answersFailed)
     : threads.isFetched;
   const outcome = useMemo<ThreadOutcome | undefined>(
     () =>
@@ -370,11 +384,12 @@ export function useInboxThreadRows({
   const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
+  const moreKey = behind === "answers" ? answersRead.queryKey : dismissedRead.queryKey;
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
-    answersError: done && answers.isError ? answers.error : undefined,
-    dismissedError: done && dismissed.isError ? dismissed.error : undefined,
+    answersError: done && answersFailed ? (answersError ?? UNKNOWN_READ_ERROR) : undefined,
+    dismissedError: done && dismissedFailed ? (dismissedError ?? UNKNOWN_READ_ERROR) : undefined,
     // Done's dismissed read supplies the snapshot a Move to Inbox narrowing carries.
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
@@ -387,7 +402,23 @@ export function useInboxThreadRows({
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
-    showingMore: done && more.isFetchingNextPage,
+    prefetchMore:
+      done && behind !== undefined
+        ? () => void readInBackground(client, () => more.fetchNextPage({ cancelRefetch: false }))
+        : undefined,
+    showMore:
+      done && behind !== undefined
+        ? () =>
+            void nextPageRead.retry<unknown>(moreKey, () => {
+              // Join a live next-page fetch, but replace a whole-query refresh that would
+              // answer no next page. Read the live metadata because near-end paging may
+              // have started since this render.
+              const forward =
+                client.getQueryCache().get(hashKey(moreKey))?.state.fetchMeta?.fetchMore
+                  ?.direction === "forward";
+              return more.fetchNextPage({ cancelRefetch: !forward });
+            })
+        : undefined,
+    showingMore: done && nextPageRead.retrying(moreKey, more.isFetchingNextPage),
   };
 }

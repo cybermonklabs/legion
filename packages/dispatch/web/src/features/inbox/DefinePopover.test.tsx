@@ -1,11 +1,13 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Definition } from "../../api/types";
 import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -37,7 +39,7 @@ function definitionOf(words: string, meaning: string): Definition {
 }
 
 function newClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
 }

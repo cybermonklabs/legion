@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CommentRead } from "../../api/types";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -71,7 +73,7 @@ test("a reference that holds its reads asks nothing and reads as one whose read 
   const answer = Promise.withResolvers<CommentRead>();
   const getComment = spyOn(api, "getComment").mockReturnValue(answer.promise);
   restore = () => getComment.mockRestore();
-  const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = () => new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const out = renderUnderHold(client(), false);
   const held = renderUnderHold(client(), true);
   try {
@@ -97,7 +99,7 @@ test("a reference that holds its reads asks nothing and reads as one whose read 
 test("a reference that holds its reads names a target another reference has read", async () => {
   const getComment = spyOn(api, "getComment").mockResolvedValue(heldCommentRead());
   restore = () => getComment.mockRestore();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(commentQuery(HELD_COMMENT).queryKey, heldCommentRead());
   const held = renderUnderHold(queryClient, true);
   try {
@@ -116,7 +118,7 @@ test("a reference that held its reads over a target Dispatch answered does not e
     new ApiError(404, { code: "NOT_FOUND", error: "no comment" })
   );
   restore = () => getComment.mockRestore();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const first = renderUnderHold(queryClient, false);
   const mounted = [first.hook];
   try {

@@ -53,9 +53,9 @@ generated.
   `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
   it carries are hand-written too, in `@legion/contracts`, for the reason below.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
-  `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
-  `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its
-  reachability map.
+  `DeferredCheck`, `CoveredRefresh`, `SchedulerState` and `QueryOwner`, `queries.ts`'s
+  `DeliveryLiveBodies`, and `reachability.ts`'s `Reachable`** — the page's cache, its refresh
+  scheduler and its reachability map.
 - **A re-export is a hit of the grep and not a declaration of its own.**
   `IdempotencyLandedCode` in `client.ts` is `@legion/contracts`', and `QueryKey`,
   `QueryFunctionContext`, `RefetchOptions` and `RefetchQueryFilters` in `query-client.ts` are

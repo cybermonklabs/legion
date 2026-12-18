@@ -18,8 +18,11 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
+import { drawsFailure, drawsLoading, standsFailed } from "../../../api/read-failure";
+import { readerOf, readInBackground } from "../../../api/read-purpose";
+import { useReadRetry } from "../../../api/read-retry";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
@@ -42,10 +45,11 @@ export type ThreadLookup =
   /** A read failed past its retries and no other gave the record: the page's failed-read
    *  sentence, whose Retry reads the failed routes again and keeps the others' answers. A read
    *  that Retry sent is out with no answer, so the lookup is reading again meanwhile. While the
-   *  line is drawn nothing else reads a failed route again (`settledRead`). Once a page the view
-   *  holds has the record, the failure is forgotten (`useThreadLookup`), once while a page holds
-   *  it: the lookup is reading while a page is out again, and sends that route again if the pages
-   *  answer without it. */
+   *  line is drawn no read of the lookup's own reads a failed route again (`settledRead`), and a
+   *  background read of it by another reader of its key leaves the line drawn (`answerOf`). Once a
+   *  page the view holds has the record, the failure is forgotten (`useThreadLookup`), once while
+   *  a page holds it: the lookup is reading while a page is out again, and sends that route again
+   *  if the pages answer without it. */
   | { readonly kind: "failed"; readonly retry: () => void };
 
 /** A record's id as the server stores it and every address writes it: a uuid. */
@@ -69,15 +73,15 @@ interface LookupQuery {
  *  past its retries with no answer before it. Such a read is no longer enabled (R12), so window
  *  focus, an event's refresh, the stream's whole-cache refresh, and the lookups enabled again once
  *  a page the view waited on has answered, send it no more. A refusal would be answered alike, and
- *  a failure, holding no answer, would be pending while it is out, which takes the page's line
- *  away until it settles. While the failure's line is drawn, only its Retry reads it again
- *  (`answerOf`): TanStack Query 5 sends a `refetch` whatever `enabled` says. A failure from
- *  before a page the view holds had the record stands no longer once one has: `useThreadLookup`
- *  resets it, once while a page holds the record, to a read not sent yet, which is pending while
- *  a page is out again and is sent once the pages answer without the record. A read is pending,
- *  not in error, through its first try and its own retries, so it stays enabled for them. One in
- *  error that holds an earlier answer stays enabled unless refused, so an event's refresh keeps
- *  that answer fresh; it is not pending while it is out. */
+ *  a failure would be read again with no press of its Retry. While the failure's line is drawn, of
+ *  the lookup's own reads only its Retry reads it again (`answerOf`): TanStack Query 5 sends a
+ *  `refetch` whatever `enabled` says. A failure from before a page the view holds had the record
+ *  stands no longer once one has: `useThreadLookup` resets it, once while a page holds the record,
+ *  to a read not sent yet, which is pending while a page is out again and is sent once the pages
+ *  answer without the record. A read is pending, not in error, through its first try and its own
+ *  retries, so it stays enabled for them. One in error that holds an earlier answer stays enabled
+ *  unless refused, so an event's refresh keeps that answer fresh; it is not pending while it is
+ *  out. */
 function settledRead(query: LookupQuery): boolean {
   const { data, error, status } = query.state;
   return status === "error" && (isRefusal(error) || data === undefined);
@@ -87,7 +91,7 @@ function settledRead(query: LookupQuery): boolean {
  *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
 const messageThreadQuery = (key: string, id: string | undefined) =>
   queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
+    queryFn: (context) => readerOf(context).getMessageThread(id ?? ""),
     queryKey: ["issue-message", key, "thread", id],
   });
 
@@ -144,21 +148,37 @@ export function useThreadLookup(
     ...lookup,
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
+  // Each read's Retry, and the failure it last saw, which a fetch of a read with no answer clears
+  // as it starts (`useReadRetry`). The thread reads take theirs too, drawn or not, so that each
+  // hook is called on every render.
+  const askRetry = useReadRetry(ask, askRead.queryKey);
+  const commentRetry = useReadRetry(comment, commentRead.queryKey);
+  const messageRetry = useReadRetry(message, messageRead.queryKey);
+  const threadRetry = useReadRetry(thread, threadRead.queryKey);
+  const askThreadRetry = useReadRetry(askThread, askThreadRead.queryKey);
   const answers: readonly Answer[] = [
-    answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
+    answerOf(ask, askRetry, askRead.queryKey, ask.data?.ask.issue_key),
     // A reply's own read names it alone, so only a thread's head gives its records here.
     answerOf(
       comment,
+      commentRetry,
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
+    answerOf(message, messageRetry, messageRead.queryKey, message.data?.message.issue_key),
     ...(head === undefined
       ? []
-      : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),
+      : [answerOf(thread, threadRetry, threadRead.queryKey, thread.data?.comment.issue_key)]),
     ...(replyAsk === undefined
       ? []
-      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
+      : [
+          answerOf(
+            askThread,
+            askThreadRetry,
+            askThreadRead.queryKey,
+            askThread.data?.ask.issue_key
+          ),
+        ]),
   ];
   // While a page the view holds has the record, each lookup that failed past its retries with no
   // answer and no refusal is reset to a read not sent yet. Kept, the failure would draw the
@@ -172,10 +192,13 @@ export function useThreadLookup(
   // (`useReferenceTarget`), so a reset sends that read at once. Were a key reset again each time
   // it stood failed, a route that fails every call would be read without end for as long as the
   // record is on a page. A failure that reference's read gives came after a page had the record,
-  // so it stands.
+  // so it stands. No press asks for the read a reset sends: the page found the record missing on
+  // its own, so it is a background read (`readInBackground`).
   const queryClient = useQueryClient();
   const forgotten =
-    held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];
+    held === true
+      ? answers.filter((answer) => answer.settledFailure && answer.source === undefined)
+      : [];
   const resetKeys = useRef(new Set<string>());
   useEffect(() => {
     if (held !== true) resetKeys.current.clear();
@@ -183,7 +206,7 @@ export function useThreadLookup(
       const hash = hashKey(queryKey);
       if (resetKeys.current.has(hash)) continue;
       resetKeys.current.add(hash);
-      void queryClient.resetQueries({ exact: true, queryKey });
+      void readInBackground(queryClient, () => queryClient.resetQueries({ exact: true, queryKey }));
     }
   });
   if (named === undefined) return { kind: "missing" };
@@ -219,27 +242,45 @@ interface Answer {
   readonly source: ThreadSource | undefined;
   /** The issue the answer is of, where it gives records at all. */
   readonly issue: string | null | undefined;
-  /** Whether the read has no answer and no failure yet: not sent yet, while a page that may hold
-   *  the record is out, or out on its first try, a retry of its own, or a read that Retry sent. */
+  /** Whether the read is drawn as loading (`drawsLoading`): not sent yet, while a page that may
+   *  hold the record is out, or out on its first try or a retry of its own. A read that stands
+   *  failed is out too while the reader waits on it, as on a read its Retry sent
+   *  (`useReadRetry`). */
   readonly out: boolean;
-  /** Whether the read failed past its retries with no refusal of the server's. */
+  /** Whether the read is drawn as failed (`drawsFailure`) with no refusal of the server's. */
   readonly failed: boolean;
+  /** Whether the read failed past its retries with no refusal of the server's: its status is
+   *  `error` (`isError`), which a fetch of a read that holds no answer clears as it starts. The
+   *  reset of a failure that a page holding the record makes moot asks this, not `failed`
+   *  (`useThreadLookup`): a read that stands failed is drawn failed while another reader of its
+   *  key reads it again, and a reset during that read would drop it and send it again. */
+  readonly settledFailure: boolean;
   readonly retry: () => void;
 }
 
 function answerOf(
   read: UseQueryResult<ThreadSource>,
+  kept: {
+    readonly error: unknown;
+    readonly retry: () => Promise<unknown>;
+    readonly retrying: boolean;
+  },
   queryKey: QueryKey,
   issue: string | null | undefined
 ): Answer {
   return {
-    failed: read.isError && !isRefusal(read.error),
+    // The failure the read last saw, which a fetch of it clears as it starts, says whether the
+    // server refused it.
+    failed: drawsFailure(read) && !isRefusal(kept.error),
     issue,
-    // Pending holds neither an answer nor a failure: TanStack Query 5 makes a read with no
-    // answer pending again as Retry sends it.
-    out: read.isPending,
+    // A read that stands failed is drawn failed while it is read again, unless the reader waits on
+    // that read: a background read of a key the lookup shares with a reference's enabled read
+    // (`useReferenceTarget`) can wait for the browser's budget of background starts as long as it
+    // likes, and the line stays drawn with its Retry meanwhile.
+    out: drawsLoading(read) || (standsFailed(read) && kept.retrying),
     queryKey,
-    retry: () => void read.refetch(),
+    retry: () => void kept.retry(),
+    settledFailure: read.isError && !isRefusal(read.error),
     source: read.data,
   };
 }

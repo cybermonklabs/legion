@@ -12,11 +12,13 @@ import {
 
 import {
   ApiError,
-  api,
+  type DispatchApiClient,
+  MissingReadContextError,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
   retryAfterDelayMs,
 } from "../../api/client";
+import { type HeldRead, held, sharedRead, urgency } from "../../api/shared-read";
 
 /**
  * The reads a page draws its references by, sent together: a document view that links a hundred
@@ -75,10 +77,16 @@ import {
  * `api/query-refresh.ts`) shares one request, which leaves in the same task as that batch's other
  * refreshes rather than after whatever tasks were queued before it, a render's among them. A page
  * that unmounts sends whatever it still holds, so no query waits on a page that is gone.
+ *
+ * Purposes. Each read carries the client its query fetch was bound to and what it reads for
+ * (`HeldRead`). A request goes for the most urgent read still held, under an owner of its own over
+ * theirs (`sharedRead` in `api/shared-read.ts`): a person's read or the page's first load sends it
+ * at once, and only a request of background reads alone waits for the budget of background starts.
+ * A request withdrawn before transport is asked again for the reads still held.
  */
 
 /** What a read of several records answers, as the client reads `GET /api/v1/reference-reads`. */
-type ReadSeveralPage = Awaited<ReturnType<typeof api.getReferenceReads>>;
+type ReadSeveralPage = Awaited<ReturnType<DispatchApiClient["getReferenceReads"]>>;
 
 /** What the loader reads of a read of several records: its members, in the order asked. */
 export type ReadSeveralAnswer = Pick<ReadSeveralPage, "items">;
@@ -87,12 +95,18 @@ export type ReadSeveralAnswer = Pick<ReadSeveralPage, "items">;
  *  its single read's own route answers. */
 export type ReadMember = NonNullable<ReadSeveralPage["items"]>[number];
 
-/** The read of several records a page sends. */
-type ReadSeveral = (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
+/** The read of several records a page sends, through the client the request goes for (`#answer`),
+ *  undefined where no read named one. */
+type ReadSeveral = (
+  reads: readonly string[],
+  reader: DispatchApiClient | undefined
+) => Promise<ReadSeveralAnswer>;
 
 interface Waiting {
   readonly resolve: (answer: unknown) => void;
   readonly reject: (error: unknown) => void;
+  /** The query fetch that asked, through the client it was bound to and what it reads for. */
+  readonly bound: HeldRead | undefined;
 }
 
 /** One read waiting to be sent: its path, and how long it is in a request's query string
@@ -193,11 +207,16 @@ export class ReadsTogether {
   /** Whether a refresh's flush is queued as a microtask (`#scheduleRefresh`). */
   #refreshScheduled = false;
 
-  constructor(readSeveral: ReadSeveral = (reads) => api.getReferenceReads(reads)) {
+  constructor(
+    readSeveral: ReadSeveral = (reads, reader) =>
+      reader === undefined
+        ? Promise.reject(new MissingReadContextError("/api/v1/reference-reads"))
+        : reader.getReferenceReads(reads)
+  ) {
     this.#readSeveral = readSeveral;
   }
 
-  read(path: string, enables = false, refresh = false): Promise<unknown> {
+  read(path: string, enables = false, refresh = false, bound?: HeldRead): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
     const pending = this.#pending.get(path);
     if (pending === undefined) {
@@ -206,11 +225,11 @@ export class ReadsTogether {
         length: readLength(path),
         path,
         refresh,
-        waiting: [{ reject, resolve }],
+        waiting: [{ bound, reject, resolve }],
       });
     } else {
       pending.refresh ||= refresh;
-      pending.waiting.push({ reject, resolve });
+      pending.waiting.push({ bound, reject, resolve });
     }
     if (refresh) {
       this.#scheduleRefresh();
@@ -330,15 +349,43 @@ export class ReadsTogether {
   }
 
   async #answer(batch: readonly Pending[]): Promise<void> {
-    let members: readonly ReadMember[];
-    try {
-      members = (await this.#readSeveral(batch.map((read) => read.path))).items ?? [];
-    } catch (error) {
-      for (const read of batch) {
-        for (const waiting of read.waiting) waiting.reject(error);
+    const waiting = batch.flatMap((read) => read.waiting);
+    const bound = waiting.flatMap((each) => (each.bound === undefined ? [] : [each.bound]));
+    const live = bound.filter(held);
+    if (bound.length > 0 && live.length === 0) {
+      // Every query that asked has left the cache or ended its fetch: nothing is sent.
+      for (const each of waiting) {
+        const owner = each.bound?.read.query;
+        each.reject(owner?.released.aborted === true ? owner.released.reason : owner?.ended.reason);
       }
       return;
     }
+    const most =
+      live.length === 0
+        ? undefined
+        : live.reduce((top, each) => (urgency(each.read) > urgency(top.read) ? each : top));
+    const shared = most === undefined ? undefined : sharedRead(live, most.read);
+    const reader =
+      most === undefined || shared === undefined ? undefined : most.reader.reading(shared.context);
+    let members: readonly ReadMember[];
+    try {
+      members =
+        (
+          await this.#readSeveral(
+            batch.map((read) => read.path),
+            reader
+          )
+        ).items ?? [];
+    } catch (error) {
+      shared?.end();
+      if (shared?.withdrawn(error) === true) {
+        this.#requeue(batch);
+        return;
+      }
+      for (const each of waiting) each.reject(error);
+      return;
+    }
+    shared?.end();
     batch.forEach((read, index) => {
       const member = members[index];
       for (const waiting of read.waiting) {
@@ -353,6 +400,22 @@ export class ReadsTogether {
         }
       }
     });
+  }
+
+  /** Puts the reads of a request withdrawn before transport back to wait, beside any asked for
+   *  since, so the next flush asks again for the reads still held, by what they are now. */
+  #requeue(batch: readonly Pending[]): void {
+    for (const read of batch) {
+      const pending = this.#pending.get(read.path);
+      if (pending === undefined) {
+        this.#pending.set(read.path, read);
+      } else {
+        pending.enables ||= read.enables;
+        pending.refresh ||= read.refresh;
+        pending.waiting.push(...read.waiting);
+      }
+    }
+    this.#schedule();
   }
 }
 

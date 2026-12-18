@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -9,14 +9,16 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import {
   answerStoppedRolePicker,
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Ask,
   AskRead,
@@ -137,7 +139,7 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
       { ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" },
     ],
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const thread = { data: read } as unknown as AskThreadQuery;
@@ -174,7 +176,7 @@ test("a deleted reply in an ask thread reads as deleted and gives no part of its
     deleted_at: "2026-09-09T03:00:00Z",
     deleted_by: { id: "alice", kind: "user" },
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const thread = { data: { ...read, replies: [deleted] } } as unknown as AskThreadQuery;
@@ -210,7 +212,7 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     created_at: "2026-09-09T04:00:00Z",
     id: "comment-2",
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const thread = { data: { ...read, replies: [edited, standing] } } as unknown as AskThreadQuery;
@@ -259,7 +261,7 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     if (failing) throw new Error("the thread's read failed");
     return { ...read, replies: [corrected, quoting] };
   });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -329,7 +331,7 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
       sent.push([issueKey, input]);
       return { ...reply, body: input.body ?? "", id: `reply-${kind}` };
     });
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const thread = { data: { ...read, ask: resolved, replies: [] } } as unknown as AskThreadQuery;
@@ -726,7 +728,7 @@ test("a thread row read again with its issue unchanged draws none of the thread'
   }));
   const thread = { data: { ...read, replies } } as unknown as AskThreadQuery;
   const drawnReplies = spyOn(routes, "itemRoute");
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const page = (shown: MyReplyRow) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

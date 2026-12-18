@@ -1,8 +1,13 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
+import { readerOf, requestQueryRead } from "../../api/read-purpose";
 import type { SearchResponse } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
@@ -25,6 +30,8 @@ export interface TieredSearch {
   readonly asked: string;
   /** The one answer the list, what it says about itself and the highlight all read. */
   readonly search: UseQueryResult<SearchResponse>;
+  /** The key `search` is read under, whose fetch out its Retry joins (`useReadRetry`). */
+  readonly searchKey: QueryKey;
   /** The pause tier's refusal for the current query, even when keyword rows are still shown. */
   readonly wholeError: Error | null;
   /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
@@ -45,6 +52,13 @@ export interface TieredSearch {
  * list stay painted while the meaning search is still out, and what keeps an answer the reader
  * has moved on from off the list: it lands under the key it was asked for, which the list no
  * longer reads.
+ *
+ * Typing opens no scope of a person's read (`read-purpose.ts`), so each wait asks for its own
+ * tier's search as it ends, before the update that enables it (`requestQueryRead`): both searches
+ * answer the person typing. A wait asks under the key the latest render reads, so a chip changed
+ * while it runs is asked for as it stands, without the wait starting over. A search the box comes
+ * back to keeps its observer, which can join a background refresh of it already out, so the wait
+ * also promotes that refresh; the keystroke's wait promotes no fetch of the pause's tier.
  */
 export function useTieredSearch({
   enabled,
@@ -70,11 +84,19 @@ export function useTieredSearch({
   /** The words in the box, trimmed, as the search is asked for them. */
   readonly words: string;
 }): TieredSearch {
+  const queryClient = useQueryClient();
   // The two queries the bar searches, one per tier: `debouncedQuery` is the keystroke's and
   // `restedQuery` the pause's.
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
   const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
+  const keywordRequest: SearchRequest = { ...request, keywords_only: true };
+  const keywordsKey = ["search", words, keywordRequest];
+  const meaningKey = ["search", words, request];
+  // The keys this render reads, which each wait asks for as it ends: the request is built anew on
+  // each render, so the waits read it here rather than start over for it.
+  const tierKeys = useRef({ keywords: keywordsKey, meaning: meaningKey });
+  tierKeys.current = { keywords: keywordsKey, meaning: meaningKey };
 
   useEffect(() => {
     // The words in the box have just changed, so the meaning search the keystroke before it was
@@ -86,13 +108,19 @@ export function useTieredSearch({
       setDebouncedQuery("");
       return;
     }
-    const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
+    const keystroke = window.setTimeout(() => {
+      requestQueryRead(queryClient, tierKeys.current.keywords);
+      setDebouncedQuery(words);
+    }, KEYSTROKE_DEBOUNCE_MS);
+    const pause = window.setTimeout(() => {
+      requestQueryRead(queryClient, tierKeys.current.meaning);
+      setRestedQuery(words);
+    }, MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
     };
-  }, [ready, words]);
+  }, [queryClient, ready, words]);
 
   const asksKeywords = ready && debouncedQuery === words;
   // The words each keyword search was asked for within `holdWithin`: an answer stands in for
@@ -110,7 +138,6 @@ export function useTieredSearch({
     }
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
-  const keywordRequest: SearchRequest = { ...request, keywords_only: true };
   const keywords = useQuery<SearchResponse>({
     enabled: asksKeywords,
     // A new function on each render: React Query reuses a placeholder it already drew without
@@ -129,19 +156,22 @@ export function useTieredSearch({
               (words.startsWith(from) || from.startsWith(words));
             return held ? previous : undefined;
           },
-    queryFn: ({ signal }) => api.search(words, keywordRequest, { signal }),
-    queryKey: ["search", words, keywordRequest],
+    queryFn: (context) =>
+      readerOf(context).search(words, keywordRequest, { signal: context.signal }),
+    queryKey: keywordsKey,
   });
   const meaning = useQuery({
     enabled: ready && restedQuery === words,
-    queryFn: ({ signal }) => api.search(words, request, { signal }),
-    queryKey: ["search", words, request],
+    queryFn: (context) => readerOf(context).search(words, request, { signal: context.signal }),
+    queryKey: meaningKey,
   });
+  // The fused order once the pause's search of the query in hand has answered, and the keyword
+  // order until then.
+  const fused = restedQuery === words && meaning.data !== undefined;
   return {
     asked: debouncedQuery,
-    // The fused order once the pause's search of the query in hand has answered, and the
-    // keyword order until then.
-    search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
+    search: fused ? meaning : keywords,
+    searchKey: fused ? meaningKey : keywordsKey,
     waiting: enabled && debouncedQuery !== words,
     wholeError: restedQuery === words ? meaning.error : null,
   };

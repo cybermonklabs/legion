@@ -1,7 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
+import type { DispatchApiClient } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type { Ask, AskRead } from "../../api/types";
 import { getAskThread as readAskThread } from "../ask-body/ask-writes";
 import { useReadsTogether } from "../refs/reference-reads-together";
@@ -18,7 +20,8 @@ interface UseAskThreadReadOptions {
    *  it on only while the card stands on screen or near it (`useQueriesOnScreen`), and a host that
    *  draws no thread and sends no such read turns it off (`useAskAnswerForm`'s `readThread`). */
   readonly enabled?: boolean;
-  readonly getAskThread: (id: string) => Promise<AskRead>;
+  /** Reads the thread through `reader`, the client the thread query's fetch was bound to. */
+  readonly getAskThread: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first render. */
   readonly initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -75,7 +78,7 @@ export function useAskThreadRead({
         initialData: refreshInitialThread ? undefined : initialThread,
         initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
         queryKey: ["ask-thread", ask.id],
-        queryFn: () => getAskThread(ask.id),
+        queryFn: (context: QueryFunctionContext) => getAskThread(ask.id, readerOf(context)),
         staleTime: Number.POSITIVE_INFINITY,
         // Every event that refreshes the ask's own key (`askQuery`) refreshes this thread too, and
         // claim, route and assignee moves refresh the thread alone, so its answer may stand for the

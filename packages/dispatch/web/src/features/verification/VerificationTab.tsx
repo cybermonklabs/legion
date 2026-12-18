@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueResultsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import type {
   Artifact,
   CheckBasis,
@@ -487,17 +488,17 @@ function CheckResults({
 function Checks({ issueKey }: { issueKey: string }): ReactNode {
   const results = useQuery(issueResultsQuery(issueKey));
 
+  if (results.isError || standsFailed(results)) {
+    return (
+      <p className={dangerText} data-testid="verification-error">
+        Could not load the checks.
+      </p>
+    );
+  }
   if (results.isPending) {
     return (
       <p className={textMutedOnCanvas} data-testid="verification-loading">
         Loading checks…
-      </p>
-    );
-  }
-  if (results.isError) {
-    return (
-      <p className={dangerText} data-testid="verification-error">
-        Could not load the checks.
       </p>
     );
   }

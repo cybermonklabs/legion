@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { deliveryRunQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import type {
   DeliveryComponent,
   DeliveryPR,
@@ -146,13 +147,14 @@ function PRDetail({
   );
 }
 
-/** Every job of the run, with each result, read once the drill-down opens. */
+/** Every job of the run, with each result, read once the drill-down opens. A read that failed
+ *  keeps its failure while the run's change reads it again (`standsFailed`). */
 function RunJobs({ runId, durations }: { runId: number; durations: boolean }): ReactNode {
   const detail = useQuery(deliveryRunQuery(runId));
-  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
-  if (detail.isError) {
+  if (detail.isError || standsFailed(detail)) {
     return <div className={`text-sm ${textMutedOnSurface}`}>The run's jobs could not be read.</div>;
   }
+  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
   return (detail.data.jobs ?? []).map((job) => {
     const durationMs = jobDurationMs(job);
     return (

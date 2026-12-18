@@ -1,6 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { type RenderOptions, type RenderResult, render, renderHook } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
+import { DispatchQueryClient } from "../api/query-client";
 
 /**
  * `render` with a query client around what it draws. Every Markdown surface reads what its text
@@ -14,7 +15,7 @@ export function renderWithQueries(
   ui: Parameters<typeof render>[0],
   options?: RenderOptions
 ): RenderResult {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const Given = options?.wrapper;
   const Wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={queryClient}>
@@ -26,7 +27,7 @@ export function renderWithQueries(
 
 /** `useWrite` rendered over one app's queue, with alice signed in. */
 export function renderOnQueue<T>(useWrite: () => T) {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

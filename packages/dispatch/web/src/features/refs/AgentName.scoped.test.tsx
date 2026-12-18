@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { Agent } from "../../api/types";
 import { AgentName, useAgentText } from "./AgentName";
 import {

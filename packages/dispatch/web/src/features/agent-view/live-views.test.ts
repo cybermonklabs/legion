@@ -1,8 +1,8 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
-import { QueryClient } from "@tanstack/react-query";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { DispatchQueryClient } from "../../api/query-client";
 import { LiveViews, liveViewsOf, liveViewsSignedIn } from "./live-views";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
@@ -240,7 +240,7 @@ test("a reload restores the order, the last assignment and the drafts for that l
 test("an empty draft reloads with an upload warning only for the same login", () => {
   jest.useFakeTimers();
   const typedDraft = "a private draft";
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   liveViewsSignedIn(client, LOGIN);
   const views = liveViewsOf(client);
   views.show(PLANNER, REVIEWER);
@@ -248,7 +248,7 @@ test("an empty draft reloads with an upload warning only for the same login", ()
   expect(views.pendingAttachments(PLANNER)).toBeGreaterThan(0);
   views.setDraft(REVIEWER, typedDraft);
 
-  const reloadClient = new QueryClient();
+  const reloadClient = new DispatchQueryClient();
   liveViewsSignedIn(reloadClient, LOGIN);
   const restored = liveViewsOf(reloadClient);
   // The registry a sign-in makes restores its login's workspace with its drafts.
@@ -261,7 +261,7 @@ test("an empty draft reloads with an upload warning only for the same login", ()
 
   // Load as another login without signing out first, so storage still holds the first login's
   // drafts.
-  const nextClient = new QueryClient();
+  const nextClient = new DispatchQueryClient();
   liveViewsSignedIn(nextClient, `${LOGIN}-next`);
   const nextViews = liveViewsOf(nextClient);
   expect(nextViews.hasInterruptedAttachment(PLANNER)).toBe(false);
@@ -270,7 +270,7 @@ test("an empty draft reloads with an upload warning only for the same login", ()
 
 test("a sign-out ends the registry: it drops the drafts, and an old callback writes nothing", () => {
   jest.useFakeTimers();
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   liveViewsSignedIn(client, LOGIN);
   const views = liveViewsOf(client);
   views.show(PLANNER);

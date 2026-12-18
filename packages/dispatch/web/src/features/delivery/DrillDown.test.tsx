@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { seedChunk } from "../../__tests__/registry-states";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, DeliveryPR } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -51,7 +52,7 @@ const helper: Agent = {
 };
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(
     <MemoryRouter>

@@ -34,7 +34,7 @@ import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts"
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
-import { api } from "../../api/client";
+import { joinOutsideRead, readOutsideQueries } from "../../api/read-purpose";
 import {
   borderDefault,
   linkText,
@@ -344,7 +344,17 @@ const answers = new Map<
     readonly repositoryId: string | null;
   }
 >();
-type SnippetRead = { readonly waiting: Set<SnippetDraw>; readonly serial: number };
+/** One read of a snippet: the drawings that wait on it, the invalidation serial it began at, what
+ *  ends it once no drawing waits on it (`readOutsideQueries`), so a background read that waits for
+ *  its start then ends without sending, what makes it a person's read once a drawing joins it while
+ *  a scope is open (`joinOutsideRead`), and the read itself. */
+type SnippetRead = {
+  readonly waiting: Set<SnippetDraw>;
+  readonly serial: number;
+  readonly ended: AbortController;
+  readonly promoted: AbortController;
+  readonly read: Promise<unknown>;
+};
 /** The read a drawing of each key joins. */
 const reading = new Map<string, SnippetRead>();
 /** Every read still out, those a newer read replaced in `reading` among them. */
@@ -420,68 +430,83 @@ function startSnippet(drawing: SnippetDraw): void {
   }
   let pending = reading.get(key);
   if (pending === undefined || pending.serial < targetedInvalidatedAt) {
-    pending = { waiting: new Set(), serial };
-    reading.set(key, pending);
-    inFlight.add(pending);
-    const started = pending;
+    const ended = new AbortController();
+    const promoted = new AbortController();
     const requestStart = Date.now();
-    api
-      .getGitHubSnippet(link.owner, link.repo, {
+    // A snippet is read as its link is drawn: for the page's first load, or for a person's press or
+    // navigation, where one of those scopes is open as it starts, and otherwise in the background.
+    const read = readOutsideQueries(ended.signal, promoted.signal, (reader) =>
+      reader.getGitHubSnippet(link.owner, link.repo, {
         blob: link.blob,
         from: link.from,
         ...(link.to === link.from ? {} : { to: link.to }),
       })
-      .then(
-        (answer) => {
-          // A read a newer one replaced still answers its own drawings, and leaves the key's
-          // entry and retained answer to the newer read.
-          const current = reading.get(key) === started;
-          if (current) reading.delete(key);
-          inFlight.delete(started);
-          const snippet = drawableGitHubSnippet(answer.snippet);
-          const metadata = answer.metadata;
-          const repositoryId = metadata?.repositoryId ?? null;
-          const invalidated =
-            started.serial < allInvalidatedAt ||
-            (repositoryId !== null &&
-              started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
-          if (inFlight.size === 0) repositoryInvalidatedAt.clear();
-          const valid =
-            metadata !== null &&
-            metadata !== undefined &&
-            Date.now() < metadata.deadline &&
-            !invalidated;
-          const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
-          const deadline =
-            snippet === null
-              ? requestStart + BRANCH_ANSWER_MS
-              : valid
-                ? Math.min(
-                    metadata.deadline,
-                    atACommit ? Infinity : requestStart + BRANCH_ANSWER_MS
-                  )
-                : 0;
-          const drawn = snippet !== null && !valid ? null : snippet;
-          if (current && !invalidated && deadline > Date.now())
-            rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
-          for (const waiter of started.waiting) {
-            waiter.repositoryId = repositoryId;
-            waiter.draw(invalidated ? null : drawn);
-          }
-        },
-        () => {
-          if (reading.get(key) === started) reading.delete(key);
-          inFlight.delete(started);
-          if (inFlight.size === 0) repositoryInvalidatedAt.clear();
-          for (const waiter of started.waiting) waiter.draw(null);
+    );
+    const started: SnippetRead = { ended, promoted, read, serial, waiting: new Set() };
+    pending = started;
+    reading.set(key, started);
+    inFlight.add(started);
+    read.then(
+      (answer) => {
+        // A read a newer one replaced still answers its own drawings, and leaves the key's
+        // entry and retained answer to the newer read.
+        const current = reading.get(key) === started;
+        if (current) reading.delete(key);
+        inFlight.delete(started);
+        const snippet = drawableGitHubSnippet(answer.snippet);
+        const metadata = answer.metadata;
+        const repositoryId = metadata?.repositoryId ?? null;
+        const invalidated =
+          started.serial < allInvalidatedAt ||
+          (repositoryId !== null &&
+            started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
+        if (inFlight.size === 0) repositoryInvalidatedAt.clear();
+        const valid =
+          metadata !== null &&
+          metadata !== undefined &&
+          Date.now() < metadata.deadline &&
+          !invalidated;
+        const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+        const deadline =
+          snippet === null
+            ? requestStart + BRANCH_ANSWER_MS
+            : valid
+              ? Math.min(metadata.deadline, atACommit ? Infinity : requestStart + BRANCH_ANSWER_MS)
+              : 0;
+        const drawn = snippet !== null && !valid ? null : snippet;
+        if (current && !invalidated && deadline > Date.now())
+          rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
+        for (const waiter of started.waiting) {
+          waiter.repositoryId = repositoryId;
+          waiter.draw(invalidated ? null : drawn);
         }
-      );
+      },
+      () => {
+        if (reading.get(key) === started) reading.delete(key);
+        inFlight.delete(started);
+        if (inFlight.size === 0) repositoryInvalidatedAt.clear();
+        // A read ended once no drawing waited on it may have been given up before it was sent, so
+        // each drawing that joined it after that reads again.
+        for (const waiter of started.waiting) {
+          if (started.ended.signal.aborted) startSnippet(waiter);
+          else waiter.draw(null);
+        }
+      }
+    );
+  } else {
+    // A drawing that joins a read already out while one of the page's scopes is open (its first
+    // load, or a person's press or navigation) makes a background read theirs, as a person's read
+    // that meets a query's background fetch does: it no longer waits for the budget.
+    const joined = pending;
+    joinOutsideRead(joined.read, () => joined.promoted.abort());
   }
   pending.waiting.add(drawing);
 }
 
 /** Subscribe a drawing to one read and its later withdrawal. Cancellation removes the drawing
- * from both the retained-view set and any request still out. */
+ * from both the retained-view set and any request still out, and ends a read no drawing waits on
+ * any more. That end waits a microtask, so a repaint that cancels a drawing and draws the link
+ * again in one task keeps the read. */
 export function requestGitHubSnippet(
   link: GitHubLineLink,
   draw: (snippet: GitHubSnippet) => void
@@ -491,7 +516,12 @@ export function requestGitHubSnippet(
   if (ready) startSnippet(drawing);
   return () => {
     drawings.delete(drawing);
-    for (const pending of inFlight) pending.waiting.delete(drawing);
+    for (const pending of inFlight) {
+      if (!pending.waiting.delete(drawing) || pending.waiting.size !== 0) continue;
+      queueMicrotask(() => {
+        if (pending.waiting.size === 0) pending.ended.abort();
+      });
+    }
   };
 }
 

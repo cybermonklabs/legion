@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { HeldSend } from "./held-sends";
 import { request } from "./held-sends-fixture";
@@ -59,7 +59,7 @@ function opened(held: HeldSend, comment: string) {
     seedMentions: [],
     standing: false,
     statement: undefined,
-    unsent: unsentDraftsOf(new QueryClient()),
+    unsent: unsentDraftsOf(new DispatchQueryClient()),
   });
   return { body, changed: changed?.body, taken };
 }
@@ -105,7 +105,7 @@ test("a refused edit is weighed by the text its reader wrote over the refusal, n
 /** What the composer of `comment-1`'s edit opens with over the draft `written` it kept when it
  *  went away, written over "B", now that the comment reads `comment`. */
 function openedOverKept(written: string, comment: string) {
-  const unsent = unsentDraftsOf(new QueryClient());
+  const unsent = unsentDraftsOf(new DispatchQueryClient());
   const composerName = "comment-edit:comment-1";
   unsent.keepAway(composerName, {
     anchor: undefined,

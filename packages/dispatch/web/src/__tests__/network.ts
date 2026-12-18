@@ -44,9 +44,10 @@ import { defineNetwork, InterceptorSource } from "msw/experimental";
 // file that imports this module (`answerRequests`) loads after the preloads. Bound at the top,
 // `api` is reached with no `await`, so `sendReads` calls each member's method in the very task
 // that sends the read.
-import { ApiError, api } from "../api/client";
+import { ApiError, type DispatchApiClient } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { TEST_ORIGIN } from "./register-dom";
+import { api } from "./shared-api";
 
 /** Every request a test let reach the network since the last report, each `<METHOD> <path>`. */
 const reached: string[] = [];
@@ -177,7 +178,10 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
-    const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
+    const items = await (started ??
+      Promise.all(
+        reads.map((read) => answerSingleRead(read, api.reading({ purpose: "interactive" })))
+      ));
     return Response.json({ items, limit: reads.length, offset: 0, total: reads.length });
   }),
 ];
@@ -231,8 +235,9 @@ function singleReadOf(read: string): SingleRead | undefined {
  *  seconds, as `retry_after`) of its refusal. A read the server's route answers none of
  *  (`singleReadOf`) is that member's 400 INVALID_QUERY, as the server answers it. The method is
  *  called before this function's first `await`, so a member started as the page sends its read
- *  (`sendReads`) is answered by the mocks that stood then, whenever its handler runs. */
-async function answerSingleRead(read: string): Promise<ReadMember> {
+ *  (`sendReads`) is answered by the mocks that stood then, whenever its handler runs. It is called
+ *  through `reader`, the client the read of several went through, so it names that read's purpose. */
+async function answerSingleRead(read: string, reader: DispatchApiClient): Promise<ReadMember> {
   const named = singleReadOf(read);
   if (named === undefined) {
     return { body: { code: "INVALID_QUERY", error: `no single read ${read}` }, read, status: 400 };
@@ -243,27 +248,29 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   const single = (): Promise<unknown> => {
     switch (route) {
       case "asks/*":
-        return api.getAsk(second);
+        return reader.getAsk(second);
       case "comments/*":
-        return api.getComment(second);
+        return reader.getComment(second);
       case "issues/*/messages/*":
-        return api.getMessage(second, fourth);
+        return reader.getMessage(second, fourth);
       case "issues/*/summary":
-        return api.getIssueSummary(second);
+        return reader.getIssueSummary(second);
       case "projects/*/artifacts/*/summary":
-        return api.getProjectDocumentSummary(second, fourth);
+        return reader.getProjectDocumentSummary(second, fourth);
       case "reference-targets":
-        return api.getReferenceTargets(query.getAll("ref"));
+        return reader.getReferenceTargets(query.getAll("ref"));
       case "references":
-        return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
+        return reader.getReferences(query.get("to") ?? "", {
+          kind: query.get("kind") ?? undefined,
+        });
       case "references/questions": {
-        const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
-        return api.getReferenceQuestions(kind, query.get("id") ?? "");
+        const kind = query.get("kind") as Parameters<DispatchApiClient["getReferenceQuestions"]>[0];
+        return reader.getReferenceQuestions(kind, query.get("id") ?? "");
       }
       case "agents/*/artifacts/*":
-        return api.getAgentArtifact(second, fourth);
+        return reader.getAgentArtifact(second, fourth);
       case "projects/*/architecture":
-        return api.getArchitecture(second);
+        return reader.getArchitecture(second);
     }
   };
   try {
@@ -315,23 +322,25 @@ const sendReferenceReads = api.getReferenceReads;
  * it before its first `await`. The handler answers the request with those members, so a member is
  * answered by the mocks that stood as the page sent the read: a spy a test restores before MSW
  * runs the handler, tens of milliseconds later, answers it all the same. A member whose method
- * nothing answers still makes its own request here, which is reported as any other.
+ * nothing answers still makes its own request here, which is reported as any other. The request
+ * and its members go through the client it was called on (`this`), the one a page bound to the
+ * read's purpose.
  *
  * The members are kept until the handler takes them or the request is answered another way - by
  * a test's own handler or `fetch`, or by its failure. So a request still out when its test ends,
  * whose handler runs after the preload's `afterEach`, is answered with the members its test's
  * spies answered as it was sent, and none outlives its request.
  */
-function sendReads(reads: readonly string[]) {
+function sendReads(this: DispatchApiClient, reads: readonly string[]) {
   const key = JSON.stringify(reads);
-  const members = Promise.all(reads.map((read) => answerSingleRead(read)));
+  const members = Promise.all(reads.map((read) => answerSingleRead(read, this)));
   // The handler awaits these and sees their rejection; a read answered another way leaves them
   // unawaited, which is no unhandled rejection.
   members.catch(() => undefined);
   const sent = sentReads.get(key);
   if (sent === undefined) sentReads.set(key, [members]);
   else sent.push(members);
-  const answer = sendReferenceReads.call(api, reads);
+  const answer = sendReferenceReads.call(this, reads);
   const forget = () => forgetSentRead(key, members);
   answer.then(forget, forget);
   return answer;

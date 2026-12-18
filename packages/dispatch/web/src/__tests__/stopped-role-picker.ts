@@ -2,10 +2,10 @@ import { expect, spyOn } from "bun:test";
 import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { api } from "../api/client";
 import type { IssueCollaboratorAgent } from "../api/types";
 import { answerRegistry } from "./registry-states";
 import { architectureTree, issueCollaborators, searchResponse } from "./search-fixture";
+import { api } from "./shared-api";
 
 /**
  * A box's reference picker as it draws the row of a role of the issue that no running session

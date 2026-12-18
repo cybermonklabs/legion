@@ -1,10 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import {
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-  QueryObserver,
-} from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -158,7 +153,7 @@ const ISSUES = ["issues"];
 
 /** What draws a hook under `client`, whose holds through reads are the row's own: every hook a
  *  row draws with one wrapper reads the same holds, as every caller in one app does. */
-function under(client = new QueryClient()): (props: { children: ReactNode }) => ReactNode {
+function under(client = new DispatchQueryClient()): (props: { children: ReactNode }) => ReactNode {
   return ({ children }) => createElement(QueryClientProvider, { client }, children);
 }
 

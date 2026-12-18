@@ -5,7 +5,7 @@ import {
   type IssueMapResponse,
   WrittenIssueEventPayloadSchema,
 } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -15,9 +15,12 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { issue } from "../../__tests__/issue-picks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError, createApiClient, type ReadAdmission } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { openPageLoadScope } from "../../api/read-purpose";
 import { IssueMap } from "./IssueMap";
 import * as arrowRouter from "./issue-map-arrows";
 
@@ -245,7 +248,7 @@ test.each(["user", "session"] as const)(
     const head = answer.lanes?.[1]?.head;
     if (head == null) throw new Error("the seed has no B lane");
     head.claim = { actor: { id: holder, kind }, at: TODAY };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["agents"], []);
     getIssueMap.mockResolvedValue(answer);
     try {
@@ -470,7 +473,7 @@ test("a new card and arrow wait for their measurement without reporting a routin
       },
     ],
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-map", "R"], initial);
   getIssueMap.mockResolvedValue(initial);
   try {
@@ -579,7 +582,7 @@ test("a tree too large to walk says so, and is read once", async () => {
 });
 
 test("a refused map reports a failed event reread and Retry recovers a valid map", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup();
   getIssueMap
     .mockRejectedValueOnce(
@@ -649,7 +652,7 @@ test("a refused map reports a failed event reread and Retry recovers a valid map
 test.each([false, true])(
   "a failed map read keeps a cached answer or names the failure (cached=%s)",
   async (cached) => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const user = userEvent.setup();
     getIssueMap.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "unavailable" }));
     if (cached) getIssueMap.mockResolvedValueOnce(seed());
@@ -694,6 +697,63 @@ test.each([false, true])(
   }
 );
 
+test("a map's failure stays visible behind background admission and Retry promotes the read it joins", async () => {
+  const sent: (string | null)[] = [];
+  let waited = 0;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (_path, init) => {
+        sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return sent.length === 1
+          ? Response.json({ code: "UNAVAILABLE", error: "unavailable" }, { status: 503 })
+          : Response.json(seed());
+      },
+      undefined,
+      undefined,
+      "refuse",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  openPageLoadScope(client);
+  const user = userEvent.setup();
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <IssueMap issueKey="R" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const warning = await screen.findByRole("alert");
+    expect(warning.textContent).toContain("Could not load the map.");
+    act(() => refreshQueries(client, [{ exact: true, queryKey: ["issue-map", "R"] }]));
+    await waitFor(() => expect(waited).toBe(1));
+    expect(sent).toEqual(["initial"]);
+    expect(screen.getByRole("alert")).toBe(warning);
+    expect(within(warning).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await user.click(within(warning).getByRole("button", { name: "Retry" }));
+    await screen.findByText("The B2 issue");
+    expect(sent).toEqual(["initial", "interactive"]);
+    expect(waited).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    cleanup();
+    client.clear();
+  }
+});
+
 test.each(["arrows", "measurement"] as const)(
   "repaired %s restore arrows after a routing fault with the same card keys",
   async (repair) => {
@@ -726,7 +786,7 @@ test.each(["arrows", "measurement"] as const)(
       ],
       outside: [],
     };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     getIssueMap.mockResolvedValue(answer);
     try {
       render(

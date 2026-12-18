@@ -1,19 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { pickNamed } from "../../__tests__/list-picks";
 import { plannerAgent } from "../../__tests__/search-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import { AgentRecipientList } from "./AgentRecipientList";
 
 test("opening reads the registry again and keeps an unlisted pick under its last title", async () => {
   const planner = plannerAgent();
   const builder = plannerAgent({ session_id: "builder-session", title: "Builder" });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup();
 
   function Host() {

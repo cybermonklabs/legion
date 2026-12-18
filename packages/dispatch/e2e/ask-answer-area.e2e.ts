@@ -134,6 +134,7 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
   const drawnHeaders = place.locator("[data-ask-header]");
   // A header first, so the count below reads a drawn header and not a place still empty.
   await expect(drawnHeaders.first()).toBeAttached();
+  await expect(place.locator("[data-ask-header][data-ask-asker]")).toBeVisible();
   await expect(
     drawnHeaders.locator('[data-agent-state="unknown"]'),
     "a session the header names is unknown until the page takes the agent registry's answer"

@@ -1,18 +1,19 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -80,7 +81,7 @@ test("the body and a second caller of the outline's reads send each read once an
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: issue.key, kind: "issue" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const reads = {
@@ -170,7 +171,7 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
 test("the outline's reads are settled once each read and each document's blocks have answered, a failure among them", async () => {
   for (const last of ["messages", "blocks"] as const) {
     const issue = issueDetails();
-    const client = new QueryClient({
+    const client = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     const messages = Promise.withResolvers<never[]>();
@@ -425,7 +426,7 @@ test("each missing source draws its own failure and Retry, keeps its alert while
     const sources = stubSourceReads(entry);
     const source = sources[entry.source];
     source.mockRejectedValueOnce(new Error("the first read failed"));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const held: Held = {};
     const user = userEvent.setup();
     let view: RenderResult | undefined;
@@ -482,7 +483,7 @@ test("each missing source draws its own failure and Retry, keeps its alert while
 test("a failed refresh of every held source keeps displayed content without a failure line", async () => {
   for (const entry of sourceCases()) {
     const sources = stubSourceReads(entry);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const held: Held = {};
     let view: RenderResult | undefined;
     try {

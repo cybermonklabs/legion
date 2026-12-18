@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
+import { api } from "../../__tests__/shared-api";
 import {
   ApiError,
-  api,
   commentBodyRequest,
   isPreconditionFailed,
   type WriteRequest,
@@ -478,7 +478,10 @@ test("an older build's kept edit is held where the comment is that edit trimmed,
   const getCommentBody = spyOn(api, "getCommentBody");
   const checked = (body: string) => {
     getCommentBody.mockResolvedValueOnce(answer(body));
-    return checkKeptEdit("comment-1", "    new\n")().then(
+    return checkKeptEdit(
+      "comment-1",
+      "    new\n"
+    )({ key: "send-1" }).then(
       (made) => ({ made }),
       (error: unknown) => ({ notHeld: error instanceof KeptEditNotHeldError })
     );

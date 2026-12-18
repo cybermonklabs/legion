@@ -1,15 +1,17 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the focus site below reaches the picker's people list without a press, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type { CreatedProject, Project, ProjectDefaultAssignee } from "../api/types";
 import { App } from "../app";
+import { api } from "./shared-api";
 // The Settings page is a lazy route of the app. Its module's first compile is not what a wait is
 // for, so the module is loaded here, with the test file, and no wait measures that load.
 import "../features/settings/SettingsPage";
@@ -72,7 +74,7 @@ test("a human creates a project from Settings and it appears in the project pick
     .mockResolvedValueOnce([core])
     .mockResolvedValueOnce([core, listed]);
   const createProject = spyOn(api, "createProject").mockResolvedValue(created);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
     render(
@@ -166,7 +168,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
   const createProject = spyOn(api, "createProject").mockRejectedValue(
     new ApiError(409, { code: "PROJECT_EXISTS", error: "a project with this key already exists" })
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
     render(
@@ -273,7 +275,7 @@ function renderSettings(projects: string[]): {
       }))
     ),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = (
     <MemoryRouter initialEntries={["/settings"]}>
       <QueryClientProvider client={queryClient}>

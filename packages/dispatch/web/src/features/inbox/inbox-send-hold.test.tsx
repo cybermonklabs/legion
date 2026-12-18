@@ -24,8 +24,9 @@ import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxQuery,

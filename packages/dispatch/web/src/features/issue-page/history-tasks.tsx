@@ -1,6 +1,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
+import { handoffsQuery, issueStepsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { HandoffSummary, IssueSteps } from "../../api/types";
 import {
   pageInkText,
@@ -8,10 +11,9 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -27,6 +29,7 @@ export function HistoryTasks({
   handoffId,
   handoffs,
   heading,
+  issueKey,
   runs,
 }: {
   /** The handoff the page address names, where it names one: said to be none under the heading
@@ -35,14 +38,16 @@ export function HistoryTasks({
   handoffs: UseQueryResult<readonly HandoffSummary[]>;
   /** The history's heading, which takes the focus a Retry held as its line goes. */
   heading: RefObject<HTMLElement | null>;
+  issueKey: string;
   runs: UseQueryResult<IssueSteps>;
 }): ReactNode {
-  // A failed read of the runs, or of the list of handoffs, is said under the heading while it
-  // holds no answer (`standsFailed`), and every entry the other reads give stays drawn: the
-  // runs' line is the one the Steps section drew, with its Retry, which reads them again, joins a
-  // read already out (`retryRead`), and hands the focus it held to the heading as its line goes.
+  // Keep each failed read's line while it holds no answer.
+  // Retry joins the fetch out and promotes it past the background budget.
+  // Its focus goes to the heading once its answer takes the line away.
   const runsRetry = useRetryHandOff(() => heading.current);
   const handoffsRetry = useRetryHandOff(() => heading.current);
+  const runsRead = useReadRetry(runs, issueStepsQuery(issueKey).queryKey);
+  const handoffsRead = useReadRetry(handoffs, handoffsQuery(issueKey).queryKey);
   const variant = runs.data === undefined ? null : stepVariant(runs.data);
   const groups = useMemo(
     () =>
@@ -59,22 +64,22 @@ export function HistoryTasks({
     <>
       {standsFailed(runs) ? (
         <DetailsErrorLine
-          error={runs.error}
+          error={runsRead.error}
           failure={runs.errorUpdateCount}
           message={ANSWER_LINES.steps_unreadable}
-          onRetry={retryRead(runs)}
+          onRetry={() => void runsRead.retry()}
           {...runsRetry}
-          retrying={runs.isFetching}
+          retrying={runsRead.retrying}
         />
       ) : null}
       {standsFailed(handoffs) ? (
         <DetailsErrorLine
-          error={handoffs.error}
+          error={handoffsRead.error}
           failure={handoffs.errorUpdateCount}
           message={ANSWER_LINES.handoffs_unreadable}
-          onRetry={retryRead(handoffs)}
+          onRetry={() => void handoffsRead.retry()}
           {...handoffsRetry}
-          retrying={handoffs.isFetching}
+          retrying={handoffsRead.retrying}
         />
       ) : null}
       {handoffMissing ? (

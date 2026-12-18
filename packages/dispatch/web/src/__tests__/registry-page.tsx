@@ -1,14 +1,15 @@
 import { jest, spyOn } from "bun:test";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { environmentManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
-import { api } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type { Agent } from "../api/types";
 import { AgentRegistryPoller } from "../features/refs/agent-registry";
 import { realClock, tick } from "./fake-clock";
 import { statesOf } from "./registry-states";
+import { api } from "./shared-api";
 
 /** The moment a registry page (`page`) opens: where it sets the fake clock. */
 export const NOW = Date.parse("2026-12-06T12:00:00Z");
@@ -71,7 +72,7 @@ export function page(listed: () => readonly Agent[]) {
     fullReads.push(Date.now() - NOW);
     return [...listed()];
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (children: ReactNode) => (
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={client}>

@@ -1,11 +1,12 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { BrowserRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
+import { DispatchQueryClient } from "../api/query-client";
 import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -34,6 +35,7 @@ import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
 import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
+import { api } from "./shared-api";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
 // the file, so no row waits for their first compile or sees it land outside `act`.
 import "../features/agent-view/AgentConversationPage";
@@ -270,7 +272,7 @@ async function onTimedShell(
 
     removeListeners = observeWithListeners(observeBrowserTimings);
 
-    queryClient = new QueryClient({
+    queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     let navigate: NavigateFunction | undefined;

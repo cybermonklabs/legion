@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 
-import { createApiClient, type DispatchApiClient, type FetchImplementation } from "./client";
+import { runningPage } from "../__tests__/running-page";
+import {
+  createApiClient,
+  type DispatchApiClient,
+  type FetchImplementation,
+  xhrUpload,
+} from "./client";
+import { webBrowserIdentifier, webTabIdentifier } from "./request-context";
 
 // An upload over a document the owner already holds names the token of the version it replaces
 // (INFRA-1503). The client builds that upload as JSON for text and as a multipart form for a file,
@@ -86,4 +93,102 @@ test("an upload that names no token sends no precondition, in either shape", asy
   const file = recordingClient();
   await file.api.uploadArtifact({ issue: "CORE-1" }, { file: markdown(), name: "new.md" }, bounds);
   expect((file.sent().body as FormData).has("precondition")).toBe(false);
+});
+
+/** An `XMLHttpRequest` the page sends an upload through (`xhrUpload`), which records each request
+ *  header as the page sets it (`setRequestHeader`, the one way a header reaches an XHR) and,
+ *  once sent, answers with `status` and `body`. */
+class RecordingXhr {
+  readonly HEADERS_RECEIVED = 2;
+  readonly headers: [string, string][] = [];
+  readonly upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null };
+  readyState = 0;
+  status = 0;
+  statusText = "";
+  responseText = "";
+  withCredentials = false;
+  onprogress: (() => void) | null = null;
+  onreadystatechange: (() => void) | null = null;
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+
+  constructor(
+    private readonly answer: number,
+    private readonly body: unknown
+  ) {}
+
+  open(): void {}
+
+  setRequestHeader(name: string, value: string): void {
+    this.headers.push([name, value]);
+  }
+
+  getAllResponseHeaders(): string {
+    return "content-type: application/json\r\n";
+  }
+
+  abort(): void {
+    this.onabort?.();
+  }
+
+  send(): void {
+    queueMicrotask(() => {
+      this.status = this.answer;
+      this.responseText = JSON.stringify(this.body);
+      this.readyState = 4;
+      this.onload?.();
+    });
+  }
+}
+
+// The twin of `client.test.ts`'s row of the same name, through the upload transport the page's
+// own client sends a file by: every attempt of an upload names the page's build, its browser, its
+// tab and that it is a write, the attempt sent again after a no-route answer included.
+test("every request names the build, the browser, the tab and its read", async () => {
+  const script = runningPage("/assets/index-current.js");
+  const sent: RecordingXhr[] = [];
+  const answers = [
+    new RecordingXhr(404, {
+      code: "NOT_FOUND",
+      error: "no route for POST /api/v1/issues/CORE-1/artifacts",
+    }),
+    new RecordingXhr(201, {
+      artifact: { id: "artifact-1", issue_key: "CORE-1", name: "notes.md", slug: "notes-md" },
+      version: { number: 1 },
+    }),
+  ];
+  const makeXhr = () => {
+    const xhr = answers[sent.length];
+    if (xhr === undefined) throw new Error(`unexpected upload ${sent.length + 1}`);
+    sent.push(xhr);
+    return xhr as unknown as XMLHttpRequest;
+  };
+  const unanswered: FetchImplementation = async (input) => {
+    throw new Error(`the upload went by fetch to ${input.toString()}`);
+  };
+  const api = createApiClient(unanswered, xhrUpload(makeXhr), async () => {});
+  try {
+    await api.uploadArtifact({ issue: "CORE-1" }, { file: markdown(), name: "notes.md" }, bounds);
+    expect(
+      sent.map(({ headers }) => {
+        const set = new Headers(headers);
+        return {
+          build: set.get("Dispatch-Web-Build"),
+          browser: set.get("Dispatch-Web-Browser"),
+          tab: set.get("Dispatch-Web-Tab"),
+          read: set.get("Dispatch-Web-Read"),
+        };
+      })
+    ).toEqual(
+      Array.from({ length: 2 }, () => ({
+        build: "/assets/index-current.js",
+        browser: webBrowserIdentifier(),
+        tab: webTabIdentifier(),
+        read: "write",
+      }))
+    );
+  } finally {
+    script.remove();
+  }
 });

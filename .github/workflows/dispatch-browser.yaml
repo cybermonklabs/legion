@@ -133,7 +133,7 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 12 || 3 }}
         shell: bash
         env:
           PROJECT: ${{ matrix.project }}

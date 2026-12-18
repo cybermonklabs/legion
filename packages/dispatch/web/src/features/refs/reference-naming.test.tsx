@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   AskRead,
@@ -48,7 +50,7 @@ const summary: IssueReferenceSummary = {
 
 /** A query client holding CORE-1's summary, so every reference below resolves at once. */
 function clientWithIssue(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], summary);
   return client;
 }
@@ -176,7 +178,7 @@ test("a worded link to an issue draws the status mark before its author's words 
       taskComments={WHOLE_TEXT}
       markdown="See [the rollout plan](dispatch://CORE-1) first."
     />,
-    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
   );
   try {
     const link = await within(view.container).findByRole("link", { name: "the rollout plan" });
@@ -263,7 +265,7 @@ test("a worded link whose address cites nothing reads as its words, with no link
       taskComments={WHOLE_TEXT}
       markdown="Ask [Dana](dispatch://person/Dana) about it."
     />,
-    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
   );
   try {
     await waitFor(() => expect(words(view.container)).toBe("Ask Dana about it."));
@@ -330,7 +332,7 @@ const stalled: Agent = {
 };
 
 function clientWithParties(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   listening([renamed, reviewing, stalled]);
   client.setQueryData(["users"], [{ login: "dana@example.test" }]);
   return client;
@@ -404,7 +406,7 @@ test("a known person reads as their login with no link, an unknown one as writte
 // (`@legion/proof-editor`'s `whole-addresses.ts`), so it names the person and reads as their login,
 // with no link and no mail address anywhere in the line.
 test("a known person whose login holds a dot or a hyphen reads as their login with no link", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(
     ["users"],
     [{ login: "john.doe@example.com" }, { login: "person-2@example.com" }]
@@ -992,7 +994,7 @@ test("an address whose target does not exist projects as the words written", asy
   const markdown =
     "Tied to dispatch://CORE-404 and [dispatch://CORE-404](dispatch://CORE-404) here.";
   const written = "Tied to dispatch://CORE-404 and dispatch://CORE-404 here.";
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = draw(
     <>
       <div data-testid="painted">
@@ -1064,7 +1066,7 @@ test("a reader with no facts for a form projects it as written", async () => {
 // A session Dispatch holds a record of that has no title has no name to draw: its bare address
 // is the words its writer wrote, linked in the painted line and written out in the projection.
 test("a known session with no title, written as its bare address, projects as written", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   listening([{ ...renamed, title: "" }]);
   const markdown = `Ask dispatch://agent/${SESSION} now.`;
   const view = draw(
@@ -1193,7 +1195,7 @@ test("a mention whose sign is written escaped reads as the party's current name"
 // writer chose, which would pass for a current name - in the painted line, where it is still
 // the link to the session, and in the projection alike.
 test("a mention of a known session with no title reads as @ and its short form", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   listening([{ ...renamed, title: "" }]);
   const markdown = `Ask [@Alice](dispatch://agent/${SESSION}) now.`;
   const short = shortForm({ kind: "agent-session", session: SESSION });

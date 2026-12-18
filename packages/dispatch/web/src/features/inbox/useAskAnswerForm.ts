@@ -14,7 +14,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  type DispatchApiClient,
+  isSpecFormRefusal,
+} from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
@@ -95,7 +101,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  getAskThread: (id: string) => Promise<AskRead>;
+  getAskThread: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */

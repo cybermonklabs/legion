@@ -27,7 +27,15 @@
  *  (`e2e/harness-listeners.ts`). */
 
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -124,6 +132,10 @@ export interface HarnessOptions {
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */
   readonly logDir?: string;
+  /** A second copy of just the server's request lines, read by browser rows while the harness
+   *  runs, a server that `processControl` starts again included. The ordinary process output
+   *  still goes to `logDir` or stderr unchanged. */
+  readonly requestLog?: string;
   /** Also copies Dispatch A's and B's output here across restarts, for a row's log assertions. */
   readonly processLogDir?: string;
   /** Aborting it while the harness starts stops every process started so far, and the start
@@ -151,14 +163,15 @@ function sameOverrides(a: StartProcessOptions, b: StartProcessOptions): boolean 
   return a.webDist === b.webDist && a.binary === b.binary && a.settleDelayMs === b.settleDelayMs;
 }
 
-/** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and Dispatch
- *  A's and B's to their file under `processLogDir` as well (`processLogFile`), and reads each line
- *  for the listener's report. */
+/** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), Dispatch
+ *  A's and B's to their file under `processLogDir` as well (`processLogFile`), and the server's
+ *  request lines to `requestLog`, and reads each line for the listener's report. */
 function watch(
   running: PipedRunning,
   listener: HarnessListener,
   logDir?: string,
-  processLogDir?: string
+  processLogDir?: string,
+  requestLog?: string
 ): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
   const target =
@@ -172,6 +185,11 @@ function watch(
     running,
     log,
     (line) => {
+      // Write complete lines synchronously: once a row observes its response, its request line
+      // must not remain in a second stream's buffer while the row reads the measurement.
+      if (requestLog !== undefined && line.includes(' msg="dispatch: request" ')) {
+        appendFileSync(requestLog, `${line}\n`);
+      }
       const match = port === undefined ? listener.report.exec(line) : null;
       if (match !== null) port = Number(match[1]);
     },
@@ -280,6 +298,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const given = harnessPorts(environment);
   const listeners = options.listeners ?? targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
+  if (options.requestLog !== undefined) writeFileSync(options.requestLog, "");
   if (options.processLogDir !== undefined) mkdirSync(options.processLogDir, { recursive: true });
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
@@ -319,7 +338,13 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         ...heldInputs,
       };
       const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir, options.processLogDir);
+      const watched = watch(
+        running,
+        listener,
+        options.logDir,
+        options.processLogDir,
+        options.requestLog
+      );
       processes.push(watched);
       env[harnessVariables[listener.key]] = String(
         await serving(watched, given[listener.key].port, supervisor)
@@ -350,7 +375,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           supervisor,
           processes,
           options.logDir,
-          options.processLogDir
+          options.processLogDir,
+          options.requestLog
         )
       : undefined;
 
@@ -369,7 +395,8 @@ function createProcessControl(
   supervisor: Supervisor,
   processes: Watched[],
   logDir: string | undefined,
-  processLogDir: string | undefined
+  processLogDir: string | undefined,
+  requestLog: string | undefined
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -438,7 +465,7 @@ function createProcessControl(
       dispatchPackage,
       startEnv
     );
-    const watched = watch(running, state.listener, logDir, processLogDir);
+    const watched = watch(running, state.listener, logDir, processLogDir, requestLog);
     try {
       await serving(watched, state.givenPort, supervisor);
     } catch (error) {

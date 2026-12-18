@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { BrowserRouter, type NavigateFunction } from "react-router-dom";
 
 import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
@@ -793,7 +793,7 @@ test.each([
 ] as const)("a %s address's held row frame respects a %s", async (preset, after) => {
   answerVerificationReads();
   act(() => (document.activeElement as HTMLElement | null)?.blur());
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const frames = framesByHand();
   const elsewhere = document.createElement("button");
   elsewhere.textContent = "Elsewhere";
@@ -851,7 +851,7 @@ test.each([
 ] as const)("a %s addressed row frame respects a %s", async (preset, after, block, selector) => {
   answerVerificationReads({ looseCheck: preset === "verification" });
   act(() => (document.activeElement as HTMLElement | null)?.blur());
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const frames = framesByHand();
   const held: { navigate?: NavigateFunction } = {};
   const source = document.createElement("button");
@@ -910,7 +910,7 @@ test.each(["reader act", "unrelated focus loss"] as const)(
   async (after) => {
     answerVerificationReads();
     act(() => (document.activeElement as HTMLElement | null)?.blur());
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const frames = framesByHand();
     const held: { mount?: () => void } = {};
     function HeldStage(): ReactNode {
@@ -969,7 +969,7 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
   });
   const originalURL = location.href;
   const originalState: unknown = history.state;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   let restoreReads: (() => void) | undefined;
   let restoreFrames: (() => void) | undefined;
   try {

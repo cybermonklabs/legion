@@ -10,6 +10,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type {
   AnchorInput,
   AskOption,
@@ -29,6 +30,7 @@ import {
   stoppedWriteNote,
   unkeyedStoppedError,
 } from "../writes/keyed-write";
+import type { Attempt } from "../writes/write-store";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
@@ -626,16 +628,19 @@ export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
   sent: Pick<SentRequest, "draft" | "trimsBody">
-): (bounds: WriteBounds) => Promise<unknown> {
-  return (bounds) =>
+): Attempt<unknown> {
+  return (bounds, purpose = INTERACTIVE_READ) =>
     edit.save(edit.id, async () => {
       try {
         return await api.saveCommentBody(request, bounds);
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
-        const read = await api.getCommentBody(edit.id).catch(() => {
-          throw unkeyedStoppedError();
-        });
+        const read = await api
+          .reading(purpose)
+          .getCommentBody(edit.id)
+          .catch(() => {
+            throw unkeyedStoppedError();
+          });
         if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;
       }
@@ -698,11 +703,14 @@ export function offeredBesideComment(request: SentRequest, refusal: unknown): bo
  * under a key of its own, held to the body the editor read. A failed read ends it with
  * `KeptEditUncheckedError`, and Check again reads the comment again.
  */
-export function checkKeptEdit(id: string, latest: string): () => Promise<CommentBodyV2> {
-  return async () => {
-    const read = await api.getCommentBody(id).catch((cause: unknown) => {
-      throw new KeptEditUncheckedError(cause);
-    });
+export function checkKeptEdit(id: string, latest: string): Attempt<CommentBodyV2> {
+  return async (_bounds, purpose = INTERACTIVE_READ) => {
+    const read = await api
+      .reading(purpose)
+      .getCommentBody(id)
+      .catch((cause: unknown) => {
+        throw new KeptEditUncheckedError(cause);
+      });
     // The older build that kept this edit saved it trimmed, so it is held where the comment reads
     // as the edit trimmed.
     if (textareaValue(read.answer.body).trim() === textareaValue(latest).trim()) return read.answer;
@@ -729,7 +737,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
  * which is never sent again and whose every attempt the store makes as a read of the comment
  * (`composerSend.resume`, `checkKeptEdit`) - is refused at once, an error of the page's own.
  */
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest): Attempt<unknown> {
   const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {

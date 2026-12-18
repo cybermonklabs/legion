@@ -1,13 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { projectIssuesQueryKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";
 import { useIssueFilters } from "./issue-filters";
 
@@ -71,7 +72,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
 /** The filters over `listed`, the issues they judge, whose claim holders the registry read
  *  names while the Unclaimed filter is on. */
 function renderFilters(initialEntry = "/projects/CORE", listed: readonly IssueSummary[] = []) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderHook(() => useIssueFilters(listed), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(

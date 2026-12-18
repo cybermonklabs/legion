@@ -92,10 +92,10 @@ export function searchFilterChips(
   return chips;
 }
 
-/** The parameters `api.search` carries: the route's own name for each chip, the day as the RFC
- *  3339 instant its midnight began where the reader is, which is what they mean by "since that
- *  day", and `numberProject`, the page's own project, which the route reads a bare issue number
- *  in and narrows nothing by. */
+/** The parameters `DispatchApiClient.search` carries: the route's own name for each chip, the day
+ *  as the RFC 3339 instant its midnight began where the reader is, which is what they mean by
+ *  "since that day", and `numberProject`, the page's own project, which the route reads a bare
+ *  issue number in and narrows nothing by. */
 export function searchRequest(filters: SearchBarFilters, numberProject?: string): SearchRequest {
   const since = filters.updatedSince === undefined ? undefined : pickedDay(filters.updatedSince);
   return {

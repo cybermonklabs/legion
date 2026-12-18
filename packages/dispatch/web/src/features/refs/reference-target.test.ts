@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import {
   focusManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
   QueryObserver,
@@ -14,12 +14,13 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
-import { queryRetry } from "../../api/query-client";
+import { DispatchQueryClient, queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
@@ -153,7 +154,7 @@ async function expectFocusRecoversFailedRead<TData, TKey extends QueryKey>(
   options: QueryObserverOptions<TData, Error, TData, TData, TKey>,
   read: { mock: { calls: unknown[] }; mockRejectedValueOnce: (error: Error) => unknown }
 ): Promise<void> {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.mount();
   read.mockRejectedValueOnce(new Error("503 Service Unavailable"));
   const observer = new QueryObserver(queryClient, options);
@@ -333,7 +334,7 @@ test("a target Dispatch answers does not exist is asked once, however many refer
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-404" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
   const route = { key: "CORE-404", kind: "issue" } as const;
@@ -381,7 +382,7 @@ test("a target that has gone since it was read is asked once, however many refer
     status: "in_progress",
     title: "Fix the thing",
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
   const route = { key: "CORE-1", kind: "issue" } as const;
@@ -429,7 +430,7 @@ test("a read that failed in a way that can pass is asked again when a reference 
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "try again" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
   const route = { key: "CORE-1", kind: "issue" } as const;
@@ -469,7 +470,7 @@ test("a reference read made after mount, over a read that failed, is not asked a
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no document for comment c-1" })
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const source = { id: "c-1", issue: "CORE-1", kind: "comment" } as const;
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
@@ -501,7 +502,7 @@ test("a message reference's read sits outside the issue details' key", () => {
 
 test("hovering an issue warms the full issue and its spec text, which the hover card shows", async () => {
   const reads = spyReads();
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
   await expectKeys(queryClient, [
     ["issue", "CORE-1"],
@@ -512,7 +513,7 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
 
 test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
   const reads = spyReads();
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "artifact", slug: "design" });
   await expectKeys(queryClient, [
     ["issue-summary", "CORE-1"],
@@ -523,7 +524,7 @@ test("hovering an issue's document warms its issue summary and its text, not the
 
 test("hovering a project document warms its summary and the version it pins", async () => {
   const reads = spyReads();
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   prefetchReference(queryClient, {
     kind: "document",
     project: "CORE",
@@ -539,7 +540,7 @@ test("hovering a project document warms its summary and the version it pins", as
 
 test("hovering an ask, a comment or a message warms its own read and nothing of its issue or document", async () => {
   const reads = spyReads();
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   prefetchReference(queryClient, { id: "ask-1", key: "CORE-1", kind: "ask" });
   prefetchReference(queryClient, { id: "comment-1", key: "CORE-1", kind: "comment" });
   prefetchReference(queryClient, { id: "m-1", key: "CORE-1", kind: "message" });
@@ -562,7 +563,7 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
 
 test("hovering a block of a comment or message warms its graph read alone, no summary of a document", async () => {
   const reads = spyReads();
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   prefetchReference(queryClient, {
     block: { id: "b2" },
     id: "c-1",
@@ -699,7 +700,7 @@ test.each([
       getComment.mockRestore();
       getMessage.mockRestore();
     };
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
       wrapper: ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client: queryClient }, children),
@@ -748,7 +749,7 @@ test.each([
 ] as const)("a link to %s whose read answers 410 gives no block text", async (_case, route) => {
   const reads = spyReads();
   reads.getReferences.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
@@ -823,7 +824,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
             node: { ...standing.node, edited_at: "2026-09-09T02:00:00Z" },
           })
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
   const edited = renderHook(
@@ -960,7 +961,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     getMessage.mockRestore();
     getReferences.mockRestore();
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
     kind: "user",
@@ -1040,7 +1041,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
 });
 
 test("watchPicturePath reports an image's latest version and follows its summary as it changes", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const summary = (kind: "image" | "doc", latest: number): IssueReferenceSummary => ({
     documents: [
       {
@@ -1087,7 +1088,7 @@ test("watchPicturePath reports an image's latest version and follows its summary
 
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
-  watchPicturePath(new QueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (path) =>
+  watchPicturePath(new DispatchQueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (path) =>
     reported.push(path)
   );
   expect(reported).toEqual([undefined]);
@@ -1106,7 +1107,7 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 // slug: a reference written with either names the document, and a name finds no file or image.
 test("an artifact reference finds its document by slug or by its current name, and a file by its slug alone", () => {
   spyReads();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
     documents: [
       {
@@ -1181,7 +1182,7 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
   });
   const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
   const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const updatedAt = Date.now() - 60_000;
   const first = planner.session_id;
   const second = untitled.session_id;
