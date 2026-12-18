@@ -608,6 +608,10 @@ Where that code read a page in two passes, the row reads it once and makes the c
 `bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
 A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
 
+`e2e/tools/upload-line/` is the kit of INFRA-5478's slow-line checks: a stand-in Dispatch that reads each keyed upload at a set rate and answers `GET /api/v1/request-keys/{key}/received`, a TCP proxy that forwards each connection's bytes at a set rate, and one driver per client (`DispatchClient`, and Chromium on the web app's write path).
+`bun e2e/tools/upload-line/run-matrix.ts --tree=<root>` runs the check `k-forced` against the clients of the checkout at `<root>`, so the one text of the kit runs `main`'s clients and the head's; its header holds the rest of its contract.
+`bun e2e/tools/upload-line/run-e2e.ts` runs the check `k-e2e`: one harness stack with the real server and Postgres, the kit's proxy as each client's HTTP proxy, and the `dispatch` command and Chromium each uploading on a line at 128 KiB/s, then on one that stops after 2 MiB; `--dry-run` prints the plan and the inputs it lacks.
+
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
 While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
 A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
