@@ -1240,11 +1240,13 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 // read at all — the same contract probe the Legion plugin's manifest gets — and a pin a pod could
 // not install from or could not verify what it installed against: either file absent, a lockfile
 // that is not JSON, a range rather than one version, a lockfile out of step with it, one that
-// locks no linux-x64 package, locks it at another version, or carries no sha512 integrity for it.
+// locks no package for this machine (linux-x64 on amd64, linux-arm64 on arm64), locks it at
+// another version, or carries no sha512 integrity for it.
 func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	pinned := `"@anthropic-ai/claude-code": "` + capabilitiestest.ClaudeCodeVersion + `"`
-	platform := `"node_modules/@anthropic-ai/claude-code-linux-x64": {
+	machine := capabilitiestest.ThisMachinesClaudeCodePlatform(t)
+	platform := `"node_modules/` + machine.Package + `": {
       "version": "` + capabilitiestest.ClaudeCodeVersion + `"`
 	for name, testCase := range map[string]struct {
 		breakIt func(t *testing.T, img image)
@@ -1286,16 +1288,16 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 		"a lockfile out of step with the pin": {func(t *testing.T, img image) {
 			rewrite(t, filepath.Join(img.pin, "package.json"), pinned, `"@anthropic-ai/claude-code": "2.1.311"`)
 		}, `the Claude Code lockfile {{pin}}/package-lock.json records @anthropic-ai/claude-code at "` + capabilitiestest.ClaudeCodeVersion + `" where {{pin}}/package.json pins 2.1.311`},
-		"no linux-x64 package locked": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), "node_modules/@anthropic-ai/claude-code-linux-x64", "node_modules/@anthropic-ai/claude-code-linux-arm64")
-		}, "the Claude Code lockfile {{pin}}/package-lock.json locks no @anthropic-ai/claude-code-linux-x64"},
-		"the linux-x64 package at another version": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), platform, `"node_modules/@anthropic-ai/claude-code-linux-x64": {
+		"no package for this machine locked": {func(t *testing.T, img image) {
+			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"node_modules/`+machine.Package+`"`, `"node_modules/`+machine.Package+`-musl"`)
+		}, "the Claude Code lockfile {{pin}}/package-lock.json locks no " + machine.Package},
+		"this machine's package at another version": {func(t *testing.T, img image) {
+			rewrite(t, filepath.Join(img.pin, "package-lock.json"), platform, `"node_modules/`+machine.Package+`": {
       "version": "2.1.309"`)
-		}, `locks @anthropic-ai/claude-code-linux-x64 at "2.1.309", not the ` + capabilitiestest.ClaudeCodeVersion + ` {{pin}}/package.json pins`},
-		"no integrity for the linux-x64 package": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"integrity": "sha512-CuzpJr`, `"integrity": "sha1-CuzpJr`)
-		}, "carries no sha512 integrity for @anthropic-ai/claude-code-linux-x64"},
+		}, `locks ` + machine.Package + ` at "2.1.309", not the ` + capabilitiestest.ClaudeCodeVersion + ` {{pin}}/package.json pins`},
+		"no integrity for this machine's package": {func(t *testing.T, img image) {
+			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"integrity": "`+machine.Integrity, `"integrity": "sha1-`+strings.TrimPrefix(machine.Integrity, "sha512-"))
+		}, "carries no sha512 integrity for " + machine.Package},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := inImage(t, thisBinarysContract, imageOmp(t))
