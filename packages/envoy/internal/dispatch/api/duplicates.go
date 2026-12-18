@@ -152,12 +152,12 @@ const readRollbackBound = 2 * time.Second
 // (0057_issues_search_trigger): the compound lexeme, the project's own word and the number.
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
-// duplicateKeyLexemes reads, as a set, the lexemes an issue key of project contributes to
-// issues.search. The statement reads no table, so it costs the gate one round trip of a
-// constant expression inside the transaction it already holds.
+// duplicateKeyLexemes reads, as a set, the lexemes an issue key of project contributes to an
+// issue's vector (issue_search_vector). The statement reads no table, so it costs the gate one
+// round trip of a constant expression inside the transaction it already holds.
 //
 // Every such lexeme is dropped from the picked terms before the gate scores anything, so neither
-// the score nor its denominator counts one, and neither does duplicateMinTerms. `issues.search`
+// the score nor its denominator counts one, and neither does duplicateMinTerms. An issue's vector
 // holds the issue's own key, so `infra-431` is a lexeme with the rarest weight in the project,
 // and `skill://using-dispatch` tells a filer to cite the nearest issue it ruled out, so a new
 // spec routinely holds the key of the issue most like it: left in, that one citation would hand
@@ -181,17 +181,20 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 
 // The gate's read of the search table. Each of the gate's statements (the term pick's,
 // duplicateScoreQuery and duplicateEqualLexemesQuery) reads search_items (20261201082431), which
-// the search items worker keeps after each write commits, and reads a structure a keyword trigger
-// keeps only for an item the worker has not taken yet.
+// the search items worker keeps after each write commits, and reads no structure a keyword trigger
+// keeps: an item the worker has not taken yet has its vector computed from its own text.
 //
-// An issue's text, and its primary document's, is read from the item's row of search_items where
-// the fill is done (search_items_fill) and no row of search_items_queue names the item, and from
-// the item's own row, issues.search and document_search, otherwise; the statement reads all three
-// in its one snapshot. A write of an issue's title, its vector or its primary document queues the
-// item in its own transaction (20261201082432), and the worker deletes the queue row in the
-// transaction that writes the item's row, so in one snapshot an item no queue row names has its
-// row current. So the gate reads every issue committed before it, also while the worker lags or
-// is stopped. An issue's status, project and title are always the issue's own.
+// An issue's vector, and its primary document's, is read from the item's row of search_items where
+// the fill is done (search_items_fill) and no row of search_items_queue names the item, and
+// otherwise computed from the item's own rows, in the statement's one snapshot: an issue's with
+// issue_search_vector over its key, its title and its spec (issue_embedding_spec), and a primary
+// document's with search_vector over search_document_text of its latest version's markdown, the
+// functions the keyword triggers compute the same vectors with (20261121060636). A write of an
+// issue's title, its vector or its primary document queues the item in its own transaction
+// (20261201082432), and the worker deletes the queue row in the transaction that writes the
+// item's row, so in one snapshot an item no queue row names has its row current. So the gate reads
+// every issue committed before it, also while the worker lags or is stopped. An issue's status,
+// project and title are always the issue's own.
 //
 // Each candidate is bound to what the creator may read: an issue by its project
 // (access.ProjectClause) and its node (refs.VisibleKind), and its primary document as
@@ -206,6 +209,32 @@ const duplicateFilledSQL = `coalesce((select f.done from search_items_fill f), f
 // idExpr gives (search_items_queue_kind_item_id).
 func duplicateQueuedSQL(kind, idExpr string) string {
 	return `exists (select 1 from search_items_queue q where q.kind = '` + kind + `' and q.item_id = ` + idExpr + `)`
+}
+
+// duplicateUntakenIssuesSQL is the CTE untaken_issues: the key and the vector, computed from its
+// own text, of each issue of the project $1 that candidate admits and the worker has not taken
+// yet: one a row of search_items_queue names, or each one where the fill is not done. It is driven
+// from the queue, which the worker keeps short, so it computes no vector of an issue the worker
+// has taken. It reads the CTE filled.
+func duplicateUntakenIssuesSQL(candidate string) string {
+	return `untaken_issues as materialized (
+  select i.key, issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)) as search
+    from (select q.item_id as key from search_items_queue q
+           where q.kind = 'issue' and (select done from filled)
+          union
+          select i.key from issues i
+           where not (select done from filled) and i.project_key = $1) u
+    join issues i on i.key = u.key
+   where ` + candidate + `
+)`
+}
+
+// duplicateLatestDocumentVectorSQL is the vector of document id's latest version that holds
+// markdown, as 0058's trigger computes a version's (artifact_versions_search) and as
+// 20261101182454's keeps the latest one: null where no version holds markdown.
+func duplicateLatestDocumentVectorSQL(id string) string {
+	return `(select search_vector('', search_document_text(v.markdown)) from artifact_versions v
+            where v.artifact_id = ` + id + ` and v.markdown is not null order by v.number desc limit 1)`
 }
 
 // duplicateCandidateSQL is the test of an issue i the gate may score for its creator: an open issue
@@ -236,11 +265,11 @@ var (
 //
 // The statement drives from term_weights, one row per picked lexeme and its idf, into the vectors
 // of the gate's read of the search table (above): search_items for an item the worker has taken,
-// and issues.search and document_search (migration 20261101182447, one row per document holding
-// its latest version's vector) for one it has not, so each term is one probe of a GIN index in
-// each arm and no candidate's spec vector is read more than once per term. The kind, project_key,
-// the status, the ancestors, the queue and what the creator may read are filters on the rows those
-// index scans produced, never the driving predicate.
+// so each term is one probe of a GIN index in each of those arms and no candidate's spec vector is
+// read more than once per term, and the vectors untaken_issues and untaken_documents compute, once
+// each, for the items it has not taken. The kind, project_key, the status, the ancestors, the
+// queue and what the creator may read are filters on the rows those index scans produced, never
+// the driving predicate.
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
 // per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
@@ -270,6 +299,18 @@ with term_weights as (
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 filled as (select ` + duplicateFilledSQL + ` as done),
+` + duplicateUntakenIssuesSQL(duplicateScoreCandidate) + `,
+untaken_documents as materialized (
+  select i.key, ` + duplicateLatestDocumentVectorSQL("a.id") + ` as search
+    from (select q.item_id as id from search_items_queue q
+           where q.kind = 'document' and (select done from filled)
+          union
+          select a.id::text from artifacts a join issues i on i.key = a.issue_key
+           where not (select done from filled) and i.project_key = $1 and a.kind = 'doc' and a.is_primary) u
+    join artifacts a on a.id = ` + store.CastableUUID("u.id") + ` and a.kind = 'doc' and a.is_primary
+    join issues i on i.key = a.issue_key
+   where ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
+),
 hits as (
   select i.key, w.lexeme, w.idf
     from term_weights w
@@ -278,11 +319,9 @@ hits as (
    where s.kind = 'issue' and (select done from filled) and not ` + duplicateQueuedSQL("issue", "s.id") + `
      and ` + duplicateScoreCandidate + `
   union
-  select i.key, w.lexeme, w.idf
+  select n.key, w.lexeme, w.idf
     from term_weights w
-    join issues i on i.search @@ w.tq
-   where (not (select done from filled) or ` + duplicateQueuedSQL("issue", "i.key") + `)
-     and ` + duplicateScoreCandidate + `
+    join untaken_issues n on n.search @@ w.tq
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
@@ -292,13 +331,9 @@ hits as (
    where s.kind = 'document' and (select done from filled) and not ` + duplicateQueuedSQL("document", "s.id") + `
      and ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
   union
-  select i.key, w.lexeme, w.idf
+  select n.key, w.lexeme, w.idf
     from term_weights w
-    join document_search d on d.search @@ w.tq
-    join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
-    join issues i on i.key = a.issue_key
-   where (not (select done from filled) or ` + duplicateQueuedSQL("document", "a.id::text") + `)
-     and ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
+    join untaken_documents n on n.search @@ w.tq
 ),
 scored as (
   select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
@@ -329,12 +364,12 @@ scored as (
 // title_query quotes each lexeme as tsquery input reads one, its quotes and backslashes doubled,
 // so a lexeme holding a backslash is a term too, where quote_literal's E'...' is not. A spec's are
 // the document vector artifact_versions_search() builds, which 0058's trigger writes on every
-// version, 20261101182454's trigger copies into document_search for the primary document's latest
-// version, and the worker copies from there into the document's row of search_items, read as the
-// gate's read of the search table reads a primary document's: search_vector, with an empty head,
-// over search_document_text of the stored markdown, its ask blocks removed and then search_text
-// (20261121060636; 0058 built the same vector with to_tsvector, which search_vector only leaves
-// for text too long to hold in one tsvector). The spec this side reads is the new one as Dispatch
+// version and the worker carries into the document's row of search_items for the primary
+// document's latest version, read as the gate's read of the search table reads a primary
+// document's: search_vector, with an empty head, over search_document_text of the stored
+// markdown, its ask blocks removed and then search_text (20261121060636; 0058 built the same
+// vector with to_tsvector, which search_vector only leaves for text too long to hold in one
+// tsvector). The spec this side reads is the new one as Dispatch
 // would store it, rendered by storedMarkdown, because the stored vector is of the rendering and
 // not of the request's markdown. tsvector_to_array answers a vector's lexemes sorted and each
 // once, as title_lexemes does, so array equality is set equality here.
@@ -343,8 +378,8 @@ scored as (
 // both: with no spec on either side the two empty sets are equal and the titles decide, and with
 // one on either side the specs must hold the same lexemes too. An issue whose primary document
 // has no vector - a file upload, a document of ask blocks alone - is read as the empty set, which
-// is what search_items and document_search hold for it (no row), and so is a primary document the
-// creator may not read.
+// is what search_items holds for it (no row) and what the latest version's vector is for it (none),
+// and so is a primary document the creator may not read.
 //
 // A title that yields no lexemes at all, every word of it a stopword, matches nothing: there is
 // no text to be a copy of. Without that guard it would name every other such issue in the
@@ -370,6 +405,7 @@ title_query as (
    where cardinality(n.title_lex) > 0
 ),
 filled as (select ` + duplicateFilledSQL + ` as done),
+` + duplicateUntakenIssuesSQL(duplicateEqualCandidate) + `,
 held as (
   select i.key, i.title, i.status, i.updated_at
     from title_query t
@@ -380,9 +416,8 @@ held as (
   union all
   select i.key, i.title, i.status, i.updated_at
     from title_query t
-    join issues i on i.search @@ t.q
-   where (not (select done from filled) or ` + duplicateQueuedSQL("issue", "i.key") + `)
-     and ` + duplicateEqualCandidate + `
+    join untaken_issues n on n.search @@ t.q
+    join issues i on i.key = n.key
 )
 ` + duplicateCandidatesSQL(`select h.key, h.title, h.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
          n.title_lex as shared_lex, h.updated_at
@@ -395,9 +430,8 @@ held as (
        where s.kind = 'document' and s.id = a.id::text
          and (select done from filled) and not `+duplicateQueuedSQL("document", "s.id")+`
       union all
-      select d.search from document_search d
-       where d.artifact_id = a.id
-         and (not (select done from filled) or `+duplicateQueuedSQL("document", "d.artifact_id::text")+`)
+      select `+duplicateLatestDocumentVectorSQL("a.id")+`
+       where not (select done from filled) or `+duplicateQueuedSQL("document", "a.id::text")+`
     ) spec on true
    where coalesce(tsvector_to_array(spec.search), '{}') = n.spec_lex
    order by h.updated_at desc`) + `
@@ -409,11 +443,11 @@ held as (
 // else of those writes is run here, since nothing else of them changes the markdown.
 //
 // The near-copy gate reads it (duplicateEqualLexemesQuery): it compares a new spec with the vector
-// of the markdown the seed stored, a primary document's row of search_items or its document_search
-// row (the gate's read of the search table), and a rendering differs from the text it was parsed
-// from wherever the renderer normalises one: an ordered list is renumbered, and Postgres keeps a
-// list's numbers as lexemes, so `1.` `1.` is stored as `1.` `2.` and an exact copy of that spec
-// would hold different lexemes from the row it copies.
+// of the markdown the seed stored, a primary document's row of search_items or the vector of its
+// latest version (the gate's read of the search table), and a rendering differs from the text it
+// was parsed from wherever the renderer normalises one: an ordered list is renumbered, and
+// Postgres keeps a list's numbers as lexemes, so `1.` `1.` is stored as `1.` `2.` and an exact
+// copy of that spec would hold different lexemes from the row it copies.
 //
 // An empty answer is what a create seeds for a spec of spaces, tabs, carriage returns and line
 // feeds alone; the seed keeps the other characters strings.TrimSpace empties, which this answers
