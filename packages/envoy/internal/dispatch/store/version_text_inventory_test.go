@@ -53,11 +53,29 @@ const versionTextAccessorDir = "internal/dispatch/versions"
 // over it that passes the column through), or as artifact_versions.<column>; or where it selects *
 // or <alias>.* from it. A CopyFrom into pgx.Identifier{"artifact_versions"} whose columns name one
 // reports too. A text that names versionFormsTable as a relation reports it, whatever it reads or
-// writes of the table, and so does a CopyFrom into pgx.Identifier{"artifact_version_forms"}; a
-// text that names the table as no relation, such as a key of asof.CutReadTables, does not.
+// writes of the table, and so does a CopyFrom into pgx.Identifier{"artifact_version_forms"}.
 //
-// Each finding is reported once, at the string expression that composes it: a statement built of
-// two constants, one naming the column and one the relation, reports at the statement, while a
+// Three shapes hand a table to SQL that the scan cannot compose, and each reports the table it
+// names, artifact_versions or versionFormsTable, among its columns. A call that the evaluation
+// does not compose (any but fmt.Sprintf, strings.Join of a literal list and a call of the
+// accessor) and that is no CopyFrom reports at the call where one of its arguments is exactly the
+// table, with each version-text column that another argument is exactly: the helper builds its
+// SQL of its arguments. A pgx.Identifier with an element that is exactly the table reports at the
+// literal, but for the one a CopyFrom takes as its table, which reports as above. A struct
+// literal, keyed by field names or of a struct type the sources declare, reports at the literal
+// where one of its string fields names the table as a word and another field names a version-text
+// column as a word, bare or after an alias: a later function joins such fields into a statement.
+// A field names only what the scan reads of it, so one that composes the accessor's text names no
+// column; and a field that names both is a statement, judged as SQL on its own. Any other name of
+// either table in no statement, such as a key of asof.CutReadTables or a struct field beside no
+// field that names a version-text column, does not report.
+//
+// A listed reader (versionTextListedReaders) is a site of those three shapes that names
+// artifact_versions and no version-text column through it, with the reason it stays: the test
+// logs it rather than fail, and fails on an entry that matches no site.
+//
+// A text's finding is reported once, at the string expression that composes it: a statement built
+// of two constants, one naming the column and one the relation, reports at the statement, while a
 // statement that only quotes a constant (or a local variable) holding the whole violation leaves
 // it to that constant's own declaration.
 
@@ -73,7 +91,8 @@ type versionTextSource struct {
 // versionTextFinding is one site that names a text column of artifact_versions, or
 // versionFormsTable, outside the accessor: the string expression's file and line, the function (or
 // package-level value) that holds it, and the columns it names (`*` for a star, versionFormsTable
-// for the table of the forms).
+// for the table of the forms, and artifact_versions where a helper's argument, a pgx.Identifier or
+// a struct field names that table).
 type versionTextFinding struct {
 	path     string
 	line     int
@@ -85,8 +104,19 @@ func (f versionTextFinding) String() string {
 	return fmt.Sprintf("%s:%d %s: %s", f.path, f.line, f.function, strings.Join(f.columns, ", "))
 }
 
+// versionTextListedReaders are the sites of a helper's argument, a pgx.Identifier or a struct
+// field that stay as they are, each by its file and the function (or package-level value) that
+// holds it, with the reason it stays. Each names artifact_versions and no version-text column.
+var versionTextListedReaders = map[string]string{
+	"internal/dispatch/asof/shadows.go shadows": `createdByTheCut("artifact_versions") is the as-of shadow of artifact_versions, the rows ` +
+		`created by the cut with every column (select * from public.artifact_versions where created_at <= <cut>): ` +
+		`a past-time read of version text reads that shadow through the accessor's own statements, and the shadow ` +
+		`interprets no column of its own`,
+}
+
 // Every non-test Go file of the module reads and writes a version's text only through the
-// accessor: each site the scan reports is a statement to move onto internal/dispatch/versions.
+// accessor: each site the scan reports, but a listed reader, is a statement to move onto
+// internal/dispatch/versions.
 func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 	t.Parallel()
 	root, module := envoyModuleRoot(t)
@@ -98,9 +128,21 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 		t.Fatalf("the scan parsed %d non-test Go files under %s, want at least 100: it read too little of the module to hold it to anything", len(sources), root)
 	}
 	scan := newVersionTextScan(positions, sources, module+"/"+versionTextAccessorDir)
+	listed := map[string]bool{}
 	for _, finding := range scan.findings() {
+		key := finding.path + " " + finding.function
+		if reason, ok := versionTextListedReaders[key]; ok && slices.Equal(finding.columns, []string{"artifact_versions"}) {
+			listed[key] = true
+			t.Logf("%s:%d: %s names artifact_versions, a listed reader: %s", finding.path, finding.line, finding.function, reason)
+			continue
+		}
 		t.Errorf("%s:%d: %s names %s, version text that only %s reads and writes: read it through that package",
 			finding.path, finding.line, finding.function, strings.Join(finding.columns, ", "), versionTextAccessorDir)
+	}
+	for _, key := range slices.Sorted(maps.Keys(versionTextListedReaders)) {
+		if !listed[key] {
+			t.Errorf("listed reader %s (%s) matches no site the scan reports: the entry is stale, remove it", key, versionTextListedReaders[key])
+		}
 	}
 }
 
@@ -109,8 +151,9 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 // compose a constant of another one, and versiontext.example/versions stands for the accessor.
 const versionTextFixtureModule = "versiontext.example"
 
-// The scan reports each shape of a read or a write of version text that a fixture holds, and
-// reports none of the texts that name artifact_versions and no text column of it.
+// The scan reports each shape of a read or a write of version text that a fixture holds, and each
+// shape that hands a table of it to SQL the scan cannot compose, and reports none of the texts that
+// name artifact_versions and no text column of it.
 func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 	t.Parallel()
 	// want is, for each fixture, every finding the scan must report in it, and no other.
@@ -135,6 +178,20 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 			"form_table.go.txt:27 writeForms: artifact_version_forms",
 			"form_table.go.txt:32 emptyForms: artifact_version_forms",
 		},
+		// A table handed to SQL the scan cannot compose: as a helper's argument beside a column,
+		// beside a call with another table and column that is not reported, through a constant
+		// with no column, and as the table of the forms; as a pgx.Identifier a later CopyFrom
+		// takes; and in a struct field beside a field that names a column, the fields named or
+		// in order.
+		"helper_argument.go.txt":     {"helper_argument.go.txt:10 versionMarkdown: artifact_versions, markdown"},
+		"helper_source.go.txt":       {"helper_source.go.txt:28 treeSources: artifact_versions, markdown"},
+		"helper_constant.go.txt":     {"helper_constant.go.txt:17 versionCount: artifact_versions"},
+		"helper_forms.go.txt":        {"helper_forms.go.txt:9 emptyForms: artifact_version_forms"},
+		"identifier_variable.go.txt": {"identifier_variable.go.txt:10 versionsTable: artifact_versions"},
+		"struct_fields.go.txt": {
+			"struct_fields.go.txt:8 versionSource: artifact_versions, markdown",
+			"struct_fields.go.txt:16 vectorSource: artifact_versions, search",
+		},
 		// Negative: none is reported.
 		"document_search_beside.go.txt": nil,
 		"comments_search.go.txt":        nil,
@@ -143,6 +200,15 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 		"insert_pattern.go.txt":         nil,
 		"relation_size.go.txt":          nil,
 		"accessor_constant.go.txt":      nil,
+		// Negative shapes of a table handed on: a fmt.Sprintf the scan composes and reads as SQL,
+		// a call of the accessor, a helper's call with another table, a struct whose fields name
+		// another table or take the column from the accessor, and a list of statements.
+		"sprintf_table.go.txt":          nil,
+		"accessor_argument.go.txt":      nil,
+		"helper_comments.go.txt":        nil,
+		"struct_comments.go.txt":        nil,
+		"struct_accessor_column.go.txt": nil,
+		"statement_list.go.txt":         nil,
 		// The packages the fixtures above compose: model's fragment names no relation, and the
 		// accessor is not scanned.
 		"model.go.txt":    nil,
@@ -304,9 +370,13 @@ type versionTextScan struct {
 	values map[string]map[string][]versionTextDeclaration
 	// lists holds each package-level variable whose value is a composite literal, for the column
 	// list of a CopyFrom.
-	lists     map[string]map[string]*ast.CompositeLit
-	resolved  map[ast.Expr][]versionTextValue
-	resolving map[ast.Expr]bool
+	lists map[string]map[string]*ast.CompositeLit
+	// structTypes holds each package-level type whose declaration is a struct, a slice, an array or
+	// a map, by import path and name, with whether it is a struct: a literal of a struct type is a
+	// struct literal whether or not it names its fields.
+	structTypes map[string]map[string]bool
+	resolved    map[ast.Expr][]versionTextValue
+	resolving   map[ast.Expr]bool
 }
 
 type versionTextDeclaration struct {
@@ -316,13 +386,14 @@ type versionTextDeclaration struct {
 
 func newVersionTextScan(positions *token.FileSet, sources []versionTextSource, accessor string) *versionTextScan {
 	scan := &versionTextScan{
-		positions: positions,
-		accessor:  accessor,
-		sources:   sources,
-		values:    map[string]map[string][]versionTextDeclaration{},
-		lists:     map[string]map[string]*ast.CompositeLit{},
-		resolved:  map[ast.Expr][]versionTextValue{},
-		resolving: map[ast.Expr]bool{},
+		positions:   positions,
+		accessor:    accessor,
+		sources:     sources,
+		values:      map[string]map[string][]versionTextDeclaration{},
+		lists:       map[string]map[string]*ast.CompositeLit{},
+		structTypes: map[string]map[string]bool{},
+		resolved:    map[ast.Expr][]versionTextValue{},
+		resolving:   map[ast.Expr]bool{},
 	}
 	packages := map[string]string{}
 	for _, source := range sources {
@@ -347,6 +418,20 @@ func newVersionTextScan(positions *token.FileSet, sources []versionTextSource, a
 		}
 		for _, declared := range source.file.Decls {
 			general, ok := declared.(*ast.GenDecl)
+			if ok && general.Tok == token.TYPE {
+				for _, spec := range general.Specs {
+					declaredType := spec.(*ast.TypeSpec)
+					switch declaredType.Type.(type) {
+					case *ast.StructType, *ast.ArrayType, *ast.MapType:
+						if scan.structTypes[source.importPath] == nil {
+							scan.structTypes[source.importPath] = map[string]bool{}
+						}
+						_, isStruct := declaredType.Type.(*ast.StructType)
+						scan.structTypes[source.importPath][declaredType.Name.Name] = isStruct
+					}
+				}
+				continue
+			}
 			if !ok || (general.Tok != token.CONST && general.Tok != token.VAR) {
 				continue
 			}
@@ -504,12 +589,20 @@ func versionTextFunctionName(decl *ast.FuncDecl) string {
 
 // walk evaluates each string expression under root, the largest one first: a `+` chain is one
 // statement, and its parts are not statements of their own, but a part it cannot read (a call's
-// arguments) is walked again for the strings inside it.
+// arguments) is walked again for the strings inside it. It also reads each CopyFrom, each call it
+// does not compose for a helper's arguments, and each composite literal for a pgx.Identifier and
+// for a struct's fields.
 func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLocals, root ast.Node, function string, record func(token.Pos, string, map[string]bool)) {
+	// copied holds the table of each CopyFrom under root, which copyFromColumns judges: ast.Inspect
+	// reaches a call before its arguments.
+	copied := map[ast.Expr]bool{}
 	ast.Inspect(root, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok {
 			if named := s.copyFromColumns(source, locals, call); len(named) > 0 {
 				record(call.Pos(), function, named)
+			}
+			if versionTextCopyFrom(call) {
+				copied[call.Args[1]] = true
 			}
 		}
 		expression, ok := node.(ast.Expr)
@@ -518,8 +611,21 @@ func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLoc
 		}
 		var unread []ast.Expr
 		evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: expression.Pos(), unread: &unread}
+		if list, ok := expression.(*ast.CompositeLit); ok {
+			if named := evaluation.identifierTable(list); len(named) > 0 && !copied[list] {
+				record(list.Pos(), function, named)
+			}
+			if named := evaluation.structFields(list); len(named) > 0 {
+				record(list.Pos(), function, named)
+			}
+		}
 		values, ok := evaluation.value(expression)
 		if !ok {
+			if call, ok := expression.(*ast.CallExpr); ok {
+				if named := evaluation.helperArguments(call); len(named) > 0 {
+					record(call.Pos(), function, named)
+				}
+			}
 			return true
 		}
 		if named := versionTextViolations(values, expression.Pos()); len(named) > 0 {
@@ -929,20 +1035,15 @@ func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versi
 // CopyFrom into pgx.Identifier{"artifact_version_forms"}, whatever its columns. A column list the
 // scan cannot read (the accessor's CopyColumns) names none.
 func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *versionTextLocals, call *ast.CallExpr) map[string]bool {
-	function, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || function.Sel.Name != "CopyFrom" || len(call.Args) < 3 {
+	if !versionTextCopyFrom(call) {
 		return nil
 	}
 	table, ok := call.Args[1].(*ast.CompositeLit)
 	if !ok || len(table.Elts) == 0 {
 		return nil
 	}
-	identifier, ok := table.Type.(*ast.SelectorExpr)
 	evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: call.Pos()}
-	if !ok || identifier.Sel.Name != "Identifier" {
-		return nil
-	}
-	if imported, ok := evaluation.imported(identifier.X); !ok || !strings.HasPrefix(imported, "github.com/jackc/pgx") {
+	if !evaluation.pgxIdentifier(table) {
 		return nil
 	}
 	names, ok := evaluation.value(table.Elts[len(table.Elts)-1])
@@ -968,6 +1069,178 @@ func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *ver
 		}
 	}
 	return named
+}
+
+// versionTextCopyFrom is whether call is a CopyFrom with a table and a column list, the call
+// copyFromColumns reads.
+func versionTextCopyFrom(call *ast.CallExpr) bool {
+	function, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && function.Sel.Name == "CopyFrom" && len(call.Args) >= 3
+}
+
+// pgxIdentifier is whether list is an Identifier of a package imported from github.com/jackc/pgx.
+func (e versionTextEvaluation) pgxIdentifier(list *ast.CompositeLit) bool {
+	identifier, ok := list.Type.(*ast.SelectorExpr)
+	if !ok || identifier.Sel.Name != "Identifier" {
+		return false
+	}
+	imported, ok := e.imported(identifier.X)
+	return ok && strings.HasPrefix(imported, "github.com/jackc/pgx")
+}
+
+// versionTextTableName is whether name is artifact_versions or versionFormsTable.
+func versionTextTableName(name string) bool {
+	return name == "artifact_versions" || name == versionFormsTable
+}
+
+// identifierTable is the table a pgx.Identifier names where one of its elements is exactly
+// artifact_versions or versionFormsTable.
+func (e versionTextEvaluation) identifierTable(list *ast.CompositeLit) map[string]bool {
+	if !e.pgxIdentifier(list) {
+		return nil
+	}
+	var named map[string]bool
+	for _, element := range list.Elts {
+		values, _ := e.value(element)
+		for _, value := range values {
+			if text := versionTextPlain(value); versionTextTableName(text) {
+				if named == nil {
+					named = map[string]bool{}
+				}
+				named[text] = true
+			}
+		}
+	}
+	return named
+}
+
+// helperArguments is, for a call the evaluation does not compose, the table one of its arguments
+// is exactly, artifact_versions or versionFormsTable, with each version-text column that another
+// argument is exactly: the helper builds SQL of them that the scan does not follow. A CopyFrom is
+// copyFromColumns's to read.
+func (e versionTextEvaluation) helperArguments(call *ast.CallExpr) map[string]bool {
+	if versionTextCopyFrom(call) {
+		return nil
+	}
+	var tables, columns []string
+	for _, argument := range call.Args {
+		values, _ := e.value(argument)
+		for _, value := range values {
+			text := versionTextPlain(value)
+			if versionTextTableName(text) {
+				tables = append(tables, text)
+			} else if column := strings.ToLower(text); versionTextColumns[column] {
+				columns = append(columns, column)
+			}
+		}
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, name := range tables {
+		named[name] = true
+	}
+	for _, name := range columns {
+		named[name] = true
+	}
+	return named
+}
+
+// structFields is the tables and the version-text columns a struct literal names in two different
+// string fields: artifact_versions or versionFormsTable as a word of one field, and a version-text
+// column as a word of another.
+func (e versionTextEvaluation) structFields(list *ast.CompositeLit) map[string]bool {
+	if !e.structLiteral(list) {
+		return nil
+	}
+	fieldTables := make([][]string, len(list.Elts))
+	fieldColumns := make([][]string, len(list.Elts))
+	for index, element := range list.Elts {
+		if field, ok := element.(*ast.KeyValueExpr); ok {
+			element = field.Value
+		}
+		values, _ := e.value(element)
+		for _, value := range values {
+			for _, word := range versionTextWords(value) {
+				if versionTextTableName(word) {
+					fieldTables[index] = append(fieldTables[index], word)
+				} else if versionTextColumns[word] {
+					fieldColumns[index] = append(fieldColumns[index], word)
+				}
+			}
+		}
+	}
+	var named map[string]bool
+	for tableField, tables := range fieldTables {
+		for columnField, columns := range fieldColumns {
+			if tableField == columnField || len(tables) == 0 || len(columns) == 0 {
+				continue
+			}
+			if named == nil {
+				named = map[string]bool{}
+			}
+			for _, name := range tables {
+				named[name] = true
+			}
+			for _, name := range columns {
+				named[name] = true
+			}
+		}
+	}
+	return named
+}
+
+// structLiteral is whether list is a struct literal: of a struct type, or, where the sources do
+// not declare its type a slice, an array or a map, with each element keyed by a field's name. A
+// list of statements is no struct literal.
+func (e versionTextEvaluation) structLiteral(list *ast.CompositeLit) bool {
+	switch node := list.Type.(type) {
+	case *ast.StructType:
+		return true
+	case *ast.ArrayType, *ast.MapType:
+		return false
+	case *ast.Ident:
+		if isStruct, declared := e.scan.structTypes[e.source.importPath][node.Name]; declared {
+			return isStruct
+		}
+	case *ast.SelectorExpr:
+		if imported, ok := e.imported(node.X); ok {
+			if isStruct, declared := e.scan.structTypes[imported][node.Sel.Name]; declared {
+				return isStruct
+			}
+		}
+	}
+	for _, element := range list.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return false
+		}
+		if _, ok := field.Key.(*ast.Ident); !ok {
+			return false
+		}
+	}
+	return len(list.Elts) > 0
+}
+
+// versionTextWords is each word of the text value holds where the scan reads it: a part it does
+// not read names nothing.
+func versionTextWords(value versionTextValue) []string {
+	var text strings.Builder
+	for _, piece := range value {
+		if piece.mark != 0 {
+			text.WriteByte(' ')
+			continue
+		}
+		text.WriteString(piece.text)
+	}
+	var words []string
+	for _, token := range lexVersionTextSQL(text.String()) {
+		if token.kind == versionTextWord {
+			words = append(words, token.text)
+		}
+	}
+	return words
 }
 
 // versionTextPlain is a text whose every piece the scan reads, and "" for one with a placeholder.
