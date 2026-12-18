@@ -98,6 +98,7 @@ go_test(
         "closure_main_2847aebb_test.go",
         "closure_moved_lens_test.go",
         "closure_oracle_test.go",
+        "closure_planted_test.go",
         "closure_shape_fixture_test.go",
         "closure_test.go",
         "decision_nodes_test.go",

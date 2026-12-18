@@ -15,13 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// closureReaders is every reader the oracle compares the read for: no credential at all, alice,
-// whom the shapes reserve nodes for (seedReferencesShape), bob, whom they refuse those nodes, and a
-// session the broker proved.
+// closureReaders is the reader matrix the oracle compares the read for, six readers:
+//   - no credential at all, which proves no author, as the deployment's shared bearer;
+//   - alice, whom the shapes reserve nodes for (seedReferencesShape) and who owns the private
+//     project HIDE (referencesPlantsSQL);
+//   - bob, a full member HIDE does not list, whom the shapes refuse alice's nodes;
+//   - carol, a full member HIDE's access list names;
+//   - frank, a restricted (limited) member, whom no project lists;
+//   - a session the broker proved.
+//
+// The read holds a node to its author alone, so the four persons differ in what they read only by
+// the nodes the shapes reserve; their membership is written so that a read that holds rows to
+// projects is held over the same matrix (TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntil...).
 var closureReaders = []model.Actor{
 	{},
 	{Kind: "user", ID: "alice"},
 	{Kind: "user", ID: "bob"},
+	{Kind: "user", ID: "carol"},
+	{Kind: "user", ID: "frank"},
 	{Kind: "session", ID: "session-oracle", Proven: true},
 }
 
@@ -37,9 +48,11 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 //
 // The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
-// issue whose blocks far outnumber the links into its content), on the one-hop fixture, whose
-// content holds every kind of link the read reads (newOneHopFixture), and on 50 random graphs
-// (loadRandomGraphs), whose links reach documents, blocks and blocks no version holds.
+// issue whose blocks far outnumber the links into its content), each with links planted into it
+// from nodes reserved for another author and from a private project (seedReferencesPlants), on the
+// one-hop fixture, whose content holds every kind of link the read reads (newOneHopFixture), and on
+// 50 random graphs (loadRandomGraphs), whose links reach documents, blocks and blocks no version
+// holds.
 //
 // It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
 // asks and messages linking in, and alice's answer differs from bob's, since the shapes reserve
@@ -54,6 +67,7 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
+			seedReferencesPlants(t, database.Pool, "SHAPE-1")
 			answers := map[string]string{}
 			for _, who := range closureReaders {
 				answers[closureReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
