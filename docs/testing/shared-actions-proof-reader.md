@@ -23,8 +23,9 @@ Run `ci-test-results profiles` to print the implemented profiles and exact reade
 The executable embeds only the public kept, race and Bun sources unchanged, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 The Bun profile's input checks and its comparison of the two reads are this command's own code too.
-`kept-bun-v1` follows the repository's own Bun reader: its copies are pinned to the tree, not to a commit, and `profiles` gives each one's version as `same-tree` and its source as its `.github/scripts/` path, so a command built from a commit runs the Bun reader of that commit.
-`//tools/bazelci/cmd/ci-test-results:ci-test-results_test` fails when a copy differs from its script by one byte or a pin's hash is not its script's (`TestBunReaderCopiesAreTheTreesScripts`), so a change to either script copies it here and sets its hash below in the same pull request; that check stays for as long as the profile embeds the reader.
+`kept-bun-v1` follows the repository's own Bun reader, `.github/scripts/bun_test_reports.py` and the record module it imports, `.github/scripts/bun_test_record.py`: its copies in `tools/bazelci/cmd/ci-test-results/pinned/` are pinned to the tree, not to a commit, so a command built from a commit runs the Bun reader of that commit.
+`profiles` gives each copy's version as `same-tree`, its source as its `.github/scripts/` path and its SHA-256, and each invocation's `invocation.json` records the same under `readers`; this guide holds no Bun hash of its own.
+`//tools/bazelci/cmd/ci-test-results:ci-test-results_test` fails when a copy differs from its script by one byte or a pin's hash is not its script's (`TestBunReaderCopiesAreTheTreesScripts`), so a change to either script copies it here and sets its pin's hash in `readers.go` in the same pull request; that check stays for as long as the profile embeds the reader.
 `.github/scripts/ci_run_reading.py`, the reading of one or two runs and of one commit, loads the version 23 copy, refuses it unless its hash is the pin below, and reads GitHub through that copy's own functions, so the copy stays while that script reads through it.
 `kept.py` version 10 is beside version 9 in `tools/bazelci/cmd/ci-test-results/pinned/`, for a reader who runs the comparator itself over two runs' reports.
 It reads a percent-encoded time in a subtest's name as version 9 reads a plain one, so a subtest named by a URL that carries the run's own time is not read as lost; it changes no other line.
@@ -39,8 +40,6 @@ No profile serves version 10: the `kept-go-v9` profile embeds version 9, and a m
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
 | `kept.py` v10, `tools/bazelci/cmd/ci-test-results/pinned/kept-v10.py` | `c6cc2bf6da2f3719898c275a6d7cb58ff2e57f72d0de56fabc6ff164434b199c` |
-| `bun_test_reports.py`, `.github/scripts/` and its copy in `tools/bazelci/cmd/ci-test-results/pinned/` | `d47ecf6bf5cb0645d74376b49a131b1a157ec1ad84e6e76cf14ceb16d1567d43` |
-| `bun_test_record.py`, `.github/scripts/` and its copy in `tools/bazelci/cmd/ci-test-results/pinned/` | `2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
@@ -555,9 +554,9 @@ It checks a leg run by run, for each run the reader reads of it, as above.
 A run whose build events the archive does not hold, such as a run directory with no `<run>/bep.json`, is refused with a reason that names the run, since the reader reads it all the same.
 So is a run whose build events the source does not declare, such as a `fresh/` run of a source that binds only `ordinary/bep.json`.
 Each run's `bep.json` must be a complete invocation.
-The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`.
-So each such result of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
-A harness named so, such as `//.github/scripts:bun_test_reports_test`, counts too: bind its result, which the reader then leaves out.
+The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`, but one whose package declares that name with another rule and with no `bun_test` call, in its BUILD file or in a `.bzl` file of the main repository that BUILD file loads, such as the harness `//.github/scripts:bun_test_reports_test`, which `.github/scripts/families/ci_run.bzl` declares.
+So each result it reads of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
+A result of such a harness needs no report, since the reader leaves it out; a report may still bind it.
 Each report's result must be a `PASSED`, `FLAKY` or `FAILED` result of a target named as a `bun_test` target is, with its completed build, configured as one of the kinds a `bun_test`'s public test has (`bazel/bun/defs.bzl`): `sh_test rule`, or for a test with services `service_test rule`, or `timed_service_test rule` where it also has a deadline.
 An aborted, missing or reused result (`cachedLocally`, or `executionInfo.cachedRemotely`) is refused.
 A report's `test.xml` member path must be the producer's `testlogs/<suffix after /testlogs/ in the output's URI>` in the directory of its run's `bep.json`, and where Bazel supplies the output's digest or length, each must match.
@@ -570,7 +569,7 @@ Each side's offline store holds `jobs.json`, `artifacts.json` and one directory 
 It never holds the ledger's copy of a run's build events.
 `jobs.json` lists the job of each of the side's sources with its attempt, conclusion, steps, start and end, from the live job listing of its attempt that a proof reads with its job token.
 A diagnostic has no job listing: its jobs have no conclusion, steps or times, so the reader matches no artifact to a job, prints an unknown line for each artifact, and the result fails.
-Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base_sha` or `head_sha`, of the package of each label named as a `bun_test` target in any run of its accepted legs: they tell the reader the directory bun ran each target in.
+Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base_sha` or `head_sha`, of the package of each label named as a `bun_test` target in any run of its accepted legs, and each `.bzl` file of the main repository that BUILD file loads: they tell the reader the directory bun ran each target in, and which such names another rule declares.
 A measurement commit changes only `external` tags, so `base_sha`'s files stand for it.
 The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>`, with `--require-file` for each of `require_files`, once for each side, with no token in its environment.
 

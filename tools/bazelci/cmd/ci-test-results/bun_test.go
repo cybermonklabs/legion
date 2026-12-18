@@ -210,7 +210,7 @@ func (f *bunFixture) current(key, side, commit string, run int64, xml string, ru
 
 func (f *bunFixture) store(side string) bunStoreRead {
 	f.t.Helper()
-	p, err := bunStore(f.m, f.files, side, filepath.Join(f.dir, side, "store"))
+	p, err := bunStore(f.m, f.files, side, filepath.Join(f.dir, side, "store"), nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -698,7 +698,9 @@ func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
 }
 
 // bunCommits makes a Git repository of two commits, the base and the head, each holding the
-// contracts package's BUILD file, which runKeptBun reads at each side's commit.
+// contracts package's BUILD file, which runKeptBun reads at each side's commit, and this tree's
+// .github/scripts/BUILD.bazel with the family files it loads, which declare the harnesses
+// bun_test_reports_test and bun_test_steps_test.
 func bunCommits(t *testing.T) (gitDir, base, head string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -722,6 +724,19 @@ func bunCommits(t *testing.T) (gitDir, base, head string) {
 	}
 	git("init", "-q")
 	write("packages/contracts/BUILD.bazel", contractsBuild)
+	scripts := treeScripts(t)
+	families, err := filepath.Glob(filepath.Join(scripts, "families", "*.bzl"))
+	if err != nil || len(families) == 0 {
+		t.Fatalf("no family file of .github/scripts beside %s (%v): the target holds //.github/scripts:build_files in its data", scripts, err)
+	}
+	for _, file := range append(families, filepath.Join(scripts, "BUILD.bazel")) {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relative, _ := filepath.Rel(scripts, file)
+		write(".github/scripts/"+filepath.ToSlash(relative), string(content))
+	}
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
 	base = git("rev-parse", "HEAD")
@@ -736,41 +751,58 @@ func bunCommits(t *testing.T) (gitDir, base, head string) {
 // command started, each test that passed at the base and passes at the head is kept, with no
 // UNSUPPORTED row and exit 0. A head leg with ordinary/ and fresh/ is read run by run, so a test
 // that fails in fresh/ alone is lost; and a job whose times do not hold the Bazel start leaves each
-// leg the reader's unknown line, which fails the result.
+// leg the reader's unknown line, which fails the result. Executed results of the harnesses that
+// .github/scripts' family files declare need no report and are left out; one of a bun_test-named
+// target that no file declares with another rule refuses its leg.
 func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 	t.Parallel()
 	python(t)
 	repo, base, head := bunCommits(t)
 	failed := junit("src/a.test.ts", bunCase{"group > works", "pass"}, bunCase{"top", "fail"})
 	for _, c := range []struct {
-		name   string
-		runs   []string
-		fresh  string
-		late   bool
-		status int
-		want   []string
+		name    string
+		runs    []string
+		fresh   string
+		late    bool
+		unbound []string
+		status  int
+		want    []string
 	}{
-		{"a pass at both sides", []string{"ordinary"}, "", false, 0, []string{
+		{"a pass at both sides", []string{"ordinary"}, "", false, nil, 0, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
 		}},
-		{"a head failure in fresh/ alone", []string{"ordinary", "fresh"}, failed, false, 1, []string{
+		{"a head failure in fresh/ alone", []string{"ordinary", "fresh"}, failed, false, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
 			"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
 		}},
-		{"a job that started after the Bazel command", []string{"ordinary"}, "", true, 1, []string{
+		{"a job that started after the Bazel command", []string{"ordinary"}, "", true, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2",
 		}},
+		{"the harnesses .github/scripts' family files declare, with no report", []string{"ordinary"}, "", false,
+			[]string{"//.github/scripts:bun_test_reports_test", "//.github/scripts:bun_test_steps_test"}, 0, []string{
+				`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+				`KEPT "packages/contracts/src/a.test.ts: top"`,
+				"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
+			}},
+		{"a bun_test-named target no file declares with another rule, with no report", []string{"ordinary"}, "", false,
+			[]string{"//.github/scripts:bun_test_other_test"}, 1, []string{
+				"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4",
+			}},
 	} {
 		f := newBunFixture(t)
 		f.m.BaseSHA, f.m.HeadSHA = base, head
-		result := executed(contractsLabel, contractsConfig, contractsXML)
-		f.current("base-leg", "base", base, 1, contractsJUnit, []string{"ordinary"}, result)
-		s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, result)
+		results := []bepResult{executed(contractsLabel, contractsConfig, contractsXML)}
+		for _, label := range c.unbound {
+			name := strings.SplitN(label, ":", 2)[1]
+			results = append(results, executed(label, contractsConfig, "testlogs/.github/scripts/"+name+"/test.xml"))
+		}
+		f.current("base-leg", "base", base, 1, contractsJUnit, []string{"ordinary"}, results...)
+		s := f.current("head-leg", "head", head, 2, contractsJUnit, c.runs, results...)
 		if c.fresh != "" {
 			f.rewrite(s, "fresh/"+contractsXML, c.fresh)
 		}
@@ -910,31 +942,25 @@ func TestKeptBunKeepsAMovedTest(t *testing.T) {
 	}
 }
 
-// bunScriptEnv names, for each Bun reader copy, the variable through which the test target gives
-// the runfiles path of its .github/scripts file ($(rlocationpath //.github/scripts:<file>)).
-var bunScriptEnv = map[string]string{
-	"bun_test_reports.py": "BUN_TEST_REPORTS_SCRIPT",
-	"bun_test_record.py":  "BUN_TEST_RECORD_SCRIPT",
-}
+// bunScriptsEnv names the variable through which the test target gives the runfiles path of
+// .github/scripts/bun_test_reports.py ($(rlocationpath //.github/scripts:bun_test_reports.py)):
+// the target's data puts the record module, the BUILD file and its family files beside it.
+const bunScriptsEnv = "BUN_TEST_REPORTS_SCRIPT"
 
-// treeBunScript reads the .github/scripts file the copy `name` is made from: under Bazel
-// (TEST_SRCDIR set) the runfile its bunScriptEnv variable names, which a target that names none
-// fails by name; outside Bazel the checkout's, four directories above this package.
-func treeBunScript(t *testing.T, name string) []byte {
+// treeScripts is the tree's .github/scripts directory: under Bazel (TEST_SRCDIR set) the runfiles
+// directory of the file bunScriptsEnv names, which a target that names none fails by name; outside
+// Bazel the checkout's, four directories above this package.
+func treeScripts(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "..", ".github", "scripts", name)
-	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		runfile := os.Getenv(bunScriptEnv[name])
-		if runfile == "" {
-			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:%s in its data and names its rlocationpath in %s", bunScriptEnv[name], name, bunScriptEnv[name])
-		}
-		path = filepath.Join(srcdir, runfile)
+	srcdir := os.Getenv("TEST_SRCDIR")
+	if srcdir == "" {
+		return filepath.Join("..", "..", "..", "..", ".github", "scripts")
 	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	runfile := os.Getenv(bunScriptsEnv)
+	if runfile == "" {
+		t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:bun_test_reports.py in its data and names its rlocationpath in %s", bunScriptsEnv, bunScriptsEnv)
 	}
-	return content
+	return filepath.Dir(filepath.Join(srcdir, runfile))
 }
 
 // The embedded Bun reader and record module are, byte for byte, the .github/scripts files of the
@@ -944,7 +970,10 @@ func TestBunReaderCopiesAreTheTreesScripts(t *testing.T) {
 	t.Parallel()
 	for i, embedded := range [][]byte{bunReports, bunRecord} {
 		pin := bunPins[i]
-		script := treeBunScript(t, pin.Filename)
+		script, err := os.ReadFile(filepath.Join(treeScripts(t), pin.Filename))
+		if err != nil {
+			t.Fatal(err)
+		}
 		sum := sha256.Sum256(script)
 		copied := sha256.Sum256(embedded)
 		if string(embedded) != string(script) {

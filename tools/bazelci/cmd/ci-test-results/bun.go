@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bazelbuild/buildtools/build"
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
 )
@@ -269,11 +270,12 @@ func bunResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 // leg_lines in bun_test_reports.py finds them: the run at the artifact's root where the archive
 // holds a bep.json or a targets.txt there or no entry in a run directory, and each run directory
 // the archive holds an entry in. Each such run's bep.json is bound and a complete invocation; each
-// result the reader reads of the run, the result of each label named as a bun_test target's, has
-// one report of its own and no other result of its name in that run; each report's result is an
-// executed result of a target of bunKinds so named; and each report's test.xml is that result's
-// own output under the run's directory. A refusal of one run refuses the whole artifact.
-func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactRead, error) {
+// result the reader reads of the run, the result of each label named as a bun_test target's but
+// one that harness says its package declares with another rule, has one report of its own and no
+// other result of its name in that run; each report's result is an executed result of a target of
+// bunKinds so named; and each report's test.xml is that result's own output under the run's
+// directory. A refusal of one run refuses the whole artifact.
+func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHarness) (bunArtifactRead, error) {
 	var r bunArtifactRead
 	refuse := func(subject, format string, args ...any) {
 		r.refused = append(r.refused, bunRefusal{Subject: subject, Reason: fmt.Sprintf(format, args...)})
@@ -350,12 +352,23 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 			if _, ok := bunTarget(t.ID.Label); !ok {
 				continue
 			}
+			_, reported := bound[t.ID]
+			if !reported && harness != nil {
+				// The reader leaves out a target its package declares with another rule.
+				other, err := harness(t.ID.Label)
+				if err != nil {
+					return err
+				}
+				if other {
+					continue
+				}
+			}
 			key := readerKey(t.ID)
 			if other, ok := named[key]; ok {
 				refuse(s.Key, "BEP results %+v and %+v of %s differ only in their configuration, which the reader's name of a result leaves out", other, t.ID, events)
 			}
 			named[key] = t.ID
-			if _, ok := bound[t.ID]; !ok {
+			if !reported {
 				refuse(s.Key, "the reader reads the BEP result %+v of %s, and no report binds it", t.ID, events)
 			}
 		}
@@ -429,8 +442,9 @@ type bunStoreRead struct {
 
 // bunStore writes the side's offline reader store: jobs.json with each of its sources' jobs,
 // artifacts.json, and a directory for each accepted artifact that holds only the bound members the
-// reader reads. A refused source or report is an UNSUPPORTED row and leaves its artifact out.
-func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStoreRead, error) {
+// reader reads. A refused source or report is an UNSUPPORTED row and leaves its artifact out. A nil
+// harness says no target is one another rule declares.
+func bunStore(m *proofManifest, files *sourceFiles, side, store string, harness bunHarness) (bunStoreRead, error) {
 	var p bunStoreRead
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		return p, err
@@ -452,7 +466,7 @@ func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStor
 			a = wrapperInput(files, s)
 		} else {
 			var err error
-			if a, err = legInput(m, files, s); err != nil {
+			if a, err = legInput(m, files, s, harness); err != nil {
 				return p, err
 			}
 		}
@@ -513,40 +527,177 @@ func copyPrivate(from, to string) error {
 	return errors.Join(err, in.Close(), out.Close())
 }
 
-// bunRoot writes under root the BUILD files of each package at the commit: the reader reads there
-// the directory each bun_test target's call gives bun to run in.
-func bunRoot(ctx context.Context, src *sourceRepo, commit, root string, packages []string) error {
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
+// bunHarness says whether a label named as a bun_test target is names one its package declares
+// with another rule (bunDeclarations.harness), whose result the reader leaves out.
+type bunHarness func(label string) (bool, error)
+
+// bunDeclared is what one package declares at a commit, as the pinned reader's bun_calls reads it:
+// the literal names its BUILD file, and each .bzl file of the main repository that BUILD file
+// loads, give to bun_test calls and to calls of other functions; and the files themselves, each at
+// its repository path, which the reader reads under its root.
+type bunDeclared struct {
+	bun, other map[string]bool
+	files      []buildFile
+}
+
+// bunDeclarations reads the packages of one side at its commit, each once: the store asks which
+// bun_test-named targets another rule declares, and the root holds the files the reader reads.
+type bunDeclarations struct {
+	ctx      context.Context
+	src      *sourceRepo
+	commit   string
+	packages map[string]*bunDeclared
+}
+
+func newBunDeclarations(ctx context.Context, src *sourceRepo, commit string) *bunDeclarations {
+	return &bunDeclarations{ctx: ctx, src: src, commit: commit, packages: make(map[string]*bunDeclared)}
+}
+
+// bunLoaded is the repository path of the .bzl file a BUILD file of pkg loads by label, as the
+// reader resolves it: `:<file>` in the package, `//<package>:<file>` (also after `@` or `@@`)
+// anywhere in the main repository; "" for a label of another repository or any other form.
+func bunLoaded(pkg, label string) string {
+	var file string
+	switch {
+	case strings.HasPrefix(label, ":"):
+		file = path.Join(pkg, label[1:])
+	case strings.HasPrefix(label, "//"), strings.HasPrefix(label, "@//"), strings.HasPrefix(label, "@@//"):
+		dir, name, ok := strings.Cut(strings.TrimLeft(label, "@")[2:], ":")
+		if !ok {
+			return ""
+		}
+		file = path.Join(dir, name)
+	}
+	if !validMember(file) {
+		return ""
+	}
+	return file
+}
+
+// names adds the literal names the file gives to bun_test calls and to calls of other functions,
+// wherever the call is, as the reader's walk of a file's calls finds them.
+func (d *bunDeclared) names(f *build.File) {
+	build.Walk(f, func(x build.Expr, _ []build.Expr) {
+		call, ok := x.(*build.CallExpr)
+		if !ok {
+			return
+		}
+		for _, arg := range call.List {
+			assign, ok := arg.(*build.AssignExpr)
+			if !ok {
+				continue
+			}
+			key, ok := assign.LHS.(*build.Ident)
+			value, literal := assign.RHS.(*build.StringExpr)
+			if !ok || key.Name != "name" || !literal {
+				continue
+			}
+			if fn, ok := call.X.(*build.Ident); ok && fn.Name == "bun_test" {
+				d.bun[value.Value] = true
+			} else {
+				d.other[value.Value] = true
+			}
+		}
+	})
+}
+
+// declared reads the package at the side's commit: its BUILD files, and the .bzl files of the main
+// repository its BUILD.bazel, else its BUILD, loads directly. A loaded file the commit does not
+// hold, or a file that does not parse, adds no name: the reader then names such a target unknown,
+// and the store asks for its report.
+func (d *bunDeclarations) declared(pkg string) (*bunDeclared, error) {
+	if got, ok := d.packages[pkg]; ok {
+		return got, nil
+	}
+	entries, err := d.src.entries(d.ctx, d.commit, pkg)
+	if err != nil {
+		return nil, err
 	}
 	var builds []treeEntry
 	var oids []string
+	for _, e := range entries {
+		if name := path.Base(e.Path); e.Type == "blob" && (name == "BUILD.bazel" || name == "BUILD") {
+			builds = append(builds, e)
+			oids = append(oids, e.OID)
+		}
+	}
+	if err := d.src.prefetch(d.ctx, oids); err != nil {
+		return nil, err
+	}
+	files, err := d.src.buildFiles(d.ctx, builds)
+	if err != nil {
+		return nil, err
+	}
+	decl := &bunDeclared{bun: make(map[string]bool), other: make(map[string]bool), files: files}
+	d.packages[pkg] = decl
+	read := slices.IndexFunc(files, func(b buildFile) bool { return path.Base(b.path) == "BUILD.bazel" })
+	if read < 0 {
+		read = slices.IndexFunc(files, func(b buildFile) bool { return path.Base(b.path) == "BUILD" })
+	}
+	if read < 0 {
+		return decl, nil
+	}
+	f, err := build.ParseBuild(files[read].path, files[read].content)
+	if err != nil {
+		return decl, nil
+	}
+	decl.names(f)
+	for _, stmt := range f.Stmt {
+		load, ok := stmt.(*build.LoadStmt)
+		if !ok {
+			continue
+		}
+		file := bunLoaded(pkg, load.Module.Value)
+		if file == "" || slices.ContainsFunc(decl.files, func(b buildFile) bool { return b.path == file }) {
+			continue
+		}
+		content, err := d.src.fileAt(d.ctx, d.commit, file)
+		if err != nil {
+			continue
+		}
+		decl.files = append(decl.files, buildFile{file, content})
+		if loaded, err := build.ParseBzl(file, content); err == nil {
+			decl.names(loaded)
+		}
+	}
+	return decl, nil
+}
+
+// harness says whether the label's package gives its name to a call of another function and to no
+// bun_test call, in its BUILD file or a .bzl file that file loads, as the reader's other_target
+// does: such a target, such as //.github/scripts:bun_test_reports_test, is named as a bun_test's and
+// is none.
+func (d *bunDeclarations) harness(label string) (bool, error) {
+	m := bunLabel.FindStringSubmatch(label)
+	if m == nil || !validMember(m[1]) {
+		return false, nil
+	}
+	decl, err := d.declared(m[1])
+	if err != nil {
+		return false, err
+	}
+	return decl.other[m[2]] && !decl.bun[m[2]], nil
+}
+
+// writeRoot writes under root each package's files the reader reads: its BUILD files, where it
+// reads the directory each bun_test call gives bun to run in, and the .bzl files they load.
+func (d *bunDeclarations) writeRoot(root string, packages []string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
 	for _, pkg := range packages {
-		entries, err := src.entries(ctx, commit, pkg)
+		decl, err := d.declared(pkg)
 		if err != nil {
 			return err
 		}
-		for _, e := range entries {
-			if name := path.Base(e.Path); e.Type == "blob" && (name == "BUILD.bazel" || name == "BUILD") {
-				builds = append(builds, e)
-				oids = append(oids, e.OID)
+		for _, b := range decl.files {
+			name := filepath.Join(root, filepath.FromSlash(b.path))
+			if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+				return err
 			}
-		}
-	}
-	if err := src.prefetch(ctx, oids); err != nil {
-		return err
-	}
-	files, err := src.buildFiles(ctx, builds)
-	if err != nil {
-		return err
-	}
-	for _, b := range files {
-		name := filepath.Join(root, filepath.FromSlash(b.path))
-		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			return err
-		}
-		if err := writePrivate(name, b.content); err != nil {
-			return err
+			if err := writePrivate(name, b.content); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -794,8 +945,8 @@ func writeKeptBun(m *proofManifest, base, head bunSideRead, output string, recor
 }
 
 // runKeptBun reads each side: it checks the side's sources and reports, writes its store and its
-// root of BUILD files at the side's commit, and runs the pinned reader with --require-file for each
-// required file. Then it compares the two reads.
+// root of BUILD files and the .bzl files they load at the side's commit, and runs the pinned reader
+// with --require-file for each required file. Then it compares the two reads.
 func runKeptBun(ctx context.Context, m *proofManifest, files *sourceFiles, src *sourceRepo, work, output string, record *invocation) (int, error) {
 	if c := m.Binding.MeasurementCommit; c != "" && slices.ContainsFunc(m.Sources, func(s sourceInput) bool { return s.HeadSHA == c }) {
 		if err := verifyMeasurement(ctx, m, src); err != nil {
@@ -814,15 +965,16 @@ func runKeptBun(ctx context.Context, m *proofManifest, files *sourceFiles, src *
 	var reads []bunSideRead
 	for _, side := range []string{"base", "head"} {
 		dir := filepath.Join(work, side)
-		store, err := bunStore(m, files, side, filepath.Join(dir, "store"))
-		if err != nil {
-			return -1, err
-		}
 		commit := m.BaseSHA
 		if side == "head" {
 			commit = m.HeadSHA
 		}
-		if err := bunRoot(ctx, src, commit, filepath.Join(dir, "root"), store.packages); err != nil {
+		declared := newBunDeclarations(ctx, src, commit)
+		store, err := bunStore(m, files, side, filepath.Join(dir, "store"), declared.harness)
+		if err != nil {
+			return -1, err
+		}
+		if err := declared.writeRoot(filepath.Join(dir, "root"), store.packages); err != nil {
 			return -1, err
 		}
 		stdout, stderr := filepath.Join(output, "bun-"+side+".jsonl"), filepath.Join(output, "bun-"+side+".stderr")
