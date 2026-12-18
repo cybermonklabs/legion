@@ -493,7 +493,9 @@ if [[ -z "$poll_sleep" ]]; then
   ((${#alive[@]} == 0)) || left=" (and the give-up left process(es) ${alive[*]} running)"
   fail "UNKNOWN: the deployer reached no poll within 30 s, so its stop was not judged$left; its output: $(<"$root/poll.out")"
 fi
-deployer=$(ps -o ppid= -p "$poll_sleep" | tr -d ' ')
+# `ps -p` walks the whole /proc listing, so it prints a pid that gVisor's listing repeats twice
+# (google/gvisor#15504); the deployer is its one parent.
+deployer=$(ps -o ppid= -p "$poll_sleep" | sort -un | tr -d ' ')
 kill -TERM "$deployer"
 stopped=false
 termed=$SECONDS
