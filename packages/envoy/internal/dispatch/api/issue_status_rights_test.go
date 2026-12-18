@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -687,6 +688,82 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 			map[string]any{"labels_add": []string{"more"}}), http.StatusOK)
 		if after := issueLabels(t, rig.database, key); strings.Join(after, ",") != "legion,other,more" {
 			t.Errorf("labels = %v, want [legion other more]", after)
+		}
+	})
+}
+
+// TestTheEventOfAChildStatusWriteTheRightsJudgeSaysSo: the issue event of a write that moves the
+// status of a child Legion runs, in a project the parent-status rule holds in, carries
+// status_rights true, on each route that writes a status and whoever writes it, the managing
+// architect's todo and a person's backlog among them: Dispatch judged its writer by the rights. The
+// event of a root's status write, of a status write on a child Legion does not run, of a child's
+// write in a project the rule does not hold in, and of a child's write that moves no status carries
+// none.
+func TestTheEventOfAChildStatusWriteTheRightsJudgeSaysSo(t *testing.T) {
+	t.Parallel()
+	rig := newStatusRightsRig(t)
+	flagged := func(t *testing.T, database *store.Store, key string) bool {
+		t.Helper()
+		var flag *bool
+		if err := database.Pool.QueryRow(context.Background(), `select (payload->>'status_rights')::boolean from events
+			where issue_key = $1 and type in ('issue.updated', 'issue.closed') order by id desc limit 1`, key).Scan(&flag); err != nil {
+			t.Fatalf("read the newest issue event of %s: %v", key, err)
+		}
+		if flag != nil && !*flag {
+			t.Fatalf("the newest issue event of %s carries status_rights false, want it absent where it is not true", key)
+		}
+		return flag != nil
+	}
+	for _, write := range statusRightsWrites() {
+		t.Run("the managing architect's todo on "+write.name, func(t *testing.T) {
+			_, child := rig.family(t, "triage")
+			requireTaken(t, write.name, sendStatusWrite(t, rig.database, rig.architect, write, child, "todo"), http.StatusOK)
+			if !flagged(t, rig.database, child) {
+				t.Errorf("the event of the architect's todo on %s carries no status_rights, want true", child)
+			}
+		})
+	}
+	t.Run("a person's backlog on a child", func(t *testing.T) {
+		_, child := rig.family(t, "todo")
+		requireTaken(t, "the person's backlog", rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "backlog"}), http.StatusOK)
+		if !flagged(t, rig.database, child) {
+			t.Errorf("the event of the person's backlog on %s carries no status_rights, want true", child)
+		}
+	})
+	t.Run("a person's write on a root", func(t *testing.T) {
+		root := rig.issue(t, []string{"legion"}, "", "todo")
+		requireTaken(t, "the person's backlog", rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v1/issues/"+root,
+			map[string]any{"status": "backlog"}), http.StatusOK)
+		if flagged(t, rig.database, root) {
+			t.Errorf("the event of a root's status write on %s carries status_rights, want none", root)
+		}
+	})
+	t.Run("a person's write on a child Legion does not run", func(t *testing.T) {
+		parent := rig.issue(t, nil, "", "in_progress")
+		child := rig.issue(t, nil, parent, "todo")
+		requireTaken(t, "the person's backlog", rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "backlog"}), http.StatusOK)
+		if flagged(t, rig.database, child) {
+			t.Errorf("the event of a status write on %s, which Legion does not run, carries status_rights, want none", child)
+		}
+	})
+	t.Run("a child's write that moves no status", func(t *testing.T) {
+		_, child := rig.family(t, "todo")
+		requireTaken(t, "the person's retitle", rig.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"title": "Retitled " + rig.title(), "status": "todo"}), http.StatusOK)
+		if flagged(t, rig.database, child) {
+			t.Errorf("the event of a write on %s that moved no status carries status_rights, want none", child)
+		}
+	})
+	t.Run("a child's write where the rule does not hold", func(t *testing.T) {
+		off := newLegionStatusRigOn(t, testServerOptions{settle: time.Hour})
+		parent := off.issue(t, []string{"legion"}, "", "in_progress")
+		child := off.issue(t, nil, parent, "todo")
+		requireTaken(t, "the person's backlog", off.credential(t, legionBrowserSignIn).send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "backlog"}), http.StatusOK)
+		if flagged(t, off.database, child) {
+			t.Errorf("the event of a status write on %s, in a project the rule does not hold in, carries status_rights, want none", child)
 		}
 	})
 }
