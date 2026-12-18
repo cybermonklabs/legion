@@ -2668,10 +2668,12 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // stopword-only or operator-only query never pays for an embedding it would throw away. At a cut the
 // numnode round trip also reads whether any plain word gives a lexeme (stopWordsOnly), which chooses
 // the post pipeline (ranksFirstAtACut). At the present, the engine reading supplies numnode.
-// A query naming an issue by key answers it even when no lexeme matches, so the numnode check is
-// skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
-// the bar does on every keystroke. Nor does such a query need the lexeme read: the
-// plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
+// A query that is wholly a key naming an issue answers it even when no lexeme matches, so the
+// numnode check is skipped: the key forms need no statement at all (searchOwnIssueKeys), and
+// typing a key is what the bar does on every keystroke. Nor does such a query need the lexeme
+// read: the plain word that holds its key's number gives a lexeme, so its words alone choose
+// rightly. A longer query that names keys among its words takes both reads as any query does, so
+// its key words never make a query of no lexeme answer. It
 // tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, if every meaning slot stays held through an interactive search's wait for one
 // (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
@@ -2747,13 +2749,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters)
+	keys, whole, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
-	if len(keys) == 0 {
+	if len(keys) == 0 || !whole {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
 		var nodes int
 		step := trace.start(searchStepNumnode)

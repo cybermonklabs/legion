@@ -791,7 +791,8 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
-// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether the query
+// what its operators match (searchReading reads them only to leave out the words a query
+// excludes): websearch_to_tsquery's tsquery, and whether the query
 // writes an operator. It does where it writes a double quote, websearch_to_tsquery's phrase mark,
 // and where its tsquery differs from the AND of each of its words read alone as phraseto_tsquery
 // reads it, as an exclusion and an OR make it differ. A word is a run between ASCII white space,

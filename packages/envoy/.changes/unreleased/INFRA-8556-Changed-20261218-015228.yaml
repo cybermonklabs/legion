@@ -1,13 +1,16 @@
 kind: Changed
 body: |-
   Dispatch search puts an issue first when a longer query writes its key, as it already did for a
-  query that is the key alone. `BET-977 census grades` lists BET-977 first, above an issue or
-  document that writes `BET-977` and the other words more often. A key is read in the hyphen form,
-  in any case, inside punctuation or inside a link (`infra-012`, `INFRA-12's`,
-  `dispatch://INFRA-12/spec`), and several keys lead in the order the query writes them. An
-  excluded word (`-INFRA-12`) names no issue, and beside other words neither `INFRA 12` nor a bare
-  number does. A word of a key's shape that no issue holds, or an issue the reader may not see or
-  the search's filters leave out, changes nothing.
+  query that is the key alone. `CORE-12 census grades` lists CORE-12 first, above an issue or
+  document that writes `CORE-12` and the other words more often. A key is read in the hyphen form,
+  in any case, inside punctuation or inside a link (`core-012`, `CORE-12's`,
+  `dispatch://CORE-12/spec`), and a search of the present lists several keys in the order the
+  query writes them. An excluded word or phrase (`-CORE-12`, `-"two CORE-12"`) names no issue,
+  and beside other words neither `CORE 12`, a bare number nor a key numbered 0 does. A word of a
+  key's shape that no issue holds, or an issue the reader may not see or the search's filters
+  leave out, changes nothing. Search also reads a query's words as `websearch_to_tsquery` does: a
+  dash after a space or a parenthesis negates the next word or phrase, a pair of dashes does not,
+  and a quoted phrase's words are words, its dashes its own.
 time: 2026-12-18T01:52:28Z
 custom:
     Issue: INFRA-8556

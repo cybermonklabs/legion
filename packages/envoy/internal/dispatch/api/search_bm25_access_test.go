@@ -177,10 +177,17 @@ func TestSearchKeyOfAnIssueTheReaderMayNotSeeChangesNothing(t *testing.T) {
 				t.Fatalf("alice's answer = %v, want VAULT-1 first by the lead of an issue the query names, or bob's answer below decides nothing",
 					searchRowsOf(alice))
 			}
-			bob := searchRowsOf(search(t, "bob", mode.suffix))
-			for _, row := range bob {
-				if slices.Contains(f.items["VAULT"], row) {
-					t.Fatalf("bob's answer = %v, want no VAULT item, and %s is one", bob, row)
+			// bob's answer holds OPEN's issue, which holds the word, so an empty answer fails here
+			// rather than passing the check for VAULT's items, and no row of it has the lead.
+			answer := search(t, "bob", mode.suffix)
+			bob := searchRowsOf(answer)
+			if !slices.Contains(bob, "issue OPEN-1") {
+				t.Fatalf("bob's answer = %v, want OPEN-1, which holds %s", bob, projectAccessWord)
+			}
+			for index, row := range bob {
+				if slices.Contains(f.items["VAULT"], row) || answer.Results[index].Rank >= searchOwnKeyLead {
+					t.Fatalf("bob's answer = %v, want no VAULT item and no row at the lead of a named issue, and %s at %v is one",
+						bob, row, answer.Results[index].Rank)
 				}
 			}
 		})

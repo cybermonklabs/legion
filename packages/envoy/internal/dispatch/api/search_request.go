@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -183,11 +184,10 @@ func (p searchParameters) ranksFirstAtACut() bool {
 
 // queryReading is this search's text read as its words (searchReading), which the search route
 // reads once for the whole request (the search handler sets reading from the text it has just
-// validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments) and a search at a cut. The operators are Postgres's own reading
-// (readSearchEngine), not this one. A searchParameters built without one - the answerer's own
-// search (goingSearch), and the package's tests - is read here instead, so the one reading is a
-// saving rather than something every caller must remember to take.
+// validated) and every later reader of it takes from here. What the query matches is Postgres's
+// own reading (readSearchEngine), not this one. A searchParameters built without one - the
+// answerer's own search (goingSearch), and the package's tests - is read here instead, so the one
+// reading is a saving rather than something every caller must remember to take.
 func (p searchParameters) queryReading() searchReading {
 	if p.reading != nil {
 		return *p.reading
@@ -195,27 +195,83 @@ func (p searchParameters) queryReading() searchReading {
 	return readSearchQuery(p.text)
 }
 
-// searchReading is a query's words as the snippet window and a search at a cut read them: words
-// are its whitespace-separated tokens that hold a letter or a digit, with their quotes trimmed,
-// none led by a dash and none the word or. It is no reading of the query's operators: what a search
-// of the present matches, the words it ranks by and the operators the answer names are Postgres's
-// own reading of the query (searchEngineReadingSQL), so no rule of this package interprets quotes,
-// OR or exclusions.
+// searchReading is a query's words: the plain words websearch_to_tsquery reads as positive, in
+// the query's order, and none it negates. It is no reading of what the query matches: what a
+// search of the present matches, the words it ranks by and the operators the answer names are
+// Postgres's own reading of the query (searchEngineReadingSQL).
 type searchReading struct {
 	words []string
 }
 
-// readSearchQuery reads q as searchReading describes, in one pass over its whitespace-separated
-// tokens: the snippet window's first term reads the words this pass leaves (firstTerm). A token
-// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
+// searchTermBreaks are the characters beside whitespace that websearch_to_tsquery reads as a
+// break between terms, tsquery's own operator characters: a dash after one negates the next
+// term, as after a space (`alpha(-beta)` and `x|-y` exclude beta and y), where after other
+// punctuation (`x,-y`) it does not.
+const searchTermBreaks = `!&|()<`
+
+// readSearchQuery reads q as searchReading describes, in one pass over its characters. It
+// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation.
+//
+// Outside a phrase, whitespace, a searchTermBreaks character and a quote end a term. A dash
+// negates the next term that holds a word, or the next phrase: every dash of a term holding no
+// letter or digit, and each leading dash of a term that holds one, flips it, so an odd count
+// negates and an even one does not (`- beta` and `-beta` exclude beta; `-- beta` reads it as a
+// word, as websearch_to_tsquery's !!'beta' matches beta). A term holding no letter or digit is
+// no word, so a stray dash never becomes one, and a term's trailing dashes are no part of its
+// word. `or` in any case is the OR operator, unless a dash waits for it, which `or` then cancels
+// (`-or beta` is beta).
+//
+// A quote opens a phrase, which runs to the next quote or to the end of the query; the text
+// before the quote is a term of its own and the text after the closing quote starts a new one, so
+// `alpha"beta gamma"` is the word alpha and a phrase. Inside a phrase a dash and `or` are no
+// operators: each piece between breaks, its dashes at either end dropped, is a word of the phrase
+// (`"red -ferry"` is red ferry). A negated phrase gives no word, so `-"two words" x` reads [x].
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
-	for _, token := range strings.Fields(q) {
-		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
-			continue
+	isBreak := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(searchTermBreaks, r) }
+	// dashes is how many dashes wait for the next term that holds a word, or the next phrase.
+	dashes := 0
+	readTerm := func(term string) {
+		switch {
+		case strings.EqualFold(term, "or"):
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
+		default:
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			if dashes%2 == 0 {
+				reading.words = append(reading.words, strings.TrimRight(word, "-"))
+			}
+			dashes = 0
 		}
-		if word := strings.Trim(token, `"`); searchHasWordRune(word) {
-			reading.words = append(reading.words, word)
+	}
+	readPhrase := func(body string) {
+		negated := dashes%2 == 1
+		dashes = 0
+		if negated {
+			return
+		}
+		for _, piece := range strings.FieldsFunc(body, isBreak) {
+			if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+				reading.words = append(reading.words, piece)
+			}
+		}
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || isBreak(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], isBreak)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			readPhrase(body)
 		}
 	}
 	return reading
@@ -252,8 +308,8 @@ var (
 	// `linux 5 kernel`, `deploy 3 now` - and reading it as one would put an issue of that number
 	// above every row the words match. The project part has a project key's shape
 	// (contracts.ProjectKeyPattern) in any case, and the word boundaries keep a key from starting
-	// or ending inside a longer run of letters, digits and underscores, so `infra-12abc` names
-	// nothing.
+	// or ending inside a longer run of ASCII letters, digits and underscores, so `infra-12abc`
+	// names nothing; searchKeysIn holds the same rule for every other letter and digit.
 	searchIssueKeyInWordPattern = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})\b`)
 	// searchAuthorPattern is the shape of the author filter's value: one actor id, which holds no
 	// whitespace and is never blank.
@@ -262,12 +318,15 @@ var (
 
 // searchKeyForms reads the whole query as one key, compact key candidates, or a bare issue
 // number. The keyword issue arm resolves the candidates by primary key, and the keys a longer
-// query holds are searchKeysIn's to read.
+// query holds are searchKeysIn's to read. A key's number is above zero, since a project numbers
+// its issues from 1 (text.IssueKeyShape), so CORE-0 and CORE0 name nothing.
 func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
-		parsed, _ := strconv.Atoi(match[2])
-		return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
+		if parsed, _ := strconv.Atoi(match[2]); parsed > 0 {
+			return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
+		}
+		return nil, 0
 	}
 	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[1])
@@ -278,8 +337,7 @@ func searchKeyForms(q string) (keys []string, number int) {
 			if text[split] < '0' || text[split] > '9' {
 				break
 			}
-			if split <= 10 {
-				parsed, _ := strconv.Atoi(text[split:])
+			if parsed, _ := strconv.Atoi(text[split:]); split <= 10 && parsed > 0 {
 				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
 			}
 		}
@@ -289,21 +347,39 @@ func searchKeyForms(q string) (keys []string, number int) {
 
 // searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
 // (searchIssueKeyInWordPattern) and spelled as searchKeyForms spells a key - the project upper
-// case, the number without its leading zeros, so infra-012 is INFRA-12 - in the order the words
-// name them, each once: that order is the order a search of the present lists them in
-// (searchBM25FusedSQL), and a key written twice is still one issue. It reads no table, for the
-// reason searchKeyForms reads none: the issue arm matches the keys against issues' primary key,
-// so a word that only looks like a key, such as gpt-4 or utf-8, matches no issue and leads
-// nothing.
+// case, the number without its leading zeros, so infra-012 is INFRA-12, and above zero - in the
+// order the words name them, each once: that order is the order a search of the present lists
+// them in (searchBM25FusedSQL), and a key written twice is still one issue. It reads no table,
+// for the reason searchKeyForms reads none: the issue arm matches the keys against issues'
+// primary key, so a word that only looks like a key, such as gpt-4 or utf-8, matches no issue and
+// leads nothing.
+//
+// A key that runs on into a letter, a digit, a mark or a connector of any script is part of a
+// longer word (éAA-1, AA-1é), which Postgres reads whole, and names nothing. The keys are the
+// first contracts.SearchKindDepth a query writes: the issue arm keeps that many of each list
+// before the page places them by their order, so a later key could only take an earlier one's
+// place.
 //
 // Atoi cannot fail, as in searchKeyForms: the pattern matches at most nine digits.
 func searchKeysIn(words []string) []string {
 	keys := []string{}
+	continues := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
+	}
 	for _, word := range words {
-		for _, match := range searchIssueKeyInWordPattern.FindAllStringSubmatch(word, -1) {
-			number, _ := strconv.Atoi(match[2])
-			if key := fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), number); !slices.Contains(keys, key) {
-				keys = append(keys, key)
+		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
+			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
+			after, _ := utf8.DecodeRuneInString(word[at[1]:])
+			if at[0] > 0 && continues(before) || at[1] < len(word) && continues(after) {
+				continue
+			}
+			number, _ := strconv.Atoi(word[at[4]:at[5]])
+			key := fmt.Sprintf("%s-%d", strings.ToUpper(word[at[2]:at[3]]), number)
+			if number == 0 || slices.Contains(keys, key) {
+				continue
+			}
+			if keys = append(keys, key); len(keys) == contracts.SearchKindDepth {
+				return keys
 			}
 		}
 	}
@@ -324,23 +400,29 @@ func searchKeysIn(words []string) []string {
 // them, so `SRCH-12 follow-up`, or a link a person pasted, answers the issue it names first and
 // the rows its words match after it, however much more often another item writes the key and
 // those words. The words are the query's reading (searchReading.words) and not its text, so a key
-// inside an excluded term, `-SRCH-12 retry`, names nothing: the person asked to leave it out.
-func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
+// inside an excluded term, `-SRCH-12 retry` or `-"two SRCH-12"`, names nothing: the person asked
+// to leave it out.
+//
+// The second answer says the whole query is one of searchKeyForms' forms. Only such a query
+// answers its issue whatever its words read as (runSearch); a longer query's keys are words of it
+// like any other, so they spare it no reading of its words.
+func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, bool, error) {
 	keys, number := searchKeyForms(parameters.text)
 	switch {
 	case len(keys) != 0:
-		return keys, nil
+		return keys, true, nil
 	case number != 0:
 		rows, err := s.deps.Store.Pool.Query(ctx,
 			`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, parameters.numberScope())
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		// CollectRows answers a non-nil slice when there are no rows, which is what the
 		// statement's $11::text[] needs: '{}' rather than NULL.
-		return pgx.CollectRows(rows, pgx.RowTo[string])
+		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		return named, true, err
 	}
-	return searchKeysIn(parameters.queryReading().words), nil
+	return searchKeysIn(parameters.queryReading().words), false, nil
 }
 
 // searchQueryBase is the eight parameters both of search's statements open with, in the order
