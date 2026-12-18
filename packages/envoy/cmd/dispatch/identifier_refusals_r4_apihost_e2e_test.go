@@ -51,37 +51,43 @@ const (
 )
 
 type r4APIHostClaimRoute struct {
-	name   string
-	method string
-	path   func(issueKey string) string
-	keyed  bool
+	name    string
+	method  string
+	path    func(issueKey string) string
+	keyed   bool
+	pattern string
 }
 
 func r4APIHostClaimRoutes() []r4APIHostClaimRoute {
+	const v1, v2 = "/api/v1/issues/{key}/claim", "/api/v2/issues/{key}/claim"
 	return []r4APIHostClaimRoute{
 		{
-			name:   "v1-post",
-			method: http.MethodPost,
-			path:   func(k string) string { return "/api/v1/issues/" + url.PathEscape(k) + "/claim" },
-			keyed:  true,
+			name:    "v1-post",
+			method:  http.MethodPost,
+			path:    func(k string) string { return "/api/v1/issues/" + url.PathEscape(k) + "/claim" },
+			keyed:   true,
+			pattern: v1,
 		},
 		{
-			name:   "v1-delete",
-			method: http.MethodDelete,
-			path:   func(k string) string { return "/api/v1/issues/" + url.PathEscape(k) + "/claim" },
-			keyed:  false,
+			name:    "v1-delete",
+			method:  http.MethodDelete,
+			path:    func(k string) string { return "/api/v1/issues/" + url.PathEscape(k) + "/claim" },
+			keyed:   false,
+			pattern: v1,
 		},
 		{
-			name:   "v2-put",
-			method: http.MethodPut,
-			path:   func(k string) string { return "/api/v2/issues/" + url.PathEscape(k) + "/claim" },
-			keyed:  true,
+			name:    "v2-put",
+			method:  http.MethodPut,
+			path:    func(k string) string { return "/api/v2/issues/" + url.PathEscape(k) + "/claim" },
+			keyed:   true,
+			pattern: v2,
 		},
 		{
-			name:   "v2-delete",
-			method: http.MethodDelete,
-			path:   func(k string) string { return "/api/v2/issues/" + url.PathEscape(k) + "/claim" },
-			keyed:  true,
+			name:    "v2-delete",
+			method:  http.MethodDelete,
+			path:    func(k string) string { return "/api/v2/issues/" + url.PathEscape(k) + "/claim" },
+			keyed:   true,
+			pattern: v2,
 		},
 	}
 }
@@ -475,6 +481,12 @@ func (p *r4APIHostProcess) sendAgentRequest(t *testing.T, method, path, body str
 		t.Fatalf("%s: parse request logs: %v", p.label, err)
 	}
 	return ans, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
+}
+
+// sentRequest is req as p sent it (sendAgentRequest), recorded as a role stack records its own
+// (identifierRoleStack.sentRequest): only the target's port, p's, comes from the stack.
+func (p *r4APIHostProcess) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
+	return (&identifierRoleStack{Process: &dispatchProcess{port: p.port}}).sentRequest(req, pattern)
 }
 
 type r4APIHostSeededClaim struct {
@@ -890,6 +902,13 @@ func runR4APIHostPass(
 					}
 				}
 
+				// The natively unkeyed route reads no key: it names none back and stores no row, so
+				// the compatibility list takes its request as unkeyed.
+				sentHeader := extra
+				if !rt.keyed {
+					sentHeader = extra.Clone()
+					sentHeader.Del("Idempotency-Key")
+				}
 				res.obs.Answers[ansKey] = identifierObservedAnswer{
 					Method:      rt.method,
 					Status:      ans.status,
@@ -897,6 +916,9 @@ func runR4APIHostPass(
 					Body:        ans.body,
 					Window:      win,
 					BuildCommit: host.commit,
+					Sent: host.sentRequest(identifierBuiltRequest{
+						Method: rt.method, Path: rt.path(sc.issueKey), Body: reqBody, Headers: sentHeader, Credential: credSharedAgent,
+					}, rt.pattern),
 				}
 				parsed, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 				if err != nil {

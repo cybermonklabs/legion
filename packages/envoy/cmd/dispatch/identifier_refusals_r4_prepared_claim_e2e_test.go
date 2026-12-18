@@ -63,6 +63,30 @@ func r4PreparedClaimRoutes(key string) []r4PreparedClaimRoute {
 	}
 }
 
+// r4PreparedClaimReplayMark joins a keyed claim answer's name and a replay's Prefer value in the
+// replay's answer name.
+const r4PreparedClaimReplayMark = "|replay prefer="
+
+// r4PreparedSendClaim sends one claim request on route as the shared agent and adds its answer,
+// with the request it sent for it and its window, to obs as name.
+func r4PreparedSendClaim(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, route r4PreparedClaimRoute, body string, header http.Header) httpAnswer {
+	t.Helper()
+	win := identifierTimeWindow{Start: time.Now()}
+	ans, effects := s.windowedCall(t, credSharedAgent, route.method, route.path, body, header)
+	win.End = time.Now()
+	r4PreparedObserveClaim(obs, name, s, route, body, header, ans, win)
+	r4ObserveWindow(obs, name, effects)
+	return ans
+}
+
+// r4PreparedObserveClaim adds ans, the answer to a claim request the shared agent sent on route, to
+// obs as name with that request: the compatibility list chooses a keyed answer's entries by the
+// request's key, preference and credential.
+func r4PreparedObserveClaim(obs *r4Observation, name string, s *r4PreparedStack, route r4PreparedClaimRoute, body string, header http.Header, ans httpAnswer, win identifierTimeWindow) {
+	r4PreparedObserveAnswer(obs, name, route.method, ans, win)
+	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: route.method, Path: route.path, Body: body, Headers: header, Credential: credSharedAgent}, route.pattern)
+}
+
 func r4PreparedCreateIssue(t *testing.T, s *r4PreparedStack, title string) string {
 	t.Helper()
 	s.ensureSeedProject(t, idRefProjectKey)
@@ -454,9 +478,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				stack.openWindow(t, role.Name+" before "+prefix)
 				before := captureR4Probes(t, stack.Probes)
 				beforeEffects := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, nil)
-				win := identifierTimeWindow{Start: time.Now()}
-				ans, effects := stack.windowedCall(t, credSharedAgent, route.method, route.path, body, header)
-				win.End = time.Now()
+				ans := r4PreparedSendClaim(t, obs, prefix, stack, route, body, header)
 				if ans.status != wantStatus || ans.code() != wantCode {
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
@@ -473,9 +495,6 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 					t.Fatalf("%s %s: stored claim has no issues.claimed_at source", role.Name, prefix)
 				}
 				r4PreparedRememberSource(obs, r4TableLocation(prefix+"|claim_row", "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
-				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
-				r4PreparedObserveSent(obs, prefix, stack, identifierBuiltRequest{Method: route.method, Path: route.path, Body: body, Headers: header}, route.pattern)
-				r4ObserveWindow(obs, prefix, effects)
 				if wantStatus == http.StatusConflict {
 					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
 				}
@@ -503,12 +522,9 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 						if prefer != "" {
 							replayHeader.Set("Prefer", prefer)
 						}
-						win := identifierTimeWindow{Start: time.Now()}
-						replay, effects := stack.windowedCall(t, credSharedAgent, route.method, route.path, body, replayHeader)
-						win.End = time.Now()
-						r4PreparedObserveAnswer(obs, prefix+"|replay prefer="+prefer, route.method, replay, win)
-						r4ObserveWindow(obs, prefix+"|replay prefer="+prefer, effects)
-						r4PreparedRememberSource(obs, "answer:"+prefix+"|replay prefer="+prefer+":$.claim.at", claimTime)
+						name := prefix + r4PreparedClaimReplayMark + prefer
+						replay := r4PreparedSendClaim(t, obs, name, stack, route, body, replayHeader)
+						r4PreparedRememberSource(obs, "answer:"+name+":$.claim.at", claimTime)
 						if role.Name == roles.Head.Name {
 							r4PreparedScanClaim(t, prefix+" replay", stack, replay, holder)
 						}
@@ -584,7 +600,20 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	for _, variant := range variants {
 		r4PreparedClaimPermitted(t, kind, source, variant, left, hObs, &bToH)
 	}
-	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4PreparedClaimListCase(left), bToH)
+}
+
+// r4PreparedClaimListCase is the compatibility list case of a claim-title comparison: each replay
+// repeats the key its own build's first answer wrote and is answered from the refusal that key
+// kept, a state neither answer shows.
+func r4PreparedClaimListCase(obs *r4Observation) r4ComparisonConfig {
+	var cfg r4ComparisonConfig
+	for name := range obs.Answers {
+		if strings.Contains(name, r4PreparedClaimReplayMark) {
+			cfg = r4WToBReplay(cfg, name, wtobReplayBCreated, wtobReplayBCreated)
+		}
+	}
+	return cfg
 }
 
 func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, method string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared bool) {
@@ -790,12 +819,9 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					if prefer != "" {
 						header.Set("Prefer", prefer)
 					}
-					win := identifierTimeWindow{Start: time.Now()}
-					ans, effects := s.windowedCall(t, credSharedAgent, entry.route.method, entry.route.path, entry.body, header)
-					win.End = time.Now()
-					r4PreparedObserveAnswer(obs, entry.claim.name+"|replay prefer="+prefer, entry.route.method, ans, win)
-					r4ObserveWindow(obs, entry.claim.name+"|replay prefer="+prefer, effects)
-					r4PreparedRememberSource(obs, "answer:"+entry.claim.name+"|replay prefer="+prefer+":$.claim.at", claimTime)
+					name := entry.claim.name + r4PreparedClaimReplayMark + prefer
+					ans := r4PreparedSendClaim(t, obs, name, s, entry.route, entry.body, header)
+					r4PreparedRememberSource(obs, "answer:"+name+":$.claim.at", claimTime)
 					if ans.status != http.StatusConflict || ans.code() != "CLAIM_CONTENDED" || !bytes.Equal(ans.body, expectedBody) {
 						t.Errorf("%s historical %s: replay changed bytes outside the exact holder-ID substitution", obs.Role, entry.claim.name)
 					}
@@ -880,6 +906,107 @@ func TestPreparedClaimedAtTransformNamesEachSidesClaimTime(t *testing.T) {
 	} {
 		if _, err := transform(b); err == nil {
 			t.Errorf("%s: B's refusal must not transform", name)
+		}
+	}
+}
+
+// TestPreparedClaimAnswersReachTheListWithTheirKeys holds each keyed claim-title answer to reach the
+// compatibility list with the request it was sent with (r4PreparedObserveClaim): its route, its key,
+// its preference and the shared agent's credential, and a replay as a repeat of the key its own
+// build wrote (r4PreparedClaimListCase). WB-4b then holds W's two Vary lines against B's one merged
+// line, and a replay's Idempotency-Replayed line. An answer kept without its request, a replay
+// without the case's replay state and the unkeyed route's answer get no such rule.
+func TestPreparedClaimAnswersReachTheListWithTheirKeys(t *testing.T) {
+	t.Parallel()
+	const key = "r4p-claim-issue-claimed-live-ordinary-v2-put"
+	stack := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{Process: &dispatchProcess{port: 1}}}
+	routes := r4PreparedClaimRoutes("R4CL-1")
+	unkeyed, keyed := routes[0], routes[1]
+	plain, fresh := "ordinary|"+unkeyed.name, "ordinary|"+keyed.name
+	// prefers is each keyed answer's Prefer value, by answer name.
+	prefers := map[string]string{fresh: ""}
+	for _, prefer := range []string{"", r4NativePreferRecip} {
+		prefers[fresh+r4PreparedClaimReplayMark+prefer] = prefer
+	}
+	body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "r4p-claim-claimant-ordinary"}})
+	refusal := []byte(`{"code":"ISSUE_CLAIMED","error":"session r4p-claim-holder-b claimed this issue"}` + "\n")
+	observe := func(role string, keyedVary []string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		answer := func(vary []string, header http.Header) httpAnswer {
+			header = header.Clone()
+			header["Content-Type"] = []string{"application/json"}
+			header["Vary"] = vary
+			return httpAnswer{status: http.StatusConflict, header: header, body: refusal}
+		}
+		r4PreparedObserveClaim(obs, plain, stack, unkeyed, body, http.Header{}, answer(wtobVaryLines, http.Header{}), identifierTimeWindow{})
+		for name, prefer := range prefers {
+			sent, echoed := http.Header{"Idempotency-Key": {key}}, http.Header{"Idempotency-Key": {key}}
+			if prefer != "" {
+				sent.Set("Prefer", prefer)
+			}
+			if name != fresh {
+				echoed.Set("Idempotency-Replayed", "?1")
+			}
+			r4PreparedObserveClaim(obs, name, stack, keyed, body, sent, answer(keyedVary, echoed), identifierTimeWindow{})
+		}
+		return obs
+	}
+	w, b := observe("W", wtobVaryLines), observe("B", wtobVaryMerged)
+	listCase := func(cfg r4ComparisonConfig, w, b *r4Observation) identifierWToBObservationCase {
+		cfg = r4WToBForCase("claim-title/issue-claimed/live", cfg)
+		cfg.Mode = compareWToB
+		return identifierWToBObservationCaseOf(cfg, *w, *b)
+	}
+	// wb4b reports whether the list gives answer name WB-4b's Vary rule holding W's two lines against
+	// B's one, and whether that rule also holds the Idempotency-Replayed line.
+	wb4b := func(t *testing.T, c identifierWToBObservationCase, name string) (vary, replayed bool) {
+		t.Helper()
+		rules, errs := identifierWToBObservationRulesFor(c)
+		for _, err := range errs {
+			t.Errorf("%s: %s", name, err)
+		}
+		for _, rule := range rules.Answers[name].Answer {
+			if check, ok := rule.HeaderChecks["Vary"]; rule.ID == "WB-4b" && ok {
+				vary = check(wtobVaryLines, true, wtobVaryMerged, true, &identifierComparisonResult{})
+				_, replayed = rule.HeaderChecks["Idempotency-Replayed"]
+			}
+		}
+		return vary, replayed
+	}
+
+	c := listCase(r4PreparedClaimListCase(b), w, b)
+	for name, prefer := range prefers {
+		answer, ok := identifierWToBObservationAnswer(c, name)
+		if !ok {
+			t.Fatalf("%s: the list finds the answer on only one side", name)
+		}
+		if r := answer.Request; r.Method != keyed.method || r.Pattern != keyed.pattern || r.IdempotencyKey != key || r.Prefer != (prefer != "") || r.Credential != credSharedAgent {
+			t.Errorf("%s reaches the list as %+v, not as the shared agent's keyed claim it was sent as", name, r)
+		}
+		if vary, replayed := wb4b(t, c, name); !vary || replayed != (name != fresh) {
+			t.Errorf("%s: WB-4b vary=%t replayed=%t, want the merged Vary line, with Idempotency-Replayed for a replay only", name, vary, replayed)
+		}
+	}
+	if vary, _ := wb4b(t, c, plain); vary {
+		t.Errorf("%s: the unkeyed route's answer must get no keyed Vary rule", plain)
+	}
+
+	unsent := func(obs *r4Observation) *r4Observation {
+		out := r4PreparedNewObservation(obs.Role)
+		for name, answer := range obs.Answers {
+			answer.Sent = nil
+			out.Answers[name] = answer
+		}
+		return out
+	}
+	bare := listCase(r4PreparedClaimListCase(b), unsent(w), unsent(b))
+	stateless := listCase(r4ComparisonConfig{}, w, b)
+	for name := range prefers {
+		if vary, _ := wb4b(t, bare, name); vary {
+			t.Errorf("%s kept without its request must get no keyed Vary rule", name)
+		}
+		if _, replayed := wb4b(t, stateless, name); replayed {
+			t.Errorf("%s without the case's replay state must not be taken as a replay", name)
 		}
 	}
 }

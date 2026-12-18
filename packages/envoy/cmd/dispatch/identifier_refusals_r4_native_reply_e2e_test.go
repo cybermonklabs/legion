@@ -516,14 +516,16 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 					"attempt": 1,
 					"body":    "reply to the attempt kept for the role",
 				})
-				ans, observed, lines, reqLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+				req := identifierBuiltRequest{
 					Method:         http.MethodPost,
 					Path:           fmt.Sprintf(kind.reply, out.ids[kind.name]),
 					Body:           string(body),
 					Credential:     credSharedAgent,
 					UserAgent:      h.nextUserAgent("d05-" + name + "-" + side),
 					IdempotencyKey: key,
-				})
+				}
+				ans, observed, lines, reqLog := r4OutputsSendLogged(t, s, req)
+				observed.Sent = s.sentRequest(req, "/api/v1/"+kind.path+"/{id}/reply")
 				reads, _, cut := rr.counts()
 				if kept && !(cut && reads == 2 && r4NativeReplyReadRefresh(t, ans)) {
 					code, _ := r4NativeJSONErrorField(t, ans.body)

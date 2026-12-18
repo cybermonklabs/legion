@@ -243,7 +243,8 @@ type wtobTestAnswerCase struct {
 // wtobTestRunAnswers classifies each case, runs its builder and compares its answers. A passing
 // case also fails in B-to-H and where W stands for B; a failing case fails with the builder's rule
 // chosen, so the rule's own clause is what fails it; a no-rule case is a cell no entry names, so
-// its difference fails; a refused case is one the builder cannot account for.
+// its difference fails, and it keeps at most the take-out of its write's interests reads, which
+// WB-1 judges apart from the value; a refused case is one the builder cannot account for.
 func wtobTestRunAnswers(t *testing.T, cases []wtobTestAnswerCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -264,8 +265,8 @@ func wtobTestRunAnswers(t *testing.T, cases []wtobTestAnswerCase) {
 			res := wtobTestCompare(c.W, c.B, rules, compareWToB)
 			switch tc.want {
 			case wtobTestNoRule:
-				if len(rules.Answer)+len(rules.Paths)+len(rules.TakeOuts) != 0 {
-					t.Fatalf("no entry names this cell, got %d answer rules, %d path rules, %d take-outs", len(rules.Answer), len(rules.Paths), len(rules.TakeOuts))
+				if len(rules.Answer)+len(rules.Paths) != 0 || !wtobTestOnlyInterestReads(rules.TakeOuts) {
+					t.Fatalf("no entry names this cell, got %d answer rules, %d path rules, take-outs %+v", len(rules.Answer), len(rules.Paths), rules.TakeOuts)
 				}
 				if res.Equal {
 					t.Fatal("a difference no entry names must fail")
@@ -292,6 +293,20 @@ func wtobTestRunAnswers(t *testing.T, cases []wtobTestAnswerCase) {
 			}
 		})
 	}
+}
+
+// wtobTestOnlyInterestReads reports whether each take-out is a write's interests reads: calls of
+// B's listener log, lowering listener_requests by exactly their count, and nothing else.
+func wtobTestOnlyInterestReads(takeOuts []identifierWToBTakeOut) bool {
+	for _, o := range takeOuts {
+		if o.Side != 1 || o.Log != "listener" || len(o.Calls) == 0 || o.Table != "" || len(o.Rows) != 0 || o.WholeTable || o.Stream != "" || len(o.Lines) != 0 {
+			return false
+		}
+		if len(o.Probes) != 1 || o.Probes["listener_requests"] != int64(len(o.Calls)) {
+			return false
+		}
+	}
+	return true
 }
 
 // wtobTestApplyPaths runs, in order, each path rule at at on left and right, as the comparator runs
@@ -587,6 +602,42 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			})
 		})
 
+		t.Run("broadcast-create", func(t *testing.T) {
+			send := wtobTestUnkeyed(http.MethodPost, "/api/v1/broadcasts", "/api/v1/broadcasts")
+			wSent := wtobTestAnswer(0, 201, `{"id":"bc-1"}`+"\n", nil)
+			wSent.RequestEffects = wtobTestDelta(0, nil, nil)
+			added := func(key string, after map[string]any) r4TableRow {
+				return r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": after}}
+			}
+			// The window ends after the detached delivery claimed and settled the attempt and
+			// appended its receipt, event 8.
+			sent := func(recipients string, broadcast any) identifierObservedAnswer {
+				b := wtobTestAnswer(1, 201, `{"id":"bc-1","write_recipients":`+recipients+`}`+"\n", nil)
+				b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{
+					"events": {
+						wtobTestEvent(7, "message.created", map[string]any{"id": "m-1"}),
+						wtobTestEvent(8, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")}),
+					},
+					"messages": {added("id=m-1", map[string]any{"id": "m-1", "target": "session:ses-a", "broadcast_id": broadcast})},
+					"message_deliveries": {added("message_id=m-1,attempt=1", map[string]any{
+						"message_id": "m-1", "attempt": json.Number("1"), "state": "queued", "delivery": "aside", "session_id": "ses-a",
+					})},
+				}, nil)
+				return b
+			}
+			audience := func(state string, kept bool, events string) string {
+				return fmt.Sprintf(`{"known":true,"items":[{"kind":"session","id":"ses-a","state":"attempted","attempts":[`+
+					`{"item_id":"m-1","target":"session:ses-a","session_id":"ses-a","state":%q,"kept":%t,"attempt":1,"delivery":"aside"}]}],"event_ids":[%s]}`, state, kept, events)
+			}
+			noInbox := identifierWToBFixture{InboxPerson: map[int64][]string{7: {}}}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"the-attempt-the-write-opened", wtobTestCase(send, wSent, sent(audience("pending", false, "7"), "bc-1"), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+				{"the-delivery-s-later-state", wtobTestCase(send, wSent, sent(audience("queued", true, "7"), "bc-1"), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"the-delivery-s-receipt", wtobTestCase(send, wSent, sent(audience("pending", false, "7,8"), "bc-1"), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+				{"a-message-of-no-broadcast", wtobTestCase(send, wSent, sent(audience("pending", false, "7"), nil), noInbox), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+			})
+		})
+
 		reads := func(t *testing.T, events []r4TableRow, calls ...map[string]any) identifierWToBRules {
 			b := answer(known, nil)
 			b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": events}, map[string][]map[string]any{"listener": calls})
@@ -617,6 +668,73 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if len(rules.TakeOuts) != 0 {
 				t.Fatalf("an eventless write makes no read WB-1 permits: %+v", rules.TakeOuts)
 			}
+		})
+		t.Run("reads-of-a-subject-two-events-hold", func(t *testing.T) {
+			rules := reads(t, []r4TableRow{issueEvent, wtobTestEvent(8, "issue.updated", nil, wtobTestSubjectKey)},
+				wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectKey))
+			if calls, requests := wtobTestTakenCalls(rules, 1, "listener"); !slices.Equal(calls, []int{0, 1}) || requests != 2 {
+				t.Fatalf("B reads a subject once for each event that holds it, and no more: calls %v, requests %d", calls, requests)
+			}
+		})
+		t.Run("reads-of-a-refused-value", func(t *testing.T) {
+			role := expectedWriteRecipients{Known: true, EventIDs: []int64{7}, Items: []expectedRecipientItem{{Kind: "role", ID: "r-1", State: "attempted"}}}
+			b := withEffects(answer(known, nil), issueEvent)
+			c := wtobTestCase(write, wEffects, b, identifierWToBFixture{Recipients: &role})
+			wtobTestClassify(t, &c, wtobShapeObject)
+			var rules identifierWToBRules
+			if err := wtobWB1Answer(&c, &rules); err == nil {
+				t.Fatal("a role recipient is no pattern of the positive value contract, so the builder must refuse it")
+			}
+			if calls, requests := wtobTestTakenCalls(rules, 1, "listener"); !slices.Equal(calls, []int{0, 1}) || requests != 2 {
+				t.Fatalf("the write's reads are a clause of their own and stay taken: calls %v, requests %d", calls, requests)
+			}
+		})
+		t.Run("window", func(t *testing.T) {
+			window := func(t *testing.T, name string, events []r4TableRow, calls ...map[string]any) identifierWToBRules {
+				t.Helper()
+				c := identifierWToBCase{Mode: compareWToB, CaseID: "r4/native/slot-d/read/ordinary", Answer: name,
+					W: identifierObservedAnswer{Window: wtobTestWindows[0], RequestEffects: wtobTestDelta(0, nil, nil)},
+					B: identifierObservedAnswer{Window: wtobTestWindows[1], RequestEffects: wtobTestDelta(1, map[string][]r4TableRow{"events": events}, map[string][]map[string]any{"listener": calls})}}
+				wtobTestClassify(t, &c, wtobShapeNone)
+				var rules identifierWToBRules
+				if err := wtobWB1Answer(&c, &rules); err != nil {
+					t.Fatal(err)
+				}
+				if len(rules.Answer)+len(rules.Paths) != 0 {
+					t.Fatalf("a window answer has no answer of its own, so WB-1 gives it only a take-out: %+v", rules)
+				}
+				return rules
+			}
+			created := wtobTestEvent(7, "comment.created", map[string]any{"id": "c-1"}, wtobTestSubjectKey, wtobTestSubjectProject)
+			receipt := wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1"}, "notifications.dispatch.issue.K-1.comment.delivery")
+			t.Run("one-read-per-subject-of-each-event", func(t *testing.T) {
+				rules := window(t, "window:comment", []r4TableRow{created, receipt},
+					wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject), wtobTestRead("notifications.dispatch.issue.K-1.comment.delivery"))
+				if calls, requests := wtobTestTakenCalls(rules, 1, "listener"); !slices.Equal(calls, []int{0, 1, 2}) || requests != 3 {
+					t.Fatalf("WB-1 must take the window's reads of its events' subjects: calls %v, requests %d", calls, requests)
+				}
+			})
+			t.Run("one-more-read", func(t *testing.T) {
+				rules := window(t, "window:comment", []r4TableRow{created}, wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectKey))
+				if calls, _ := wtobTestTakenCalls(rules, 1, "listener"); !slices.Equal(calls, []int{0}) {
+					t.Fatalf("a second read of a subject one event holds must stay: %v", calls)
+				}
+			})
+			t.Run("reads-of-subjects-no-appended-event-holds", func(t *testing.T) {
+				rules := window(t, "window:replay", nil, wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject))
+				if len(rules.TakeOuts) != 0 {
+					t.Fatalf("a window that appended no event makes no read WB-1 permits: %+v", rules.TakeOuts)
+				}
+			})
+			t.Run("answer-named-as-a-window-with-a-status", func(t *testing.T) {
+				c := identifierWToBCase{Mode: compareWToB, Answer: "window:comment",
+					W: wtobTestAnswer(0, 200, "", nil), B: wtobTestAnswer(1, 200, "", nil)}
+				c.B.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {created}}, map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey)}})
+				var rules identifierWToBRules
+				if err := wtobWB1Answer(&c, &rules); err != nil || len(rules.TakeOuts) != 0 {
+					t.Fatalf("an answer with a status is no window: %+v %v", rules.TakeOuts, err)
+				}
+			})
 		})
 		t.Run("stored-answer", func(t *testing.T) {
 			keyed := wtobTestKeyed(http.MethodPost, "/api/v1/issues", "/api/v1/issues", "k-1")
@@ -783,32 +901,53 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			}
 		})
 		t.Run("observation", func(t *testing.T) {
-			table, rowKey := "v0|request_keys", "idempotency_key=k-1"
-			row := func(h map[string]any) r4TableRow {
-				return r4TableRow{Key: rowKey, Columns: map[string]any{"path": "/api/v1/broadcasts", "status": json.Number("201"), "headers": h}}
+			table := "v0|request_keys"
+			keyed := func(h map[string]any) r4TableRow {
+				return r4TableRow{Key: "idempotency_key=k-1", Columns: map[string]any{"path": "/api/v1/broadcasts", "status": json.Number("201"), "headers": h}}
+			}
+			labelled := func(h map[string]any) r4TableRow {
+				return r4TableRow{Key: "key=fresh", Columns: map[string]any{"idempotency_key": "k-1", "path": "/api/v1/broadcasts", "status": json.Number("201"), "headers": h}}
+			}
+			otherKey := slices.Clone(v1Headers)
+			otherKey[1] = "k-2"
+			observe := func(row func(map[string]any) r4TableRow, b map[string]any) (identifierWToBRules, error) {
+				c := identifierWToBObservationCase{Mode: compareWToB,
+					W: r4Observation{Role: "W", Tables: map[string][]r4TableRow{table: {row(headers())}}},
+					B: r4Observation{Role: "B", Tables: map[string][]r4TableRow{table: {row(b)}}}}
+				var rules identifierWToBRules
+				err := wtobWB4aObservation(&c, &rules)
+				return rules, err
 			}
 			for _, tc := range []struct {
 				name string
+				row  func(map[string]any) r4TableRow
 				b    map[string]any
 				pass bool
 			}{
-				{"copied-headers", headers(v1Headers...), true},
-				{"no-deprecation-on-v1", headers(v1Headers[:8]...), false},
+				{"copied-headers", keyed, headers(v1Headers...), true},
+				{"no-deprecation-on-v1", keyed, headers(v1Headers[:8]...), false},
+				{"row-named-by-a-label", labelled, headers(v1Headers...), true},
+				{"row-named-by-a-label-other-key", labelled, headers(otherKey...), false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					c := identifierWToBObservationCase{Mode: compareWToB,
-						W: r4Observation{Role: "W", Tables: map[string][]r4TableRow{table: {row(headers())}}},
-						B: r4Observation{Role: "B", Tables: map[string][]r4TableRow{table: {row(tc.b)}}}}
-					var rules identifierWToBRules
-					if err := wtobWB4aObservation(&c, &rules); err != nil {
+					rules, err := observe(tc.row, tc.b)
+					if err != nil {
 						t.Fatal(err)
 					}
-					equal, err := wtobTestApplyPaths(t, rules, r4TableLocation(table, rowKey, "headers").canonicalPath(), headers(), tc.b)
+					equal, err := wtobTestApplyPaths(t, rules, r4TableLocation(table, tc.row(tc.b).Key, "headers").canonicalPath(), headers(), tc.b)
 					if (err == nil && equal) != tc.pass {
 						t.Fatalf("stored headers equal=%v err=%v, want pass %v", equal, err, tc.pass)
 					}
 				})
 			}
+			t.Run("row-holding-no-key", func(t *testing.T) {
+				unnamed := func(h map[string]any) r4TableRow {
+					return r4TableRow{Key: "key=fresh", Columns: map[string]any{"path": "/api/v1/broadcasts", "status": json.Number("201"), "headers": h}}
+				}
+				if _, err := observe(unnamed, headers(v1Headers...)); err == nil {
+					t.Fatal("a row whose key and columns name no idempotency key must be a builder error")
+				}
+			})
 		})
 	})
 
@@ -1191,6 +1330,30 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"new-route", wtobTestCase(states, wNoRoute, countAnswer(computeBodyETag([]byte(countBody))), identifierWToBFixture{WaitingCount: &count}), wtobShapeNone, both, wtobTestPasses},
 			{"tag-of-w-body", wtobTestCase(states, wNoRoute, countAnswer(computeBodyETag(wNoRoute.Body)), identifierWToBFixture{WaitingCount: &count}), wtobShapeNone, both, wtobTestFails},
 			{"cache-control-on-a-403", wtobTestCase(inbox, wtobTestAnswer(0, 403, `{"code":"X","error":"y"}`+"\n", nil), wtobTestAnswer(1, 403, `{"code":"X","error":"y"}`+"\n", wtobTestHeaders("Cache-Control", []string{"private, no-cache"})), identifierWToBFixture{}), wtobShapeNone, wtobWB9bAnswer, wtobTestNoRule},
+		})
+
+		t.Run("head", func(t *testing.T) {
+			head := states.with(func(r *wtobTestRequest) { r.method = http.MethodHead })
+			// A paired GET records no request of its own, as the harness keeps it.
+			headOf := func(get identifierObservedAnswer, length int) identifierObservedAnswer {
+				h := get
+				h.Body, h.Header, h.PairedGET = nil, get.Header.Clone(), &get
+				h.Header.Set("Content-Length", strconv.Itoa(length))
+				return h
+			}
+			// The router's 404 names the request's method, so W's HEAD body is one byte longer.
+			wHead := headOf(wNoRoute, len(wNoRoute.Body)+1)
+			otherBody := `{"count":2}` + "\n"
+			otherCount := wtobTestAnswer(1, 200, otherBody, wtobTestHeaders("Vary", vary, "Link", []string{`</api/v2/me/asks/waiting-count>; rel="successor-version"`},
+				"Etag", []string{computeBodyETag([]byte(otherBody))}, "Cache-Control", []string{"private, no-cache"}))
+			fixture := identifierWToBFixture{WaitingCount: &count}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"paired-gets", wtobTestCase(head, wHead, headOf(countAnswer(computeBodyETag([]byte(countBody))), len(countBody)), fixture), wtobShapeNone, both, wtobTestPasses},
+				{"paired-get-other-count", wtobTestCase(head, wHead, headOf(otherCount, len(otherBody)), fixture), wtobShapeNone, both, wtobTestFails},
+				{"tag-of-w-paired-get", wtobTestCase(head, wHead, headOf(countAnswer(computeBodyETag(wNoRoute.Body)), len(countBody)), fixture), wtobShapeNone, both, wtobTestFails},
+				{"w-paired-get-not-the-router-404", wtobTestCase(head, headOf(noRoute("/api/v1/me/asks/other"), len(noRoute("/api/v1/me/asks/other").Body)+1),
+					headOf(countAnswer(computeBodyETag([]byte(countBody))), len(countBody)), fixture), wtobShapeNone, both, wtobTestNoRule},
+			})
 		})
 	})
 
