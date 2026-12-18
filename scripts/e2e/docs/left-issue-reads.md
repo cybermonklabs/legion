@@ -51,9 +51,17 @@ Each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FA
 **Negative controls.**
 Each runs this script, with the same driver, over daemon code of its own, and reads from `proof.log` which rows failed, and at which assertion:
 
-- On a checkout of the merge base with the driver's two files copied onto it, whose leave drops no read, whose close read reads whatever the issue's state, and whose failed read retries on `fault.Backoff`, `no-reader-no-row` fails at `row-gone`: K1's row stays and retries.
+- On a checkout of the merge base (`5e7383af`) with the driver's two files copied onto it, whose leave drops no read, whose close read reads whatever the issue's state, whose failed read retries on `fault.Backoff`, and whose failed read folds no other read of its issue, `one-read-per-issue` fails at `folded`: K2 holds two `close_read` rows after the held read ends.
+  `no-reader-no-row` fails at `row-gone`: K1's row stays and retries.
   `open-check-keeps-its-read` fails at `backoff-past-a-minute`: the retry after the eighth failure waits 64 s.
 
 - With the leave's call of `dropUnreadRows` and both of the close read's checks of `workflow.ChecksReadUsed` removed, `no-reader-no-row` fails at `row-gone`: nothing ends K1's row.
 
-- With `retryDelay` answering `fault.Backoff` for every kind, `open-check-keeps-its-read` fails at `backoff-past-a-minute`: the retry after the eighth failure waits 64 s.
+- With `retryDelay` answering `fault.Backoff` for every kind, `one-read-per-issue` fails at `one-row-climbs`: the read after the first read after the fold comes 64 s or less after it.
+  `open-check-keeps-its-read` fails at `backoff-past-a-minute`: the retry after the eighth failure waits 64 s.
+
+- On a checkout of `f446dfae`, whose failed read folds no other read of its issue, with the driver's two files copied onto it, `one-read-per-issue` fails at `folded`: K2 holds two `close_read` rows after the held read ends, and no fold line is logged.
+
+- With the read that folds taking the folded reads' greatest failed attempts in place of the greatest of its own and theirs (`FoldCloseReads`' `greatest(attempts, $2)` made `$2`), `one-read-per-issue` fails at `one-row-climbs`: R counts 1 failed attempt after the fold, so its next start names attempt 2.
+
+- With the retry due on its backoff whatever the folded reads' due times (`retryCloseRead` passing `retryDue` no folded due time), `one-read-per-issue` fails at `event-read-now`: the event's read waits 2^(a-1) s, 64 s or more.
