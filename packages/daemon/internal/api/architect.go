@@ -2379,10 +2379,10 @@ var (
 // shows read's status: an event that kept the status, a message, leaves the write to make. A write
 // that sent nothing because another status write's row holds its reading (an *intake.OwnWriteHeld)
 // waits on that write no further: writeAtRead fences the held write (intake.FenceOwnWrite), so that
-// it has landed before the fence or never will, and reads again as for ISSUE_CHANGED; a held row
-// that names no issue names nothing to fence. It answers the issue as Dispatch answered the write
-// and the last read. It answers errStatusMoved, with the read that shows another status, where
-// someone moved the issue since, which no write here lands over;
+// it has landed before the fence or never will, and reads again as for ISSUE_CHANGED. It answers
+// the issue as Dispatch answered the write and the last read. It answers errStatusMoved, with the
+// read that shows another status, where someone moved the issue since, which no write here lands
+// over;
 // errChangedUnderEachRead after statusWriteAttempts refusals; errRereadFailed where a fresh read
 // after ISSUE_CHANGED fails, and errRereadAfterHeld where one after a held reading fails, the
 // read's error kept as text alone, so that no caller takes a code of the read (a 404, a 503) for

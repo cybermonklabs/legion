@@ -121,6 +121,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
 ## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
@@ -262,6 +264,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
+
+## [Control patches](docs/control-patches.md)
 
 ## [step-records.sh](docs/step-records.md)
 

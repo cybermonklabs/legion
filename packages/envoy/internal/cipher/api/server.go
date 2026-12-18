@@ -111,6 +111,10 @@ type Deps struct {
 	// google_exchange_audience, the audience a machine's `agent-secrets` mints its identity token
 	// for). A key equal to a fixed field's name panics Register.
 	SettingsFields map[string]string
+	// PersonContainers is what PUT /v1/operator/containers/{name} writes a person's container by:
+	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
+	// zero value, no kinds, refuses every write PERSON_CONTAINERS_OFF.
+	PersonContainers PersonContainers
 	// LauncherLimits bounds POST /v1/oauth/device_authorization and POST
 	// /v1/launcher-credentials/token; nil means DefaultLauncherLimits.
 	LauncherLimits *LauncherLimits
