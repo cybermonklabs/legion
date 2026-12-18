@@ -1,19 +1,12 @@
 /** Reads of the live and read-only editors used by the task-form rows, in the pages a group of
- *  those rows shares (`openTaskFormPages`). */
+ *  those rows shares (`taskFormPages`). */
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
-import { createPriority } from "../api";
+import { createIssue, createPriority } from "../api";
 import { connectedDot, documentEditor } from "../editor";
 import { keptRewrites } from "../kept-assets";
 import { pauseClock } from "../page-clock";
 import { navigateInApp } from "../sends";
-import {
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-  type Route,
-} from "../test";
+import { type Browser, expect, type Locator, type Page, type Route } from "../test";
 import { keepDocumentView } from "../unread-caret";
 import { asUser } from "../users";
 import { type Entry, type Node, walk } from "./readings";
@@ -65,6 +58,8 @@ export async function keepMarkdownHandle(
 }
 
 interface MarkdownHandle {
+  /** The live editor's ProseMirror view, which a destroyed editor still answers. */
+  readonly view: { readonly isDestroyed: boolean };
   setAccess(access: "read" | "edit"): void;
   setDocumentJSON(tree: Node): void;
   setMarkdown(markdown: string): void;
@@ -75,32 +70,51 @@ declare global {
   }
 }
 
-/** The pages one group of task-form rows reads in, each loaded once for the group: `editor`, a
- *  priority page whose writable Description keeps its live editor's `setMarkdown` receiver
- *  (`openMarkdownEditor`), and `issue`, where each row opens an issue's spec by in-app navigation
- *  (`openIssueSpec`). Each is in a context of its own signed in as alice, as a row's one page was:
- *  the tabs of one context speak to each other over the sign-in channel (`SignInChannel`), and
- *  the editor page's clock stands still. */
+/** The pages one group of task-form rows reads in, each opened by the first row that reads it,
+ *  from that row's `browser`, so that row's time holds the load, and kept for the group's later
+ *  rows: `editor`, a priority page whose writable Description keeps its live editor's
+ *  `setMarkdown` receiver (`openMarkdownEditor`), and `issue`, where each row opens an issue's
+ *  spec by in-app navigation (`openIssueSpec`). Each is in a context of its own signed in as
+ *  alice, as a row's one page was: the tabs of one context speak to each other over the sign-in
+ *  channel (`SignInChannel`), and the editor page's clock stands still. A group is one worker's
+ *  rows in order, so no two rows open a page at once. */
 export interface TaskFormPages {
-  readonly contexts: readonly BrowserContext[];
-  readonly editor: Page;
-  readonly issue: Page;
+  editor(browser: Browser): Promise<Page>;
+  issue(browser: Browser): Promise<Page>;
+  /** Closes the context of each page that was opened. */
+  close(): Promise<void>;
 }
 
-/** Opens the group's two pages; `issueKey` is an issue whose spec the issue page starts on. */
-export async function openTaskFormPages(
-  browser: Browser,
-  issueKey: string
-): Promise<TaskFormPages> {
-  const editorContext = await asUser(browser, "alice");
-  const editor = await editorContext.newPage();
-  await openMarkdownEditor(editor);
-  const issueContext = await asUser(browser, "alice");
-  const issue = await issueContext.newPage();
-  await issue.goto(`/issues/${issueKey}/spec`);
-  await expect(documentEditor(issue)).toBeEditable();
-  await expect(connectedDot(issue)).toHaveText("connected");
-  return { contexts: [editorContext, issueContext], editor, issue };
+/** A group's pages, none of them open yet. A page is kept only once it is open, so a row whose
+ *  open failed leaves the next one to open the page anew. */
+export function taskFormPages(): TaskFormPages {
+  let editor: Page | undefined;
+  let issue: Page | undefined;
+  return {
+    async close() {
+      await editor?.context().close();
+      await issue?.context().close();
+    },
+    async editor(browser) {
+      if (editor === undefined) {
+        const page = await (await asUser(browser, "alice")).newPage();
+        await openMarkdownEditor(page);
+        editor = page;
+      }
+      return editor;
+    },
+    async issue(browser) {
+      if (issue === undefined) {
+        const page = await (await asUser(browser, "alice")).newPage();
+        const start = await createIssue({ force: true, project: "FORM", title: "Task form pages" });
+        await page.goto(`/issues/${start.key}/spec`);
+        await expect(documentEditor(page)).toBeEditable();
+        await expect(connectedDot(page)).toHaveText("connected");
+        issue = page;
+      }
+      return issue;
+    },
+  };
 }
 
 /** The priority page's writable Description, which `readWithSetMarkdown` draws in. */
@@ -132,7 +146,11 @@ async function openMarkdownEditor(page: Page): Promise<void> {
 
 /** Loads `entry` with setMarkdown into the group's writable Description, from the text the
  *  priority was made with, which a page opened for the entry alone starts from; with `latest`,
- *  then draws that tree read-only. */
+ *  then draws that tree read-only, as a page that shows the latest or a stored version draws its
+ *  reading (`setDocumentJSON`), and reads it back. The handle must still be the live editor's,
+ *  the one whose view the tree is read from: setMarkdown and setAccess return without a word on
+ *  a destroyed editor (`constructProofEditor`'s handle, packages/proof-editor/src/lib.ts), which
+ *  would leave a row reading whatever an earlier row drew. */
 export async function readWithSetMarkdown(
   page: Page,
   entry: Entry,
@@ -147,6 +165,10 @@ export async function readWithSetMarkdown(
     ({ markdown, start }) => {
       const handle = window.__taskFormHandle;
       if (handle === undefined) throw new Error("the page retained no live editor handle");
+      if (handle.view.isDestroyed) throw new Error("the Description's editor was destroyed");
+      if (handle.view !== (window.__unreadCaretView as unknown)) {
+        throw new Error("the Description's editor is not the one whose view the row reads");
+      }
       handle.setAccess("edit");
       handle.setMarkdown(start);
       try {
@@ -162,23 +184,16 @@ export async function readWithSetMarkdown(
   const tree = await editorTree(page);
   let readOnly: { tree: Node; visible_text: string } | undefined;
   if (latest !== undefined) {
-    readOnly = await drawReadOnly(page, latest);
+    await page.evaluate((tree) => {
+      const handle = window.__taskFormHandle;
+      if (handle === undefined) throw new Error("the page retained no live editor handle");
+      handle.setAccess("read");
+      handle.setDocumentJSON(tree);
+    }, latest);
+    await expect(editor).toHaveAttribute("contenteditable", "false");
+    readOnly = { tree: await editorTree(page), visible_text: await editor.innerText() };
   }
   return { readOnly, refusal, tree };
-}
-
-/** Draws `tree` read-only in the group's Description, as a page that shows the latest or a
- *  stored version draws its reading (`setDocumentJSON`), and reads it back. */
-async function drawReadOnly(page: Page, tree: Node): Promise<{ tree: Node; visible_text: string }> {
-  const editor = descriptionEditor(page);
-  await page.evaluate((tree) => {
-    const handle = window.__taskFormHandle;
-    if (handle === undefined) throw new Error("the page retained no live editor handle");
-    handle.setAccess("read");
-    handle.setDocumentJSON(tree);
-  }, tree);
-  await expect(editor).toHaveAttribute("contenteditable", "false");
-  return { tree: await editorTree(page), visible_text: await editor.innerText() };
 }
 
 /** Opens issue `key`'s spec in the group's issue page by in-app navigation, and returns its

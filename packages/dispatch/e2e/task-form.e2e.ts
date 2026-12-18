@@ -27,9 +27,9 @@ import {
   editorTree,
   expectDrawn,
   openIssueSpec,
-  openTaskFormPages,
   readWithSetMarkdown,
   type TaskFormPages,
+  taskFormPages,
 } from "./task-form/browser";
 import {
   askControlName,
@@ -65,17 +65,18 @@ import { keepDocumentView } from "./unread-caret";
 
 /** The rows run in `GROUPS` groups, one for each worker of the browser target that runs this file.
  *  A group's rows run in order in one worker (`mode: "default"`), in one database emptied once
- *  before its first row, and read the browser in two pages that each load once, each in a
- *  signed-in context of its own (`openTaskFormPages`). Each row's fixture is an issue of its own, drawn in the Description
- *  from the text the priority was made with and pasted into an issue of its own, so a row reads
- *  nothing an earlier row of its group wrote. The two fixtures whose block pointers name targets
- *  (`makePointerTargets`) fall in different groups. A row that fails ends its worker, and the
- *  group's later rows run in a new one after the group's setup again. */
+ *  before its first row, and read the browser in two pages, each opened by the group's first row
+ *  that reads it and each in a signed-in context of its own (`taskFormPages`). Each row's fixture
+ *  is an issue of its own, drawn in the Description from the text the priority was made with and
+ *  pasted into an issue of its own, so a row reads nothing an earlier row of its group wrote. The
+ *  two fixtures whose block pointers name targets (`makePointerTargets`) fall in different
+ *  groups. A row that fails ends its worker, and the group's later rows run in a new one, after
+ *  the group's reset again and with pages of their own. */
 const GROUPS = 4;
 
 /** One fixture row: storage, the API, the published writes and the version drawing of a form, the
  *  live editor's setMarkdown and read-only drawing, and a live paste. */
-function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
+function readingsRow(entry: Entry, pages: TaskFormPages): void {
   // An already unreadable child does not refuse an edit of its task's words
   // (docs/edits.go:3459-3465); finishBatch reads back the rendered tree, not a new Markdown parse
   // (docs/mutation.go:2344-2366 and docs/edits.go:1500-1507).
@@ -85,8 +86,7 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
       : entry.name;
   // SLOW(>=2s): each fixture is read through storage, the API, a live paste and setMarkdown;
   // form rows also post three bodies, draw a version and exercise five published write paths.
-  // The row binds the browser its group's pages (`openTaskFormPages`) run in.
-  test(`task-form readings:${title}`, async ({ browser: _groupBrowser }, info) => {
+  test(`task-form readings:${title}`, async ({ browser }, info) => {
     const record = recordFor(entry);
     try {
       const targets = await makePointerTargets(entry.markdown);
@@ -316,7 +316,7 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
           publishedWrites(entry, issue.key, record, stagedTypes, targets.issue)
         );
         await checked(record, "DisplayVersion drawing", async () => {
-          const page = pages().issue;
+          const page = await pages.issue(browser);
           await openIssueSpec(page, issue.key);
           await pickVersion(page, seeded.version.number);
           const editor = page
@@ -335,8 +335,9 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
       }
 
       await checked(record, "setMarkdown and read-only drawing", async () => {
+        const page = await pages.editor(browser);
         const loaded = await readWithSetMarkdown(
-          pages().editor,
+          page,
           entry,
           stagedTypes.length > 0 ? versionTree : form === undefined ? undefined : latestTree
         );
@@ -355,11 +356,11 @@ function readingsRow(entry: Entry, pages: () => TaskFormPages): void {
           expect(loaded.readOnly, `the read-only editor drew the ${source} tree`).toBeDefined();
           if (loaded.readOnly === undefined) throw new Error(`no ${source} tree was drawn`);
           expectFormReading(loaded.readOnly.tree, entry);
-          await expectDrawn(descriptionEditor(pages().editor), entry.pm_json);
+          await expectDrawn(descriptionEditor(page), entry.pm_json);
         }
       });
       await checked(record, "plain-text paste", async () => {
-        const page = pages().issue;
+        const page = await pages.issue(browser);
         const empty = await createIssue({
           force: true,
           project: "FORM",
@@ -458,16 +459,15 @@ if ((controlRows.at(-1)?.length ?? 0) < CONTROLS_PER_ROW && controlRows.length >
 
 /** One row of controls: each loads a near fixture that is not a form with setMarkdown, from the
  *  text the priority was made with, and the form assertion must reject its reading. */
-function controlRow(row: readonly (typeof controls)[number][], pages: () => TaskFormPages): void {
-  // The row binds the browser its group's pages (`openTaskFormPages`) run in.
+function controlRow(row: readonly (typeof controls)[number][], pages: TaskFormPages): void {
   test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({
-    browser: _groupBrowser,
+    browser,
   }, info) => {
     for (const { entry, form } of row) {
       await test.step(entry.name, async () => {
         const record = recordFor(entry);
         try {
-          const loaded = await readWithSetMarkdown(pages().editor, entry);
+          const loaded = await readWithSetMarkdown(await pages.editor(browser), entry);
           const control = {
             ...loaded,
             asserted_form: form.name,
@@ -493,9 +493,9 @@ function controlRow(row: readonly (typeof controls)[number][], pages: () => Task
 
 /** Every row of the file in its order, each declared into the group it falls in, the rows dealt
  *  to the groups in turn. */
-const rows: ((pages: () => TaskFormPages) => void)[] = [
-  ...entries.map((entry) => (pages: () => TaskFormPages) => readingsRow(entry, pages)),
-  ...controlRows.map((row) => (pages: () => TaskFormPages) => controlRow(row, pages)),
+const rows: ((pages: TaskFormPages) => void)[] = [
+  ...entries.map((entry) => (pages: TaskFormPages) => readingsRow(entry, pages)),
+  ...controlRows.map((row) => (pages: TaskFormPages) => controlRow(row, pages)),
 ];
 for (let group = 0; group < GROUPS; group++) {
   test.describe(() => {
@@ -507,20 +507,12 @@ for (let group = 0; group < GROUPS; group++) {
         await use(undefined);
       },
     });
-    let opened: TaskFormPages | undefined;
-    const pages = (): TaskFormPages => {
-      if (opened === undefined) throw new Error("the group's pages are not open");
-      return opened;
-    };
-    test.beforeAll(async ({ browser }) => {
+    const pages = taskFormPages();
+    test.beforeAll(async () => {
       await resetDatabase();
       await createProject({ key: "FORM", name: "Task forms" });
-      const start = await createIssue({ force: true, project: "FORM", title: "Task form pages" });
-      opened = await openTaskFormPages(browser, start.key);
     });
-    test.afterAll(async () => {
-      for (const context of opened?.contexts ?? []) await context.close();
-    });
+    test.afterAll(() => pages.close());
     for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages);
   });
 }

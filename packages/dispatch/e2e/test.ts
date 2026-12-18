@@ -21,8 +21,8 @@
  *  group overrides `freshDatabase` with a fixture that resets nothing (`test.use`), and its
  *  `beforeAll` calls `resetDatabase` once before it seeds; each of those rows still opens a
  *  browser context of its own. The rows of e2e/task-form.e2e.ts run in groups whose `beforeAll`
- *  resets once and opens the pages every row of the group reads in, since each row writes only
- *  issues of its own.
+ *  resets once, and whose pages the group's first row that reads each opens and later rows
+ *  reuse, since each row writes only issues of its own.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
