@@ -148,14 +148,10 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if meaning {
 			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 		}
-		var scan []string
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
-			// What the search's transaction holds once readBM25 has set the read's plan settings
-			// back: searchParameters.readScan's, less those.
-			scan = slices.DeleteFunc(parameters.readScan(nil), func(setting string) bool { return setting == searchBM25ReadPlanSettings })
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: arguments, scan: scan}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -178,6 +174,20 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames), bm25Read: true,
 			scan: p.readScan(nil)}
+	}
+	// count is a capped count (countBM25), bound to the read's values, in a transaction that holds
+	// what its search's does when it runs: the read's plan settings set back, and the count's own
+	// settings (searchParameters.countScan).
+	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
+		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+		if scope != nil {
+			scope(&p)
+		}
+		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
@@ -204,6 +214,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		bm25("bm25ReadSeveral", statements.bm25ReadSeveral, several),
 		bm25("bm25ReadUntil", statements.bm25ReadUntil, until),
 		bm25("bm25ReadSeveralUntil", statements.bm25ReadSeveralUntil, severalUntil),
+		count("bm25Count", statements.bm25Count, nil),
+		count("bm25CountOne", statements.bm25Count, one),
+		count("bm25CountSeveral", statements.bm25CountSeveral, several),
+		count("bm25CountUntil", statements.bm25CountUntil, until),
+		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
