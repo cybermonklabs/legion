@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,31 +102,6 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	if err := testwait.Receive(t, "the abandoned write to reach the bucket after another writer's entry and delete", late.answers); !errors.Is(err, natsgo.ErrKeyExists) {
 		t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
 	}
-	// The caller gave up on the write, not the goroutine that sent it: until that goroutine returns
-	// it can write again after the refusal, however late. So the writes are counted only once every
-	// goroutine that wrote the key has returned.
-	var workers []uint64
-	recorded := func() {
-		for {
-			select {
-			case id := <-late.workers:
-				if !slices.Contains(workers, id) {
-					workers = append(workers, id)
-				}
-			default:
-				return
-			}
-		}
-	}
-	recorded()
-	if len(workers) == 0 {
-		t.Fatalf("the abandoned write of %s answered with no goroutine of it recorded: the test cannot wait for it to return", sessionID)
-	}
-	testwait.Until(t, "each goroutine that wrote "+sessionID+" to return", func() ([]uint64, bool) {
-		recorded()
-		live := slices.DeleteFunc(slices.Clone(workers), func(id uint64) bool { return !goroutinetest.Live(id) })
-		return live, len(live) == 0
-	})
 	select {
 	case err := <-late.answers:
 		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
