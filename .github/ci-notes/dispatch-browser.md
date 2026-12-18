@@ -1206,7 +1206,7 @@ job of its own so the default suite's job does not wait on the previous release'
 more servers. The two-process witness file is the one such spec it leaves out, which runs in a job
 of its own as well ([its section](#two-process-witness-job)).
 
-That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
+That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per stack, one stack for each Playwright worker
 (e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
 harness starts its servers with crash safety off, so no commit waits for the runner's disk.
 With it on, merge-group run 44456291758 (job 135332117623) failed here: the disk stopped
@@ -1482,12 +1482,42 @@ before runs that one, and the two-process witness file out of a run that does no
 the two-process witness job runs ([its section](#two-process-witness-job)). `bun run e2e:multiprocess:run` runs the rows alone, where
 `bun run e2e:multiprocess`, the command a person runs, builds the contracts and the dashboard first
 (packages/dispatch/package.json).
-It runs against one Postgres the harness
-starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
-harness builds e2e/fsync-stall.c into and preloads into that server, which
+It runs on two Playwright workers (`--workers=2`, e2e/multiprocess-run.sh), each with a stack of its
+own, and so with a Postgres of its own, which the harness starts from the image the "Pull the
+multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
+harness builds e2e/fsync-stall.c into and preloads into those servers, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
-included, it is skipped. The runner's own cc builds it.
+included, it is skipped. The runner's own cc builds it. Both stacks watch its one stall file, and a
+stall holds no server but the probe the row runs on its own stack's: every harness server runs
+with fsync off (e2e/disk-stall.ts, `stallEnvironment`).
+
+Why two workers. From nightly run 50128226789 (2026-12-17) the browser step took 568 to 613 s of
+its 10 minutes, against 233 to 334 s before: #8370 added e2e/update-refused.multiprocess.e2e.ts and
+e2e/ordinary-edits-checked.multiprocess.e2e.ts to this run. The step's log prints only the
+target's total and a green run uploads no report, so the phases come from the file times of the
+test-results artifact of job 155461399802 (run 50388939351, the target passed in 605.2 s): the
+two-builds run about 77 s, this run about 515 s and the sign-in run about 13 s. The rows come from
+a run of the target's script in a 4-CPU build pod, main 6ad3bb3e (Job legion-rt-clx9b), where this
+run took 581 s: the four update-refused rows about 265 s, of which 240 s are eight 30 s watches,
+five on the longest row's path and three on two others, each a span in which the page must send
+nothing, 30 s of the real clock that the rows' check counts sends over. Those spans stay; on one worker every
+other row waited behind them. On two workers, at c7b2c764 in the same pod (Job legion-rt-7c6b4),
+this run took 342 s and the step 560 s against 785 s, every row passing, coedit's one-second bounds
+among them:
+
+  phase or row (pod seconds; Playwright prints a row past a minute in tenths of one)   one worker   two workers
+  two-builds run (with a go build of the server)                                        176          190
+  dashboard run                                                                          581          342
+  sign-in run                                                                             28           28
+  whole step                                                                             785          560
+  update-refused, a refused row through a Discard                                       2.7 min      2.7 min
+  define-lost-answer (the server's 60 s key lease)                                      1.2 min      1.2 min
+  update-refused, the depth bounds                                                      1.1 min      1.1 min
+  ordinary-edits, each kind the manifest reads                                          46.6         46.0
+
+A row keeps its own time; what moves is the run around it. CI takes the server from Bazel, so its
+two-builds run builds nothing, which is most of the pod's difference from CI's 77 s.
 
 ## Multiprocess sign-in
 
