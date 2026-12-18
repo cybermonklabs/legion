@@ -145,10 +145,13 @@ func (h *helper) ended() (int, string) {
 }
 
 // oneAnswer is the single line op answered, read into answer, failing the row where the helper
-// wrote another number of lines or exited other than 0.
+// wrote another number of lines or exited other than 0, and by name where the helper has not ended
+// its output by the test binary's deadline (testwait.Receive).
 func oneAnswer(t *testing.T, h *helper, answer any) {
 	t.Helper()
-	lines := h.answers()
+	every := make(chan []string, 1)
+	go func() { every <- h.answers() }()
+	lines := testwait.Receive(t, "the helper to answer and end its output", every)
 	code, said := h.ended()
 	if code != 0 || len(lines) != 1 {
 		t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
@@ -217,6 +220,10 @@ const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on s
 // group, which a row reads to see that the stop reached the group and not the one process the
 // helper holds.
 const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 600 &\necho $! >>\"$1\"\nwait\n"
+
+// groupEnded ends both answers the helper writes when it ended a run's whole process group, at the
+// request's deadline or at the close of its input (worker_shim_host.go's hostSession.run).
+const groupEnded = "process group was ended"
 
 // pidsIn is the pids a run of sleepsInItsGroup wrote, and nothing while it has not written both.
 func pidsIn(t *testing.T, path string) []int {
@@ -445,7 +452,7 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 
 	var answer paneuser.RunAnswer
 	oneAnswer(t, h, &answer)
-	if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
+	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
 		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 	}
 	waitForTheGroupToGo(t, group)
@@ -467,17 +474,8 @@ func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
 		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
 			Deadline: deadline, Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
-		every := make(chan []string, 1)
-		go func() { every <- h.answers() }()
-		lines := testwait.Receive(t, "the run to end at its request's deadline", every)
-		code, said := h.ended()
-		if code != 0 || len(lines) != 1 {
-			t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
-		}
 		var answer paneuser.RunAnswer
-		if err := json.Unmarshal([]byte(lines[0]), &answer); err != nil {
-			t.Fatalf("read the answer %q: %v", lines[0], err)
-		}
+		oneAnswer(t, h, &answer)
 		return answer, pidsIn(t, pids), nil
 	})
 	if want := "the request's deadline passed, and the program's whole process group was ended"; answer.Exit != -1 || answer.Error != want {
@@ -505,7 +503,7 @@ func atItsDeadline(t *testing.T, run func(attempt int, deadline time.Time) (pane
 		if ended := time.Now(); ended.Before(deadline) {
 			t.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
 		}
-		if len(pids) != 0 || strings.Contains(answer.Error, "process group was ended") {
+		if len(pids) != 0 || strings.Contains(answer.Error, groupEnded) {
 			return answer, pids, err
 		}
 		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
@@ -792,7 +790,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		// Through the switch the daemon closes the helper's input at the same deadline, and either
 		// ends the group first, so either answer of an ended group is right here; the helper's own
 		// deadline is read alone in TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline.
-		if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
+		if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
 			t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 		}
 		waitForTheGroupToGo(t, group)
