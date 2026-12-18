@@ -3256,14 +3256,14 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// A delete whose history cannot be read evicts the row behind a fence just past the revision it
-// deleted (Registry.reconcileDeleted), so the watcher's update of an older revision, queued before
-// the delete marker, cannot put the row back. The watcher is stopped before the delete: it then
-// delivers neither the marker nor anything after it, so the copy is not complete through the
-// marker when the queued update arrives, as it is not for a watcher whose update of the older
-// revision is still ahead of the marker. Once the copy is complete through the marker it forgets
-// the fence (kvwatch.Copy.CleanupFences), and ordered delivery has then already handed over every
-// update queued before the marker.
+// A delete whose key's newest entry cannot be read back evicts the row behind a fence just past the
+// revision it deleted (Registry.reconcileDeleted), so the watcher's update of an older revision,
+// queued before the delete marker, cannot put the row back. The watcher is stopped before the
+// delete: it then delivers neither the marker nor anything after it, so the copy is not complete
+// through the marker when the queued update arrives, as it is not for a watcher whose update of the
+// older revision is still ahead of the marker. Once the copy is complete through the marker it
+// forgets the fence (kvwatch.Copy.CleanupFences), and ordered delivery has then already handed over
+// every update queued before the marker.
 func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -3284,14 +3284,14 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	}
 
 	base := reg.watcher.KV()
-	history := &historyFailWatch{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
-	useHandle(t, reg, bus.NewKeyValue(kv, history, base.Streams()))
+	newest := &newestFailRead{KeyValue: kv, err: errors.New("injected newest-entry read failure")}
+	useHandle(t, reg, bus.NewKeyValue(newest, base.WatchHandle(), base.Streams()))
 	reg.watcher.Stop()
 	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
 		t.Fatalf("remove all: %v", err)
 	}
-	if refused := history.refused.Load(); refused == 0 {
-		t.Fatalf("the delete read %s's history without the injected failure; this case needs the fence a failed history read leaves", sessionID)
+	if refused := newest.refused.Load(); refused == 0 {
+		t.Fatalf("the delete read %s's newest entry without the injected failure; this case needs the fence a failed read leaves", sessionID)
 	}
 
 	// This is the same cache mutation performed by a WatchAll update that was
@@ -3306,23 +3306,19 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	}
 }
 
-// historyFailWatch is a bucket's jetstream handle whose watch of key alone fails with err, counted
-// in refused: a read of the key's history (bus.KeyValue.ReadHistory) is such a watch, and a
-// watcher's own watch, of every key, is not.
-type historyFailWatch struct {
-	jetstream.KeyValue
+// newestFailRead is a bucket's legacy handle whose reads of a key's newest entry from the stream's
+// leader (bus.LeaderReads, which bus.KeyValue.NewestFromLeader takes from the handle's bucket) fail
+// with err, counted in refused; every other call reaches the bucket.
+type newestFailRead struct {
+	natsgo.KeyValue
 
-	key     string
 	err     error
 	refused atomic.Int64
 }
 
-func (kv *historyFailWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if keys == kv.key {
-		kv.refused.Add(1)
-		return nil, kv.err
-	}
-	return kv.KeyValue.Watch(ctx, keys, opts...)
+func (kv *newestFailRead) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	kv.refused.Add(1)
+	return nil, kv.err
 }
 
 // TestMain removes the NATS server the package's tests share (testnats.Main).

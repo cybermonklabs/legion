@@ -1337,7 +1337,10 @@ func (r *relayed) step() watchStep {
 // heldAnswers is a JetStream whose reads of the bucket's stream are sent at once and whose answers,
 // while the test holds them (hold), are kept from the watcher until the test lets them go: an
 // answer that names the stream as it was when the request was sent and arrives after the watcher's
-// state moved on.
+// state moved on. A held answer that the server gave is kept where its reader reads it
+// (heldStream.CachedInfo), after the bus's request returned: the bus answers a request still open
+// when its connection is lost with that loss (bus.ErrRequestLostWithConnection), and a test that
+// cuts the stream while it holds the answer restarts the server.
 type heldAnswers struct {
 	jetstream.JetStream
 	mu       sync.Mutex
@@ -1351,11 +1354,29 @@ func (k *heldAnswers) Stream(ctx context.Context, name string) (jetstream.Stream
 	held, answered := k.held, k.answered
 	k.held, k.answered = nil, nil
 	k.mu.Unlock()
-	if held != nil {
+	if held == nil {
+		return stream, err
+	}
+	if err != nil {
 		answered()
 		<-held
+		return stream, err
 	}
-	return stream, err
+	return heldStream{Stream: stream, held: held, answered: answered}, nil
+}
+
+// heldStream is a stream the server answered, whose information its reader gets once the test
+// lets the answer go; answered closes the test's channel when the reader asks for it.
+type heldStream struct {
+	jetstream.Stream
+	held     <-chan struct{}
+	answered func()
+}
+
+func (s heldStream) CachedInfo() *jetstream.StreamInfo {
+	s.answered()
+	<-s.held
+	return s.Stream.CachedInfo()
 }
 
 // hold keeps the answer of the next read of the stream, and of none after it, until the returned
@@ -1364,9 +1385,9 @@ func (k *heldAnswers) hold(t *testing.T) (answered <-chan struct{}, let func()) 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	held, first := make(chan struct{}), make(chan struct{})
-	var letOnce sync.Once
+	var letOnce, answeredOnce sync.Once
 	k.held = held
-	k.answered = func() { close(first) }
+	k.answered = func() { answeredOnce.Do(func() { close(first) }) }
 	let = func() { letOnce.Do(func() { close(held) }) }
 	t.Cleanup(let)
 	return first, let
