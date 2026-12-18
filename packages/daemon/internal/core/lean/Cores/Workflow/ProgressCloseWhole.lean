@@ -32,10 +32,10 @@ namespace Progress
 namespace Close
 
 theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : SameView x z := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := h2
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩ := h2
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
-    b9.trans a9⟩
+    b9.trans a9, b10.trans a10⟩
 
 /-- What the settle's last pass leaves of a task it read: as it was, or of the same view running and not waiting for
 its attestation. -/
@@ -49,14 +49,14 @@ theorem empty_ne_attestation : ("" : String) ≠ WaitAttestation := by decide
 theorem lastPassMoved_of_returned {x y : Task} (h : ReturnedBy x y) : SameView x y ∧ y.state = TaskRunning ∧
     y.wait ≠ WaitAttestation := by
   obtain ⟨w, hw, rfl⟩ := h
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
   rcases hw with rfl | rfl
   · exact empty_ne_attestation
   · exact waitAgent_ne_attestation
 
 theorem lastPassMoved_of_rejoined (x : Task) : SameView x (SettleAttest.Rejoined x) ∧
     (SettleAttest.Rejoined x).state = TaskRunning ∧ (SettleAttest.Rejoined x).wait ≠ WaitAttestation :=
-  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, waitJoin_ne_attestation⟩
 
 theorem not_attesting_of_running {y : Task} (hs : y.state = TaskRunning) (hw : y.wait ≠ WaitAttestation) :
     ¬ Attesting y := by
@@ -67,8 +67,8 @@ theorem not_attesting_of_running {y : Task} (hs : y.state = TaskRunning) (hw : y
 theorem released_view {x y : Task} (h : Released x y) : SameView x y ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ (y.state = TaskVerifying ∧ merges y = true)) := by
   obtain ⟨hs, -, ⟨r, rfl⟩ | ⟨r, rfl, hm⟩⟩ := h
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl ⟨hs, empty_ne_attestation⟩⟩
-  · refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, ?_⟩⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl ⟨hs, empty_ne_attestation⟩⟩
+  · refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, ?_⟩⟩
     have := phase_merging_merges hm
     unfold merges at this ⊢
     exact this
@@ -161,7 +161,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) : MidKeeps x (ap
   | snapshot ra => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, RunsHeld.refl _⟩
   | readyMove i hi hu hn =>
     have hm : CloseMoved (x.tasks.getD i default) { x.tasks.getD i default with «at» := 1 } :=
-      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
         Or.inl ⟨hu.1, fun h => empty_ne_attestation (hu.2.1.symm.trans h)⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
     exact ⟨h1, h2, rfl, rfl, rfl, RunsHeld.refl _⟩
@@ -187,7 +187,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) : MidKeeps x (ap
           rw [hT.2.2.1, hT.2.1]
           exact hph
         have hm : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with state := TaskVerifying } :=
-          Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr (Or.inr ⟨rfl, hmerge⟩)⟩
+          Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr (Or.inr ⟨rfl, hmerge⟩)⟩
         obtain ⟨h1, h2⟩ := moved_set hm
         refine midKeeps_of_fields hF ?_ ?_
         · rw [ht]; unfold putTask; rw [hidx]; exact h1
@@ -211,7 +211,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) : MidKeeps x (ap
         Rows.EnterExact.waitAgent_shape q (x.tasks.getD ti default) stp start since
       have hidx : (taskIndex q.s.tasks (x.tasks.getD ti default).id).1 = ti := by rw [hqt, takes_index hT]
       have hm : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with wait := WaitAgent } :=
-        Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl ⟨hT.2.2.2.1, waitAgent_ne_attestation⟩⟩
+        Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl ⟨hT.2.2.2.1, waitAgent_ne_attestation⟩⟩
       obtain ⟨h1, h2⟩ := moved_set hm
       refine midKeeps_of_fields hF ?_ ?_
       · rw [htk, hidx, hqt]; exact h1

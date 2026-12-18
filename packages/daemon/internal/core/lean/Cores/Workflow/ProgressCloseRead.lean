@@ -21,9 +21,9 @@ namespace Close
 def SameView (x y : Task) : Prop :=
   y.id = x.id ∧ y.line = x.line ∧ y.needs = x.needs ∧ y.passedHead = x.passedHead ∧ y.joinedHead = x.joinedHead ∧
     y.joinedInputs = x.joinedInputs ∧ y.pullState = x.pullState ∧ y.pullHead = x.pullHead ∧
-    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase
+    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain
 
-theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Two lists of tasks of one view at each index. -/
 def ViewsAgree (a b : List Task) : Prop := b.length = a.length ∧ ∀ j, SameView (a.getD j default) (b.getD j default)

@@ -280,6 +280,7 @@ theorem gitHub_tasks (s : State) (ts : List Task) (h : GitHubWrite s s.pullReque
 
 theorem r2_inv : Inv r2 := r2_stuck.1
 
+set_option maxRecDepth 100000 in
 theorem acts3_ok : FactActs step 400 [] r2 [] (acts3 r2) := by
   refine ⟨trivial, _, [], gitHub_tasks r2 (mergedA r2).tasks (by unfold GitHubWrite; decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
@@ -294,6 +295,7 @@ theorem fact3_route (reaches : Notice → Prop) :
 
 theorem r3_inv : Inv r3 := by inv_dec rank
 
+set_option maxRecDepth 100000 in
 /-- Every open task of `r3` has a next move: `a` is finished, `c`'s read is due (M4). -/
 theorem r3_progressing (reaches : Notice → Prop) : Progressing reaches r3 := by
   intro _ t ⟨ht, hf⟩

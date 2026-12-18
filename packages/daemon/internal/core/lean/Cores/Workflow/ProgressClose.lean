@@ -66,7 +66,7 @@ def WorkUnstood (s : State) (t : Task) : Prop :=
 or stands as on main, and the task's own pull request merged to main or its attestation is complete. -/
 def GateOpens (s : State) (t : Task) : Prop :=
   (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧
-    (onMainByOwnPullRequest t = true ∨
+    (onMain t = true ∨
       (passedHeadCurrent t = true ∧ inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧
         taskAttested s t.id = true ∧ attesterCovered s t = true ∧ containsAttestationHeads s t = true))
 
@@ -138,12 +138,15 @@ def OwnAttestationStale (s : State) : Prop :=
 its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is a verdict other
 than a pass at that input's current passed head (`FailAtHead`). Its coverage needs a pass there, which only its
 attesting step run again can write; the settle runs it again only by a rejoin, which needs its own row rejected or its
-join stale (`Step.lean:461-477`), and a review approved at its head moves it on instead. Where the input is finished
-(on main by its own pull request), nothing returns it (row 8's state, `ProgressCloseCx3.cx_failedAtHead_finished`);
-where it is open, its finish waits for the attester's coverage while the attester's gate waits for it
-(`cx_failedAtHead_open`). The copy reaches both after a failure the settle does not rejoin: a mixed failure (one input
-on main, one not), a review decision written back to approved, and the returned input passing again at the same
-head. -/
+join stale (`Step.lean:471-487`), and a review approved at its head moves it on instead. Where the input is finished
+(on main), nothing returns it (row 8's state, `ProgressCloseCx3.cx_failedAtHead_finished`); where it is open, its
+finish waits for the attester's coverage while the attester's gate waits for it (`cx_failedAtHead_open`). The copy
+reaches both by facts from a state where every open task has a next move (`ProgressCloseRoute.lean`): a linked pull
+request's rejection fails and returns the one input not on main, the input passes again at the same head
+(`route_refutes`), then its own pull request merges to main and the read of the attester's head answers
+(`route_finished_refutes`). Not agreed: LEGION decided on 2026-12-18 at 06:36Z to fix the copy instead (the settle
+rejoins an attester whose evidence for an input not on main is not a pass at its current passed head, and coverage
+skips inputs on main); this exclusion and `OwnAttestationStale` go when that fix lands. -/
 def FailedAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ AtAttestedInput s t (FailAtHead s t)
 
@@ -194,7 +197,7 @@ pull request did not merge to main, and its row holds no approval at its pull re
 An instance is the merge task at its gate whose pull request moved after its review approved it. -/
 def ApprovalNotAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ phaseAt t = Reviewing ∧
-    onMainByOwnPullRequest t = false ∧
+    onMain t = false ∧
     ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)
 
 /-- **Finding (a release the settle owes).** An open task waits for its attestation while the settle of the
@@ -206,10 +209,10 @@ waiting. -/
 def AttestationReleasable (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
-    ((implements t = false ∧ onMainByOwnPullRequest t = false ∧
+    ((implements t = false ∧ onMain t = false ∧
         ((rowHere s t).verdict = VerdictFail ∨ (rowHere s t).decision.state = DecisionChangesRequested ∨
           joinedCurrent s.tasks t = false)) ∨
-      (¬ (phaseAt t = Reviewing ∧ onMainByOwnPullRequest t = false ∧
+      (¬ (phaseAt t = Reviewing ∧ onMain t = false ∧
           ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)) ∧
         (merges t = false ∨ GateOpens s t)))
 

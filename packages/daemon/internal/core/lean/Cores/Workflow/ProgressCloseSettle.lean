@@ -97,8 +97,8 @@ theorem stepsPassed_of_finished {u : Task} (h : Finished u = true) : stepsPassed
   · simpa [stepsPassed] using h
 
 theorem onMain_false_of_open {t : Task} (hF : Finished t = false) (hp : stepsPassed t = true) :
-    onMainByOwnPullRequest t = false := by
-  cases h : onMainByOwnPullRequest t
+    onMain t = false := by
+  cases h : onMain t
   · rfl
   · have : Finished t = true := by simp [Finished, inputDone, standsOnMain, hp, h]
     rw [hF] at this; exact absurd this (by decide)
@@ -368,7 +368,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
   · obtain ⟨hrun, hwt, hmt⟩ := hwn
     by_cases hRd : (joinInputs S.tasks t).2 = true
     · have hns : ¬ WorkUnstood S t := fun h => hX.workNotStanding ⟨t, ht, hF, hrun, hwt, h⟩
-      have hrev : ¬ (phaseAt t = Reviewing ∧ onMainByOwnPullRequest t = false ∧
+      have hrev : ¬ (phaseAt t = Reviewing ∧ onMain t = false ∧
           ¬ ((rowHere S t).decision.state = DecisionApproved ∧ (rowHere S t).decision.head = t.pullHead)) :=
         fun ⟨h1, h2, h3⟩ => hX.approvalNotAtHead ⟨t, ht, hF, hrun, hwt, h1, h2, h3⟩
       exact hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hRd, hns, Or.inr ⟨hrev, Or.inl hmt⟩⟩
@@ -581,7 +581,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
     exact hX.finishOwed ⟨t, ht, hp, hF, hDone, hJCt, hTA, hAC, hCAHt, hPHC hOHC⟩
   · -- waiting for its attestation
     have hns : ¬ WorkUnstood S t := fun h => hX.workNotStanding ⟨t, ht, hF, hrun, hwt, h⟩
-    have hrev : ¬ (phaseAt t = Reviewing ∧ onMainByOwnPullRequest t = false ∧
+    have hrev : ¬ (phaseAt t = Reviewing ∧ onMain t = false ∧
         ¬ ((rowHere S t).decision.state = DecisionApproved ∧ (rowHere S t).decision.head = t.pullHead)) :=
       fun ⟨h1, h2, h3⟩ => hX.approvalNotAtHead ⟨t, ht, hF, hrun, hwt, h1, h2, h3⟩
     cases hm : merges t
@@ -593,8 +593,8 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
         · exact hf
       have hGate : ¬ GateOpens S t := fun h =>
         hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inr ⟨hrev, Or.inr h⟩⟩
-      have hOn : onMainByOwnPullRequest t = false := by
-        cases h : onMainByOwnPullRequest t
+      have hOn : onMain t = false := by
+        cases h : onMain t
         · rfl
         · exact (hGate ⟨hAll, Or.inl h⟩).elim
       have hOHC : ownHeadCovered t = true := by
