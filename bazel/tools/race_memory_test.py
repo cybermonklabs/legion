@@ -3,15 +3,18 @@
 That harness runs the sampler under with-tools.sh around real commands: a peak over the cap, one
 in a process below the test, a peak under the cap, a test's own status, a bad cap and a TERM. Two
 of its fail-closed rules need a walk of the process tree that cannot read the tree, which no real
-command gives, so these cases call run() in this process with the walk replaced. The functions the
-sampling loop reads its numbers with are called alone over fixture `/proc/<pid>/status` texts,
-because a kernel reports `VmHWM` or does not (gVisor), and so one of choose_peak's branches cannot
-be reached on any one kernel.
+command gives, so these cases call run() in this process with the walk replaced, and the walk
+where the kernel lists no children runs over a stand-in pgrep. A kernel reports `VmHWM` or does
+not (gVisor), so which number decides, and the limit's edge, are run over walks that return
+fixture `/proc/<pid>/status` texts, and the functions the sampling loop reads its numbers with
+are called alone over such texts.
 """
 
 import contextlib
 import io
+import os
 import signal
+import tempfile
 import unittest
 from unittest import mock
 
@@ -58,6 +61,68 @@ class UnreadTreeTest(unittest.TestCase):
             status, out = run_sampler(["sh", "-c", "sleep 0.3"], 8388608)
         self.assertEqual(status, 1, out)
         self.assertIn("could not read the command's descendants", out)
+
+
+class FixtureWalkTest(unittest.TestCase):
+    """run() over walks that return fixture texts: which number decides, and the limit's edge."""
+
+    def setUp(self) -> None:
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+    def run_over(self, statuses: list[str], limit_kb: int) -> tuple[int, str]:
+        with mock.patch.object(race_memory, "tree_statuses", return_value=statuses):
+            return run_sampler(["sh", "-c", "sleep 0.3"], limit_kb)
+
+    def test_a_vmhwm_over_the_limit_fails_while_every_sampled_vmrss_is_under(self) -> None:
+        status, out = self.run_over([status_text("docs.test", 100, 900)], 512)
+        self.assertEqual(status, 1, out)
+        self.assertIn("the peak was 900 kB (VmHWM), the limit 512 kB", out)
+        self.assertIn("the peak of 900 kB passed the limit of 512 kB", out)
+
+    def test_without_vmhwm_the_largest_sampled_vmrss_decides(self) -> None:
+        status, out = self.run_over([status_text("docs.test", 600, None)], 512)
+        self.assertEqual(status, 1, out)
+        self.assertIn("the peak was 600 kB (VmRSS), the limit 512 kB", out)
+
+    def test_a_peak_at_the_limit_passes_and_one_kb_over_fails(self) -> None:
+        at, out = self.run_over([status_text("docs.test", 100, 512)], 512)
+        self.assertEqual(at, 0, out)
+        over, out = self.run_over([status_text("docs.test", 100, 513)], 512)
+        self.assertEqual(over, 1, out)
+
+
+class PgrepTest(unittest.TestCase):
+    """pgrep_children, the walk where the kernel lists no children, over a stand-in pgrep first on
+    PATH: its failure and its timeout each fail the walk rather than read as no children."""
+
+    def pgrep(self, script: str) -> list[int]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        stand_in = os.path.join(directory.name, "pgrep")
+        with open(stand_in, "w") as file:
+            file.write("#!/bin/sh\n" + script)
+        os.chmod(stand_in, 0o755)
+        path = directory.name + os.pathsep + os.environ.get("PATH", "")
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(race_memory, "PGREP_SECONDS", 0.2),
+        ):
+            return race_memory.pgrep_children(4242)
+
+    def test_the_children_pgrep_lists(self) -> None:
+        self.assertEqual(self.pgrep("echo 11\necho 22\n"), [11, 22])
+
+    def test_no_children_where_pgrep_finds_none(self) -> None:
+        self.assertEqual(self.pgrep("exit 1\n"), [])
+
+    def test_a_pgrep_that_fails_fails_the_walk(self) -> None:
+        with self.assertRaisesRegex(race_memory.ChildrenUnread, "exited 2"):
+            self.pgrep("echo 'pgrep: no /proc' >&2\nexit 2\n")
+
+    def test_a_pgrep_that_does_not_end_fails_the_walk(self) -> None:
+        with self.assertRaisesRegex(race_memory.ChildrenUnread, "did not end"):
+            self.pgrep("exec sleep 5\n")
 
 
 class ReadingTest(unittest.TestCase):

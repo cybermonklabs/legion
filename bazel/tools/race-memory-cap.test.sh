@@ -12,8 +12,8 @@
 #   failing test    a test that fails keeps its own status, under the cap or over it, and a
 #                   signalled one reports as a shell does;
 #   no cap          without LEGION_RACE_MEMORY the test runs alone, unsampled;
-#   bad cap         a cap that is not a number of kB above 0 fails with status 2, and the test
-#                   never runs;
+#   bad cap         a cap that is unset or not a number of kB above 0 fails with status 2, and the
+#                   test never runs;
 #   TERM            a deadline's TERM to the whole group leaves the sampler reading: what the test
 #                   writes after it, as a Go test binary's own failure under a deadline, reaches the
 #                   output, and the test's status is the target's.
@@ -53,15 +53,19 @@ runfiles=$work/runfiles
 mkdir -p "$runfiles/_main/bazel/tools"
 cp "$script_dir/with-tools.sh" "$script_dir/race_memory.py" "$runfiles/_main/bazel/tools/"
 
-# The stand-in wrapped test: a framing line naming a running test, as a rules_go test binary
-# writes one; its arguments and GODEBUG; a line with no newline; then it holds $GROW_MIB MiB written
-# (so resident) for $HOLD seconds, 6 by default, past the sampler's second walk 5 s after its first,
-# and exits $STATUS.
+# The stand-in wrapped test: framing lines, as a rules_go test binary writes them, that leave one
+# test running (one paused, one ended); a line of the test's own output that reads like one; its
+# arguments and GODEBUG; a line with no newline; then it holds $GROW_MIB MiB written (so resident)
+# for $HOLD seconds, 6 by default, past the sampler's second walk 5 s after its first, and exits
+# $STATUS.
 cat > "$runfiles/_main/grower" <<'SH'
 #!/usr/bin/env bash
 exec python3 -B -c '
 import os, sys, time
-sys.stdout.write("\x16=== RUN   TestNamed\n")
+for line in ["=== RUN   TestNamed", "=== RUN   TestPaused", "=== PAUSE TestPaused", "=== RUN   TestEnded",
+             "--- PASS: TestEnded (0.00s)"]:
+    sys.stdout.write("\x16" + line + "\n")
+sys.stdout.write("=== RUN   TestOnlyInItsOwnOutput\n")
 for arg in sys.argv[1:]:
     sys.stdout.write("arg: %s\n" % arg)
 sys.stdout.write("GODEBUG: %s\n" % os.environ.get("GODEBUG", "unset"))
@@ -81,10 +85,20 @@ while :; do sleep 0.1; done
 SH
 # The stand-in of a test binary whose tests run in a process below it, as a rules_go test binary under
 # Bazel runs them in a child of its own: it stays small, and its grandchild holds $GROW_MIB MiB
-# written past the sampler's second walk, then it exits 0.
+# written past the sampler's second walk, then it exits 0. The middle process starts the grandchild
+# from a thread other than its main one, as a Go process forks from whichever thread runs the
+# goroutine, and Linux lists a child under the thread that forked it.
 cat > "$runfiles/_main/tree" <<'SH'
 #!/usr/bin/env bash
-bash -c 'python3 -B -c "import os, time; block = b\"x\" * (int(os.environ[\"GROW_MIB\"]) << 20); time.sleep(6)"; exit $?'
+python3 -B -c '
+import subprocess, sys, threading
+grow = "import os, time; block = b\"x\" * (int(os.environ[\"GROW_MIB\"]) << 20); time.sleep(6)"
+done = []
+thread = threading.Thread(target=lambda: done.append(subprocess.run([sys.executable, "-B", "-c", grow]).returncode))
+thread.start()
+thread.join()
+sys.exit(done[0])
+'
 SH
 chmod +x "$runfiles/_main/grower" "$runfiles/_main/late" "$runfiles/_main/tree"
 
@@ -150,6 +164,15 @@ for cap in 0 -1 '8 GiB'; do
   check "cap '$cap' names the variable" "$(contains "$out" 'RACE_MEM_LIMIT_KB is')"
   check "cap '$cap' runs no test" "$(is "$(contains "$out" '=== RUN')" false)"
 done
+
+set +e
+out=$(env -u RACE_MEM_LIMIT_KB TEST_SRCDIR="$runfiles" LEGION_WRAPPED_TEST=_main/grower \
+  LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py GROW_MIB=1 HOLD=0 \
+  bash "$runfiles/_main/bazel/tools/with-tools.sh" 2>&1)
+status=$?
+set -e
+check "an unset cap fails with status 2" "$(is "$status" 2)"
+check "an unset cap runs no test" "$(is "$(contains "$out" '=== RUN')" false)"
 
 echo "case: TERM"
 # The wrapper in a session of its own, as deadline.sh's timeout runs a test in a group of its own,

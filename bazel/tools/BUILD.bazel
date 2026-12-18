@@ -19,9 +19,10 @@ exports_files(
 )
 
 # The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
-# over a low cap failing, a test whose grandchild passes that cap failing, one under it passing, a
-# test's own status kept over the cap, a bad cap refused and a deadline's TERM leaving the test's
-# last output in the log.
+# over a low cap failing and naming the one test running, a test whose grandchild, started from a
+# thread other than its parent's main one, passes that cap failing, one under it passing, a test's
+# own status kept over the cap, an unset or bad cap refused and a deadline's TERM leaving the
+# test's last output in the log.
 harness_test(
     name = "race_memory_cap_test",
     size = "small",
@@ -32,7 +33,8 @@ harness_test(
     ],
 )
 
-# race_memory.py's fail-closed rules for a tree its walk cannot read, and its reading of
+# race_memory.py's fail-closed rules for a tree its walk cannot read (pgrep's failure and timeout
+# among them), which number decides and the limit's edge over fixture walks, and its reading of
 # /proc/<pid>/status, over fixture texts.
 harness_test(
     name = "race_memory_test",
