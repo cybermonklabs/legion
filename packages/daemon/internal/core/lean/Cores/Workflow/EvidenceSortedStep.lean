@@ -305,10 +305,16 @@ theorem evOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.task
       EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := EnterOK.fresh_ref (E := []) (t := t) hN start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  have hKD : ∀ ti, KeepsDone { s, effects := [], «at» := t }
+      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
+    KeepsDone.put (i := ti) (T := { s.tasks.getD ti default with wait := "" }) (KeepsDone.refl _ hN) rfl rfl rfl
+      (TaskOK.congr ((KeepsDone.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl)
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact evOut_same s []
-  · exact evOut_keeps (EvS.refl s [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1))
+  · exact evOut_keeps (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (EvS.refl s [] t)
+      (hKD ti)
+  · exact evOut_keeps (EvS.refl s [] t) (KeepsDone.enterReady (hKD ti) (EnterOK.congr (hE ti hT.1) rfl rfl))
   · exact evOut_keeps (EvS.refl s [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
