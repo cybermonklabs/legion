@@ -258,11 +258,15 @@ var caseRows = []row{
 }
 
 // The conflict notice (a phase owner told that its pull request conflicts with its base) under each
-// of the nine answers the delivery replay of the stall-notice model put to the outbox: the role's
-// live session, no session, a released claim, a project's pause with no session and with a live
-// one, a receipt that did not come in time, a forward that failed, a holder that refuses the
-// delivery mode, and a forward the listener's grant denies. Whether the conflict is still owed is
-// asked before the raise, since the core withdraws no notice.
+// answer the delivery replay of the stall-notice model put to the outbox, as the theorems of
+// Cores/Notice/ConflictRows.lean state them, each row naming its theorem: the owner's live session;
+// a live claim whose topic no session holds, which is a running holder whose notice Envoy keeps, so
+// the controller gets it only at the keep's end; a role with no claim, at the raise or while the
+// notice waits; a released claim, which is the replay's pause that has ended too; a project's
+// active pause, whose owner is not eligible, with its controller running or paused too, and told
+// controller first as the runner tells it; a receipt that did not come in time and a forward that
+// failed; a holder that refuses the delivery mode; and a forward the listener's grant denies.
+// Whether the conflict is still owed is asked before the raise, since the core withdraws no notice.
 var (
 	conflict = raise("conflict", r1, notice.Plain, 0)
 	paused   = notice.Holder{State: notice.Running}
@@ -270,22 +274,59 @@ var (
 )
 
 var conflictReplayRows = []row{
+	// live_reached
 	{name: "the owner's live session takes the conflict notice", events: then(sent, result("conflict", 1, reached, 1)),
 		want: map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil}, checkHeld: true},
-	caseRow("a conflict notice with no session of its owner goes to the controller",
-		[]notice.Event{ctlUp, role1(held(notice.HolderNone)), conflict}, effects(escalate("conflict", 1))),
+	// no_subscriber_kept_then_controller
+	{name: "a conflict notice to a live claim with no subscriber is kept, then goes to the controller at the keep's end",
+		events: then(sent, result("conflict", 1, kept, 1), tick(9), tick(10)),
+		want:   map[int][]notice.Effect{2: effects(deliver("conflict", "1", 1)), 3: nil, 4: nil, 5: effects(escalate("conflict", 2))},
+		held:   []string{"conflict"}, checkHeld: true},
+	// no_claim_to_controller
+	caseRowHeld("a conflict notice to an owner with no claim goes to the controller at once",
+		[]notice.Event{ctlUp, role1(held(notice.HolderNone)), conflict}, effects(escalate("conflict", 1)), []string{"conflict"}),
+	caseRowHeld("a conflict notice to an owner with no claim in a paused project goes to the controller at once",
+		[]notice.Event{ctlUp, role1(notice.Holder{}), conflict}, effects(escalate("conflict", 1)), []string{"conflict"}),
+	caseRowHeld("a conflict notice whose owner's claim goes while it waits goes to the controller",
+		then(sent, notice.HolderEvent(r1, held(notice.HolderNone), 1)), effects(escalate("conflict", 2)), []string{"conflict"}),
+	// released_delivers_and_starts
 	caseRow("a conflict notice to a released owner is delivered and the owner started",
 		[]notice.Event{ctlUp, role1(startable), conflict}, effects(deliver("conflict", "1", 1), start("conflict", r1))),
-	caseRowHeld("a conflict notice in a paused project goes into the outage item",
+	caseRowHeld("a conflict notice whose owner is released while it waits gets a start",
+		then(sent, notice.HolderEvent(r1, startable, 1)), effects(start("conflict", r1)), []string{"conflict"}),
+	// paused_to_controller
+	caseRowHeld("a conflict notice to a paused owner whose controller runs goes to the controller",
+		[]notice.Event{ctlUp, role1(paused), conflict}, effects(escalate("conflict", 1)), []string{"conflict"}),
+	caseRowHeld("a conflict notice whose owner is paused while it waits goes to the controller",
+		then(sent, notice.HolderEvent(r1, paused, 1)), effects(escalate("conflict", 2)), []string{"conflict"}),
+	// paused_with_controller_to_outage
+	caseRowHeld("a conflict notice to a live paused owner, its controller paused too, goes into the outage item",
 		[]notice.Event{notice.HolderEvent(ctl, paused, 0), role1(paused), conflict}, effects(outage("conflict")), nil),
-	caseRowHeld("a conflict notice to a live owner in a paused project goes into the outage item",
-		[]notice.Event{notice.HolderEvent(ctl, paused, 0), role1(notice.Holder{State: notice.Running}), conflict}, effects(outage("conflict")), nil),
+	caseRowHeld("a conflict notice to a paused owner with no session, its controller paused too, goes into the outage item",
+		[]notice.Event{notice.HolderEvent(ctl, paused, 0), role1(notice.Holder{State: notice.Startable}), conflict},
+		effects(outage("conflict")), nil),
+	// paused_controller_first_never_published
+	{name: "a pause told controller first while the conflict notice waits never publishes to the controller",
+		events: then(sent, notice.HolderEvent(ctl, paused, 1), notice.HolderEvent(r1, paused, 1)),
+		want:   map[int][]notice.Effect{3: nil, 4: effects(outage("conflict"))}, checkHeld: true},
+	// paused_owner_first_publishes
+	{name: "a pause told owner first publishes to the paused controller, then the outage item",
+		events: then(sent, notice.HolderEvent(r1, paused, 1), notice.HolderEvent(ctl, paused, 1)),
+		want:   map[int][]notice.Effect{3: effects(escalate("conflict", 2)), 4: effects(outage("conflict"))}, checkHeld: true},
+	// not_delivered_publishes_again
 	caseRowHeld("a conflict notice whose receipt did not come in time goes again",
 		then(sent, result("conflict", 1, failed, 1)), effects(deliver("conflict", "1", 2)), []string{"conflict"}),
-	caseRowHeld("a conflict notice whose forward failed goes again",
+	caseRowHeld("a conflict notice whose forward failed twice goes a third time",
 		then(sent, result("conflict", 1, failed, 1), result("conflict", 2, failed, 2)), effects(deliver("conflict", "1", 3)), []string{"conflict"}),
+	{name: "a conflict notice published again after a failure goes to the controller at its first keep's end",
+		events: then(sent, result("conflict", 1, failed, 1), tick(9), tick(10)),
+		want: map[int][]notice.Effect{3: effects(deliver("conflict", "1", 2)), 4: nil,
+			5: effects(escalate("conflict", 3))},
+		held: []string{"conflict"}, checkHeld: true},
+	// holder_refusal_to_controller
 	caseRow("a conflict notice its owner's session refuses for its mode goes to the controller",
 		then(sent, result("conflict", 1, refused(notice.RefusedMode), 1)), effects(escalate("conflict", 2))),
+	// denied_to_controller
 	caseRow("a conflict notice whose forward the grant denies goes to the controller",
 		then(sent, result("conflict", 1, refused(notice.RefusedDenied), 1)), effects(escalate("conflict", 2))),
 }
