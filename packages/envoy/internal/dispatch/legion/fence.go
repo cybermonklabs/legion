@@ -189,13 +189,45 @@ const (
 )
 
 // The outcomes TransactionStep counts a transaction that wrote by, as the API's counter of the
-// fence's checks names them under check="transaction"; the API's first check counts OutcomePassed
-// and OutcomeStaleEpoch under check="request" too.
+// fence's checks names them under check="transaction"; the first check (JudgeEpoch) gives
+// OutcomePassed and OutcomeStaleEpoch under check="request" too.
 const (
 	OutcomePassed     = "passed"
 	OutcomeStaleEpoch = "stale_epoch"
 	OutcomeIsolation  = "isolation"
 )
+
+// The first check's other verdicts (JudgeEpoch), which the API's counter names under
+// check="request".
+const (
+	OutcomeUnfenced       = "unfenced"
+	OutcomeEpochNotRaised = "epoch_not_raised"
+)
+
+// JudgeEpoch is the first check's verdict on a daemon write of a project whose fence is fence,
+// read with no lock before the write runs: epoch is the write's Legion-Epoch where named reports
+// that it names one. A write that names none passes while the fence is 0 (OutcomeUnfenced) and is
+// OutcomeStaleEpoch above it; a named epoch passes at the fence's own (OutcomePassed), is
+// OutcomeStaleEpoch below it and OutcomeEpochNotRaised above it. The API refuses each verdict but
+// the two that pass, before the write has any effect.
+func JudgeEpoch(epoch int64, named bool, fence int64) string {
+	switch {
+	case !named && fence == 0:
+		return OutcomeUnfenced
+	case !named || epoch < fence:
+		return OutcomeStaleEpoch
+	case epoch > fence:
+		return OutcomeEpochNotRaised
+	}
+	return OutcomePassed
+}
+
+// RaiseAnswersAtOnce reports whether a raise to epoch, beside the fence its caller read with no
+// lock, is answered at once with that fence and changes nothing: one at or below it, since a fence
+// it reads was written by a raise that had waited. Any other raise is RaiseFence's.
+func RaiseAnswersAtOnce(epoch, fence int64) bool {
+	return epoch <= fence
+}
 
 // TransactionStep is the step of the Legion fence that each transaction of a daemon write of
 // project at epoch takes before its COMMIT (store.WithFenceStep): epoch is the write's

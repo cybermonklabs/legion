@@ -57,14 +57,12 @@ const (
 	fenceCheckTransaction = "transaction"
 )
 
-// The outcomes the first check counts under check="request" beside legion.OutcomePassed and
-// legion.OutcomeStaleEpoch, which the transaction step counts under check="transaction" too
+// The outcomes the first check counts under check="request" beside legion.JudgeEpoch's verdicts:
+// a header that does not parse, and a write that is no daemon write and carries one
 // (legionFenceChecksMetric).
 const (
-	checkOutcomeUnfenced       = "unfenced"
-	checkOutcomeEpochNotRaised = "epoch_not_raised"
-	checkOutcomeEpochInput     = "epoch_input"
-	checkOutcomeIgnored        = "ignored"
+	checkOutcomeEpochInput = "epoch_input"
+	checkOutcomeIgnored    = "ignored"
 )
 
 // The outcomes of legionFenceRaisesMetric, one for each raise the raise rows judge.
@@ -262,26 +260,25 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 }
 
 // judgeLegionEpoch is the first check's verdict on a write of project's daemon at epoch, named
-// false for a write that names none, under the fence: its outcome as legionFenceChecksMetric
-// counts it, and its refusal, nil for a write that passes.
+// false for a write that names none, under the fence (legion.JudgeEpoch): its outcome as
+// legionFenceChecksMetric counts it, and its refusal, nil for a write that passes.
 func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (string, *apiError) {
+	outcome := legion.JudgeEpoch(epoch, named, fence)
 	switch {
-	case !named && fence == 0:
-		return checkOutcomeUnfenced, nil
-	case !named:
-		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
+	case outcome == legion.OutcomeStaleEpoch && !named:
+		return outcome, errorf(apicode.StaleEpoch,
 			"this write of the Legion daemon of %s names no %s, and the project's fence stands at epoch %d: a daemon leader raised it, and this write changed nothing",
 			project, contracts.LegionEpochHeader, fence)
-	case epoch < fence:
-		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
+	case outcome == legion.OutcomeStaleEpoch:
+		return outcome, errorf(apicode.StaleEpoch,
 			"this write's %s %s/%d is below the project's fence, epoch %d: a newer daemon leader of %s raised it, and this write changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
-	case epoch > fence:
-		return checkOutcomeEpochNotRaised, errorf(apicode.EpochNotRaised,
+	case outcome == legion.OutcomeEpochNotRaised:
+		return outcome, errorf(apicode.EpochNotRaised,
 			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v1/projects/%s/legion/fence) and send the write again; it changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	}
-	return legion.OutcomePassed, nil
+	return outcome, nil
 }
 
 // refuseFenceRaiseByAnother is the raise's check of its caller, which fenceDaemonWrites mounts on
@@ -411,7 +408,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if epoch <= fence.Epoch {
+	if legion.RaiseAnswersAtOnce(epoch, fence.Epoch) {
 		s.judgedRaise(project, raiseOutcomeUnchanged, "epoch", epoch, "fence", fence.Epoch)
 		WriteJSON(w, http.StatusOK, answerLegionFence(fence))
 		return
