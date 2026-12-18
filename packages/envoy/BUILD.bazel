@@ -1066,6 +1066,7 @@ step_test(
         "//:.dockerignore",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
     ],
     tags = [
         "no-sandbox",
@@ -1094,6 +1095,7 @@ step_test(
         "//:.dockerignore",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
     ],
     tags = [
         "no-sandbox",

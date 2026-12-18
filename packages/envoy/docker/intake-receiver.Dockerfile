@@ -4,7 +4,11 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
+# go-licenses (built from tools/pinned/go-licenses, whose go.mod and go.sum
+# go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) in a layer of its own,
+# before any source.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
