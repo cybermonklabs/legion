@@ -1,8 +1,8 @@
 /** @stack real
  * Dispatch serves each seeded box, while a real browser draws it. These rows read that no box
- * carries help text that names or explains a key, nor a help control of its own, that each box's
- * close key still acts with the caret in a list item, that the app's list of keys names the list
- * keys and the way out, and the new issue page's Send. */
+ * carries help text or a help control of its own, that each box's close key still acts with the
+ * caret in a list item, that the app's list of keys names the list keys and the way out, and the
+ * new issue page's Send. */
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { marginCard } from "./editor";
@@ -11,9 +11,10 @@ import { filterRow } from "./issue-page";
 import { expectIssuePageDrawn, expectOpeningLanded, focusRow, rowAct } from "./issue-page-g";
 import { composerTarget } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import { expect, test } from "./textarea-list-test";
 import { boxes, caret, openBox } from "./textarea-lists";
-import { SESSION, seedWritingBoxes } from "./writing-boxes";
+import { seedWritingBoxes } from "./writing-boxes";
 
 /** The list keys and the way out as the app's list of keys names them, with their keys. */
 const LIST_KEYS = [
@@ -31,10 +32,17 @@ const LIST_KEYS = [
   ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
 ] as const;
 
-/** Words of help text that name a key or explain one: a key's name, or a reference trigger and
- *  what it opens, as "/ for commands", "@ links", "# an issue" or "[[ anything" would. */
-const KEY_HELP =
-  /\b(?:Enter|Tab|Shift|Ctrl|Control|Cmd|Command|Esc|Escape)\b|⌘|(?:^|[\s,(])(?:[/!@#]|\[\[) (?:for|links?|an? issue|anything)\b/u;
+/** Words of help text that name a key or explain one: a key's name or sign, or a reference
+ *  trigger and what it opens, as "/ for commands", "@ links", "# an issue" or "[[ anything"
+ *  would. */
+const KEY_NAMES =
+  /\b(?:Enter|Return|Tab|Shift|Alt|Option|Ctrl|Control|Cmd|Command|Esc|Escape)\b|[⌘⇧↵]|(?:^|[\s,(])(?:[/!@#]|\[\[) (?:for|links?|an? issue|anything)\b/u;
+
+/** Words of a help control or a help sentence that names no key: help or the keys offered, what
+ *  a part does ("What the message box does"), or how to send or attach ("Paste or drop a picture
+ *  to show it inline, or any other file to attach it."). */
+const HELP_WORDS =
+  /\b(?:help|keys|keyboard|shortcuts?|to send|to attach|paste or drop)\b|\bwhat\b[^.?!\n]*\bdoes\b/iu;
 
 /** A list item, and the same item after Tab nests it under the one before. */
 const LIST = "- Parent\n- Target";
@@ -68,10 +76,14 @@ test("issue page: Keys and ? open the list of keys, which names the list keys an
 });
 
 for (const box of boxes) {
-  // SLOW(>=2s): Opens the real box, reads its description, its attributes and every word of its area, at rest and with the caret in a list item.
-  test(`${box}: no help text on the box or in its area names or explains a key`, async ({
-    page,
-  }) => {
+  // SLOW(>=2s): Opens the real box at 1280 px, reads the description, names, attributes and words of every element in its area, at rest and with the caret in a list item.
+  // The area's text is read one text node at a time, shown or visually hidden, so words of two
+  // elements side by side stay two words, and what a description points to is read whether it is
+  // drawn or not. On a phone the live view also draws a control named Show keyboard or Hide
+  // keyboard, which puts the phone's own keyboard away and explains nothing, and these words
+  // would refuse it; AgentThread.tsx draws it only on a phone (`phone &&`), so not at this width.
+  test(`${box}: no help text or help control on the box or in its area`, async ({ page }) => {
+    await page.setViewportSize({ height: 844, width: 1280 });
     const world = await seedWritingBoxes();
     const { field, scope } = await openBox(page, world, box);
     for (const state of ["at rest", "with the caret in a list item"] as const) {
@@ -79,67 +91,46 @@ for (const box of boxes) {
         await field.fill("- One");
         await caret(field, "- One".length);
       }
-      await expect(
-        field,
-        `${state}: the box's accessible description`
-      ).not.toHaveAccessibleDescription(KEY_HELP);
-      // What the box's description points to is read whether it is drawn or not. The area's text
-      // is read one text node at a time, shown or visually hidden, so words of two elements side
-      // by side stay two words.
-      const words = await field.evaluate((element) => [
-        ...(element.getAttribute("aria-describedby") ?? "")
-          .split(/\s+/u)
-          .filter((id) => id !== "")
-          .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? ""),
-        ...["aria-description", "aria-label", "placeholder", "title"].map(
-          (name) => element.getAttribute(name) ?? ""
-        ),
-      ]);
-      words.push(
-        ...(await scope.evaluate((area) => {
-          const texts: string[] = [];
-          const walker = area.ownerDocument.createTreeWalker(area, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) texts.push(walker.currentNode.textContent ?? "");
-          return texts;
-        }))
-      );
+      for (const words of [KEY_NAMES, HELP_WORDS]) {
+        await expect(
+          field,
+          `${state}: the box's accessible description`
+        ).not.toHaveAccessibleDescription(words);
+      }
+      const read = await scope.evaluate((area) => {
+        const owner = area.ownerDocument;
+        const texts: string[] = [];
+        const walker = owner.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) texts.push(walker.currentNode.textContent ?? "");
+        for (const element of [area, ...area.querySelectorAll("*")]) {
+          for (const name of ["alt", "aria-description", "aria-label", "placeholder", "title"]) {
+            texts.push(element.getAttribute(name) ?? "");
+          }
+          for (const name of ["aria-describedby", "aria-labelledby"]) {
+            for (const id of (element.getAttribute(name) ?? "").split(/\s+/u)) {
+              if (id !== "") texts.push(owner.getElementById(id)?.textContent ?? "");
+            }
+          }
+        }
+        return texts;
+      });
+      // Every element's accessible name and role, as the browser computes them.
+      read.push(...(await scope.ariaSnapshot()).split("\n"));
       expect(
-        words.filter((text) => KEY_HELP.test(text)),
-        `${state}: help text that names or explains a key`
+        read.filter((text) => KEY_NAMES.test(text) || HELP_WORDS.test(text)),
+        `${state}: help text, or a help control's name, in the box's area`
       ).toEqual([]);
     }
   });
 }
 
-// SLOW(>=2s): Opens the live view's box at rest at 1280 px and reads its accessible name and the page's buttons.
-test("agent live composer: the box has no help control of its own", async ({ page }) => {
-  await page.setViewportSize({ height: 844, width: 1280 });
-  const world = await seedWritingBoxes();
-  const { field } = await openBox(page, world, "agent live composer");
-  await expect(field).toHaveAccessibleName(
-    new RegExp(`^Delivered as Send — Message ${SESSION.title}`)
-  );
-  await expect(page.getByRole("button", { name: "What the message box does" })).toHaveCount(0);
-});
-
-// SLOW(>=2s): Opens the default comment form, types a word and reads that it draws no attachment instruction.
-test("comment: the form carries no attachment instruction", async ({ page }) => {
-  const world = await seedWritingBoxes();
-  const { field, scope } = await openBox(page, world, "comment");
-  await field.fill("Agreed");
-  await expect(
-    scope.getByText("Paste or drop a picture to show it inline, or any other file to attach it.", {
-      exact: true,
-    })
-  ).toHaveCount(0);
-});
-
 // The broadcast, Message and live view boxes have no close key, so no row here presses one.
 // BroadcastComposer.tsx hands its box the send key alone (`submitOnModifiedEnter`), and the
 // Agents page binds Escape only inside an agent row's composer (`inAgentComposer` in
 // features/agents/keyboard.ts). New thread hands its MessageBox no `onLeave` (NewThread.tsx), the
-// one act MessageBox.tsx's Escape runs. The live view's box binds no Escape of its own
-// (AgentThread.tsx), and assistant-ui's Escape cancels only a send or a run in progress
+// one act MessageBox.tsx's Escape runs; the row after this loop presses it in the MessageBox a
+// thread record opens under an entry, which takes one. The live view's box binds no Escape of its
+// own (AgentThread.tsx), and assistant-ui's Escape cancels only a send or a run in progress
 // (`canCancel`), which the box at rest has neither of.
 for (const box of [
   "comment",
@@ -192,6 +183,38 @@ for (const box of [
     }
   });
 }
+
+// SLOW(>=2s): Opens the reader's message thread on Threads, opens the reply box under its first entry, nests a list item with Tab and presses Escape with the caret in it.
+// The record hands the box under an entry `onLeave` (ThreadRecord.tsx), which closes the box and
+// leaves the record open; the box's words stay under its send name, so the entry's Reply brings
+// them back (MessageBox.tsx).
+test("thread record's reply box: Escape keeps its close action with the caret in a list item", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await withIssuePage(page.context(), "alice");
+  await page.goto(threadsPath(world.host, world.message));
+  await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.message);
+  const reply = recordEntry(page, world.message).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.reply,
+  });
+  const box = recordBox(page, world.message);
+  const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });
+  await reply.click();
+  await field.fill(LIST);
+  await caret(field, LIST.length);
+  await field.press("Tab");
+  await expect(field, "Tab indents the item").toHaveValue(NESTED);
+  await field.press("Escape");
+  await expect(box, "Escape closes the box").toHaveCount(0);
+  await expect(openedRecord(page), "the record stays open").toHaveAttribute(
+    "data-thread-record",
+    world.message
+  );
+  await reply.click();
+  await expect(field, "the box keeps its words").toHaveValue(NESTED);
+});
 
 // SLOW(>=2s): Opens the new issue page's Send, refuses an empty press, then types and clears without sending.
 test("issue page composer: Send describes its refusal at rest, after a refused press and after clearing", async ({

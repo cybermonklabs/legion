@@ -36,10 +36,14 @@ import {
 } from "./textarea-lists";
 import { ANCHOR, type BoxWorld, SESSION, seedWritingBoxes } from "./writing-boxes";
 
+/** Each list: the markers of Parent, of Parent's child and of Target; the column after Parent's
+ *  marker and the spaces after it, where Tab nests Target (`width`); and the same column of
+ *  Target, where Target's own child stands (`targetWidth`). The numbered list's Parent is
+ *  narrower than Target, so Tab nests Target three columns in, under `9. `, not four. */
 const lists = [
-  { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2 },
-  { kind: "numbered", parent: "10. ", child: "1. ", target: "11. ", width: 4 },
-  { kind: "task", parent: "- [ ] ", child: "- [x] ", target: "- [ ] ", width: 2 },
+  { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2, targetWidth: 2 },
+  { kind: "numbered", parent: "9. ", child: "1. ", target: "10. ", width: 3, targetWidth: 4 },
+  { kind: "task", parent: "- [ ] ", child: "- [x] ", target: "- [ ] ", width: 2, targetWidth: 2 },
 ] as const;
 
 for (const box of boxes) {
@@ -82,8 +86,9 @@ for (const box of boxes) {
         await expect(field).toHaveValue(source);
         await expectCaret(field, offset);
       }
-      const subtree = `${source}\n${indent}${list.child}Descendant\n${indent}continuation`;
-      const moved = `${nested}\n${indent}${indent}${list.child}Descendant\n${indent}${indent}continuation`;
+      const under = " ".repeat(list.targetWidth);
+      const subtree = `${source}\n${under}${list.child}Descendant\n${under}continuation`;
+      const moved = `${nested}\n${indent}${under}${list.child}Descendant\n${indent}${under}continuation`;
       await field.fill(subtree);
       await caret(field, at);
       await field.press("Tab");
