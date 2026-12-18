@@ -23,8 +23,10 @@
 # refuses. Exit 1 is every other failure.
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
 # nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
-# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or the pinned
-# one installed with `go install` (require_nats_server); lib/live-rig.sh's run makes those two
+# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or nats_version
+# put in place for the run (require_nats_server): the default v2.15.4 built from packages/envoy,
+# another release fetched from the nats-server row of .github/ci-tools.yaml and held to its
+# sha256; lib/live-rig.sh's run makes those two
 # checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
 # before the broker starts: a LEGION_TEST_PG_DSN that is unset, and one whose host is not
 # loopback, which lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the
@@ -33,7 +35,8 @@
 # The refusal line tells that case apart, and names libpq and the package to install. The status
 # does not: the helper answers every refusal with one status, so a status of its own here would
 # need this file to read the helper's wording, or to ask for libpq a second time. broker starts
-# that nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
+# that nats-server with JetStream on a port the kernel picks, on a loopback address the run claims
+# (packages/envoy/scripts/lib/nats-host.sh; 127.0.0.1 off Linux). driver builds the daemon package's
 # `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed: the driver exits 0 and prints its own
@@ -42,8 +45,7 @@
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
 # approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
 # longer than that. The driver check builds with STAMP when the caller gives one
-# (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
-# DRIVER was stamped, or not, by its caller.
+# (build_daemon_driver's second argument); a handed DRIVER uses its caller's stamp.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -51,7 +53,7 @@
 # legion-e2e-SLUG-evidence.* beside it when EVIDENCE, the directory the caller named, is empty.
 # The evidence directory is kept and printed; it holds the transcript (lib/transcript.sh), the
 # nats-server's log, the daemon's own, which the driver writes through LEGION_E2E_DAEMON_LOG, and
-# the driver's output. On any exit the nats-server is stopped.
+# the driver's output. On any exit the nats-server is stopped and its address is released.
 # The run prints `LABEL e2e: PASS in <n>s (evidence: <dir>)` only when live_daemon_proof reached
 # its own last statement and the shell exits 0. Every other exit prints `LABEL e2e: FAIL at <check>
 # after <n>s (evidence: <dir>)` on stderr. lib/run-verdict.sh holds that rule and its reason: bash
@@ -82,6 +84,16 @@
 # with. It needs nothing of this file's.
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# packages/envoy/scripts/lib/nats-host.sh claims the loopback address the broker listens on. It is
+# sourced here, while root is this checkout: busy-relaunch-delivery.sh's negative control calls
+# live_daemon_proof with root at a base tree that may have no such file, and claim_nats_host builds
+# from the checkout the file is in.
+# shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
+# lib/nats-server.sh holds build_nats_server and fetch_nats_release, which require_nats_server
+# puts the nats-server in place with. It needs nothing of this file's.
+# shellcheck source-path=SCRIPTDIR source=nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 # require_dispatch_cli refuses a host where the proof's driver could not run the `dispatch` CLI,
 # with exit 1 and a FAIL line of its own, before the run builds or starts anything: that CLI is
@@ -142,10 +154,16 @@ key_leaks() {
   { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
 }
 
-# The nats-server the run installs when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs. The daemon refuses a nats-server below v2.11.12,
-# v2.12.4 or v2.14.0 (packages/envoy/natsversion).
-nats_version=v2.15.1
+# The nats-server the run builds when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs. The daemon refuses a nats-server below
+# v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's
+# packages/envoy, named here while root is this checkout: a caller may set root to a base tree,
+# whose go.mod can pin another version. A caller may also set nats_version to another release it
+# needs, which must then be the release the nats-server row of .github/ci-tools.yaml pins;
+# nats_pin keeps this file's own, which alone require_nats_server holds to packages/envoy's pin.
+nats_version=v2.15.4
+nats_pin=$nats_version
+nats_envoy=$root/packages/envoy
 
 # The run's state, global rather than live_daemon_proof's own because cleanup reads it from the
 # EXIT trap, after live_daemon_proof has returned.
@@ -171,13 +189,14 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # test binary, from root's packages/daemon into OUT. The driver check builds with it, and so does
 # a caller that builds the driver before the run and hands it over as DRIVER. STAMP, when given
 # and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
-# build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
-# entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
-# daemon with the plugin of another commit, whose number names the entries of main's order.
+# build writes into the binary (`-X` of api.contractOrder). Cross-tree proofs need this order
+# because the paired release's contract numbers follow main's merge order, not entry id order.
+# LEGION_E2E_RACE=1 enables the race detector for this driver without changing other builds.
 build_daemon_driver() {
-  local ldflags=()
+  local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
@@ -202,25 +221,51 @@ require_test_pg_dsn() {
 }
 
 # require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
-# caller's nats_bin to LEGION_E2E_NATS_BIN, or to nats_version installed with `go install` into
-# the run's own GOBIN ($work/bin) when that names none, fails (exit 1) when it can install none or
+# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to nats_version put into the
+# run's own $work/bin: built at nats_envoy's pin (build_nats_server) where nats_version is
+# nats_pin, else the release the nats-server row of .github/ci-tools.yaml pins, refused where that
+# is not nats_version (fetch_nats_release). It fails (exit 1) when it can put none in place or
 # nats_bin names no executable, and notes the server's version.
 require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
   if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into this run's own GOBIN"
-    # The toolchain's own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when
-    # go.set_gobin is true, and, on mise before 2026.9.0, in any shell `mise activate` set up.
-    # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
-    # go refuses.
-    local goroot
-    goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-    GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    note "LEGION_E2E_NATS_BIN names none; putting nats-server $nats_version into $work/bin"
     nats_bin=$work/bin/nats-server
+    if [ "$nats_version" = "$nats_pin" ]; then
+      build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
+        fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    else
+      fetch_nats_release "$nats_version" "$nats_bin" ||
+        fail "could not fetch nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    fi
   fi
   [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
   note "nats-server $("$nats_bin" --version)"
+}
+
+# start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
+start_nats_broker() {
+  mkdir -p "$work/nats-store"
+  # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
+  # below is read back out of the broker's.
+  : >"$evidence/nats.log"
+  : >"$evidence/daemon.log"
+  # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it is
+  # listening: the server binds it before anything else can take it, which no free-port pick can
+  # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
+  # (claim_nats_host), so no client of another stack on this machine reaches the server.
+  claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
+  "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
+  nats_pid=$!
+  for _ in $(seq 1 120); do
+    grep -q 'Server is ready' "$evidence/nats.log" && break
+    kill -0 "$nats_pid" 2>/dev/null || fail "the nats-server exited at startup; see $evidence/nats.log"
+    sleep 0.5
+  done
+  grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
+  port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
+  [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
+  note "JetStream on nats://$nats_host:$port_nats, store $work/nats-store, log $evidence/nats.log"
 }
 
 cleanup() {
@@ -229,6 +274,7 @@ cleanup() {
     kill -TERM "$nats_pid" 2>/dev/null || true
     wait "$nats_pid" 2>/dev/null || true
   fi
+  release_nats_host
   rm -rf "$work"
   # run_verdict prints the run's last line and ends the shell it runs in, here a subshell of its
   # own, so that this shell can then wait until the transcript's tee has written that line and
@@ -269,25 +315,7 @@ live_daemon_proof() {
   pass
 
   begin broker
-  mkdir -p "$work/nats-store"
-  # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
-  # below is read back out of the broker's.
-  : >"$evidence/nats.log"
-  : >"$evidence/daemon.log"
-  # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it is
-  # listening: the server binds it before anything else can take it, which no free-port pick can
-  # promise, and a pod with no `ss` runs the proof all the same.
-  "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
-  nats_pid=$!
-  for _ in $(seq 1 120); do
-    grep -q 'Server is ready' "$evidence/nats.log" && break
-    kill -0 "$nats_pid" 2>/dev/null || fail "the nats-server exited at startup; see $evidence/nats.log"
-    sleep 0.5
-  done
-  grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
-  port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
-  [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
-  note "JetStream on nats://127.0.0.1:$port_nats, store $work/nats-store, log $evidence/nats.log"
+  start_nats_broker
   pass
 
   begin driver
@@ -310,7 +338,7 @@ live_daemon_proof() {
   # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
   # rather than into them.
-  LEGION_E2E_NATS_URL="nats://127.0.0.1:$port_nats" \
+  LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="$timeout" -test.v \

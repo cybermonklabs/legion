@@ -178,6 +178,10 @@ func runAuditScenario(t *testing.T, mode string) {
 	}
 	evidence := os.Getenv(auditEvidenceEnv)
 	if evidence == "" {
+		// Under Bazel, the test's undeclared outputs, which a CI leg keeps beside its test.log.
+		evidence = os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	if evidence == "" {
 		var err error
 		evidence, err = os.MkdirTemp("", "audit-evidence-")
 		if err != nil {

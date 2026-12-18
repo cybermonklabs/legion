@@ -1,7 +1,6 @@
 package subreaper
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -10,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
@@ -41,13 +41,23 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("make this process its descendants' child subreaper: %w", err)
 	}
-	exits := make(chan os.Signal, 1)
-	signal.Notify(exits, syscall.SIGCHLD)
+	// A test of this package may hand the reaper its SIGCHLD events and its retry's clock
+	// (Guard.exits, Guard.clock); production leaves both nil.
+	exits := g.exits
+	if exits == nil {
+		exits = make(chan os.Signal, 1)
+		signal.Notify(exits, syscall.SIGCHLD)
+	}
+	after := time.After
+	if g.clock != nil {
+		after = g.clock.After
+	}
 	ended, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
 		defer signal.Stop(exits)
 		var retry time.Duration
+		woke := "start"
 		for {
 			reaped, err := g.pass()
 			var again <-chan time.Time
@@ -56,19 +66,22 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 				logf("reap this process's exited orphans: %v; trying again in %s", err, retry)
 				// A timer nothing refers to any more is collected (Go 1.23 on), so one left
 				// behind by an event that came first costs nothing.
-				again = time.After(retry)
+				again = after(retry)
 			} else {
 				retry = 0
 			}
 			if g.passed != nil {
-				g.passed(reaped)
+				g.passed(reaped, woke)
 			}
 			select {
 			case <-ended:
 				return
 			case <-exits:
+				woke = "sigchld"
 			case <-g.again:
+				woke = "done"
 			case <-again:
+				woke = "retry"
 			}
 		}
 	}()
@@ -102,8 +115,8 @@ func (g *Guard) pass() ([]int, error) {
 		// Go's os package makes to probe for pidfd support (CLONE_VFORK|CLONE_PIDFD, no exit
 		// signal, waited with WCLONE), is never one this reaps.
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return reaped, fmt.Errorf("reap process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return reaped, fmt.Errorf("reap process %d: %w", pid, f.Err)
 		}
 		if got == pid {
 			reaped = append(reaped, pid)

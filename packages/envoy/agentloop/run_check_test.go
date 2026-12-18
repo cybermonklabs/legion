@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -264,5 +267,185 @@ func TestACheckWithNoModelCallLeftReturnsTheLastReply(t *testing.T) {
 	}
 	if n := len(s.requests()); n != 2 {
 		t.Errorf("%d model calls, want the 2 the bound allows", n)
+	}
+}
+
+// A CallOneOf refusal names the tools the call answering it must call one of: on Chat
+// Completions that call sends tool_choice naming the one, with every tool still offered, or
+// offers several of the ones the request offers alone, with tool_choice "required"; the call
+// before it and the call after it, in the same ask, offer every tool with tool_choice auto, as a
+// refusal naming no tool the request offers leaves every call; and the run's last call still
+// offers none.
+func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testing.T) {
+	t.Parallel()
+	const other = "write"
+	// readCall is a Chat Completions reply that calls the read tool, so the ask goes on to a call
+	// after it.
+	readCall := func() reply {
+		var w sseWriter
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": "call_1", "type": "function",
+			"function": map[string]any{"name": toolName, "arguments": `{"path":"note.txt"}`},
+		}}}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "tool_calls"), nil))
+		w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 1, Completion: 1}.object()))
+		fmt.Fprint(&w, "data: [DONE]\n\n")
+		return reply{body: w.Bytes()}
+	}
+	every := []string{"list", toolName, other}
+	for _, c := range []struct {
+		name  string
+		tools []string
+		calls int
+		// choice is the answering call's tool_choice, and offered its tools.
+		choice  any
+		offered []string
+	}{
+		{name: "one tool", tools: []string{toolName}, calls: 4,
+			choice: map[string]any{"type": "function", "function": map[string]any{"name": toolName}}, offered: every},
+		{name: "two tools", tools: []string{other, toolName, other}, calls: 4, choice: "required", offered: []string{toolName, other}},
+		{name: "a tool the request does not offer", tools: []string{"delete"}, calls: 4, choice: "auto", offered: every},
+		{name: "the run's last call", tools: []string{toolName}, calls: 2, choice: "none", offered: every},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			replies := []reply{chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, refusedAnswer)}
+			if c.calls > 2 {
+				replies = append(replies, readCall())
+			}
+			replies = append(replies, chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, finalAnswer))
+			s := newStandIn(t, replies...)
+			f := newFixture(t, s, OpenAIChat, c.calls)
+			for _, name := range []string{other, "list"} {
+				f.req.Tools = append(f.req.Tools, Tool{
+					Name: name, Description: "Touch a file.",
+					Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+					Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+				})
+			}
+			refused := false
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 1
+			f.req.Check = func(json.RawMessage) error {
+				if refused {
+					return nil
+				}
+				refused = true
+				return CallOneOf{Sentence: askAgainSentence, Tools: c.tools}
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != len(replies) || result.Steps[0].AskedAgain != askAgainSentence {
+				t.Fatalf("result %+v, want the answer of the last call, the first asked again with the sentence", result)
+			}
+			got := s.requests()
+			if len(got) != len(replies) {
+				t.Fatalf("%d model calls, want %d", len(got), len(replies))
+			}
+			names := func(body map[string]any) []string {
+				var out []string
+				tools, _ := body["tools"].([]any)
+				for _, tool := range tools {
+					function, _ := tool.(map[string]any)["function"].(map[string]any)
+					name, _ := function["name"].(string)
+					out = append(out, name)
+				}
+				// The SDK writes a call's tools sorted by name.
+				slices.Sort(out)
+				return out
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				offered, choice := every, any("auto")
+				if i == 1 {
+					offered, choice = c.offered, c.choice
+				}
+				if tools := names(body); !reflect.DeepEqual(tools, offered) {
+					t.Errorf("call %d offered %v, want %v", i+1, tools, offered)
+				}
+				if !reflect.DeepEqual(body["tool_choice"], choice) {
+					t.Errorf("call %d's tool_choice %#v, want %#v", i+1, body["tool_choice"], choice)
+				}
+			}
+		})
+	}
+}
+
+// A model that answers a forced tool choice with a 400 (Claude Opus 5.5 among them) is not sent
+// one: the call answering a CallOneOf offers the named tool alone with tool_choice auto, a reply
+// of it that calls no such tool is asked again with the same sentence before the check reads it,
+// and the run goes on to the call that calls it and the answer after. The control is a model
+// that takes a forced choice, sent one by the same stand-in, which answers it with the 400.
+func TestACallOneOfOnAModelThatRefusesForcedToolUseIsAskedWithAnAutoChoice(t *testing.T) {
+	t.Parallel()
+	answer := func(text string) reply {
+		return anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(text))
+	}
+	for _, c := range []struct {
+		model  string
+		forced bool
+	}{
+		{model: "claude-opus-5-5"},
+		{model: "claude-opus-4-8", forced: true},
+	} {
+		t.Run(c.model, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t,
+				answer(refusedAnswer),
+				answer(refusedAnswer),
+				anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+				answer(finalAnswer),
+			).refusingForcedToolUse()
+			f := newFixture(t, s, AnthropicMessages, 5)
+			f.req.Model.ID = c.model
+			f.req.Tools = append(f.req.Tools, Tool{
+				Name: "write", Description: "Write a file.",
+				Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+				Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+			})
+			checked := 0
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 3
+			f.req.Check = func(value json.RawMessage) error {
+				checked++
+				if string(value) == refusedAnswer {
+					return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
+				}
+				return nil
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := s.requests()
+			if c.forced {
+				if result.Fault != FaultProviderError || result.Status != http.StatusBadRequest || len(got) != 2 {
+					t.Fatalf("result %+v after %d calls, want the stand-in's 400 to the forced choice on the second call", result, len(got))
+				}
+				return
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != 4 {
+				t.Fatalf("result %+v, want the answer of the fourth call: %s", result, result.Detail)
+			}
+			if result.Steps[0].AskedAgain != askAgainSentence || result.Steps[1].AskedAgain != askAgainSentence {
+				t.Errorf("asked again %q and %q, want the CallOneOf's sentence after each of the first two replies", result.Steps[0].AskedAgain, result.Steps[1].AskedAgain)
+			}
+			if checked != 2 {
+				t.Errorf("the check read %d replies, want 2: the first and the answer, not the reply that called no tool", checked)
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				choice, _ := body["tool_choice"].(map[string]any)
+				tools, _ := body["tools"].([]any)
+				want, offered := "auto", 2
+				if i == 1 || i == 2 {
+					offered = 1
+				}
+				if choice["type"] != want || len(tools) != offered {
+					t.Errorf("call %d's tool_choice %v with %d tools, want %s with %d", i+1, choice, len(tools), want, offered)
+				}
+			}
+		})
 	}
 }

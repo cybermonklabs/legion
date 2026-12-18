@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "cipher-judge_lib",
@@ -27,17 +26,16 @@ go_test(
         "replay_test.go",
         "serve_test.go",
     ],
-    data = [
-        ":commands_go_srcs",  # keep
-        "//:go_work",  # keep
-    ],
+    data = [":cipher-judge"],  # keep
     embed = [":cipher-judge_lib"],
-    # Its tests build and run the command with the host go in the checkout (cmdtest, testcheckout),
-    # with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # cmdtest takes cipher-judge from this binary rather than building it with the host go.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "cipher-judge",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :cipher-judge)",
+        }],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/judge/hostile",
@@ -47,12 +45,4 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
     ],
-)
-
-# The command replay_test.go and serve_test.go build with the host go through cmdtest.Build,
-# as its sources (bazel/go:srcs.bzl). The tests run no binary Bazel built.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":cipher-judge"],
 )

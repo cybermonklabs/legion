@@ -236,6 +236,22 @@ func projectsTourSteps() []tourStep {
 			},
 		},
 		{
+			// The tour's server runs no conflict worker, so a valid request answers 200 read=false,
+			// and an unknown repository keeps that answer rather than 404 (ruling A).
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"owner": "tour", "repo": "widgets"},
+					Query: url.Values{
+						"base": {"main"},
+						"from": {"1111111111111111111111111111111111111111"},
+						"to":   {"2222222222222222222222222222222222222222"},
+					},
+					As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/priorities", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.priority(t)

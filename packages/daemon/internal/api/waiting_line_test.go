@@ -135,7 +135,7 @@ func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 // A plugin below waitingLineContract is served no issue carrying `waitingLine`: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole
 // body for a key it does not name, and one built after strips the key, so the strip is what
-// keeps the field from a caller that did not ask for it. The route authenticates nobody, so
+// keeps the field from a caller that did not ask for it. A credential shapes no answer, so
 // it knows that plugin by the pod the request came from: a caller whose pod's claims record a
 // contract below this one is served no issue carrying the field, and a caller whose pod
 // records this contract is served it on every member of the line.
@@ -231,7 +231,7 @@ func mergeWaitsServed(t *testing.T, body []byte) map[string]MergeWaitView {
 // A plugin below mergeWaitContract is served no issue carrying `mergeWait`: one built before
 // sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body for a
 // key it does not name, and one built after strips the key, so the strip is what keeps the object
-// from a caller that did not ask for it. The route authenticates nobody, so it knows that plugin
+// from a caller that did not ask for it. A credential shapes no answer, so it knows that plugin
 // by the pod the request came from: a caller whose pod's claims record a contract below this one
 // is served no issue carrying the key, and a caller whose pod records this contract is served it
 // on every round that waits, with everything the round waits on.
@@ -316,8 +316,7 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 // The texts of packages/daemon are read here; every other text is read out of
 // waiting_line_contract_extract.txt, the copy of their windows committed beside this package.
 // The copy holds those windows in their own bytes, so the scan below reads a section as it read
-// the file. internal/textcheck's TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts
-// holds the copy to the texts.
+// the file. This scan does not compare the copy with those texts.
 //
 // What it does not catch: a number more than 220 bytes from the field's name. A passage that
 // states the boundary a paragraph away from the word `waitingLine` is outside every window this
@@ -405,8 +404,7 @@ type contractDeclaration struct{ file, declares string }
 // comment as in prose (INFRA-4004); a blank line between the two is a paragraph break, and no
 // mention. It is the scanner's one regex, for its windows and its declarations' comments alike,
 // and a test that renumbers a comment in memory finds the numbers to change by it, so that the
-// numbers it changes are the ones the scanner reads. internal/textcheck's waitingLineNamed is this
-// same pattern, written again there for the windows it recomputes the copy from.
+// numbers it changes are the ones the scanner reads.
 var contractNumbers = regexp.MustCompile(`(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`)
 
 // scanContractTexts reads each file the scan names and holds two readings of it to the scan's
@@ -582,9 +580,8 @@ func declarationComment(text, declares string) (start, end int, err error) {
 // number at all.
 //
 // What it proves: that contractNumbers reads a wrapped number in Markdown, in a Go or
-// TypeScript comment and in a YAML scalar, and that the scanner holds it. What it does not: that
-// the copy carries every wrapped window of the shipped texts, which internal/textcheck's
-// TestAContractNumberWrappedOntoTheNextLineYieldsItsWindow and its check of the copy hold.
+// TypeScript comment and in a YAML scalar, and that the scanner holds it. It does not check
+// whether the copy carries every wrapped window of the shipped texts.
 func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
 	stale := waitingLineContract - 1
 	for _, wrapped := range []struct {

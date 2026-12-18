@@ -71,7 +71,9 @@ type SessionResumeRecord struct {
 //
 // Each write draws its own Nats-Msg-Id once (id.New), shared by its resend after a closed
 // connection (Client.sendStored), so no second copy is stored. A later write draws a fresh id
-// of its own even when its body is equal.
+// of its own even when its body is equal. A lost reply, or a replacement that is down, answers
+// the loss at once on the session consumers' client (withLossAtOnce): the delete deletes nothing,
+// and its caller retries once the connection is back with no lock held (Reconnected).
 //
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
@@ -117,7 +119,16 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nats.MsgId(id.New())); err != nil {
+	s.pendingMu.Lock()
+	fault := s.recordFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		err = fault(sessionID)
+	}
+	if err == nil {
+		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, id.New(), nil)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {

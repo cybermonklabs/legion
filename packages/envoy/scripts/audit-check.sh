@@ -19,10 +19,11 @@ usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-onl
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
-merge-base lock/schema baseline; it never replaces the pinned previous image.
+merge-base lock/schema baseline; it never replaces the pinned previous image. Where
+BASELINE_SHA is unset, a scenario takes LEGION_BASE_SHA, the change base a CI leg exports.
 DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker names
-the broker extracted from the pinned production image. A property that needs a
-missing previous serving broker is UNKNOWN.
+the broker extracted from the pinned production image with crane, or else docker. A
+property that needs a missing previous serving broker is UNKNOWN.
 writer and backfill capture the integration base and pinned previous image when
 captures are not supplied, once per build into the build's captures directory, and
 reuse a capture there only when it holds this run's release, inventory, catalog and
@@ -631,9 +632,17 @@ build_mode() (
 		jq -e 'group_by(.label) | all(.[]; length == 1)' "$controls" >/dev/null || { echo 'audit-check: duplicate control label' >&2; return 1; }
 		image="$(<"$module/scripts/testdata/audit-previous-broker-image")"
 		platform="$(go env GOOS)/$(go env GOARCH)"
-		local unavailable='no container runtime'
+		local unavailable='neither crane nor docker on PATH'
 		if [[ "$shared_inputs" == false ]]; then
 			unavailable='not extracted: --checks names only modes that read no previous serving broker'
+		elif command -v crane >/dev/null 2>&1; then
+			# crane reads the image from its registry, so a run with no Docker daemon extracts it too.
+			unavailable='crane could not export the image'
+			mkdir -p "$work/previous-root" || return 1
+			if crane export --platform "$platform" "$image" - 2>"$out/previous/extract.log" |
+				tar -xf - -C "$work/previous-root" usr/local/bin/envoy-broker usr/local/bin/agent-secrets >>"$out/previous/extract.log" 2>&1 &&
+				mv "$work/previous-root/usr/local/bin/envoy-broker" "$out/previous/broker" &&
+				mv "$work/previous-root/usr/local/bin/agent-secrets" "$out/previous/agent-secrets"; then previous="$out/previous/broker"; fi
 		elif command -v docker >/dev/null 2>&1; then
 			unavailable='container runtime or image extraction failed'
 			if docker pull --platform "$platform" "$image" >"$out/previous/extract.log" 2>&1 && container="$(docker create --platform "$platform" "$image")"; then
@@ -919,6 +928,8 @@ scenario_mode() {
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
+	# The children's merge-base builds (internal/testbaseline) read BASELINE_SHA alone.
+	if [[ -z "${BASELINE_SHA:-}" && -n "${LEGION_BASE_SHA:-}" ]]; then export BASELINE_SHA="$LEGION_BASE_SHA"; fi
 	local property head broker client source verdict status failure=0 unknown=0 head_ok=true capacity="" head_manifest
 	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" ]]; then echo 'UNKNOWN: manifest or driver missing'; return 3; fi
 	# architecture runs the checker and its coverage helper over note files alone.

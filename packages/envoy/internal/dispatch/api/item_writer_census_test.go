@@ -65,13 +65,12 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
-// share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third, the broker's hold store's five
-// writers share a fourth and the audit partition test helper's two functions share a fifth -
-// and each says why. Everything else on the list holds the item's owner,
-// which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
-// transaction they open are rows of the lock table, which proves it by holding it
+// Nineteen entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' four writers of their version tables share another, the
+// broker's hold store's five writers share a third and the audit partition test helper's two
+// functions share a fourth - and each says why. Everything else on the list holds the item's
+// owner, which is what makes the advisory lock at refs.LockItemOwner enough: those that take it
+// in a transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
 // rest on the lock that caller took, which no test here or there drives; the gap map
 // (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
@@ -102,7 +101,7 @@ var itemRowWriters = map[string]map[string]string{
 		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
 		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
-			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
+			"person's Rewrite as it applies or refines (writeRunRewrite, rewriteDecisionBlock)",
 	},
 	"internal/dispatch/api/broadcasts.go": {
 		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
@@ -228,10 +227,9 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": repoRenamePassException,
-		"nameWrite":    repoRenamePassException,
-		"urlWrite":     repoRenamePassException,
+	"internal/dispatch/store/meaning_vectors_partitions.go": {
+		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
+			"default partition and queues repairs, not item rows",
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -255,18 +253,6 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
-
-// repoRenamePassException is why the boot rename pass's three statement builders are on the
-// census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
-// name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
-// given holds one of the stored repository fields repoRenameLines lists, none of them an item
-// row: the pass writes no comment, message or ask and no block-state row of one, so there is no
-// owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
-const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
-	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
-	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
-	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
@@ -466,10 +452,10 @@ const auditPartitionTestException = "none, and none to take: these test-only sta
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the twenty-one entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
-// a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
-// on the census with the lock it takes.
+// a `delete from comments` added tomorrow reds here until its function is on the census with the
+// lock it takes.
 //
 // What it catches is a missing name, in either direction: a writer the scan finds that no entry
 // names, and an entry whose function no longer exists. What it does not catch is the lock. The
@@ -655,12 +641,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
-	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": itemRowNoOwnerLock,
-		"nameWrite":    itemRowNoOwnerLock,
-		"urlWrite":     itemRowNoOwnerLock,
-	},
+	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each

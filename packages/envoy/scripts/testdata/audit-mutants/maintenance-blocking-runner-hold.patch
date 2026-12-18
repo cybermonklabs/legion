@@ -2,7 +2,7 @@
 # must fail: migration-runner-idle
 --- a/packages/envoy/internal/cipher/store/migrate.go
 +++ b/packages/envoy/internal/cipher/store/migrate.go
-@@ -165,5 +165,6 @@
+@@ -214,5 +214,6 @@
  		var acquired bool
 -		release, acquired, err = advisory.TryHold(ctx, runner.Conn(), advisory.MigrationRunner())
 +		release, err = advisory.Hold(ctx, runner.Conn(), advisory.MigrationRunner())

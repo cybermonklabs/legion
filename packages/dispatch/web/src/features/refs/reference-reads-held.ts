@@ -10,7 +10,8 @@ import { createContext } from "react";
  * Held readers keep their observers unsubscribed (`subscribed: false`): they read the cache at
  * render without asking or following cache changes. A cached target is named; an unread target
  * stays pending, never missing. Shared queries therefore notify no far-off cards. Polling stays
- * off, and bodies replace reference and picture portals with their words.
+ * off, a held agent registry reader puts no session or role in the page's states set
+ * (`useAgentRegistry`), and bodies replace reference and picture portals with their words.
  *
  * When it turns false the observer subscribes, which asks what a mount asks (`REFERENCE_READ`):
  * a held read starts as a read made after mount does (`useReferenceQuery`), so a target that

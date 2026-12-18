@@ -86,12 +86,7 @@ import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import {
-  listedRequests,
-  type ReviewedRoute,
-  reviewRoutes,
-  waitForRouteSettled,
-} from "./review-routes";
+import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -231,39 +226,7 @@ const ROUTES_PER_ROW = 2;
  *  nothing a reviewed page draws. */
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
-/** The route group of `route`: the first segment of the router path it stands for, so the
- *  pages of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
-function routeGroup(route: ReviewedRoute): string {
-  return route.pattern.split("/")[1] ?? route.pattern;
-}
-
-/**
- * Every reviewed route of `e2e/review-routes.ts`, in rows of at most `ROUTES_PER_ROW`, in the
- * list's order: a group's routes share a row, consecutive groups share one while they fit, and a
- * group larger than a row is split into rows of its own, whose last part may share the next
- * group's row. No route is left out.
- */
-function routeRows(): ReviewedRoute[][] {
-  const groups: ReviewedRoute[][] = [];
-  for (const route of reviewRoutes) {
-    if (route.kind !== "reviewed") continue;
-    const group = groups.find((held) => routeGroup(held[0]) === routeGroup(route));
-    if (group === undefined) groups.push([route]);
-    else group.push(route);
-  }
-  const rows: ReviewedRoute[][] = [];
-  for (const group of groups) {
-    for (let start = 0; start < group.length; start += ROUTES_PER_ROW) {
-      const part = group.slice(start, start + ROUTES_PER_ROW);
-      const last = rows.at(-1);
-      if (last !== undefined && last.length + part.length <= ROUTES_PER_ROW) last.push(...part);
-      else rows.push(part);
-    }
-  }
-  return rows;
-}
-
-for (const routes of routeRows()) {
+for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
   // SLOW(>=2s): the review corpus, then for each route a refused change made on the issues table,
   // a load with both floats and three settled readings of the foot, each at the end of every

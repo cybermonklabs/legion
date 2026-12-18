@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -16,6 +16,7 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -23,6 +24,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
@@ -299,6 +301,7 @@ type DrawnBody = RenderResult & {
 function renderBody(
   root: TreeNode,
   {
+    addressActs,
     client: given,
     container,
     plan,
@@ -307,6 +310,7 @@ function renderBody(
     reveal,
     written,
   }: {
+    addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
     plan?: readonly TreeNode[];
@@ -345,8 +349,9 @@ function renderBody(
                 <IssueScope />
                 <Place />
                 <Publisher published={names} />
-                <ViewStage>
+                <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
                   <PlanFilterBody
+                    {...(addressActs === undefined ? {} : { addressActs })}
                     artifacts={artifacts}
                     context={new Set()}
                     emptyLine={EMPTY_STATE_LINES.plan}
@@ -784,6 +789,39 @@ test("an address opened before the reads answer lands on its step once they answ
     ).toBe(D("t2"));
   } finally {
     refused.unmount();
+  }
+});
+
+test("a Plan address whose chart row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const acts = abortOnReaderAct();
+  const view = renderBody(root, {
+    addressActs: { current: acts },
+    reads: { state: "waiting" },
+    reveal: [root, named],
+  });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.redraw(root, ANSWERED));
+    await settled();
+    await aFrame();
+    expect(view.container.querySelector(`[data-node-id="${named.id}"]`)).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    acts.abort();
+    control.remove();
   }
 });
 
@@ -1672,7 +1710,7 @@ test("a Retry drawn while the element around the view holds the focus takes it",
   const root = issue([task("t1")]);
   const view = renderBody(root, { container: main, reads: { state: "waiting" } });
   try {
-    act(() => main.focus());
+    act(() => focusPageMain(main));
     expect(document.activeElement).toBe(main);
     view.redraw(root, failed([], "plan"));
     await settled();

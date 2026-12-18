@@ -2,7 +2,7 @@
 # must fail: migration-runner-backend-disposal
 --- a/packages/envoy/internal/cipher/store/migrate.go
 +++ b/packages/envoy/internal/cipher/store/migrate.go
-@@ -184,7 +184,8 @@
+@@ -228,7 +228,8 @@
  func closeMigrationRunner(ctx context.Context, conn *pgxpool.Conn) {
  	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
  	defer cancel()

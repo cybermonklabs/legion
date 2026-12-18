@@ -27,7 +27,7 @@ func TestNoCipherFileButTheHelperTakesAnAdvisoryLock(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || filepath.Dir(path) == "." {
 				return nil
 			}
 			rel, err := filepath.Rel(root, path)
@@ -70,8 +70,8 @@ func TestNoTwoLockClassesShareAKeyOrPrefix(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool)
 	all := Classes()
-	if len(all) != 9 {
-		t.Fatalf("classes = %d, want eight deployed classes and migration-runner", len(all))
+	if len(all) != 11 {
+		t.Fatalf("classes = %d, want ten deployed classes and migration-runner", len(all))
 	}
 	for i, a := range all {
 		if seen[a.Name] {
@@ -141,6 +141,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			args []any
 		}{
 			{Migrate(), "$1::bigint", []any{int64(8330001)}},
+			{MixedMigration(), "$1::bigint", []any{int64(8330002)}},
 			{Serving(), "$1::bigint", []any{int64(8330019)}},
 			{LauncherKey(input), "hashtextextended('launcher-key ' || $1, 0)", []any{input}},
 			{PendingNames(enrollment, input), "hashtextextended($1, 0)", []any{string(pending)}},
@@ -149,6 +150,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			{ProjectStandingMissing(), "hashtextextended($1, 0)", []any{"project-standing:missing"}},
 			{StoretestTemplate(), "hashtext($1)", []any{"envoy broker storetest template"}},
 			{MigrationRunner(), "hashtextextended('cipher-migration-runner:', 0)", nil},
+			{OnePasswordBudget(), "$1::bigint", []any{int64(8330042)}},
 		}
 		seen := make(map[int64]string)
 		for _, row := range rows {

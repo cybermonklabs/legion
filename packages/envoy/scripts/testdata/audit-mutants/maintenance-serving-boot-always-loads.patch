@@ -1,0 +1,13 @@
+# check: c-maintenance-prerequisite
+# must fail: closed-set-boot-release
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -275,7 +275,7 @@
+ // migrate is the serving boot: it builds only the closed numbered set's concurrent files, and
+ // never applies a later file ahead of any other non-transactional file that remains pending.
+ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
+-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
++	migrations, err := pgmigrate.Load(fsys, "migrations")
+ 	if err != nil {
+ 		return fmt.Errorf("migrations refused, none applied: %w", err)
+ 	}

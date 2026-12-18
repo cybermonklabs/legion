@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -153,26 +152,32 @@ func readSettingsFile(path string) (map[string]string, []string) {
 
 // descriptorLine is the line `policy-config descriptor` prints for inputs, RFC 8785 throughout
 // (policy.CanonicalJSON): descriptor_version, digest (policy.Configuration.Descriptor, the one
-// function the boot computes it with), inputs, the canonical inputs that digest covers, and
-// defaulted, which it does not.
+// function the boot computes it with), inputs, the canonical inputs that digest covers
+// (policy.Configuration.Inputs at policy.DescriptorVersion), and defaulted, which it does not.
 func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 	_, digest, err := inputs.Configuration.Descriptor()
 	if err != nil {
 		return nil, err
 	}
+	members, err := inputs.Configuration.Inputs(policy.DescriptorVersion)
+	if err != nil {
+		return nil, err
+	}
 	return policy.CanonicalJSON(struct {
-		Defaulted []string             `json:"defaulted"`
-		Version   int                  `json:"descriptor_version"`
-		Digest    string               `json:"digest"`
-		Inputs    policy.Configuration `json:"inputs"`
-	}{inputs.Defaulted, policy.DescriptorVersion, digest, inputs.Configuration.Resolved()})
+		Defaulted []string                  `json:"defaulted"`
+		Version   int                       `json:"descriptor_version"`
+		Digest    string                    `json:"digest"`
+		Inputs    map[string]jsontext.Value `json:"inputs"`
+	}{inputs.Defaulted, policy.DescriptorVersion, digest, members})
 }
 
 // configDescriptor is one descriptor file profiles check's --config or --against-config names, as
-// readDescriptorFile read it and recomputed its digest.
+// readDescriptorFile read it and recomputed its digest: its version, its digest and its canonical
+// inputs, each member by name (policy.Configuration.Inputs at its version).
 type configDescriptor struct {
-	digest string
-	inputs policy.Configuration
+	version int
+	digest  string
+	inputs  map[string]jsontext.Value
 }
 
 // descriptorMembers are the members of the line policy-config descriptor prints, each of which a
@@ -183,9 +188,10 @@ var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "i
 // holds it to what that command prints: one JSON object of the four members, a descriptor_version
 // this binary reads (a version member, policy.VersionMember, from 1 through
 // policy.DescriptorVersion; a newer one is refused, naming the image to run the check with),
-// inputs that are that version's canonical inputs, each member present with its type, and a
-// digest that is the one its descriptor_version and inputs give (policy.Configuration.Descriptor).
-// defaulted is read for its type and compared by nothing.
+// inputs that are that version's canonical inputs (policy.Configuration.Inputs), each member
+// present with its type and none a later version added, and a digest that is the one its
+// descriptor_version and inputs give (policy.Configuration.DescriptorOf). defaulted is read for its
+// type and compared by nothing.
 func readDescriptorFile(path string) (configDescriptor, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -217,22 +223,26 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if object["defaulted"].Kind() != '[' || jsonv2.Unmarshal(object["defaulted"], &defaulted) != nil || slices.Contains(defaulted, "") {
 		return configDescriptor{}, fmt.Errorf("%s: defaulted is not an array of setting names", path)
 	}
-	var d configDescriptor
+	d := configDescriptor{version: version}
 	if object["digest"].Kind() != '"' || jsonv2.Unmarshal(object["digest"], &d.digest) != nil {
 		return configDescriptor{}, fmt.Errorf("%s: digest is not a string", path)
 	}
-	// Version 1, the one version this binary reads: the inputs are policy.Configuration, held to
-	// its canonical form, so a member left out, given twice, of another type or added is refused
-	// rather than read as its zero value.
+	// The inputs are policy.Configuration as the file's version holds it, held to that version's
+	// canonical form, so a member left out, given twice, of another type, added, or added only by
+	// a later version is refused rather than read as its zero value.
+	var configuration policy.Configuration
 	raw := object["inputs"].Clone()
-	if raw.Kind() != '{' || jsonv2.Unmarshal(raw, &d.inputs, jsonv2.RejectUnknownMembers(true)) != nil || raw.Canonicalize() != nil {
+	if raw.Kind() != '{' || jsonv2.Unmarshal(raw, &configuration, jsonv2.RejectUnknownMembers(true)) != nil || raw.Canonicalize() != nil {
 		return configDescriptor{}, fmt.Errorf("%s: inputs is not the inputs of descriptor_version %d", path, version)
 	}
-	canonical, err := policy.CanonicalJSON(d.inputs.Resolved())
+	if d.inputs, err = configuration.Inputs(version); err != nil {
+		return configDescriptor{}, fmt.Errorf("%s: %w", path, err)
+	}
+	canonical, err := policy.CanonicalJSON(d.inputs)
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return configDescriptor{}, fmt.Errorf("%s: inputs is not the canonical inputs of descriptor_version %d, each member once, with its type, as %s prints them", path, version, policyDescriptorName)
 	}
-	_, recomputed, err := d.inputs.Descriptor()
+	_, recomputed, err := configuration.DescriptorOf(version)
 	if err != nil {
 		return configDescriptor{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -242,36 +252,34 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	return d, nil
 }
 
-// configurationChanges is each member of the descriptor's inputs whose value differs between old
-// and now, in member order, as "<member> <old> → <new>", each value as its canonical JSON.
-func configurationChanges(old, now configDescriptor) ([]string, error) {
-	was, err := canonicalMembers(old.inputs.Resolved(), "the canonical inputs are not one JSON object")
-	if err != nil {
-		return nil, err
-	}
-	is, err := canonicalMembers(now.inputs.Resolved(), "the canonical inputs are not one JSON object")
-	if err != nil {
-		return nil, err
-	}
+// configurationChanges is how old and now differ, in order: "descriptor_version <old> → <new>"
+// where the two versions differ, then each member of either's inputs whose value differs, in member
+// order, as "<member> <old> → <new>", each value as its canonical JSON and a member one version
+// does not hold as absent.
+func configurationChanges(old, now configDescriptor) []string {
+	was, is := old.inputs, now.inputs
 	var changes []string
-	for _, name := range slices.Sorted(maps.Keys(is)) {
-		if !bytes.Equal(was[name], is[name]) {
-			changes = append(changes, fmt.Sprintf("%s %s → %s", name, was[name], is[name]))
-		}
+	if old.version != now.version {
+		changes = append(changes, fmt.Sprintf("descriptor_version %d → %d", old.version, now.version))
 	}
-	return changes, nil
+	members := maps.Clone(is)
+	maps.Copy(members, was)
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		before, wasHeld := was[name]
+		after, isHeld := is[name]
+		if wasHeld && isHeld && bytes.Equal(before, after) {
+			continue
+		}
+		changes = append(changes, fmt.Sprintf("%s %s → %s", name, inputValue(before, wasHeld), inputValue(after, isHeld)))
+	}
+	return changes
 }
 
-// canonicalMembers is each member of v's RFC 8785 JSON (policy.CanonicalJSON) by name, its value
-// as its RFC 8785 JSON, or refusal where that JSON is not one object.
-func canonicalMembers(v any, refusal string) (map[string]jsontext.Value, error) {
-	data, err := policy.CanonicalJSON(v)
-	if err != nil {
-		return nil, err
+// inputValue is a member's canonical JSON as a configuration change writes it, or absent where
+// the descriptor's version does not hold the member.
+func inputValue(value jsontext.Value, held bool) string {
+	if !held {
+		return "absent"
 	}
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(data, &members); err != nil {
-		return nil, errors.New(refusal)
-	}
-	return members, nil
+	return string(value)
 }

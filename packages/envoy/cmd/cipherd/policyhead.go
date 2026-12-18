@@ -123,12 +123,12 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stdout, "%s\n", line)
 		return 0
 	}
-	was, err := canonicalMembers(referenceIdentity, "the canonical identity is not one JSON object")
+	was, err := policy.CanonicalMembers(referenceIdentity)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
 		return exitUnknown
 	}
-	is, err := canonicalMembers(identity, "the canonical identity is not one JSON object")
+	is, err := policy.CanonicalMembers(identity)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
 		return exitUnknown

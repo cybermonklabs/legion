@@ -37,6 +37,9 @@
     },
     "total": {
       "type": "integer"
+    },
+    "total_capped": {
+      "type": "boolean"
     }
   },
   "required": [

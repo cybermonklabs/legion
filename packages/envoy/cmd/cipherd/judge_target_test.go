@@ -392,7 +392,7 @@ type judgeStart struct {
 // whose output is the judge's log, and the prompt digest.
 func startJudge(t *testing.T, s judgeStart) (*cmdtest.Process, string) {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge"), Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge")})
 	out, err := exec.Command(binary, "prompt-digest").Output()
 	if err != nil {
 		t.Fatalf("cipher-judge prompt-digest: %v", err)
@@ -916,7 +916,7 @@ func TestAJudgedGrantWritesOnlyItsTarget(t *testing.T) {
 
 func (r *targetRig) failedCandidateReplay(t *testing.T) {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge"), Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge")})
 	dir := t.TempDir()
 	report, admitted := filepath.Join(dir, "report.json"), filepath.Join(dir, "admitted.json")
 	cmd := exec.CommandContext(testwait.Context(t), binary, "replay", "--key", targetCandidate, "--report", report, "--admitted", admitted)

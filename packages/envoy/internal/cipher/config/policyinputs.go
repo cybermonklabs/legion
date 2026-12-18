@@ -13,15 +13,15 @@ import (
 )
 
 // optionalPolicySettings are the settings of LoadPolicyInputs that take a default when given ""
-// (PolicyInputs.Defaulted): the store's name, the second prefix, the service sets, the project
-// check, the sign-in, uppercase-names and GitHub-field switches and lists, and, beside them, each
-// provider's service bindings (boot.ServiceBindingSettings). BROKER_SECRETS_PREFIX and each
-// store's own variables are not among them: a store requires its own, and refuses another
-// store's.
+// (PolicyInputs.Defaulted): the store's name, the second prefix, the service sets, the azure-login
+// secret, the project check, the sign-in, uppercase-names and GitHub-field switches and lists,
+// and, beside them, each provider's service bindings (boot.ServiceBindingSettings).
+// BROKER_SECRETS_PREFIX and each store's own variables are not among them: a store requires its
+// own, and refuses another store's.
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
 	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_SERVICE_ENROLLERS", "BROKER_SERVICE_ACCOUNT_SECRETS",
-	"BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
+	"BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
 	gitHubAppFieldSetting, gitHubAppFieldRequestersSetting, gitHubAppFieldSecretsSetting,
 }
 
@@ -109,7 +109,9 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	}
 	// The store comes from the registry; each store parses its own variables (ParseConfig, below)
 	// and every other store's are refused, so a deployment moved between stores cannot keep the
-	// old store's settings and silently mean nothing by them.
+	// old store's settings and silently mean nothing by them. The name is read in orDefault's form,
+	// the one the configuration reference reads a default from (cmd/cipher-refgen), and storeName
+	// keeps it as set, for the refusal of an unset name.
 	storeName := getenv("BROKER_SECRETS_STORE")
 	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
 	if err != nil {
@@ -118,15 +120,8 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 		}
 		return PolicyInputs{}, err
 	}
-	for _, other := range backends.All() {
-		if other.Name() == backend.Name() {
-			continue
-		}
-		for _, variable := range other.Variables() {
-			if getenv(variable) != "" {
-				return PolicyInputs{}, fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
-			}
-		}
+	if err := refuseOtherStores(getenv, backend, secretstore.Backend.Variables); err != nil {
+		return PolicyInputs{}, err
 	}
 	prefix := getenv("BROKER_SECRETS_PREFIX")
 	if err := requiredSetting("BROKER_SECRETS_PREFIX", prefix); err != nil {
@@ -161,6 +156,13 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return PolicyInputs{}, err
 	}
+	// The name is compared as given with the stored secret a release reads, so it is held to an
+	// agent-secret name, as each stored name is.
+	if c.AzureLoginSecret = getenv("BROKER_AZURE_LOGIN_SECRET"); c.AzureLoginSecret != "" {
+		if _, err := policy.NameToSlug(c.AzureLoginSecret); err != nil {
+			return PolicyInputs{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
+		}
+	}
 	// The URL alone decides whether the project check is configured; that it comes with its token
 	// file is Load's cross-check, since the file's path is a credential's.
 	if p.ProjectAccessURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_URL")), "/"); p.ProjectAccessURL != "" {
@@ -191,4 +193,37 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	}
 	slices.Sort(p.Defaulted)
 	return p, nil
+}
+
+// openStoreSettings reads the store's open settings (secretstore.Backend.ParseOpen) into secrets,
+// the policy parse's configuration of the store, and refuses each other store's
+// (Backend.OpenVariables) as the parse refuses another store's policy settings. They are a
+// credential's file and a runtime budget, no policy input, so LoadPolicyInputs reads none of them
+// and Load reads them here, at boot, before the store opens.
+func openStoreSettings(getenv func(string) string, secrets secretstore.Config) (secretstore.Config, error) {
+	backend, err := lookupStore(secrets.Store())
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseOtherStores(getenv, backend, secretstore.Backend.OpenVariables); err != nil {
+		return nil, err
+	}
+	return backend.ParseOpen(secrets, getenv)
+}
+
+// refuseOtherStores refuses the first variable set in getenv that variables lists for a store
+// other than backend: the policy parse asks it of each store's policy settings
+// (Backend.Variables), and Load of each store's open settings (Backend.OpenVariables).
+func refuseOtherStores(getenv func(string) string, backend secretstore.Backend, variables func(secretstore.Backend) []string) error {
+	for _, other := range backends.All() {
+		if other.Name() == backend.Name() {
+			continue
+		}
+		for _, variable := range variables(other) {
+			if getenv(variable) != "" {
+				return fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
+			}
+		}
+	}
+	return nil
 }

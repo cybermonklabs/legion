@@ -20,6 +20,7 @@ go_library(
         "person_subject.go",
         "policy_revisions.go",
         "project_standing.go",
+        "secretstore_database.go",
         "session_lock.go",
         "signin_status.go",
         "store.go",
@@ -36,9 +37,11 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/migrationid",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -74,28 +77,33 @@ go_test(
         "guards_search_path_test.go",
         "iam_test.go",
         "identity_test.go",
+        "migrate_compatibility_test.go",
         "migrate_guard_test.go",
         "migrate_maintenance_test.go",
+        "migrate_parse_log_test.go",
         "migrate_runner_relay_test.go",
         "migrate_runner_test.go",
+        "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
+        "person_signin_plan_test.go",
         "person_signin_test.go",
         "person_standing_test.go",
         "person_subject_test.go",
         "policy_revisions_test.go",
         "project_standing_test.go",
+        "refresh_tokens_redeemable_test.go",
         "signin_status_test.go",
         "store_test.go",
         "token_issuer_test.go",
         "workpool_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     # The writer source invariant reads sibling fixture test files.
     data = ["//packages/envoy:tree"],  # keep
     embed = [":store"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
-    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/ciphertest/pgrelay",

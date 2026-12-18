@@ -1,8 +1,8 @@
 import { hashKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { onQuote } from "../threads/quote-reply";
+import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
   AskReplyComposer,
@@ -12,6 +12,7 @@ import {
   UnsentReply,
   useUnsentReply,
 } from "./AskThread";
+import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
 
 /** The collapsed thread takes the thread's inputs, but owns when its composer is shown.
  *  The host's order places its disclosure and composer (`composerFirst`). */
@@ -43,28 +44,42 @@ export function AskThreadDisclosure({
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
-  // A Quote reply opens Write a reply; the box takes the words as it mounts (`AskReplyComposer`).
+  const retry = useRef<HTMLButtonElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const quoteName = quote === undefined ? undefined : hashKey(quote.key);
-  useEffect(
-    () => (quoteName === undefined ? undefined : onQuote(quoteName, () => setComposerOpen(true))),
-    [quoteName]
-  );
+  const openComposer = useCallback(() => setComposerOpen(true), []);
+  const {
+    quiet: quietQuote,
+    recoveryPlace,
+    region,
+    retried,
+    takeQuoteFocus,
+  } = useQuoteRecovery({
+    openComposer,
+    quoteName,
+    retry,
+    toggle,
+  });
   const unsentReply = useUnsentReply(ask);
   if (thread.isError) {
     const message =
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
-      <button
-        aria-expanded="false"
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={() => {
-          void thread.refetch();
-        }}
-        title={message}
-        type="button"
-      >
-        Replies unavailable — retry
-      </button>
+      <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
+        <button
+          aria-expanded="false"
+          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+          onClick={() => {
+            retried();
+            void thread.refetch();
+          }}
+          ref={retry}
+          title={message}
+          type="button"
+        >
+          Replies unavailable — retry
+        </button>
+      </QuoteRecoveryPlace>
     );
   }
 
@@ -108,27 +123,42 @@ export function AskThreadDisclosure({
         aria-expanded={composerOpen}
         className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
         onClick={() => setComposerOpen((open) => !open)}
+        ref={toggle}
         type="button"
       >
         Write a reply
       </button>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
-          <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
+          <AskReplyComposer
+            ask={ask}
+            quoteKey={quote?.key}
+            takeQuoteFocus={takeQuoteFocus}
+            uploadOwner={uploadOwner}
+          />
         </div>
       ) : null}
     </>
   );
 
-  return composerFirst(order) ? (
-    <>
-      {composer}
-      {threadNode}
-    </>
-  ) : (
-    <>
-      {threadNode}
-      {composer}
-    </>
+  return (
+    <QuoteRecoveryPlace
+      pending={composerOpen && takesReply(ask) && quoteWaiting(quoteName)}
+      quiet={quietQuote}
+      ref={recoveryPlace}
+      region={region}
+    >
+      {composerFirst(order) ? (
+        <>
+          {composer}
+          {threadNode}
+        </>
+      ) : (
+        <>
+          {threadNode}
+          {composer}
+        </>
+      )}
+    </QuoteRecoveryPlace>
   );
 }

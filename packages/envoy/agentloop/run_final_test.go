@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // finalSchema is the form a Final reply must take, and finalAnswer one reply of that form.
@@ -61,6 +63,96 @@ func TestALengthFaultsDetailNamesTheProvidersOwnReason(t *testing.T) {
 				t.Errorf("the detail is %q, want the provider's own reason %q in it", result.Detail, stopReason)
 			}
 		})
+	}
+}
+
+// A model call whose response body ends cleanly before its stop event - a proxy that ends its
+// response when its upstream breaks, or a connection-close body cut at a FIN - is a stream that
+// broke, not an answer: the run ends with FaultProviderError, and neither its prose nor an object
+// it held is the run's answer.
+func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
+	t.Parallel()
+	// upTo is the body as the provider sent it, cut cleanly where the event that holds mark
+	// starts: every delta before it is there, the stop and every event after it are not.
+	upTo := func(r reply, mark string) reply {
+		at := bytes.Index(r.body, []byte(mark))
+		start := bytes.LastIndex(r.body[:at], []byte("event: "))
+		return reply{body: r.body[:start]}
+	}
+	for _, c := range []struct {
+		name  string
+		kind  Kind
+		final json.RawMessage
+		cut   reply
+	}{
+		{"anthropic free text", AnthropicMessages, nil, upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts("The deploy finished and every check passed, except the", " migration, which failed.")), `"content_block_stop"`)},
+		{"anthropic whole object", AnthropicMessages, json.RawMessage(proseSchema), upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts(`{"prose":"The deploy `, `finished."}`)), `"content_block_stop"`)},
+		{"chat free text", OpenAIChat, nil, upTo(chatStream("stop", chatUsage{Prompt: 10, Completion: 5},
+			"The deploy finished and every check passed, except the", " migration, which failed."), `"finish_reason":"stop"`)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, newStandIn(t, c.cut), c.kind, 1)
+			f.req.Final = c.final
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := ""
+			if len(result.Steps) > 0 {
+				finish = result.Steps[0].Finish
+			}
+			if result.Fault != FaultProviderError || result.Value != nil {
+				t.Fatalf("fault %q (%s), step finish %q, text %q, value %s: want provider_error and no answer for a stream that ended before its stop event",
+					result.Fault, result.Detail, finish, result.Text, result.Value)
+			}
+		})
+	}
+}
+
+// No snapshot reaches OnPartial after Run returns: the run waits for the snapshots' own stream,
+// so a caller that writes its terminal frame once Run returns writes it after every snapshot.
+func TestNoSnapshotReachesOnPartialAfterRunReturns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, proseDeltas...)), OpenAIChat, 1)
+	f.req.Tools, f.req.Final = nil, json.RawMessage(proseSchema)
+	var told atomic.Int64
+	f.req.OnPartial = func(int, json.RawMessage) error {
+		time.Sleep(20 * time.Millisecond)
+		told.Add(1)
+		return nil
+	}
+	if _, err := Run(context.Background(), f.req); err != nil {
+		t.Fatal(err)
+	}
+	atReturn := told.Load()
+	time.Sleep(300 * time.Millisecond)
+	if after := told.Load(); after != atReturn || atReturn == 0 {
+		t.Fatalf("OnPartial was told %d snapshots by the time Run returned and %d after, want them all before it returned", atReturn, after)
+	}
+}
+
+// A call that is not the run's last, cut cleanly after a whole tool_use block and before its
+// message_stop, is a stream that broke too: the run ends with FaultProviderError before the tool
+// runs, and the whole call after it is never made.
+func TestAToolCallCutBeforeItsStopEventRunsNoTool(t *testing.T) {
+	t.Parallel()
+	toolCall := anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5},
+		anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"}))
+	cut := reply{body: toolCall.body[:bytes.Index(toolCall.body, []byte("event: message_delta"))]}
+	s := newStandIn(t, cut, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText(finalAnswer)))
+	f := newFixture(t, s, AnthropicMessages, 3)
+	ran := 0
+	f.req.Tools[0].Run = func(context.Context, ToolCall) (string, bool) { ran++; return "plum", false }
+	result, err := Run(context.Background(), f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != FaultProviderError || ran != 0 || len(s.requests()) != 1 {
+		t.Fatalf("fault %q (%s), the tool ran %d times over %d calls: want provider_error, no tool run and one call",
+			result.Fault, result.Detail, ran, len(s.requests()))
 	}
 }
 
@@ -252,6 +344,45 @@ func TestACutPastCallAgainIsALengthFault(t *testing.T) {
 				t.Errorf("usage %+v, want every cut call's 4000 output tokens", u)
 			}
 		})
+	}
+}
+
+// The call answering a CallOneOf refusal that is cut and made again is made again still offering
+// only the tool the refusal named. A forced choice the SDK holds itself (a reply with no call of
+// the tool is its error), so the cut that reaches this path is a model that takes no forced choice
+// answering in prose.
+func TestACutCallAnsweringACallOneOfIsMadeAgainRequiringItsTool(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t,
+		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(refusedAnswer)),
+		anthropicStream("max_tokens", anthropicUsage{Input: 1, Output: 4000}, anthropicText(cutAnswer)),
+		anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(finalAnswer)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 5)
+	f.req.Model.ID = "claude-opus-5-5"
+	f.req.Tools = append(f.req.Tools, Tool{
+		Name: "write", Description: "Write a file.",
+		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+		Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+	})
+	f.req.Final, f.req.AskAgain, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), 1, 1
+	f.req.Check = func(value json.RawMessage) error {
+		if string(value) == refusedAnswer {
+			return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
+		}
+		return nil
+	}
+	result, err := Run(context.Background(), f.req)
+	if err != nil || result.Fault != "" || string(result.Value) != finalAnswer {
+		t.Fatalf("result %+v, %v: want the answer of the fourth call", result, err)
+	}
+	got := s.requests()
+	for _, call := range []int{1, 2} {
+		tools, _ := got[call].decoded(t)["tools"].([]any)
+		if len(tools) != 1 {
+			t.Errorf("call %d offered %d tools, want only %s", call+1, len(tools), toolName)
+		}
 	}
 }
 

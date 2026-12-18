@@ -62,10 +62,9 @@ neither (`<service account>==`): such a token acts as the account itself, names 
 service, and Dispatch records its writes under that account. An entry of that setting that names a
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
-`legion-status` too. Dispatch reads that scope (`DISPATCH_LEGION_STATUS_SCOPE`): where that setting
-is on, a write of a Legion issue's status needs it or the `person` scope, but for a status write of
-the architect of an issue above, which writes with its own broker token. No other token the exchange
-mints holds `legion-status`, whatever session it carries. A job entry, of
+`legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
+records, its plans and its role-holder publications. No other token the exchange mints holds
+`legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
@@ -92,7 +91,7 @@ for `read` is refused `invalid_request`: a job's token is minted whole, with no 
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
-`legion-status`, so a Legion daemon's read token writes no status either. The trade may
+`legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
 Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
@@ -628,8 +627,11 @@ marked with tags or annotations:
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
-  ids of the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, released with the
-  broker's projected Azure token for verified human approvals or eligible judge-tier airlock exchange grants, `google-service-account` for one Google
+  ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
+  ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
+  is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
+  broker's own projected Azure token for verified human approvals or eligible judge-tier airlock
+  exchange grants, `google-service-account` for one Google
   service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account. For each of the last two, the
   account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
@@ -670,15 +672,24 @@ marked with tags or annotations:
   ask and the owner approves each request; an agent-tier one may not, and neither may a secret the
   deployment binds to a `dev-<name>` account, at either tier, since that token is one person's own.
   Set the list with `agent-secrets secret create|retag --requesters "<email> <service>"`.
-- **`scopes`** is optional, read on a `google-service-account` secret and refused on any other
-  type (`scopes-type`). It lists the OAuth scopes the minted token carries, each the part of a
-  Google scope after `https://www.googleapis.com/auth/`, separated by spaces
-  (`cloud-platform bigquery`). A secret without it mints the `cloud-platform` scope alone, which
-  is what every such secret minted before the tag existed. The list is in the fingerprint of the
-  secret by its own name and of each profile of it with no `google` block of its own, so a changed
-  list, or the tag added or taken off, ends each live grant decided under the old one at its next
-  release, and the session asks again: a grant never mints at scopes it was not decided under. The
-  names are the short ones because an AWS tag value holds at most 256
+- **`scopes`** is optional, read on a `google-service-account` secret and on a `google-login`
+  secret whose owner is a person, and refused on any other secret (`scopes-type`). It lists OAuth
+  scopes, each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by
+  spaces (`cloud-platform bigquery`). On a `google-service-account` secret it is the scopes the
+  minted token carries, and a secret without it mints the `cloud-platform` scope alone, which
+  is what every such secret minted before the tag existed. On a person's `google-login` secret it
+  is the scopes that person's login was consented for: each time the broker mints a token from the
+  login, it reads the token back at Google's tokeninfo endpoint, and releases it only when the
+  token carries exactly those scopes (Google's `email` counts as `userinfo.email`, `profile` as
+  `userinfo.profile`, and `openid`, which reaches no API, may come beside a declared userinfo scope)
+  and acts as the secret's owner. Any other token is refused and given to
+  nobody, so a read login (`cloud-platform.read-only`) never serves a token that also carries
+  `cloud-platform`, and a login consented by another Google account never acts in the owner's
+  name. A `google-login` secret without the tag is minted unchecked. The list is in the
+  fingerprint of the secret by its own name and of each profile of it with no `google` block of
+  its own, so a changed list, or the tag added or taken off, ends each live grant decided under the
+  old one at its next release, and the session asks again: a grant never mints at scopes it was
+  not decided under. The names are the short ones because an AWS tag value holds at most 256
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
@@ -767,10 +778,12 @@ In Secret Manager these fields are annotations rather than labels because a labe
 hold an email (`@` and `.` are outside its alphabet), and the broker compares the owner with a
 Dispatch login byte for byte. An annotation holds the email as it is.
 
-People and agents write the secrets and their tags, not the broker: `agent-secrets secret` creates
-and changes them under whatever cloud credential its environment gives it, in both stores, and the
-store's IAM decides what that credential may change
-([manage a secret](/legion/broker/guides/manage-a-secret/)).
+People and agents write the secrets and their tags: `agent-secrets secret` creates and changes them
+under whatever cloud credential its environment gives it, in both stores, and the store's IAM
+decides what that credential may change
+([manage a secret](/legion/broker/guides/manage-a-secret/)). The one secret the broker writes is a
+person's container, which the person stores through the broker
+([A person's container](#a-persons-container)).
 
 A `requesters` list is read before owner and tier. Where a secret carries one, a session whose
 person it does not name, and a pod whose service it does not name, is denied
@@ -858,7 +871,19 @@ makes and any caller may send right after writing a secret, and a request naming
 broker does not serve yet, which makes it reread that one name before refusing it (up to ten such
 rereads at once per session in each broker process, refilled one every ten seconds:
 `DefaultMissRereads` in `packages/envoy/internal/cipher/requests/machine_state.go`), so a secret
-created a moment ago is served on its first request.
+created a moment ago is served on its first request. On a 1Password store, which keeps to a daily
+budget of requests, that request's reread answers the broker's last good read of the vault.
+It makes no call even if reloads fail and that read is older than six minutes. A secret made
+since without `agent-secrets secret`, as in the 1Password app, is served from the next successful
+reload ([Operate](/legion/broker/operate/#what-to-run)).
+
+The 1Password request budget is a hard ceiling shared by all broker replicas, including Describe
+requests made under an earlier or another replica's larger allowance. Metadata holds earlier
+to reserve requests for value reads. At the ceiling, a reload fails before calling 1Password
+and keeps the policy's last good result; an uncached value read also returns a budget error.
+A value the cache can still serve makes no request and
+keeps its existing freshness rule: the budget never extends the six-minute lifetime of a kept
+value. Calls resume once the moving request window has room.
 
 The reread route tells a caller what the broker now serves only when an enrolled session signs
 the call. A call with no proof is answered `202` with `"accepted":true` and one fixed `reason` at
@@ -1104,6 +1129,29 @@ The proxy reads a grant again when a token is within five minutes of expiry. Wit
 profile in the grant, continued use causes another read about every four minutes and the broker
 mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
 
+### A GitHub profile held to its project's repositories
+
+A profile of a `github-app` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
+Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
+Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
+The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
+
+The broker asks Dispatch afresh, and keeps no answer, at each request, before anybody is asked and before the check mint; at each approval, before it grants; and at each release, before it mints.
+It refuses, `400 TARGET_REFUSED`, before anybody is asked and with nothing written:
+
+- a request with no target, or with the account form `--target ACCOUNT`, which would reach every repository the installation does;
+- a request of a credential that names no project;
+- a target naming a repository no issue of those projects resolves to, which the refusal names.
+
+An approval given once Dispatch has stopped listing a repository of the request's target is refused the same way and grants nothing.
+A release of a grant whose target names such a repository answers `400 TARGET_REFUSED` (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing; the grant stays live and releases again once Dispatch lists the repository.
+While Dispatch cannot answer, and on a broker with no `BROKER_PROJECT_REPOSITORIES_URL`, each request, approval and release of such a profile is refused `503 PROJECT_ACCESS_UNAVAILABLE`, deciding and releasing nothing.
+The token the release asks GitHub for names exactly the target's repositories, and one GitHub answers wider than that is revoked and released to nobody (`502 MINT_FAILED`).
+
+Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
+The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
+Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
+
 ### A private project's secrets
 
 A Dispatch project can be private: only its own people, and the agents working for them on it, see
@@ -1292,6 +1340,31 @@ Dispatch cannot say what kind of member that person is and the broker last kept 
 member.
 [Operate](/legion/broker/operate/#what-to-run) says what else a removal or a move does.
 
+### A person's container
+
+A deployment can let each person store their own credentials without any grant on the store:
+`BROKER_PERSON_CONTAINERS` declares the kinds of container, and `BROKER_PERSON_DOMAIN` the domain
+whose people own them ([Operate](/legion/broker/operate/#what-to-run)). A container is named
+`<kind>.<the part of the person's email before its @>`, such as `githubtoken.ada` for
+`ada@example.com`, and each kind says its type (a stored value, `github-app` or `google-login`),
+the tiers a person may store it at, and, for a `google-login` kind, the scopes each login of it is
+consented for, which the broker holds each minted token to (the `scopes` tag above).
+
+The person runs `agent-secrets container set <kind>.<you>` from their own shell, outside every
+agent session, under their machine's login (`PUT /v1/operator/containers/{name}`, a launcher proof
+the machine's helper signs). The broker writes the container with its own store credential, the
+person as its owner, the kind as its `proxy` tag, the kind's type and lists, and the tier the
+person chose, or adds the value to the person's container where there is one, and serves it at
+once. It refuses a person's pod login (`PERSON_POD_LOGIN`) and a service's login, a kind it does
+not declare, a tier the kind does not offer, a value the kind's type cannot be minted from, and,
+as `NOT_YOUR_CONTAINER`, another person's container, a person of another domain and a namespace
+the profiles file declares. It takes no secret over: a secret of the name that another owns, or of
+another type, is refused `CONTAINER_HELD`. No answer quotes the value.
+
+A container goes behind its kind, so each container kind is also a kind of the profiles file, a
+word of the letters a to z, and the broker refuses to start on a container kind the file does not
+declare, or on a store it does not write (only Google Secret Manager and the memory store are).
+
 ### A group's secret
 
 A secret's owner may be a Google group, written `group:` and the group's lowercase email, and so
@@ -1462,6 +1535,26 @@ The broker evaluates every name
   the profile's token itself, for the grant's target and with the same cut, keeps it until five
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
+  A `"value": "token"` profile of a `github-app` secret behind the airlock mints one token for each
+  scope, and each broker pod keeps it: the exact stored value the release reads (so the App and its
+  key), the account, the repositories and the permissions. Every release of such a scope, a
+  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
+  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
+  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
+  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
+  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  revokes no token other grants are served, only a mint a reread dropped while it ran that no
+  other release took, and its proxy refuses any call with one to `/installation/token`,
+  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
+  401 to a call the proxy carried with such a token, the broker asks GitHub once whether the token
+  still works (`GET /installation/repositories?per_page=1`) and, when that is refused too, drops
+  the token, so the next call of each grant of the scope is served one minted anew: what recovers
+  the scope after its App is uninstalled and installed again, which ends every token of the old
+  installation. A token GitHub minted moments ago is not checked for ten seconds, and one a check
+  did not drop is not checked again for a minute. While a held token lives, a release is served it
+  whatever a new mint would answer now (a suspended installation, a repository the installation no
+  longer reaches, lower installation permissions, an App key deleted at GitHub): the token's calls
+  get what GitHub answers that token, and the check acts on 401 alone.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,
@@ -1601,11 +1694,41 @@ The broker evaluates every name
   To end a grant, revoke it. A type secret the broker stops serving, such as one whose
   `github-owners` is removed or malformed, stops releasing until the secret is served again.
 - A secret with `max-grant` needs a lifetime no longer than that duration. A request whose `--ttl`
-  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME` before the broker writes a request. A
-  `max-grant` set or lowered later holds what came before it to the new bound: a release that finds
-  a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request that asked
-  for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and asks again
-  within the bound.
+  (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or
+  session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME`
+  before the broker writes a request. The create refusal also carries `max_lifetime_seconds`:
+  the limit in whole seconds, or the smallest limit when several bounded secrets are requested.
+  A refusal at the model judge's lifetime check carries the same field. The existing `code`
+  and `error` fields and the command's refusal text do not change.
+  A Go consumer can read the number with `cipherclient.LifetimeBound`. A broker that omits the
+  field supplies no bound; a consumer must stay refused, not parse its prose or guess a duration.
+  The command still requires the caller to choose `--ttl`; it does not retry automatically.
+  A granted lifetime is not a promise of an end time: read `expires_at` from the grant release.
+  A `max-grant` set or lowered later holds what came before it to the new bound: a release that
+  finds a live grant lasting longer ends it for good (`GRANT_NOT_LIVE`), and a pending request
+  that asked for longer is no one's to approve (`NOT_APPROVER`), so its session cancels it and
+  asks again within the bound. Neither of these non-create refusals carries the new field.
+- A service that needs an overlapping successor sends `replaces: "<grant id>"` beside its signed
+  request in `POST /v1/requests`, with the same names, target and lifetime as that grant.
+  A different lifetime is refused `400 REQUEST_INVALID`, whether shorter or longer, before
+  either a judge-bound or max-grant lifetime refusal is returned.
+  Cipher decides the new request under current policy; `replaces` grants no extra authority.
+  Reuse takes only a matching live grant whose actual end is later than the replaced grant's,
+  under all the ordinary approval-chain, policy, profile and proxy-kind checks. Concurrent
+  replacements share one successor. A retry may get a later live successor, not necessarily
+  the first one. Cipher records ordinary request and grant rows, with no predecessor link.
+  Unknown, foreign, revoked and expired grant IDs all get the same `404 NOT_FOUND` answer.
+  A grant of your own that lasts until its session ends (`default-grant=session`) needs no
+  successor, and no grant can end later than it: replacing one is refused `400 GRANT_NEVER_ENDS`
+  before anything is reused or written, and `cipherclient.GrantNeverEnds` reads that refusal.
+  Keep using that grant. An ordinary request for its names still gets it back.
+  A finite grant whose successor would end no later is refused `409 SUCCESSOR_NOT_LATER`.
+  Its `replaced_expires_at` gives the replaced grant's end; `cipherclient.SuccessorNotLater`
+  reads that refusal. No request, grant or audit row is written. Keep the replaced grant and
+  retry before that end. Both refusals come before the request's policy decision.
+  Acquiring a successor does not revoke the old grant: keep it for in-flight calls, then revoke
+  it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
+  Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
 - Otherwise it is **pending**: the request carries a reason, and the broker writes a
   credential-request record for the approver to
@@ -1613,7 +1736,11 @@ The broker evaluates every name
   same session while one is pending (the same names and the same lifetime, or none) joins it
   rather than asking twice, and any other request naming one of its secrets, with or without
   `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The one exception
+  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
+  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
+  waits: its decision is the command's where this machine's note of it says it asks for the same
+  names and target, made by any session of the same sign-in, and otherwise the command asks once
+  it is decided. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
@@ -1650,6 +1777,10 @@ lifetime and bounds it. The approver sees the lifetime the request asked for bef
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
 allows it.
+`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
+lease-outage rule as a release. One statement judges both, and checks each grant's expiry
+against the clock after the statement's snapshot, so an expired grant is not listed beside
+a successor committed after its end.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by
@@ -2263,9 +2394,12 @@ broker logs one line for each call to a bound host, never with a value. A call i
 could not carry, writes
 `airlock proxy: a call to a bound host` with the enrollment, the grant, the secret, the host, the
 method, the path and the answer's status. A call it refused writes its refusal record,
-`broker: answer refused`, with the grant and enrollment as its caller, the secret, the host, the
+`broker: answer refused`, with the grant and enrollment as its caller and the session and the
+runtime behind them, the address the call's connection came from, the secret, the host, the
 method, the path, the reason and the answer id
-([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A tunnel is
+([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A refusal
+before the proxy password proved a grant names no caller, and its connection's address is what
+names the client. A tunnel is
 read by nobody, and a plain-HTTP request is forwarded with nothing decided, so each socket the
 proxy opens for one writes a line of its own instead: `airlock proxy: a tunnel`, with the
 grant, its enrollment, the session and the runtime behind it, the host and port asked for and
@@ -2998,8 +3132,10 @@ Three things the log does not say, which a reviewer has to be told:
 - A grant that reaches its own `expires_at` writes no row at all. What says when it ended is its
   `request.granted` row and that row's `lifetime_seconds`.
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
-  hour from the moment it was minted, an `azure-login` token until the broker's projected token it
-  carries ends, an `anthropic-federation` token as long as Anthropic's answer gave it, and a
+  hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
+  hour after its mint, or the end of the broker's projected token for the one secret
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
+  answer gave it, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker
