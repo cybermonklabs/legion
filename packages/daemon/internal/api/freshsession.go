@@ -29,7 +29,7 @@ type FreshSessionResponse struct {
 	//     still holds failed, so nothing restarted its phase, which the sentence names (owesTask);
 	//   - the claim is back in a new session, and its phase's task waits for its issue's
 	//     admission slot, which the issue does not hold (slotWait.runs);
-	//   - the claim runs nothing, failed or retired, and its start waits for that slot
+	//   - the claim runs nothing, failed, and its start waits for that slot
 	//     (slotWait.stays);
 	//   - this request let the claim's agent go and left its session behind, and the machine
 	//     failed to launch the new one, and the sentence names that failure and the state the
@@ -97,16 +97,16 @@ const askAgainLater = "Ask again later; `read_state` (`legion claims list`) show
 // its doors give; the compaction's own is compact.go's (compactOp). The states reaches names are
 // the three sets the operation acts on, in the words `legion claims list` prints them: the agent
 // whose process it lets go (agentRunning), a registered one among them, the claim that runs no
-// agent, which it starts where it stands (startsAgain), retired where an operator stopped it, and
-// the claim stored working that the read of its process at the request finds nothing behind
-// (storedWorking, refuseWorkingClaim). That last one is named by what the read found and not
-// by the state alone, because the state alone is true of a claim in a turn as well, which the
-// operation does not reach.
+// agent, which it starts where it stands (startsAgain) — queued, where a stop or the daemon ended
+// its session, or failed — and the claim stored working that the read of its process at the
+// request finds nothing behind (storedWorking, refuseWorkingClaim). That last one is named by what
+// the read found and not by the state alone, because the state alone is true of a claim in a turn
+// as well, which the operation does not reach.
 var freshSessionOp = agentAction{
 	name:        "a fresh session",
 	invalidRole: "its own agent takes no fresh session",
 	cutsTheTurn: "a fresh session would cut that turn off",
-	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is queued, failed or retired, and one whose claim is stored working and that no process stands behind",
+	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind",
 }
 
 // claimFreshSession is the agent door's fresh session (freshSession). The effect is the
@@ -149,8 +149,8 @@ const (
 	// freshStopped: this request let the claim's agent go and left its session behind, and the
 	// machine did not launch the new one (notStartedAgain).
 	freshStopped
-	// freshLeft: the claim ran nothing before the request and runs nothing after it — failed or
-	// retired — because its start waits for its issue's admission slot (slotWait.stays).
+	// freshLeft: the claim ran nothing before the request and runs nothing after it — failed —
+	// because its start waits for its issue's admission slot (slotWait.stays).
 	freshLeft
 )
 
@@ -174,25 +174,24 @@ func outcomeOf(started bool) freshOutcome {
 // not restarted carries for a claim that did start.
 //
 // It reaches a claim whose agent is registered, ready or idle (agentRunning), one that runs no
-// agent — queued, failed or retired (startsAgain) — and one stored working that the read of its
-// process at the request finds nothing behind (storedWorking, refuseWorkingClaim): one idle on the
-// provider-error ladder, one whose session the daemon ended, one an operator stopped, which retires
-// it, a failed one, a dead architect whose project controller has no other recovery for it, and a
-// root architect as much as a phase worker. Every other state is refused below: a claim stored
-// working whose process that read finds running, cannot read at all or has no record of, one
-// between states — launch_uncertain, launching or shim_connected — and the project's own
+// agent — queued or failed (startsAgain) — and one stored working that the read of its process at
+// the request finds nothing behind (storedWorking, refuseWorkingClaim): one idle on the
+// provider-error ladder, one whose session the daemon ended, one an operator stopped, which ends
+// its session and leaves it queued, a failed one, a dead architect whose project controller has no
+// other recovery for it, and a root architect as much as a phase worker. Every other state is
+// refused below: a claim stored working whose process that read finds running, cannot read at all
+// or has no record of, one between states — launching or shim_connected — and the project's own
 // controller in every state of it.
 //
 // A claim with an agent or a queued one takes the machine's one decision (supervise
 // .RequestFreshSession, startFresh): the process, or the launch under way, is let go, the recorded
 // session left behind, and a new agent launched, a launch of the claim that waits in the wake
-// pacing keeping its place. A failed or retired claim, and a launch held for its failed launches,
-// takes the retry in a new session (retryStart), which leaves the recorded session behind before
-// the restart is written (supervise.Machine.PrepareAskedRetry) and starts the agent, through the
-// issue's phase for a phase worker,
-// since that is what hands the relaunched role the phase's task. Either way the new session puts
-// the claim's run of provider-error turns back to zero, so a second notice can come for the same
-// claim.
+// pacing keeping its place. A failed claim, and a launch held for its failed launches, takes the
+// retry in a new session (retryStart), which leaves the recorded session behind before the restart
+// is written (supervise.Machine.PrepareAskedRetry) and starts the agent, through the issue's phase
+// for a phase worker, since that is what hands the relaunched role the phase's task. Either way the
+// new session puts the claim's run of provider-error turns back to zero, so a second notice can
+// come for the same claim.
 //
 // The project's controller is refused whatever state it is in: its keeper starts it, as that
 // keeper alone is told when it must (supervise's askedRetry refuses the controller's retry for the
@@ -210,7 +209,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		// It is the one place the keeper is named in full, and the compaction's refusals of the
 		// controller name it in the same words (controllerKeeperName, startsAgainName).
 		s.writeFailure(w, r, http.StatusConflict, "NOT_THE_CONTROLLER", fmt.Sprintf(
-			"%s is the project's controller: %s is what starts it — it launches a queued controller and retries one that failed or retired — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
+			"%s is the project's controller: %s is what starts it — it launches a queued controller and retries one that failed — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
 			token, controllerKeeperName))
 		return 0, "", freshStarted, false
 	}
@@ -229,15 +228,15 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		}
 		return s.startFresh(w, r, m, token, c, by)
 	case agentRunning(c.State), c.State == supervise.StateQueued:
-		// A queued claim — one whose session the daemon ended — is started again in a new session
-		// at once, by the machine's own decision, as a claim with an agent is.
+		// A queued claim — one whose session a stop or the daemon ended — is started again in a
+		// new session at once, by the machine's own decision, as a claim with an agent is.
 		return s.startFresh(w, r, m, token, c, by)
 	case heldForItsFailedLaunches(c, view), supervise.RunsNothingState(c.State):
-		// A claim that failed or retired, and a launch held for its claim's failed launches,
-		// which waits launching with no process until a retry a person or the controller asks
-		// launches it before its hour ends (supervise's waitOutLaunchFailures), take the retry in
-		// a new session (retryStart): through the issue's phase for a phase worker, and it starts
-		// the hour of failed launches over.
+		// A claim that failed, and a launch held for its claim's failed launches, which waits
+		// launching with no process until a retry a person or the controller asks launches it
+		// before its hour ends (supervise's waitOutLaunchFailures), take the retry in a new
+		// session (retryStart): through the issue's phase for a phase worker, and it starts the
+		// hour of failed launches over.
 		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
 		return status, notRestarted, outcomeOf(started), ok
 	}

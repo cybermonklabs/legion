@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// retryStart starts an agent that is running nothing: one that failed or retired, whatever retired
+// retryStart starts an agent that is running nothing: one that failed, or one queued, whatever ended
 // it. It answers every refusal itself and reports the status its caller's success answer takes,
 // with the sentence that answer carries (OperatorClaim.PhaseNotRestarted) and whether it started
 // the agent. Whether the retry goes through the issue's phase is restartWorkedPhase's to decide:
@@ -92,7 +92,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 
 // restartWorkedPhase starts again the phase the claim's role works, which is what hands a
 // relaunched phase worker that phase's task. Both recoveries run it: the retry of a failed or
-// retired agent (retryStart), and the fresh session of a phase worker that comes back owing no
+// queued agent (retryStart), and the fresh session of a phase worker that comes back owing no
 // task (freshSession). restarted is false for an agent no phase start reaches — an architect, an
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
@@ -302,8 +302,8 @@ func (w slotWait) slot() string {
 }
 
 // stays is the sentence of a claim that runs nothing and is left so, its start waiting for the
-// slot: one queued, failed or retired, with the session a retry in a new session left behind
-// named where there is one (forgot).
+// slot: one queued or failed, with the session a retry in a new session left behind named where
+// there is one (forgot).
 func (w slotWait) stays(token claim.Token, state supervise.ClaimState, forgot string) string {
 	left := ""
 	if forgot != "" {
@@ -385,8 +385,8 @@ func leftBehind(token claim.Token, forgot string) string {
 // the words refusal gives. Where nothing of the claim changed before it, forgot is "" and the
 // refusal is the caller's answer, as before (asBefore writes it). Where a retry in a new session
 // had left the claim's session behind first, the claim has changed, and the answer says so: 200,
-// at both doors, with the refusal and the state the claim stands in, queued, failed or retired
-// with no session, in phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals
+// at both doors, with the refusal and the state the claim stands in, failed with no session, in
+// phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals
 // alone: a failure of the daemon's own stays an error, which says the session was left behind
 // (failedAfterTheForget). A caller below claimStartContract is answered as before, with the
 // refusal (answersAsBefore).
