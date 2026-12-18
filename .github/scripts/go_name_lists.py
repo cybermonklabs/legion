@@ -53,7 +53,11 @@ scenarios), which only the wrapper's public test runs, so it is no target here: 
 (a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
 by its own label, read as its inner (the inner's package, race and build) with the arguments it
 passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
+(bazel/sh:checkout.sh), is tests/models/matrix-leg.sh, and which names the inner it holds in no
+$(rootpath) and no LEGION_WRAPPED_TEST (formal_model_dispatch_fence): the models command builds and
+runs the inner's package with go test itself, so the step passes the inner no arguments of its own
+to read. Any other step that holds an inner and names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -84,6 +88,10 @@ PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+# A model's leg: the runner of a step's command in the checkout (bazel/sh/defs.bzl, step_test), and
+# the command, whose models command runs a model's Go test with go test itself.
+CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
+MODELS_LEG = "tests/models/matrix-leg.sh"
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
 # no lower-case letter, in column 0 of gofmt'd code.
@@ -348,6 +356,11 @@ def go_tests(saved=None) -> dict:
         named = [at for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
         in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        # step_test writes each word of its command shell-quoted ('tests/models/matrix-leg.sh').
+        if (not named and not in_env and MODELS_LEG in (word.strip("'") for word in args)
+                and any((variable := LABEL_VARIABLE.fullmatch(word))
+                        and absolute(variable.group(1), package) == CHECKOUT_RUNNER for word in args)):
+            continue
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
