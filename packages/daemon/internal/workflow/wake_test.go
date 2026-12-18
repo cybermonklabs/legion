@@ -43,14 +43,28 @@ type wakeRig struct {
 // newWakeRig is the rig, its issue implementing on today's default plan (seedAt).
 func newWakeRig(t *testing.T) wakeRig {
 	t.Helper()
+	return newWakeRigOn(t, nil)
+}
+
+// newWakeRigOn is the rig with the plan ownPlan seeds in place of today's default plan, where
+// ownPlan is not nil: the issue is then seeded with no plan of its own (seedIssue) before ownPlan
+// runs.
+func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
+	t.Helper()
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)))
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	if ownPlan == nil {
+		seedAt(t, pool, issue, phase.Implementing)
+	} else {
+		seedIssue(t, pool, issue)
+		ownPlan(pool)
+	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
 	seedWakeClaimOf(t, pool, "LEGION-208", claim.RoleImplementer, "session-implementer", wakeIssueGeneration)

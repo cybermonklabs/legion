@@ -85,7 +85,7 @@ func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
 			}
 			younger := pacer.Join(queue)
 			if tc.ownFirst {
-				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+				h.markMessage(h.m, h.clock.Now())
 			}
 			h.must(RequestRetry{Claim: h.token})
 			returned := waitingPlace(t, h.m)
@@ -136,7 +136,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
 	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
+	h.markMessage(younger, h.clock.Now())
 	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
 	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	h.mustPostTo(other, RequestSpawn{Claim: thirdToken})
@@ -422,7 +422,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	if _, out := place.Let(); out || place.Queue() != wakepace.Second {
 		t.Fatal("the launch did not wait out the turn ahead of it in the second queue")
 	}
-	h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+	h.markMessage(h.m, h.clock.Now())
 	if place.Queue() != wakepace.First {
 		t.Fatal("the mark did not move the launch to the first queue")
 	}

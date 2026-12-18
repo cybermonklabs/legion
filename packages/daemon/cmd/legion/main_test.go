@@ -293,7 +293,7 @@ func TestMain(m *testing.M) {
 // runs about two hundred copies one after another. A race a copy meets is still reported where it
 // meets it and still exits the copy with status 66; only a race met in that last second after its
 // work is not waited for. The race-built helpers of packages/daemon/internal/launcher turn the
-// sleep off the same way (roleInitHelperLaunch).
+// sleep off the same way (childRaceOptions).
 var copyGORACE = func() string {
 	options := strings.Fields(os.Getenv("GORACE"))
 	if !slices.Contains(options, "atexit_sleep_ms=0") {

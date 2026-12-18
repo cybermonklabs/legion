@@ -526,6 +526,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 // remote has (its control: the launcher's read without the recording of each task's working copy,
 // which reads the edit as no work).
 func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
