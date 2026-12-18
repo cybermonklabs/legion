@@ -5,8 +5,9 @@ package daemon
 // daemon made runs that pod's own claude-envoy, which reads its issue's record with no credential
 // before each handoff_complete, so it cannot complete a step under this release (internal/api's
 // TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon, the row of a plugin of the release
-// before), and no relaunch reaches that plugin (noPluginInstall). The entry raises the floor to
-// itself (api.DaemonAPIFloor), so the drift read gives such a pod the floor kind, which breaks
+// before), and no relaunch reaches that plugin (noPluginInstall). The entry raised the floor to
+// itself, and a later entry may raise it further (api.DaemonAPIFloor), so the drift read gives such
+// a pod the floor kind, which breaks
 // (sandbox.Contracts.Below), the sweep opens an update round over it (reconcileIssuePodUpdate), and
 // the round replaces the pod: once its role answered, which the old plugin's ready_for_update does
 // with no read of the state, or at the round's bound whatever the role does (completePodUpdate).
@@ -67,8 +68,8 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 	// and its plugin states.
 	made := entry - 1
 	shipped := sandboxContracts()
-	if shipped.Floor != entry {
-		t.Errorf("this release's floor is %d, want the state-read-credential entry %d", shipped.Floor, entry)
+	if shipped.Floor < entry {
+		t.Errorf("this release's floor is %d, want it at or above the state-read-credential entry %d", shipped.Floor, entry)
 	}
 	if _, below := shipped.Below(sandbox.PodContract{Recorded: strconv.Itoa(api.DaemonAPIVersion()), Present: true}); below {
 		t.Fatalf("a pod this daemon makes, recorded at %d, reads below this release's floor %d", api.DaemonAPIVersion(), shipped.Floor)
@@ -80,7 +81,7 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		clocks := rig.replacementClocks()
 		rig.tick()
 		c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		if !strings.Contains(c.UpdateReasons, runtime.BreakingDrift+"contract "+strconv.Itoa(made)+", below the floor "+strconv.Itoa(entry)) {
+		if !strings.Contains(c.UpdateReasons, runtime.BreakingDrift+"contract "+strconv.Itoa(made)+", below the floor "+strconv.Itoa(shipped.Floor)) {
 			t.Errorf("the round records reasons %q, want the floor's reason, marked as a drift that breaks", c.UpdateReasons)
 		}
 		for _, at := range []time.Duration{0, 10 * time.Minute, podUpdateGrace - time.Minute} {
