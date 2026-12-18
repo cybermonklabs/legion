@@ -744,6 +744,44 @@ The `curl` is the harness's dev sign-in (`/auth/_dev/signin`), which records `al
 who has signed in, so the project may name her.
 
 `e2e-token` is the agent bearer the harness pins.
+
+`e2e/acceptance/file-spelling-warning.sh` drives the warning `dispatch artifact` prints when
+Dispatch stores a Markdown `--path` file in another spelling (INFRA-4345 R16), through the same
+real CLI. It takes the inputs `create-document.sh` takes, `DISPATCH_URL`, the bearer and
+`DISPATCH_DEFAULT_ASSIGNEE`, and `CLI_ENTRY`, the `dispatch` entry it runs, which defaults to this
+checkout's `packages/envoy-client/bin/dispatch.ts`. It makes its own project (`SPELLWARN`) and
+issue, writes the nine-line file of R16's report (a heading, a list numbered `1.`, `1.`, `1.`
+whose first item runs over two lines, and a paragraph that runs over two lines, which Dispatch
+stores as 7 lines) into a directory from `mktemp -d`, and runs four steps in order: the dry run of
+the upload, the upload under a new name, `dispatch doc-read` of the stored document, and the
+upload of the 7 stored lines under another name. It closes its issue and removes its directory on
+exit, also when an assertion fails, and exits 1 naming the first assertion that failed.
+
+- By default it asserts that the dry run exits 0, stores nothing, and prints the one
+  `dispatch: warning:` line that names line 3 as the first line that differs, 9 lines and 7 lines;
+  that the upload exits 0 with the same stderr; that `doc-read` prints the 7 stored lines; and that
+  the last upload exits 0 with nothing on stderr.
+- With `CONTROL=1` it runs the same four steps whatever each answers, prints each step's exit code
+  and stderr (`STEP <name>: …`), and asserts that each step exits 0, that the upload made the
+  document, which `doc-read` prints, and that no step printed a warning. That is what a `dispatch`
+  command from before R16 does: give `CLI_ENTRY` of a checkout at `1eac9b9e` or at a branch's merge
+  base, after `bun install` there. With this checkout's command the control mode fails on the
+  warning, which shows that it can fail.
+
+From `packages/dispatch`, with the dev sign-in of `create-document.sh`'s command:
+
+```bash
+DATABASE_URL=<a PostgreSQL this run may truncate> bash e2e/acceptance/with-harness.sh \
+  bash -c 'curl -sS -o /dev/null "http://127.0.0.1:$DISPATCH_E2E_PORT/auth/_dev/signin?login=alice" &&
+    export DISPATCH_URL=http://127.0.0.1:$DISPATCH_E2E_PORT DISPATCH_TOKEN=e2e-token \
+      DISPATCH_DEFAULT_ASSIGNEE=alice &&
+    bash e2e/acceptance/file-spelling-warning.sh &&
+    CONTROL=1 CLI_ENTRY=<checkout at 1eac9b9e>/packages/envoy-client/bin/dispatch.ts \
+      bash e2e/acceptance/file-spelling-warning.sh'
+```
+
+Against `bun run dispatch:local` from the repository root, which runs the same harness, sign in the
+same way at the URL it prints, and set `DISPATCH_URL` to that URL with `DISPATCH_TOKEN=e2e-token`.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
