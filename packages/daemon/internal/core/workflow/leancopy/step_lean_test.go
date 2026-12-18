@@ -3088,8 +3088,8 @@ func stepCases() []stepCase {
 				wantKinds(t, "the attester's failure of input a", effects[0], workflow.EffectTell, workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
 				s, tell, owed := states[0], effects[0][0].Tell, effects[0][1].Owe
 				if tell.Claim != "LEG-7/impl-d" || tell.Task != "d" || owed.Task != "a" || owed.Failed.Input != "a" || owed.Failed.Head != "a1" ||
-					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitAttestation || len(s.Told) != 1 {
-					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
+					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitReturned || len(s.Told) != 1 {
+					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for the input it returned and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
 				}
 			},
