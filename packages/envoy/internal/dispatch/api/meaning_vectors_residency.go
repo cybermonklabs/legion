@@ -82,15 +82,17 @@ const (
 	// keeps every row version a snapshot may still read.
 	meaningVectorRowsBatch = 2000
 
-	// meaningVectorWantedWarnAfter is how long after its oldest dirty row a partition out of search
-	// still waiting for the rebuild it asked the index upkeep for (store.MeaningVectorCleanWanted)
-	// is warned of. A wanted rebuild goes before the upkeep's other work but waits for a statement
-	// already running, a rebuild of another graph at worst, and then builds the partition's own
-	// graph. The one rebuild measured, embeddings' main graph of 6.42M rows, took 3,508 s, and a
-	// rebuild waits at most an hour for its table's lock (indexupkeep.RebuildWait), so two rebuilds
-	// and their waits fit in 6 hours; a partition dirty longer than that waits on an upkeep that is
-	// paused, refused by a guard or failing.
-	meaningVectorWantedWarnAfter = 6 * time.Hour
+	// meaningVectorWantedWarnAfter is how long after the want it still waits on a partition out of
+	// search (store.MeaningVectorCleanWanted) is warned of, counted from that want's own time
+	// (store.MeaningVectorClean.WantedSince), not from a dirty row that may have stood below the
+	// cap for days. A wanted rebuild goes before the upkeep's other work, but it waits for the
+	// statement running when it was asked for and for the cleanup a due cycle owes. The decision
+	// record's own worst legitimate wait is an embeddings cycle, 3.2 to 8.1 h at production's
+	// inferred factor, and then the partition's own rebuild, about 11 h in all
+	// (dispatch://INFRA-8556/artifact/meaning-arm-threshold-decision-md). 14 hours leaves that
+	// case room: a partition waiting longer waits on an upkeep that is paused, refused by a guard
+	// or failing.
+	meaningVectorWantedWarnAfter = 14 * time.Hour
 )
 
 // Log lines of the prewarm, which an operator greps for.
@@ -102,6 +104,7 @@ const (
 	meaningVectorPrewarmReadFailedLine   = "dispatch: reading the meaning vector graphs to prewarm failed"
 	meaningVectorPrewarmStaleLine        = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
 	meaningVectorSettleFailedLine        = "dispatch: settling the dirty rows of a walked meaning vector partition failed; its graph stays walked and a later pass settles them"
+	meaningVectorCleanFailedLine         = "dispatch: cleaning a meaning vector partition out of search failed; it stays out of search and a later pass cleans it"
 	meaningVectorMarkGraphlessFailedLine = "dispatch: marking the dirty rows of meaning vector partitions with no graph yet failed; a later pass marks them"
 	meaningVectorCleanCoveredLine        = "dispatch: a rebuild of a meaning vector partition's graph passed some of the hidden copies that took it out of search; a later pass counts the copies the rest hide before it asks for another"
 	meaningVectorCleanHeldLine           = "dispatch: a meaning vector partition out of search is not clean yet: a transaction older than its mark is open, so a rebuild begun now could still hold a copy its dirty rows cover; a later pass asks for one once it ends"
@@ -109,12 +112,13 @@ const (
 	meaningVectorNoUpkeepLine            = "dispatch: no index upkeep owns a meaning vector partition out of search, so nothing rebuilds its graph past its hidden owners; its project's documents and comments are ranked without the graph"
 )
 
-// meaningVectorCleanHeldLongLine and meaningVectorCleanWantedLongLine warn of a partition held or
-// waiting longer than its bound.
+// meaningVectorCleanHeldLongLine and meaningVectorCleanWantedLongLine warn of a partition held
+// longer than the repair's stall bound after the write that took it out of search, or waiting
+// longer than meaningVectorWantedWarnAfter after the want it waits on.
 var (
-	meaningVectorCleanHeldLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search is still not clean %d minutes after its oldest dirty row: a transaction older than its mark is open, likely a long one; its project's documents and comments are ranked without the graph until it ends and the index upkeep rebuilds the graph",
+	meaningVectorCleanHeldLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search is still not clean %d minutes after the write that took it out: a transaction older than its mark is open, likely a long one; its project's documents and comments are ranked without the graph until it ends and the index upkeep rebuilds the graph",
 		int(store.MeaningVectorRepairStallBound/time.Minute))
-	meaningVectorCleanWantedLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search has waited over %d hours after its oldest dirty row for the rebuild it asked the index upkeep for, which is paused, refused by a guard or failing; its project's documents and comments are ranked without the graph until the rebuild",
+	meaningVectorCleanWantedLongLine = fmt.Sprintf("dispatch: a meaning vector partition out of search has waited over %d hours for the rebuild it asked the index upkeep for, which is paused, refused by a guard or failing; its project's documents and comments are ranked without the graph until the rebuild",
 		int(meaningVectorWantedWarnAfter/time.Hour))
 )
 
@@ -247,51 +251,49 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 }
 
 // settle runs the clean of index, a partition walked with dirty rows below the cap
-// (store.CleanMeaningVectorPartition), which marks its rows and deletes those the index upkeep's
-// rebuilds have passed, asking for no rebuild. It logs a failure alone: the graph stays walked
-// either way.
+// (store.CleanMeaningVectorPartition), which marks its rows and deletes those a build of its graph
+// has passed, the store's first and the index upkeep's rebuilds alike, asking for no rebuild. It
+// logs a failure alone: the graph stays walked either way.
 func (r *MeaningVectorResidency) settle(ctx context.Context, database *store.Store, index store.MeaningVectorIndex) {
-	clean, err := database.CleanMeaningVectorPartition(ctx, index)
-	switch {
-	case err != nil:
-		if ctx.Err() == nil {
-			slog.Warn(meaningVectorSettleFailedLine, "partition", index.Table, "error", err)
-		}
-	case clean.Outcome != store.MeaningVectorCleaned && clean.Outcome != store.MeaningVectorCleanBelowCap:
-		slog.Warn(meaningVectorSettleFailedLine, "partition", index.Table, "error", fmt.Sprintf("the clean of a partition below the cap answered %d", clean.Outcome))
+	if _, err := database.CleanMeaningVectorPartition(ctx, index); err != nil && ctx.Err() == nil {
+		slog.Warn(meaningVectorSettleFailedLine, "partition", index.Table, "error", err)
 	}
 }
 
 // clean runs the clean of index, a partition its dirty rows took out of search
 // (store.CleanMeaningVectorPartition), and answers whether it found the partition clean. It logs
-// every other outcome: a covered, a held or a wanted partition at INFO, a held or a wanted one as a
-// warning once its oldest dirty row is older than its bound, and a partition no index upkeep owns
-// as a warning, once a process.
+// every other outcome: a covered, a held or a wanted partition at INFO, a held one as a warning
+// once the write that took the partition out of search is older than the repair's stall bound, a
+// wanted one as a warning once the want it waits on is older than meaningVectorWantedWarnAfter, and
+// a partition no index upkeep owns as a warning, once a process.
 func (r *MeaningVectorResidency) clean(ctx context.Context, database *store.Store, index store.MeaningVectorIndex) bool {
 	clean, err := database.CleanMeaningVectorPartition(ctx, index)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
+			slog.Warn(meaningVectorCleanFailedLine, "partition", index.Table, "error", err)
 		}
 		return false
 	}
-	dirtyFor := time.Since(index.DirtySince)
-	attrs := []any{"partition", index.Table, "hidden_copies", index.HiddenCopies, "uncounted", index.HiddenUncounted,
-		"mark", clean.Mark, "horizon", clean.Horizon, "forgotten", clean.Forgotten, "xmin", clean.Xmin,
-		"dirty_through", index.DirtyThrough, "dirty_since", index.DirtySince}
+	attrs := []any{"partition", index.Table, "outcome", clean.Outcome.String(), "hidden_copies", index.HiddenCopies,
+		"uncounted", index.HiddenUncounted, "mark", clean.Mark, "horizon", clean.Horizon, "forgotten", clean.Forgotten,
+		"xmin", clean.Xmin, "dirty_through", index.DirtyThrough, "dirty_since", index.DirtySince,
+		"dirty_latest", index.DirtyLatest, "wanted_since", clean.WantedSince}
 	switch clean.Outcome {
 	case store.MeaningVectorCleaned:
 		return true
 	case store.MeaningVectorCleanCovered:
 		slog.Info(meaningVectorCleanCoveredLine, attrs...)
 	case store.MeaningVectorCleanHeld:
-		if dirtyFor > store.MeaningVectorRepairStallBound {
+		// The write that took the partition out of search is its newest dirty row: its older rows
+		// may have stood below the cap for days, and say nothing about this wait.
+		if time.Since(index.DirtyLatest) > store.MeaningVectorRepairStallBound {
 			slog.Warn(meaningVectorCleanHeldLongLine, attrs...)
 		} else {
 			slog.Info(meaningVectorCleanHeldLine, attrs...)
 		}
 	case store.MeaningVectorCleanWanted:
-		if dirtyFor > meaningVectorWantedWarnAfter {
+		// The wait is the want's own age: the rebuild it asks for is what the partition waits on.
+		if !clean.WantedSince.IsZero() && time.Since(clean.WantedSince) > meaningVectorWantedWarnAfter {
 			slog.Warn(meaningVectorCleanWantedLongLine, attrs...)
 		} else {
 			slog.Info(meaningVectorCleanWantedLine, attrs...)
@@ -305,7 +307,8 @@ func (r *MeaningVectorResidency) clean(ctx context.Context, database *store.Stor
 			r.unowned[index.Table] = struct{}{}
 		}
 	default:
-		slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", fmt.Sprintf("the clean answered no outcome (%d)", clean.Outcome))
+		slog.Warn(meaningVectorCleanFailedLine, "partition", index.Table,
+			"error", fmt.Sprintf("the clean answered the outcome %q (%d)", clean.Outcome, clean.Outcome))
 	}
 	return false
 }

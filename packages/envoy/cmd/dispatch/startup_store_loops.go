@@ -84,9 +84,10 @@ func (startup *startupState) startStoreLoops() {
 	// A search walks a project's meaning vector graph only once this process has read its
 	// partition into shared buffers: the first pass at start, bounded and logged, then every
 	// minute for graphs built or rebuilt since and after a server restart (api.MeaningVectorResidency).
-	// A process with no embedder runs no meaning search, so it reads none of them. A dirty
-	// partition is walked again once the index upkeep has rebuilt its graph past its hidden
-	// owners, which the pass asks it for (store.CleanMeaningVectorPartition).
+	// A process with no embedder runs no meaning search, so it reads none of them. A partition
+	// whose hidden copies reach store.MeaningVectorHiddenCopiesCap is walked again once a build of
+	// its graph has passed them, the index upkeep's rebuild, which the pass asks it for, or the
+	// store's own first build (store.CleanMeaningVectorPartition).
 	if startup.embedder != nil {
 		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
 	}

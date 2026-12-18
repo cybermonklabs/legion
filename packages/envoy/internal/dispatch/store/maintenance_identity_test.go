@@ -22,6 +22,7 @@ func TestMaintenanceIdentitiesShareThePrefixAndFit(t *testing.T) {
 		MaintenanceCleanupApplication,
 		MaintenanceIndexBuildApplication,
 		MaintenanceLeftoverDropApplication,
+		MeaningVectorPassApplicationName,
 	} {
 		kind, found := strings.CutPrefix(name, MaintenanceApplicationPrefix)
 		if !found || kind == "" {

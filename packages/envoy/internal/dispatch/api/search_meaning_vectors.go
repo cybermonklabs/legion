@@ -168,6 +168,20 @@ func meaningVectorDocumentLive(seen string) string {
      and ` + searchOwnWindowDocument.blocksSeen("e", "a", seen)
 }
 
+// meaningVectorArmFinds is true where the vector arm of own's kind can find the leg's row l
+// (searchOwnWindowLeg): the partition of l's project holds a copy of it, of the search's model,
+// whose blocks the reader may see. A candidate the arm can find takes its meaning from the arm, so
+// its leg reads none of its windows. It sits beside the walk it must match: the walk's own project
+// rule for a comment is searchMeaningCommentProject over the walked row's aliases, and this is the
+// same rule, a comment's issue's project or its document's, over the leg's (searchOwnWindowComment's
+// project).
+func meaningVectorArmFinds(own searchOwnWindowKind, credential string) string {
+	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
+                            where v.project_key = ` + own.project + ` and v.kind = '` + own.windowKind + `'
+                              and v.owner_id = l.id and v.model = $11
+                              and ` + own.blocksSeen("e", own.blockRow, credential)
+}
+
 // meaningVectorCommentLive is the comment arm's tests of a walked window's live rows that read a
 // table: the comment is not deleted, its project (searchMeaningCommentProject) is the walked
 // partition's, the reader may see its node, and the reader may see every block the window covers,
@@ -242,6 +256,28 @@ select (select count(*) from v), (select max(v.id) from v), `
           from v` + meaningVectorCommentReads + meaningVectorSourceRead(kind, "v.model") + `
           left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true
          where ` + meaningVectorCommentLive("$2") + `)`
+}
+
+// explainSearchWalksGraphs answers whether a search like parameters walks a meaning vector graph
+// on this database: the catalog, read in the explain's own transaction, names a partition the
+// database records as read into shared buffers under the epoch of the server's current start,
+// whose dirty rows leave it in search (store.ReadMeaningVectorIndexes, as meaningVectorProjects
+// reads it). ExplainSearch runs from a pool, with no process's warm set (meaningVectorCandidates),
+// so this reads that record alone: a server process that has not read the partition in its own
+// pass runs the meaning forms without the arms until it does.
+func explainSearchWalksGraphs(ctx context.Context, tx pgx.Tx, parameters searchParameters) (bool, error) {
+	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+		return false, nil
+	}
+	var projects []string
+	if parameters.project != "" {
+		projects = []string{parameters.project}
+	}
+	walkable, err := store.ReadWalkableMeaningVectorProjects(ctx, tx, projects)
+	if err != nil {
+		return false, err
+	}
+	return len(walkable) > 0, nil
 }
 
 // meaningVectorCandidates is the projects a search of the present reads whose partitions warm

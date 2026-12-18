@@ -28,7 +28,7 @@ func labelGraph(t *testing.T, db *Store, hold func()) MeaningVectorIndex {
 	t.Helper()
 	ctx := context.Background()
 	execFixture(t, ctx, db, "embed the issue", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'text', 'h', 'h', ('[1,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`)
+		values ('issue', 'LABL-1', 'text', 'h', 'h', `+firstAxisVector("1")+`, 'model', now())`)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,10 @@ func labelIndex(t *testing.T, db *Store) MeaningVectorIndex {
 	return read[0]
 }
 
-// snapshotOf opens a repeatable-read transaction on conn and takes its snapshot, which then keeps
-// VACUUM from removing every row deleted after it.
+// snapshotOf opens a repeatable-read transaction on conn and takes its snapshot, which then still
+// sees every row deleted after it, so a test can hold a copy readable while the clean runs. It
+// takes no transaction ID, and so holds neither pg_snapshot_xmin nor what a rebuild builds
+// (inFlightOf).
 func snapshotOf(t *testing.T, conn *pgx.Conn) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -131,12 +133,19 @@ func ownByUpkeep(t *testing.T, db *Store, project string) {
 		 values ('public.' || public.meaning_vectors_partition_name($1), false) on conflict (table_name) do nothing`, project)
 }
 
-// xminPast waits, within a minute, until the oldest transaction running in the cluster is at or
-// past past, and answers it: the snapshot xmin a rebuild or a first build beginning then reads.
-// Other tests' transactions in the cluster can hold it back for a moment.
+// meaningVectorClusterWait bounds every wait of this file on the oldest transaction running in the
+// cluster (xminPast, cleanPast). pg_snapshot_xmin is the cluster's, not this test's database's, so
+// a test of this package that holds a write open, as the in-flight tests do, holds every other
+// test's wait with it: a minute is not enough when the file runs in parallel. A wrong clean fails
+// these tests at once rather than late, so the bound only costs time where the code is right.
+const meaningVectorClusterWait = 4 * time.Minute
+
+// xminPast waits, within meaningVectorClusterWait, until the oldest transaction running in the
+// cluster is at or past past, and answers it: the snapshot xmin a rebuild or a first build
+// beginning then reads.
 func xminPast(t *testing.T, db *Store, past uint64) uint64 {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
 		var text string
 		if err := db.Pool.QueryRow(context.Background(), `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&text); err != nil {
 			t.Fatal(err)
@@ -224,7 +233,7 @@ func wantsOf(t *testing.T, db *Store, project string) []uint64 {
 // clean.
 func cleanPast(t *testing.T, db *Store) (MeaningVectorIndex, MeaningVectorClean) {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
 		index := labelIndex(t, db)
 		clean, err := db.CleanMeaningVectorPartition(context.Background(), index)
 		if err != nil {
@@ -257,6 +266,51 @@ func cleanedPast(t *testing.T, db *Store) {
 	}
 	if after := labelIndex(t, db); len(after.Dirty) != 0 || after.OutOfSearch {
 		t.Fatalf("control: after the clean LABL reads dirty rows %v, out of search %t; want none and in search", after.Dirty, after.OutOfSearch)
+	}
+	if wants := wantsOf(t, db, "LABL"); len(wants) != 0 {
+		t.Fatalf("control: after the clean LABL keeps the wants %v; want none, since a want the upkeep has not served costs a rebuild of a clean graph", wants)
+	}
+}
+
+// TestAPassAsksForOneRebuildWhileItsRebuildRuns holds the pass to one want for each mark, so a
+// rebuild serving a want is not followed by a second rebuild of the same graph. LABL is out of
+// search and no transaction older than its mark runs, so the first clean records a want. The
+// upkeep's rebuild of the graph begins (nothing records it yet), and three more cleans run, as the
+// pass's minute cleans would: each finds the standing want at or past its mark and records none.
+// The rebuild then records its horizon past the mark, and the clean answers MeaningVectorCleaned
+// and deletes the want, so the upkeep has nothing left to serve. Against the code that asked on
+// every clean, the partition carries four wants, and the three recorded after the rebuild began
+// stand after it, each costing another rebuild of a graph that holds no hidden copy.
+func TestAPassAsksForOneRebuildWhileItsRebuildRuns(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	labelGraph(t, db, nil)
+	ownByUpkeep(t, db, "LABL")
+	_, clean := cleanPast(t, db)
+	if clean.Outcome != MeaningVectorCleanWanted || len(wantsOf(t, db, "LABL")) != 1 {
+		t.Fatalf("the first clean answered %+v with the wants %v; want MeaningVectorCleanWanted and one", clean, wantsOf(t, db, "LABL"))
+	}
+	if clean.WantedSince.IsZero() {
+		t.Errorf("the clean that recorded the want answered no time for it, so a pass cannot say how long it has waited")
+	}
+	// The rebuild is running: it reads its horizon now and records it when it ends.
+	horizon := xminPast(t, db, clean.Mark)
+	for range 3 {
+		_, again := cleanPast(t, db)
+		if again.Outcome != MeaningVectorCleanWanted || !again.WantedSince.Equal(clean.WantedSince) {
+			t.Fatalf("a clean while the rebuild runs answered %+v; want MeaningVectorCleanWanted waiting on the first want, recorded at %s", again, clean.WantedSince)
+		}
+	}
+	if wants := wantsOf(t, db, "LABL"); len(wants) != 1 {
+		t.Fatalf("the cleans while the rebuild ran recorded the wants %v; want the first one alone", wants)
+	}
+	recordUpkeepRebuildAt(t, db, "LABL", horizon)
+	if cleaned, err := db.CleanMeaningVectorPartition(ctx, labelIndex(t, db)); err != nil || cleaned.Outcome != MeaningVectorCleaned {
+		t.Fatalf("after the rebuild at horizon %d the clean answered %+v, %v; want MeaningVectorCleaned", horizon, cleaned, err)
+	}
+	if wants := wantsOf(t, db, "LABL"); len(wants) != 0 {
+		t.Errorf("after the clean LABL keeps the wants %v; want none: each would cost another rebuild of a graph that holds no hidden copy", wants)
 	}
 }
 
@@ -587,7 +641,7 @@ func labelWindowWithoutGraph(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := context.Background()
 	execFixture(t, ctx, db, "embed the issue", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('issue', 'LABL-1', 'text', 'h', 'h', ('[1,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`)
+		values ('issue', 'LABL-1', 'text', 'h', 'h', `+firstAxisVector("1")+`, 'model', now())`)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +659,7 @@ func buildLabelGraph(t *testing.T, db *Store) {
 
 // TestAFirstBuildBegunAfterTheMarkCleansThePartition holds the clean to the store's first build of
 // a partition's graph (meaning_vectors_graph_builds): LABL's partition holds a window and no graph,
-// and a dirty row counting no copies, as migration 20261216122529 writes. The pass marks the row
+// and an uncounted dirty row (copies null), as migration 20261216122529 writes. The pass marks the row
 // while LABL has no graph (MarkGraphlessMeaningVectorDirtyRows); the first build, begun once no
 // transaction older than the mark runs, records a horizon at or past it; and the clean, with no
 // index upkeep holding LABL and so none of its horizons, answers MeaningVectorCleaned and deletes
@@ -702,7 +756,7 @@ func TestAFirstBuildTriedAgainAfterADeadlockRecordsItsLastTrysHorizon(t *testing
 		if _, err := db.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 			return err
 		}
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
 			var past bool
 			if err := db.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::text::xid8`, horizon).Scan(&past); err != nil {
 				return err
@@ -802,13 +856,7 @@ func heldByOtherLogin(t *testing.T, db *Store) pgx.Tx {
 func repairAll(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := context.Background()
-	queued := func() int {
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
+	queued := func() int { return repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`) }
 	for deadline := time.Now().Add(2 * time.Minute); queued() != 0; time.Sleep(100 * time.Millisecond) {
 		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
 			t.Fatal(err)
@@ -1383,14 +1431,7 @@ func TestThePassesOwnSessionsHoldNoRepair(t *testing.T) {
 	if _, err := pass.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	queued := func() bool {
-		t.Helper()
-		var n int
-		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n != 0
-	}
+	queued := func() bool { return repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`) != 0 }
 	repair := func(what string) {
 		t.Helper()
 		execFixture(t, ctx, db, what, `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)

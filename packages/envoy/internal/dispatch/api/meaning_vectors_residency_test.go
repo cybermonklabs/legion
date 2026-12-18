@@ -339,25 +339,25 @@ func TestAPassWalksAPartitionBelowTheCapAndAsksForNoRebuild(t *testing.T) {
 	if rows, _ := dirtyRowsOf(t, w.database, project); rows != 0 {
 		t.Errorf("after a rebuild past the mark the pass left %s %d dirty rows, want none", project, rows)
 	}
-	seedExec(t, w.database, "give the partition a row counting no copies", `insert into meaning_vectors_dirty (project_key) values ($1)`, project)
-	for deadline := time.Now().Add(time.Minute); partitionWants(t, w.database, project) == 0; time.Sleep(50 * time.Millisecond) {
+	seedExec(t, w.database, "give the partition an uncounted row", `insert into meaning_vectors_dirty (project_key) values ($1)`, project)
+	for deadline := time.Now().Add(meaningVectorClusterWait); partitionWants(t, w.database, project) == 0; time.Sleep(50 * time.Millisecond) {
 		w.residency.Prewarm(ctx, w.database, time.Minute)
 		if time.Now().After(deadline) {
-			t.Fatalf("control: with a row counting no copies no pass asked for a rebuild of %s", project)
+			t.Fatalf("control: with an uncounted row no pass asked for a rebuild of %s", project)
 		}
 	}
 	if warm := w.residency.Warm(); slices.Contains(warm, project) {
-		t.Errorf("control: with a row counting no copies the pass holds %v warm, %s among them", warm, project)
+		t.Errorf("control: with an uncounted row the pass holds %v warm, %s among them", warm, project)
 	}
 	if _, _, shape := w.meaningHits(t, target); strings.HasSuffix(shape, searchShapeVectors) {
-		t.Errorf("control: with a row counting no copies the search ran the shape %q, which walks a graph", shape)
+		t.Errorf("control: with an uncounted row the search ran the shape %q, which walks a graph", shape)
 	}
 }
 
 // TestAPassMarksAGraphlessPartitionsRowsSoItsFirstBuildCoversThem holds a pass to marking the dirty
 // rows of a partition with no graph yet (store.MarkGraphlessMeaningVectorDirtyRows), so its graph's
-// first build covers them (meaning_vectors_graph_builds): VGLS has its partition and no graph, and a
-// row counting no copies, as migration 20261216122529 or a hide before the graph writes. A pass marks
+// first build covers them (meaning_vectors_graph_builds): VGLS has its partition and no graph, and
+// an uncounted row, as migration 20261216122529 or a hide before the graph writes. A pass marks
 // the row; the first build, begun once no transaction older than the mark runs, records a horizon
 // past it; and the next pass, with no index upkeep holding VGLS, finds it clean, reads it and holds
 // it warm. The control builds VGLC's graph before any pass: the pass marks the row past the build's
@@ -376,7 +376,7 @@ func TestAPassMarksAGraphlessPartitionsRowsSoItsFirstBuildCoversThem(t *testing.
 				t.Fatal(err)
 			}
 			seedExec(t, w.database, "forget the fixture's repairs and dirty rows", `delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty`)
-			seedExec(t, w.database, "give the partition a row counting no copies, as the stale-copy migration does",
+			seedExec(t, w.database, "give the partition an uncounted row, as the stale-copy migration does",
 				`insert into meaning_vectors_dirty (project_key) values ($1)`, row.project)
 			if !row.markedFirst {
 				graphs(t, w.database)
@@ -406,21 +406,28 @@ func TestAPassMarksAGraphlessPartitionsRowsSoItsFirstBuildCoversThem(t *testing.
 }
 
 // TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned holds a pass's lines for a partition out
-// of search that it leaves so to their levels. VLOG holds a row counting no copies. Held by another
-// login's transaction that took its xid before the row was marked, while the row is younger than the
-// owner repair's stall bound, VLOG is logged at INFO (meaningVectorCleanHeldLine), and 11 minutes
-// old it is warned of (meaningVectorCleanHeldLongLine). Once that transaction ends, with no index
-// upkeep holding VLOG, the pass warns that none does (meaningVectorNoUpkeepLine), once a process.
-// Held by the upkeep, the pass logs the rebuild it waits for at INFO (meaningVectorCleanWantedLine),
-// and with the row 7 hours old warns of it (meaningVectorCleanWantedLongLine). The control: after the
-// rebuild, the next pass holds VLOG warm.
+// of search that it leaves so to their levels, and each warning to its own clock. VLOG holds an
+// uncounted dirty row beside an older row that stood below the cap, as a partition dirty for days
+// before the write that took it out of search does. Held by another login's transaction that took
+// its xid before the row was marked, VLOG is logged at INFO while the write that took it out is
+// younger than the owner repair's stall bound (meaningVectorCleanHeldLine), and that stays INFO
+// with the older row 3 hours old: the control for the held clock, which the oldest dirty row would
+// warn of. With the write itself 11 minutes old it is warned of (meaningVectorCleanHeldLongLine).
+// Once that transaction ends, with no index upkeep holding VLOG, the pass warns that none does
+// (meaningVectorNoUpkeepLine), once a process. Held by the upkeep, the pass logs the rebuild it
+// waits for at INFO (meaningVectorCleanWantedLine), and that stays INFO with every dirty row 20
+// hours old, past meaningVectorWantedWarnAfter: the control for the wanted clock, which the want's
+// own age decides. With the want 15 hours old it is warned of (meaningVectorCleanWantedLongLine).
+// The control for the whole test: after the rebuild, the next pass holds VLOG warm.
 func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	w := newVectorArmWorld(t, "VLOG")
 	graphs(t, w.database)
 	ctx := context.Background()
-	seedExec(t, w.database, "take VLOG out of search with a row counting no copies, waiting on no repair",
-		`delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty; insert into meaning_vectors_dirty (project_key) values ('VLOG')`)
+	seedExec(t, w.database, "take VLOG out of search with an uncounted row beside an older row below the cap, waiting on no repair",
+		`delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty;
+		 insert into meaning_vectors_dirty (project_key, copies, marked_at) values ('VLOG', 1, clock_timestamp() - interval '3 hours');
+		 insert into meaning_vectors_dirty (project_key) values ('VLOG')`)
 	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{"VLOG"})
 	if err != nil || len(read) != 1 || !read[0].OutOfSearch || read[0].RepairsPending {
 		t.Fatalf("VLOG's graph reads %+v (error %v); want it out of search with no repair pending", read, err)
@@ -444,7 +451,7 @@ func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 	// running transaction is the cluster's, so another test's can hold VLOG for a moment.
 	until := func(line string) string {
 		t.Helper()
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
 			if level := pass(line); level != "" {
 				return level
 			}
@@ -458,9 +465,13 @@ func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 	if level := pass(meaningVectorCleanHeldLine); level != "INFO" {
 		t.Errorf("with VLOG held and its dirty row new the pass logged the held line at %q, want INFO", level)
 	}
-	seedExec(t, w.database, "write VLOG's dirty row 11 minutes ago", `update meaning_vectors_dirty set marked_at = marked_at - interval '11 minutes' where project_key = 'VLOG'`)
+	if level := pass(meaningVectorCleanHeldLongLine); level != "" {
+		t.Errorf("control: with VLOG's older row 3 hours old and the write that took it out of search new, the pass logged the long-held line at %q; want the held clock to read the write, not the oldest row", level)
+	}
+	seedExec(t, w.database, "write the row that took VLOG out of search 11 minutes ago",
+		`update meaning_vectors_dirty set marked_at = clock_timestamp() - interval '11 minutes' where project_key = 'VLOG' and copies is null`)
 	if level := pass(meaningVectorCleanHeldLongLine); level != "WARN" {
-		t.Errorf("with VLOG held and its dirty row 11 minutes old the pass logged the long-held line at %q, want WARN", level)
+		t.Errorf("with VLOG held and the write that took it out of search 11 minutes old the pass logged the long-held line at %q, want WARN", level)
 	}
 	if err := inFlight.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -472,13 +483,19 @@ func TestAHeldOrWantedPartitionIsLoggedAtInfoAndALongOneWarned(t *testing.T) {
 		t.Errorf("the next pass logged the no-upkeep line again, at %q; want it once a process", level)
 	}
 	ownByUpkeep(t, w.database, "VLOG")
-	seedExec(t, w.database, "write VLOG's dirty row now", `update meaning_vectors_dirty set marked_at = clock_timestamp() where project_key = 'VLOG'`)
 	if level := until(meaningVectorCleanWantedLine); level != "INFO" {
-		t.Errorf("with VLOG waiting for its rebuild and its dirty row new the pass logged the wanted line at %q, want INFO", level)
+		t.Errorf("with VLOG waiting for its rebuild and its want new the pass logged the wanted line at %q, want INFO", level)
 	}
-	seedExec(t, w.database, "write VLOG's dirty row 7 hours ago", `update meaning_vectors_dirty set marked_at = marked_at - interval '7 hours' where project_key = 'VLOG'`)
+	seedExec(t, w.database, "write every dirty row of VLOG 20 hours ago",
+		`update meaning_vectors_dirty set marked_at = clock_timestamp() - interval '20 hours' where project_key = 'VLOG'`)
+	if level := pass(meaningVectorCleanWantedLongLine); level != "" {
+		t.Errorf("control: with VLOG's dirty rows 20 hours old and its want new, the pass logged the long-wanted line at %q; want the wanted clock to read the want, not a dirty row", level)
+	}
+	seedExec(t, w.database, "record VLOG's want 15 hours ago",
+		`update index_upkeep_wants set wanted_at = clock_timestamp() - interval '15 hours'
+		  where table_name = 'public.' || public.meaning_vectors_partition_name('VLOG')`)
 	if level := until(meaningVectorCleanWantedLongLine); level != "WARN" {
-		t.Errorf("with VLOG waiting for its rebuild and its dirty row 7 hours old the pass logged the long-wanted line at %q, want WARN", level)
+		t.Errorf("with VLOG waiting 15 hours for the rebuild it asked for the pass logged the long-wanted line at %q, want WARN", level)
 	}
 	rebuildPastMark(t, w.database, "VLOG")
 	w.prewarm(t, "VLOG")

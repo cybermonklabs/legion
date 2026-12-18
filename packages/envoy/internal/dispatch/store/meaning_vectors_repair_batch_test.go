@@ -67,8 +67,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			}
 			exec("clear the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 			exec("move the comment's issue to MVTO", `update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1'`)
-			labl := func() MeaningVectorIndex { return labelIndex(t, db) }
-			if index := labl(); len(index.Dirty) == 0 || !index.RepairsPending {
+			if index := labelIndex(t, db); len(index.Dirty) == 0 || !index.RepairsPending {
 				t.Fatalf("after the move LABL has dirty rows %v and a repair pending: %t, want both", index.Dirty, index.RepairsPending)
 			}
 			if control {
@@ -97,7 +96,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				if added := copies("MVTO") - before; added > 100 {
 					t.Errorf("repair step %d copied %d windows, want at most 100", steps, added)
 				}
-				left, pending := copies("LABL"), labl().RepairsPending
+				left, pending := copies("LABL"), labelIndex(t, db).RepairsPending
 				switch {
 				case left > 0 && !pending:
 					t.Errorf("after repair step %d LABL still holds %d of the comment's copies but waits on no repair", steps, left)
@@ -117,7 +116,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			if steps < windows/100 {
 				t.Errorf("the repair took %d steps, want at least %d of at most 100 windows", steps, windows/100)
 			}
-			if labl().RepairsPending {
+			if labelIndex(t, db).RepairsPending {
 				t.Error("after the repair LABL still waits on a repair")
 			}
 		})

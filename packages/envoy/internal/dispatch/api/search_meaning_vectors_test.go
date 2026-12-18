@@ -90,13 +90,20 @@ func partitionWants(t *testing.T, database *store.Store, project string) int {
 	return n
 }
 
-// xminPastMark waits, within a minute, until the oldest transaction in the cluster is at or past
-// the newest mark of project's dirty rows (none waits for nothing), and answers that snapshot xmin,
-// the horizon of a rebuild or a first build begun then. Other tests' transactions in the cluster
-// can hold it below the mark for a moment.
+// meaningVectorClusterWait bounds the waits of these tests on the oldest transaction running in
+// the cluster, a pass's own among them (xminPastMark, and the loops that run passes until one asks
+// for a rebuild). pg_snapshot_xmin is the cluster's, so any parallel test of this package that
+// holds a write open, a held test's in-flight transaction or a long statement, holds every other
+// test's wait with it: a minute is not enough when the package runs in parallel. A wrong pass
+// fails these tests at once rather than late, so the bound costs time only where the code is right.
+const meaningVectorClusterWait = 4 * time.Minute
+
+// xminPastMark waits, within meaningVectorClusterWait, until the oldest transaction in the cluster
+// is at or past the newest mark of project's dirty rows (none waits for nothing), and answers that
+// snapshot xmin, the horizon of a rebuild or a first build begun then.
 func xminPastMark(t *testing.T, database *store.Store, project string) string {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(meaningVectorClusterWait); ; time.Sleep(50 * time.Millisecond) {
 		var xmin string
 		var past bool
 		if err := database.Pool.QueryRow(context.Background(), `select pg_snapshot_xmin(pg_current_snapshot())::text,
@@ -416,16 +423,12 @@ func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
 //     the fallback's answer; once it ends, the pass asks for the rebuild, and after it the forced
 //     walk answers the exact answer. The control is that pass, after the transaction ends.
 //
-// The walks here are forced through the graph (enable_sort off): on a partition this small, the
-// planner reads the few rows of each kind through the partition's b-tree indexes and sorts them, and
-// that statement answered the exact answer in this world before the hide, with the copies live and
-// hidden, and with them deleted and their entries left (a probe of 2026-12-17). Forced through the
-// graph, 3,100 near-duplicate copies end the walk before the readable windows, with the owner
-// readable or hidden, live or deleted, and at hnsw.max_scan_tuples 1,000,000,
-// hnsw.scan_mem_multiplier 100, work_mem 1 GB, hnsw.ef_search 1,000 or strict_order alike: the
-// graph's own reach among near-duplicates (INFRA-988), not the 20,000-visit cap. So this test holds
-// the cap's lifecycle against a graph its copies do crowd; the recall the cap protects in production
-// is measured on the INFRA partition (MeaningVectorHiddenCopiesCap's comment).
+// The walks here are forced through the graph (enable_sort off), since the planner reads a
+// partition this small without it and answers exactly at every phase, and a graph of 3,100
+// near-duplicate copies holds a forced walk off the readable windows at any walk setting: the
+// store's README ("Hidden owners and their dirty rows") records that probe of 2026-12-17. So this
+// test holds the cap's lifecycle against a graph its copies do crowd; the recall the cap protects
+// in production is measured on the INFRA partition (store.MeaningVectorHiddenCopiesCap's comment).
 func TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt(t *testing.T) {
 	t.Parallel()
 	if staleCopies < store.MeaningVectorHiddenCopiesCap {
@@ -643,7 +646,7 @@ func TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt(t *testing.T
 						t.Fatal(err)
 					}
 				}
-				for deadline := time.Now().Add(time.Minute); partitionWants(t, w.database, project) == 0; time.Sleep(50 * time.Millisecond) {
+				for deadline := time.Now().Add(meaningVectorClusterWait); partitionWants(t, w.database, project) == 0; time.Sleep(50 * time.Millisecond) {
 					w.residency.Prewarm(ctx, w.database, time.Minute)
 					if time.Now().After(deadline) {
 						t.Fatalf("control: once no older transaction is open no pass asked for a rebuild of %s", project)
@@ -683,9 +686,9 @@ func TestAHideAtTheCapTakesItsGraphOutOfSearchUntilARebuildPassesIt(t *testing.T
 // its answer, in the statement's rows, or in its count (total), which is the two owners' items
 // fewer than before the hides. The statement's own reads are forced through the graph (enable_sort
 // off), where the planner would read a partition this small without it. The rule of every hide
-// taking the graph out of search fails it, as the search no longer walks; so does the walk without
-// its live-row re-check (meaningVectorDocumentLive and meaningVectorCommentLive's owner tests
-// written true through go test -overlay), whose answer the live copies come back to.
+// taking the graph out of search fails it, as the search no longer walks. Its control runs in the
+// test, with the copies live: the walk with both arms' live-row re-checks of their owners written
+// true (meaningVectorDocumentLive, meaningVectorCommentLive) answers both hidden owners.
 func TestAHiddenOwnersNearestCopyIsInNoAnswerBelowTheCap(t *testing.T) {
 	t.Parallel()
 	const project = "VACC"
@@ -743,6 +746,33 @@ func TestAHiddenOwnersNearestCopyIsInNoAnswerBelowTheCap(t *testing.T) {
 		}
 	}
 	answers("with the hidden copies live,")
+	// The control, in the suite, while the hidden copies are live: the same walk with each arm's
+	// live-row re-check of its owner written true, planted in the statement as
+	// search_project_access_plan_test.go plants its own
+	// fault, answers both hidden owners. The re-checks bind the acting credential at the statement's
+	// own parameter, so the control finds the one placeholder at which both arms' re-checks stand,
+	// each once; a rewritten arm fails here rather than passing an unplanted control.
+	var predicates []string
+	for number := 1; number <= len(arguments); number++ {
+		document, comment := meaningVectorDocumentLive(searchParam(number)), meaningVectorCommentLive(searchParam(number))
+		if strings.Count(statement, document) == 1 && strings.Count(statement, comment) == 1 {
+			predicates = append(predicates, document, comment)
+		}
+	}
+	if len(predicates) != 2 {
+		t.Fatalf("the walk's statement holds both arms' live-row re-checks, each once, at %d of its %d parameters, want one: the control plants no fault",
+			len(predicates)/2, len(arguments))
+	}
+	planted := statement
+	for _, predicate := range predicates {
+		planted = strings.Replace(planted, predicate, "true", 1)
+	}
+	without := readStatementAnswer(t, ctx, w.database, planted, arguments, walk)
+	for _, item := range hidden {
+		if !slices.Contains(without.items, item) {
+			t.Errorf("control: with the live-row re-checks written true the walk answered %v, which holds no %s; the re-check is what keeps the hidden owners out", without.items, item)
+		}
+	}
 	copies := func() int {
 		t.Helper()
 		var n int

@@ -46,8 +46,8 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
-		// A step runs one statement of up to its 5-second bound, so none starts that the pass's
-		// own deadline would cut off; the queue keeps what is left for the next pass.
+		// A step runs one statement of up to meaningVectorOwnerRepairStatementBound, so none starts
+		// that the pass's own deadline would cut off; the queue keeps what is left for the next pass.
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
 			break
 		}
@@ -199,8 +199,8 @@ func meaningVectorRepairWaitsFor(ctx context.Context, tx pgx.Tx) (*time.Time, *i
 	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
 	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
-	  and not starts_with(a.application_name, $1)
-	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`, MaintenanceApplicationPrefix).Scan(&oldest, &unknown, &oldestPID); err != nil {
+	  and not (`+MaintenanceBackend+`)
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`).Scan(&oldest, &unknown, &oldestPID); err != nil {
 		return nil, nil, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
 	}
 	if unknown {

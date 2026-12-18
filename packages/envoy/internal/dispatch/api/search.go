@@ -2095,12 +2095,8 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, walked string) stri
 	}
 	unwalked := ""
 	if walked != "" {
-		found := `select from meaning_vectors v` + meaningVectorSourceRead(windowKind, "$11") + `
-                            where v.project_key = ` + own.project + ` and v.kind = '` + windowKind + `'
-                              and v.owner_id = l.id and v.model = $11
-                              and ` + seen("e")
 		unwalked = `
-                   and not (` + walked + ` and exists (` + found + `))`
+                   and not (` + walked + ` and exists (` + meaningVectorArmFinds(own, credential) + `))`
 	}
 	count := func(limit string) string {
 		return `cross join lateral (

@@ -101,10 +101,22 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		scan, plan.Statement, plan.Shape = searchKeywordScan, statements.keyword, searchShapeKeyword
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
-		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch),
-		// and with no residency walks no graph: it runs the set's own meaning forms.
+		// The meaning statement of a search of every project narrowed by no filter, which is what
+		// this explains (its callers name a kind and words alone), in the forms the arms' walk uses
+		// where this database records a partition a search may walk (explainSearchWalksGraphs).
 		scan = searchMeaningScan
-		plan.Statement, plan.Shape = meaningStatementFor(&statements.searchMeaningForms, "", false, false)
+		forms := &statements.searchMeaningForms
+		walks, err := explainSearchWalksGraphs(ctx, tx, parameters)
+		if err != nil {
+			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
+		}
+		if walks {
+			forms = statements.vectors
+		}
+		plan.Statement, plan.Shape = meaningStatementFor(forms, "", false, false)
+		if walks {
+			plan.Shape += searchShapeVectors
+		}
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
 	// A search of the present's settings: its scan's, then its BM25 read's, after its bound
