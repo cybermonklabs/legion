@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -85,10 +86,7 @@ func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func (c *Client) buildREST() error {
 	httpClient := *c.http
-	base := httpClient.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
+	base := accesslog.GitHubTransport(httpClient.Transport)
 	apiBase := c.base + "/"
 	origin, err := url.Parse(apiBase)
 	if err != nil {
@@ -96,14 +94,15 @@ func (c *Client) buildREST() error {
 	}
 	c.apiOrigin = origin
 
-	// From the network out: the request observer and the native receipts, which each record an
-	// answer when its headers arrive, before any body read; the limit classifier and the body
-	// bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
+	// From the network out: the access line's count (accesslog.GitHubTransport), which counts each
+	// request the client hands to the network; the request observer and the native receipts, which
+	// each record an answer when its headers arrive, before any body read; the limit classifier and
+	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
 	// (restAnswer.Bytes); the conditional reads (conditionalRoundTrip), so every layer under them
 	// sees GitHub's own answer, a 304 as a 304; then, in shared, the attempt record, the shared
 	// hold and the App's mark (githubrate.WithApp). Requests without a REST call (GraphQL and
-	// artifact storage) share the observer, the receipts and the counter, and read their own
-	// answers.
+	// artifact storage) share the access line's count, the observer, the receipts and the counter,
+	// and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)

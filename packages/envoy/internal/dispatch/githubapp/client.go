@@ -652,13 +652,14 @@ const installationsCacheTTL = 10 * time.Minute
 
 // New builds a client from the loaded App credentials. It returns (nil, nil)
 // when app is nil or carries no private key — the caller keeps the nil client
-// and methods answer ErrNoAppKey — and an error only for a malformed key, so
-// a misconfigured deployment fails at boot. base overrides the GitHub API
-// origin (DISPATCH_GITHUB_API_BASE); empty means api.github.com. Every
-// client makes each repeated GET conditional on the ETag of its last answer
+// and methods answer ErrNoAppKey — and an error only for a malformed key or an
+// API origin the REST client cannot be built on (buildREST), so a misconfigured
+// deployment fails at boot. base overrides the GitHub API origin
+// (DISPATCH_GITHUB_API_BASE); empty means api.github.com. Every client makes
+// each repeated GET conditional on the ETag of its last answer
 // (ConditionalReads), keeping the answers in the store WithConditionalReads
-// gives it, which a process shares between its clients, or else in one of
-// its own (NewConditionalReads).
+// gives it, which a process shares between its clients, or else in one of its
+// own (NewConditionalReads).
 func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app == nil || app.PEM == "" {
 		return nil, nil
