@@ -256,8 +256,7 @@ func (state *startupState) serve() {
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin, and so does the BM25 counts fill once
-	// the search items fill before it is done (startStoreLoops).
+	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still

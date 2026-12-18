@@ -338,6 +338,14 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["test/nats-server.ts"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The package's changelog configuration and the fragments it has not released, for the check that
 # renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
