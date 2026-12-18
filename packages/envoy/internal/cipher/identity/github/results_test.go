@@ -169,7 +169,7 @@ func TestAResultEntryMatchesARefByPattern(t *testing.T) {
 // TestAResultTokenWithoutACheckRunIsRefused: a result entry's token carries the run it was minted
 // for, and the check run of its job is that job's identity, so a run token without one is
 // refused, as is a token missing any other claim of the run or carrying one of another form: the
-// commit and the job workflow's commit are 40 lowercase hex digits, and the run, attempt and
+// commit and the job workflow's commit are 40 lowercase hex digits (64 in a SHA-256 repository), and the run, attempt and
 // check run are positive decimal numbers. Each refusal names the claim.
 func TestAResultTokenWithoutACheckRunIsRefused(t *testing.T) {
 	p := listedWithResults(t)

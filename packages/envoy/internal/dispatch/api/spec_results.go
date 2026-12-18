@@ -31,7 +31,7 @@ import (
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
 type specCheckResultInput struct {
-	// Commit is the commit the job tested, 40 lowercase hex characters; it must be the run's.
+	// Commit is the commit the job tested (resultCommitForm); it must be the run's.
 	Commit string `json:"commit" required:"true"`
 	// Check is the id of a check of the spec files at that commit.
 	Check string `json:"check" required:"true"`
@@ -44,7 +44,7 @@ type specCheckResultInput struct {
 
 // specCheckResultsQuery is GET /api/v1/projects/{key}/results's query.
 type specCheckResultsQuery struct {
-	// Commit is the commit whose results the read answers, 40 lowercase hex characters.
+	// Commit is the commit whose results the read answers (resultCommitForm).
 	Commit string `query:"commit"`
 	// Check, when given, keeps the results of that check alone.
 	Check string `query:"check"`
@@ -189,7 +189,7 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 			strings.Join(undeclared, ", "))
 	}
 	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the job tested")
+		return errorf(apicode.ResultInput, "commit is the commit the job tested, "+resultCommitForm)
 	}
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(apicode.ResultInput, "check names a check of the spec files at the commit")
@@ -250,7 +250,7 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
 	if !resultCommitSHA.MatchString(commit) {
-		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
+		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read, "+resultCommitForm)
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)

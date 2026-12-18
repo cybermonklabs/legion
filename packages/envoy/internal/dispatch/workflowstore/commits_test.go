@@ -117,11 +117,12 @@ func TestAFixRecordNamesItsCheck(t *testing.T) {
 	}
 }
 
-// A commit is 40 lowercase hexadecimal digits, a fix_check has the form of a block id (any text
-// but one holding U+0000), and only a run of kind step takes a fix_check, by the kind the write
-// names and by the kind the record holds. Each refusal names the field and writes nothing. The
-// same write with the values in their forms lands, which is the control: a block id holding a
-// space and a colon is one.
+// A commit is a whole commit id, 40 lowercase hexadecimal digits in a SHA-1 repository or 64 in a
+// SHA-256 one, a fix_check has the form of a block id (any text but one holding U+0000), and only a
+// run of kind step takes a fix_check, by the kind the write names and by the kind the record holds.
+// Each refusal names the field and writes nothing. The same write with the values in their forms
+// lands, which is the control: a block id holding a space and a colon is one, and so are the
+// commits of a SHA-256 repository.
 func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	retro := uuid.NewString()
@@ -138,6 +139,8 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 		"start_commit in upper case":            commitsOf(implementer(uuid.NewString()), strings.ToUpper(commitX), "", ""),
 		"end_commit of a branch name":           commitsOf(implementer(uuid.NewString()), "", "main", ""),
 		"end_commit of 41 digits":               commitsOf(implementer(uuid.NewString()), "", commitY+"a", ""),
+		"start_commit of 63 digits":             commitsOf(implementer(uuid.NewString()), (commitX + commitY)[:63], "", ""),
+		"end_commit of 65 digits":               commitsOf(implementer(uuid.NewString()), "", (commitX + commitY)[:65], ""),
 		"fix_check holding U+0000":              commitsOf(implementer(uuid.NewString()), "", "", "k\x00ci"),
 		"fix_check of a retro":                  commitsOf(retroOf(uuid.NewString()), "", "", "k-ci"),
 		"fix_check of a merge":                  commitsOf(merge, "", "", "k-ci"),
@@ -163,6 +166,11 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	landed := put(t, pool, commitsOf(implementer(uuid.NewString()), commitX, commitY, "check 1: the unit job"), minute(2))
 	if landed.StartCommit != commitX || landed.EndCommit != commitY || landed.FixCheck != "check 1: the unit job" {
 		t.Fatalf("the write in its forms answers start %q end %q fix %q, want each as written", landed.StartCommit, landed.EndCommit, landed.FixCheck)
+	}
+	sha256Start, sha256End := (commitX + commitY)[:64], (commitY + commitZ)[:64]
+	sha256 := put(t, pool, commitsOf(implementer(uuid.NewString()), sha256Start, sha256End, ""), minute(3))
+	if sha256.StartCommit != sha256Start || sha256.EndCommit != sha256End {
+		t.Fatalf("the write of a SHA-256 repository's commits answers start %q end %q, want each as written", sha256.StartCommit, sha256.EndCommit)
 	}
 }
 

@@ -1185,3 +1185,20 @@ func TestARunOfARepositoryTwoProjectsDefaultToIsRefusedNamingBoth(t *testing.T) 
 		})
 	}
 }
+
+// GitHub names a commit by 40 lowercase hex digits in a repository whose objects it names in SHA-1,
+// and by 64 in one it names in SHA-256: a run's commit of either is a commit, and no other length,
+// no capital and no other character is.
+func TestACommitIsAWholeIdOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, commit := range []string{strings.Repeat("a1", 20), strings.Repeat("a1", 32)} {
+		if !isCommit(commit) {
+			t.Errorf("isCommit of %d digits = false, want a commit", len(commit))
+		}
+	}
+	for _, not := range []string{"", strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64), strings.Repeat("a", 63) + "g"} {
+		if isCommit(not) {
+			t.Errorf("isCommit(%q) = true, want no commit", not)
+		}
+	}
+}

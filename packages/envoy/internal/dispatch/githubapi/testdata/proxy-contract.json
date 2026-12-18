@@ -13,7 +13,7 @@
     "per_page=100&page=2": true
   },
   "workflowRunsGroup": "runs",
-  "workflowRunsQuery": "^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$",
+  "workflowRunsQuery": "^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$",
   "workflowRunsCommit": "head_sha",
   "workflowRunsQueries": {
     "": false,

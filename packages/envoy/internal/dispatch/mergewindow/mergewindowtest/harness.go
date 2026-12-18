@@ -1156,7 +1156,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || len(run.HeadSHA) != 40 {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || (len(run.HeadSHA) != 40 && len(run.HeadSHA) != 64) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault

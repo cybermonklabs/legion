@@ -236,6 +236,24 @@ func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 	}
 }
 
+// A repository whose objects GitHub names in SHA-256 has commits of 64 hex digits: its workflow
+// runs are read by such a head_sha, as a SHA-1 repository's are by 40 (the test above). A head_sha
+// of 63 or 65 digits is refused, as one of 41 is.
+func TestProxyReadsTheWorkflowRunsOfASHA256Commit(t *testing.T) {
+	client, fake := newProxyRig(t)
+	fake.read = answering(`{"total_count":0,"workflow_runs":[]}`)
+	sha256 := strings.Repeat(headSHA, 2)[:64]
+	if response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/actions/runs?head_sha="+sha256); response.Code != http.StatusOK {
+		t.Fatalf("workflow runs of a SHA-256 commit: status %d body %s, want 200", response.Code, response.Body.String())
+	}
+	for _, wrong := range []string{sha256[:63], sha256 + "0"} {
+		response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/actions/runs?head_sha="+wrong)
+		if response.Code != http.StatusNotFound || errorCode(t, response) != "GITHUB_PATH_REFUSED" {
+			t.Errorf("workflow runs of %d digits: status %d body %s, want 404 GITHUB_PATH_REFUSED", len(wrong), response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestProxyRejectsAResponseLargerThanTheGitHubLimit(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.read = answering(strings.Repeat("x", 1<<20+1))

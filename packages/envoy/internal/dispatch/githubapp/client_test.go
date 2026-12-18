@@ -1572,6 +1572,17 @@ func TestRefResolvesTheBranchCommit(t *testing.T) {
 	}
 }
 
+// A branch of a repository whose objects GitHub names in SHA-256 has a head of 64 hex digits,
+// which Ref answers as it answers a SHA-1 repository's 40 (the test above).
+func TestRefResolvesASHA256BranchCommit(t *testing.T) {
+	head := strings.Repeat("e5", 32)
+	fake := &fakeGitHub{t: t, commits: map[string]string{"main": head}}
+	client, token := newReaderFixture(t, fake)
+	if sha, err := client.Ref(context.Background(), token, "legion", "arch", "main"); err != nil || sha != head {
+		t.Fatalf("ref of a SHA-256 branch: sha=%q err=%v, want %s", sha, err, head)
+	}
+}
+
 // GitHub answers a branch that does not exist with 422 and a repository the installation cannot
 // see with 404; Ref answers ErrNoBranch and no SHA for both.
 func TestRefMissingBranchIsErrNoBranch(t *testing.T) {

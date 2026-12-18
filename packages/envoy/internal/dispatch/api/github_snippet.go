@@ -20,7 +20,8 @@ package api
 // Which ref and which path. A link writes its ref and its file's path as one run of segments after
 // `blob/`, and a branch's name may hold a `/` (`feature/snippets`), so the address alone does not
 // say where the ref ends. The route takes the run whole (blob): a first segment of 40 hexadecimal
-// digits is a commit, and the rest is the path; otherwise each split of the run is a candidate,
+// digits, or 64 in a repository whose objects GitHub names in SHA-256, is a commit, and the rest is
+// the path; otherwise each split of the run is a candidate,
 // the ref the first segment, then the first two, and so on, and the first, shortest, whose ref
 // names a commit holding the rest as a file is the answer's. Git keeps one branch from being a
 // prefix of another (a branch `a` and a branch `a/b` cannot both exist), so a run names one branch
@@ -124,8 +125,8 @@ type gitHubSnippetAnswer struct {
 
 // gitHubSnippetLines is the lines of one file at one commit.
 type gitHubSnippetLines struct {
-	// Commit is the commit the lines are read at, 40 lower-case hexadecimal digits: the link's own
-	// commit, or the one its branch or tag named when the snippet was read.
+	// Commit is the commit the lines are read at, 40 lower-case hexadecimal digits, 64 in a SHA-256
+	// repository: the link's own commit, or the one its branch or tag named when the snippet was read.
 	Commit string `json:"commit"`
 	// Path is the file's path in the repository: what the blob names after its ref.
 	Path string `json:"path"`
@@ -378,10 +379,11 @@ func gitHubSnippetFileKey(owner, name, commit, path string) string {
 	return owner + "/" + name + "@" + commit + ":" + path
 }
 
-// gitHubCommitRef reports whether ref is a whole commit id, 40 hexadecimal digits, which names
-// its commit with no read.
+// gitHubCommitRef reports whether ref is a whole commit id, 40 hexadecimal digits in a repository
+// whose objects GitHub names in SHA-1 or 64 in one it names in SHA-256, which names its commit with
+// no read.
 func gitHubCommitRef(ref string) bool {
-	if len(ref) != 40 {
+	if len(ref) != 40 && len(ref) != 64 {
 		return false
 	}
 	for _, digit := range []byte(ref) {

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch takes a commit of a repository whose objects GitHub names in SHA-256, 64 lowercase hex
+  digits, wherever it took a commit of 40:
+  - a result and a CI job's result (`POST /api/v1|v2/issues/{key}/results`, `POST
+    /api/v1/projects/{key}/results`), a read at a commit (`?at=`, `?commit=`), a deploy, and a
+    step's start and end commits;
+  - Dispatch's read of a CI-results run, a check state's head, the results token's claims, the
+    GitHub proxy's workflow-runs read, a merge group's base, a snippet link's commit, and a
+    branch's head as Ref reads it;
+  - the merge window's conflict worker, whose clone takes the object format of the commits it is
+    asked about, `ci-report`, and `merge-window-replay`.
+
+  The migration 20261217231403_sha256_commits widens the six database checks on those commit
+  columns. It narrows nothing, so the release before it keeps running against it. Each refusal of
+  a commit of another length now names both lengths.
+time: 2026-12-17T23:40:44Z
+custom:
+    Issue: INFRA-3570

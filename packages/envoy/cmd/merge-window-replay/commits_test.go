@@ -266,3 +266,19 @@ func TestCommitsErrors(t *testing.T) {
 		})
 	}
 }
+
+// A replay's commits are whole commit ids of the repository's object format: 40 lowercase hex
+// digits for SHA-1, 64 for SHA-256. Any other length, a capital or another character is not one.
+func TestAFullSHAIsAWholeCommitIdOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, sha := range []string{strings.Repeat("ab", 20), strings.Repeat("ab", 32)} {
+		if !isFullSHA(sha) {
+			t.Errorf("isFullSHA of %d digits = false, want a commit", len(sha))
+		}
+	}
+	for _, sha := range []string{"", strings.Repeat("a", 39), strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64), strings.Repeat("a", 63) + "g"} {
+		if isFullSHA(sha) {
+			t.Errorf("isFullSHA(%q) = true, want no commit", sha)
+		}
+	}
+}

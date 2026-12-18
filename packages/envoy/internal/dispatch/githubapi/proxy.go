@@ -39,8 +39,9 @@ var (
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
 // workflowRunsQuery is each parameter a workflow-runs read may carry, as sent: the commit's full
-// sha and the page. The read must name workflowRunsCommit.
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$`)
+// sha, 40 hex digits in a repository whose objects GitHub names in SHA-1 or 64 in one it names in
+// SHA-256, and the page. The read must name workflowRunsCommit.
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$`)
 
 // workflowRunsCommit is the parameter that names the commit, which a workflow-runs read must carry.
 const workflowRunsCommit = "head_sha"

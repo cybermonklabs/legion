@@ -3138,6 +3138,30 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	}
 }
 
+// A repository whose objects GitHub names in SHA-256 has commits of 64 lowercase hex digits: a
+// result is recorded at one, a read with ?at= names one, and the result stands at it. A value of
+// 63 or 65 digits is refused, at the read and at the write, as one of 39 or 41 is.
+func TestAResultOfASHA256RepositoryIsRecordedAndReadAtItsCommit(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := readThroughGitHub(t, "acme/widgets")
+	issue := issueInRepository(t, handler, "RES256", "acme/widgets", "A SHA-256 repository")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	commit := strings.Repeat("ab", 32)
+	writeHead(t, database, "acme/widgets", 64, commit, "open", issue.Key)
+	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", commit, nil)))
+	standsAt(t, readResultsAt(t, handler, issue.Key, commit), "k1", recorded.Result.ID,
+		"the result at the SHA-256 commit the reader named", model.CommitAtBasis, false)
+	for _, wrong := range []string{commit[:63], commit + "a"} {
+		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results?at="+wrong, nil, "alice")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Fatalf("a read at %d digits: status=%d body=%s", len(wrong), refused.Code, refused.Body.String())
+		}
+		if written := recordResult(t, handler, issue.Key, resultBody("k2", "pass", wrong, nil)); written.Code != http.StatusBadRequest {
+			t.Fatalf("a result at %d digits: status=%d body=%s", len(wrong), written.Code, written.Body.String())
+		}
+	}
+}
+
 // readResultsAt is readResults with ?at=<commit>.
 func readResultsAt(t *testing.T, handler http.Handler, issue, at string) issueResults {
 	t.Helper()

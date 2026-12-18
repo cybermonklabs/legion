@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,5 +59,24 @@ func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) 
 				t.Fatal("projection mutated caller metadata or the cause")
 			}
 		})
+	}
+}
+
+// GitHub's merge queue names each merge group's branch after the pull request and the group's
+// base: gh-readonly-queue/main/pr-<number>-<commit>, the commit 40 hex digits in a repository whose
+// objects GitHub names in SHA-1 and 64 in one it names in SHA-256. Either is a merge group's ref,
+// with the pull request read from it; any other length is none.
+func TestAMergeGroupRefNamesItsBaseInEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{strings.Repeat("f6", 20), strings.Repeat("f6", 32)} {
+		match := mergeGroupRef.FindStringSubmatch("refs/heads/gh-readonly-queue/main/pr-8338-" + base)
+		if match == nil || match[1] != "8338" {
+			t.Errorf("the merge group ref at a %d-digit base reads %q, want pull request 8338", len(base), match)
+		}
+	}
+	for _, base := range []string{strings.Repeat("f", 39), strings.Repeat("f", 41), strings.Repeat("f", 63), strings.Repeat("f", 65)} {
+		if match := mergeGroupRef.FindStringSubmatch("refs/heads/gh-readonly-queue/main/pr-8338-" + base); match != nil {
+			t.Errorf("the ref at a %d-digit base reads as a merge group's %q, want none", len(base), match)
+		}
 	}
 }

@@ -87,8 +87,9 @@ func TestAJobWorkflowPathEndsAtTheLastBranchMark(t *testing.T) {
 // <repository>/<path>@refs/heads/main, and the commit of that file the job ran, which is not the
 // commit the run tested. The defect it catches: a run whose workflow is read as the branch's own
 // copy of the file, the copy no job ran. A run whose job's workflow commit is missing or not 40
-// lowercase hex digits is refused naming job_workflow_sha, and one whose job's workflow is at a
-// commit rather than a branch is refused naming job_workflow_ref.
+// lowercase hex digits, or 64 in a repository whose objects GitHub names in SHA-256, is refused
+// naming job_workflow_sha, and one whose job's workflow is at a commit rather than a branch is
+// refused naming job_workflow_ref. A run of a SHA-256 repository reads with its 64-digit commits.
 func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	const (
 		repository = "example-org/example-repo"
@@ -109,12 +110,17 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	if err != nil || read != want {
 		t.Fatalf("ParseCIRun(a branch's run of the default branch's workflow) = %+v, %v; want %+v", read, err, want)
 	}
-	for name, sha := range map[string]string{"no job_workflow_sha": "", "a short job_workflow_sha": ran[:7], "an upper-case job_workflow_sha": "89ABCDEF0123456789ABCDEF0123456789ABCDEF"} {
+	for name, sha := range map[string]string{"no job_workflow_sha": "", "a short job_workflow_sha": ran[:7], "an upper-case job_workflow_sha": "89ABCDEF0123456789ABCDEF0123456789ABCDEF", "a job_workflow_sha of 63 digits": (ran + tested)[:63]} {
 		spoiled := run
 		spoiled.JobWorkflowSHA = sha
-		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not 40 lowercase hex digits") {
+		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not 40 or 64 lowercase hex digits") {
 			t.Errorf("ParseCIRun(a run with %s) = %v, want a refusal naming job_workflow_sha", name, err)
 		}
+	}
+	sha256 := run
+	sha256.SHA, sha256.JobWorkflowSHA = (tested + ran)[:64], (ran + tested)[:64]
+	if read, err := oauthwire.ParseCIRun(sha256); err != nil || read.SHA != sha256.SHA || read.JobWorkflowSHA != sha256.JobWorkflowSHA {
+		t.Errorf("ParseCIRun(a run of a SHA-256 repository) = %+v, %v; want its 64-digit commits read", read, err)
 	}
 	atCommit := run
 	atCommit.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@" + ran

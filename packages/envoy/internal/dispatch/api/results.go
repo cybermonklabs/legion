@@ -42,10 +42,12 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-const resultCommitHexLength = 40
+// resultCommitSHA is the commit a result ran at, as the column's own check spells it: a whole
+// commit id, 40 lowercase hex digits in a repository whose objects GitHub names in SHA-1, or 64 in
+// one it names in SHA-256. resultCommitForm says it so a refusal or a route's text can.
+var resultCommitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
+const resultCommitForm = "40 lowercase hex characters, or 64 in a repository whose objects GitHub names in SHA-256"
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -768,7 +770,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	at := r.URL.Query().Get("at")
 	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 lowercase hex characters")
+			"at must be a commit of "+resultCommitForm)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -889,7 +891,7 @@ func (input checkResultInput) refusal() error {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at, "+resultCommitForm)
 	}
 	for _, count := range []struct {
 		name  string

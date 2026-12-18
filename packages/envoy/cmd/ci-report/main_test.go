@@ -700,3 +700,40 @@ func replaceIn(t *testing.T, path, from, to string) {
 	}
 	writeFile(t, path, strings.Replace(string(text), from, to, 1))
 }
+
+// The reporter's commit is the one `git rev-parse HEAD` names in the checkout it runs in: 40 hex
+// digits in a repository whose objects GitHub names in SHA-1, 64 in one it names in SHA-256. Each
+// is the commit the results are for.
+//
+// Not parallel: it runs the reporter's git in a checkout of its own with t.Chdir.
+func TestTheHeadCommitIsTheCheckoutsInEitherObjectFormat(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			checkout := t.TempDir()
+			git := func(args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = checkout
+				cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+					"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("git %q: %v", args, err)
+				}
+				return string(out)
+			}
+			git("init", "--quiet", "--object-format="+format)
+			if err := os.WriteFile(filepath.Join(checkout, "a.txt"), []byte("a\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			git("add", "a.txt")
+			git("commit", "--quiet", "-m", "a")
+			want := git("rev-parse", "HEAD")
+			t.Chdir(checkout)
+			commit, err := headCommit()
+			if err != nil || commit+"\n" != want {
+				t.Fatalf("headCommit() = %q, %v; want %q", commit, err, want)
+			}
+		})
+	}
+}

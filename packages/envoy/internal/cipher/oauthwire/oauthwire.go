@@ -531,7 +531,8 @@ type Run struct {
 // ParseCIRun reads run whole, or refuses it naming the claim of the run's GitHub token whose
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
 // and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
-// repository; the commit and the commit of the job's workflow file each 40 lowercase hex digits;
+// repository; the commit and the commit of the job's workflow file each 40 lowercase hex digits,
+// or 64 in a repository whose objects GitHub names in SHA-256;
 // and the run, the attempt and the check run each a positive decimal number that a signed 64-bit
 // integer holds, written as GitHub writes them: no sign and no leading zero, so one number has one
 // spelling.
@@ -550,7 +551,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
 		if !isCommit(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+			return Run{}, fmt.Errorf("%s claim is not 40 or 64 lowercase hex digits", field.claim)
 		}
 	}
 	read := Run{
@@ -573,9 +574,10 @@ func ParseCIRun(run CIRun) (Run, error) {
 	return read, nil
 }
 
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits.
+// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits in a
+// repository whose objects GitHub names in SHA-1, 64 in one it names in SHA-256.
 func isCommit(text string) bool {
-	if len(text) != 40 {
+	if len(text) != 40 && len(text) != 64 {
 		return false
 	}
 	for i := range len(text) {

@@ -691,3 +691,20 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 		})
 	}
 }
+
+// A link's first segment names its commit with no read when it is a whole commit id: 40 hex
+// digits in a repository whose objects GitHub names in SHA-1, 64 in one it names in SHA-256, in
+// either case. Any other length is a ref the read resolves.
+func TestAWholeCommitIdOfEitherObjectFormatIsACommitRef(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{strings.Repeat("a1", 20), strings.Repeat("A1", 20), strings.Repeat("a1", 32), strings.Repeat("A1", 32)} {
+		if !gitHubCommitRef(ref) {
+			t.Errorf("gitHubCommitRef of %d digits %q = false, want a commit", len(ref), ref)
+		}
+	}
+	for _, ref := range []string{"main", strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("a", 63) + "g"} {
+		if gitHubCommitRef(ref) {
+			t.Errorf("gitHubCommitRef(%q) = true, want a ref the read resolves", ref)
+		}
+	}
+}

@@ -55,7 +55,7 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
-		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
+		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+resultCommitForm)
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err

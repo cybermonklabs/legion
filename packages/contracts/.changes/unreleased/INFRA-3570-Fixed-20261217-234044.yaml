@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch_deploy` takes a commit of 64 lowercase hex digits, the commit of a repository whose
+  objects GitHub names in SHA-256, beside the 40 of a SHA-1 repository, and `dispatch_result`,
+  `dispatch_results` and the committed Dispatch OpenAPI entries describe a commit as either. No
+  field is added, removed or retyped.
+time: 2026-12-17T23:40:44Z
+custom:
+    Issue: INFRA-3570
