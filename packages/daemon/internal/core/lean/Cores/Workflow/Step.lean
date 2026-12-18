@@ -470,13 +470,12 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
-    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A passed or done attester whose
-    -- own evidence for an input it reads is stale rejoins too, so its attesting step runs again (`ownEvidenceStale`,
-    -- LEGION 2026-12-18 07:39Z and, for a done attester, 08:34Z); a done attester never for a stale join alone.
+    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A passed attester whose own
+    -- evidence for an input it reads is stale rejoins too, so its attesting step runs again (`ownEvidenceStale`,
+    -- LEGION 2026-12-18 07:39Z).
     if !implements t && !onMain t && ready &&
-        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked ||
-          t.state == TaskDone && ownEvidenceStale settled t) &&
-        (!joinedCurrent settled.tasks t || (t.state == TaskPassed || t.state == TaskDone) && ownEvidenceStale settled t) then
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -505,20 +504,48 @@ def settlePass (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
+/-- A done attester the settle reruns (LEGION 2026-12-18 08:34Z, ProgressProof's `FinishedAttesterUncovered`): it
+implements nothing, its own pull request did not merge to main, its join is ready, its first attesting place is on its
+line, and its own evidence for an input it reads is stale (`ownEvidenceStale`); only while its issue is in the workflow
+and no task of it is verifying (LEGION 15:08Z, (a): once verifying, R22 hands defects to the next change, and a left,
+closed or parked issue has nothing to rerun into; the loader reads a left task as done, and the engine ends unfinished
+tasks done when an issue leaves the workflow or a next change ends). -/
+def rerunsDone (s : State) (t : Task) : Bool :=
+  t.state == TaskDone && !implements t && !onMain t && (joinInputs s.tasks t).2 &&
+    (stepAt t (firstAttesting t)).2 && ownEvidenceStale s t &&
+    !s.outOfWorkflow && !s.tasks.any (fun u => u.state == TaskVerifying)
+
+/-- One step of `rerunDone` over the task `t` of the state `s0` the rerun reads: where `rerunsDone` takes it, it is
+rejoined (`rejoinAttester`: back at its first attesting place, running, its join asked). -/
+def rerunStep (s0 : State) (st : Stepping) (t : Task) : Stepping :=
+  if rerunsDone s0 t then rejoinAttester st (taskIndex st.s.tasks t.id).1 else st
+
+/-- The rerun of the done attesters `rerunsDone` takes, each read on the state the rerun begins with, on the plan that
+attests and a tree that does not linger. It runs before the pass makes any task done or reads any merge's gate (LEGION
+15:08Z, (b)), so the gate never opens on a tester the same pass reruns. -/
+def rerunDone (st : Stepping) : Stepping :=
+  if (!st.s.attests || st.s.lingers) = true then st
+  else st.s.tasks.foldl (rerunStep st.s) st
+
+/-- One pass of the settle of the attestations: the rerun of the done attesters (`rerunDone`), then the pass
+(`settlePass`). -/
+def settlePassDone (st : Stepping) : Stepping := settlePass (rerunDone st)
+
 /-- Go's loop in `settleAttestations`: the whole pass again until a pass changes nothing, at most `fuel` passes. A pass
 changes nothing where it emits no effect and makes no task done: every other write of a pass comes with an effect it
 emits (`settle_pass_quiet`). -/
 def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
-    let next := settlePass st
+    let next := settlePassDone st
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRounds fuel next
 
-/-- Go's `settleAttestations`: the whole pass (`settlePass`) until a pass changes nothing, bounded by the task count, so
-no fact ends where one more settle with nothing between would move anything (LEGION, 2026-12-18 01:41Z, on #10082:
-a task the pass's own moves made finishable, rejoinable or releasable is settled in the same settle). One pass more than
-the tasks suffices (`settle_bound`), and the settle's result is a fixpoint of the pass (`settle_fixpoint`). -/
+/-- Go's `settleAttestations`: the whole pass (`settlePassDone`: the rerun of the done attesters, then `settlePass`)
+until a pass changes nothing, bounded by the task count, so no fact ends where one more settle with nothing between would
+move anything (LEGION, 2026-12-18 01:41Z, on #10082: a task the pass's own moves made finishable, rejoinable or
+releasable is settled in the same settle). One pass more than the tasks suffices (`settle_bound`), and the settle's
+result is a fixpoint of the pass (`settle_fixpoint`). -/
 def settleAttestations (st : Stepping) : Stepping :=
   settleRounds (st.s.tasks.length + 1) st
 

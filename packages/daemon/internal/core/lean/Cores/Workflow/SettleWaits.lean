@@ -329,12 +329,120 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
 
+/-- A rejoin leaves each task running and waiting for its attestation as it found it. -/
+theorem waits_rejoin (x : Stepping) (n : Nat) : Waits x (rejoinAttester x n) := by
+  refine (Waits.refl x).frame (rejoin_frame x n).1 fun hs hw => ?_
+  by_cases hn : n < x.s.tasks.length
+  · rcases rejoin_task x n hn with h | h
+    · exact h
+    · rw [h] at hw; exact absurd hw (by decide)
+  · have hl : (rejoinAttester x n).s.tasks.length = x.s.tasks.length :=
+      length_of_ids (rejoin_frame x n).1.1.2.2.1
+    have h1 : (rejoinAttester x n).s.tasks.getD n default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : (rejoinAttester x n).s.tasks.length ≤ n)]
+    have h2 : x.s.tasks.getD n default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : x.s.tasks.length ≤ n)]
+    rw [h1, h2]
+
+/-- The rerun of the done attesters leaves each task running and waiting for its attestation as it found it. -/
+theorem waits_rerun (st : Stepping) : Waits st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Waits st) (fun x n hx => hx.trans (waits_rejoin x n)) st (Waits.refl st)
+
+/-- One pass of the settle, the rerun then `settlePass`, leaves each task running and waiting for its attestation as
+it found it. -/
+theorem waits_passDone (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePassDone st) := by
+  have hN' : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [(settled_rerun st).2.2.1]; exact hN
+  exact (waits_rerun st).trans (waits_pass _ hN')
+
 /-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
 attestation as its input held it. -/
 theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
-    (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Waits Waits.refl
-    (fun _ _ _ => Waits.trans) waits_pass st hN
+    (fun x hx => by rw [(settled_passDone x hx).2.2.1]; exact hx) Waits Waits.refl
+    (fun _ _ _ => Waits.trans) waits_passDone st hN
+/-! ## A task that waits for its join stays so -/
+
+/-- `x` keeps each task `st0` holds running and waiting for its join. -/
+def Joins (st0 x : Stepping) : Prop :=
+  ∀ j, (st0.s.tasks.getD j default).state = TaskRunning → (st0.s.tasks.getD j default).wait = WaitJoin →
+    x.s.tasks.getD j default = st0.s.tasks.getD j default
+
+theorem Joins.refl (a : Stepping) : Joins a a := fun _ _ _ => rfl
+
+theorem Joins.trans {a b c : Stepping} (h1 : Joins a b) (h2 : Joins b c) : Joins a c := fun j hs hw => by
+  have h := h1 j hs hw
+  rw [h2 j (by rw [h]; exact hs) (by rw [h]; exact hw), h]
+
+theorem Joins.frame {a b c : Stepping} {j : Nat} (h1 : Joins a b) (h2 : Frame j b c)
+    (hj : (a.s.tasks.getD j default).state = TaskRunning → (a.s.tasks.getD j default).wait = WaitJoin →
+      c.s.tasks.getD j default = b.s.tasks.getD j default) : Joins a c := by
+  intro i hs hw
+  by_cases hi : i = j
+  · subst hi
+    rw [hj hs hw]
+    exact h1 i hs hw
+  · have hb := h1 i hs hw
+    rw [(h2.2 i hi).of_ne (by rw [hb, hs]; exact running_ne_passed), hb]
+
+/-- The finish keeps `Inv` at its start and each task that runs and waits for its join: it makes done only passed tasks. -/
+theorem joins_finish (st : Stepping) :
+    Inv st (finishAttested st).s.tasks 0 (finishAttested st) ∧ Joins st (finishAttested st) := by
+  have hW := whole_finishAttested st
+  refine ⟨?_, fun j hs _ => (hW.2 j).of_ne (by rw [hs]; exact running_ne_passed)⟩
+  obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
+  refine ⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩
+  rcases hd j with h | ⟨hp, h⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl ⟨hp, h⟩)
+
+/-- **One pass of the settle keeps each task that runs and waits for its join**: the finish makes done only passed
+tasks, the rejoins take only passed, idle or waiting-for-attestation tasks, and the moves only tasks waiting for their
+attestation. -/
+theorem joins_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Joins st (settlePass st) := by
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Joins.refl st
+  · have hW := whole_finishAttested st
+    have hFj : ∀ j, (st.s.tasks.getD j default).state = TaskRunning →
+        (finishAttested st).s.tasks.getD j default = st.s.tasks.getD j default := fun j hs =>
+      (hW.2 j).of_ne (by rw [hs]; exact running_ne_passed)
+    refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧ Joins st x) _ _ _
+      (joins_finish st) ?_).2
+    intro n hn x hx
+    have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+    have hxl : n < x.s.tasks.length := by
+      rw [length_of_ids hx.1.1.2.2.1, ← length_of_ids hids]; exact hn
+    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hx.1.1.2.2.1]; exact hN
+    have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
+      rw [← getD_id (hx.1.1.2.2.1.trans hids.symm) n]
+      exact taskIndex_nodup hxN hxl
+    try dsimp only
+    rw [hti]
+    try dsimp only
+    split
+    · rename_i hc
+      refine ⟨_, rfl, rejoin_step hx.1, hx.2.frame (rejoin_frame x n).1 fun hs hw => ?_⟩
+      exfalso
+      rw [hFj n hs, hs, hw] at hc
+      have h1 : TaskRunning ≠ TaskPassed := by decide
+      have h2 : WaitJoin ≠ "" := by decide
+      simp [h1, h2] at hc
+    split
+    · exact ⟨_, rfl, hx.1.skip, hx.2⟩
+    rename_i hB
+    obtain ⟨hr, hw⟩ := guard_bools hB
+    have hS := hW.2
+    have hno : (st.s.tasks.getD n default).state = TaskRunning → (st.s.tasks.getD n default).wait = WaitJoin →
+        False := fun hs hj => by
+      rw [hFj n hs, hj] at hw; exact absurd hw (by decide)
+    repeat' split
+    all_goals refine ⟨_, rfl, ?_⟩
+    all_goals first
+      | with_reducible exact ⟨hx.1.skip, hx.2⟩
+      | with_reducible exact ⟨rejoin_step hx.1, hx.2.frame (rejoin_frame x n).1 fun hs hj => (hno hs hj).elim⟩
+      | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+          hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 fun hs hj => (hno hs hj).elim⟩
 
 end SettleWaits
 

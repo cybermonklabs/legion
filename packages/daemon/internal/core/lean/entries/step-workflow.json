@@ -5856,6 +5856,126 @@
       "name": "Workflow.AttestHeadScope.readFound_scope",
       "module": "Cores.Workflow.AttestHeadScope",
       "test": "TestLean_AttestHeadScope_readFound_scope"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_fixpoint_parts",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_fixpoint_parts"
+    },
+    {
+      "name": "Workflow.RerunDone.rerunDone_tasks",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerunDone_tasks"
+    },
+    {
+      "name": "Workflow.RerunDone.rerunsDone_guard",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerunsDone_guard"
+    },
+    {
+      "name": "Workflow.RerunDone.rerunDone_keeps_done",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerunDone_keeps_done"
+    },
+    {
+      "name": "Workflow.RerunDone.rerunDone_clear",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerunDone_clear"
+    },
+    {
+      "name": "Workflow.RerunDone.rerunDone_idem",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerunDone_idem"
+    },
+    {
+      "name": "Workflow.RerunDone.rerun_stays",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_rerun_stays"
+    },
+    {
+      "name": "Workflow.RerunDone.still_clear",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_still_clear"
+    },
+    {
+      "name": "Workflow.RerunDone.joins_settleAt",
+      "module": "Cores.Workflow.RerunDone",
+      "test": "TestLean_RerunDone_joins_settleAt"
+    },
+    {
+      "name": "Workflow.StaleEvidence.rerun_rejoins_done",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_rerun_rejoins_done"
+    },
+    {
+      "name": "Workflow.StaleEvidence.settle_waits_on_rerun_need",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_settle_waits_on_rerun_need"
+    },
+    {
+      "name": "Workflow.StaleEvidence.settle_leaves_no_stale_done",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_settle_leaves_no_stale_done"
+    },
+    {
+      "name": "Workflow.StaleEvidence.gate_shut_on_rerun",
+      "module": "Cores.Workflow.StaleEvidenceRules",
+      "test": "TestLean_StaleEvidenceRules_gate_shut_on_rerun"
+    },
+    {
+      "name": "Workflow.StaleInputOnMain.stale_input_on_main",
+      "module": "Cores.Workflow.StaleInputOnMain",
+      "test": "TestLean_StaleInputOnMain_stale_input_on_main"
+    },
+    {
+      "name": "Workflow.StaleInputOnMain.stale_input_not_revocable",
+      "module": "Cores.Workflow.StaleInputOnMain",
+      "test": "TestLean_StaleInputOnMain_stale_input_not_revocable"
+    },
+    {
+      "name": "Workflow.StaleInputOnMain.finishAttested_doneCovered",
+      "module": "Cores.Workflow.StaleInputOnMain",
+      "test": "TestLean_StaleInputOnMain_finishAttested_doneCovered"
+    },
+    {
+      "name": "Workflow.StaleInputOnMain.rerunDone_doneCovered",
+      "module": "Cores.Workflow.StaleInputOnMain",
+      "test": "TestLean_StaleInputOnMain_rerunDone_doneCovered"
+    },
+    {
+      "name": "Workflow.Faults.RerunGuard.guard_rule",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "test": "TestLean_Faults_RerunGuard_guard_rule"
+    },
+    {
+      "name": "Workflow.Faults.RerunGuard.order_rule",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "test": "TestLean_Faults_RerunGuard_order_rule"
+    },
+    {
+      "name": "Workflow.Faults.RerunGuard.facts",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "test": "TestLean_Faults_RerunGuard_facts"
+    },
+    {
+      "name": "Workflow.Faults.RerunGuard.facts_order",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "test": "TestLean_Faults_RerunGuard_facts_order"
+    },
+    {
+      "name": "Workflow.Faults.RerunLater.later_pass",
+      "module": "Cores.Workflow.Faults.RerunLater",
+      "test": "TestLean_Faults_RerunLater_later_pass"
+    },
+    {
+      "name": "Workflow.Faults.RerunLater.rerun_once",
+      "module": "Cores.Workflow.Faults.RerunLater",
+      "test": "TestLean_Faults_RerunLater_rerun_once"
+    },
+    {
+      "name": "Workflow.Faults.RerunLater.gate_before_later_rerun",
+      "module": "Cores.Workflow.Faults.RerunLater",
+      "test": "TestLean_Faults_RerunLater_gate_before_later_rerun"
     }
   ],
   "faults": [
@@ -7695,6 +7815,36 @@
       "test": "TestLean_Faults_SiblingHeadsWait_refutes",
       "valid": "Workflow.Faults.SiblingHeadsWait.control",
       "valid_test": "TestLean_Faults_SiblingHeadsWait_control"
+    },
+    {
+      "id": "rerun-done-out-of-workflow",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "refutes": "Workflow.Faults.RerunGuard.guard_rule",
+      "witness": "Workflow.Faults.RerunGuard.refutes_outOfFlow",
+      "test": "TestLean_Faults_RerunGuard_refutes_outOfFlow",
+      "valid": "Workflow.Faults.RerunGuard.controls",
+      "valid_test": "TestLean_Faults_RerunGuard_controls"
+    },
+    {
+      "id": "rerun-done-while-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "refutes": "Workflow.Faults.RerunGuard.guard_rule",
+      "witness": "Workflow.Faults.RerunGuard.refutes_verifying",
+      "test": "TestLean_Faults_RerunGuard_refutes_verifying",
+      "valid": "Workflow.Faults.RerunGuard.controls",
+      "valid_test": "TestLean_Faults_RerunGuard_controls"
+    },
+    {
+      "id": "gate-read-before-rerun",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunGuard",
+      "refutes": "Workflow.Faults.RerunGuard.order_rule",
+      "witness": "Workflow.Faults.RerunGuard.refutes_order",
+      "test": "TestLean_Faults_RerunGuard_refutes_order",
+      "valid": "Workflow.Faults.RerunGuard.controls_order",
+      "valid_test": "TestLean_Faults_RerunGuard_controls_order"
     }
   ]
 }

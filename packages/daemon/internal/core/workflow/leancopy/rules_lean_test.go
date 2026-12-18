@@ -1964,7 +1964,8 @@ var settleFixpoint = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFi
 	"Workflow.SettleFixpoint.settle_fixpoint",
 	"Workflow.SettleFixpoint.settle_again",
 	"Workflow.SettleFixpoint.settle_repeats",
-	"Workflow.SettleFixpoint.settle_again_still")
+	"Workflow.SettleFixpoint.settle_again_still",
+	"Workflow.SettleFixpoint.settle_fixpoint_parts")
 
 func TestLean_SettleFixpoint_settle_pass_quiet(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_pass_quiet")
@@ -2147,7 +2148,11 @@ var staleEvidenceRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Stal
 	"Workflow.StaleEvidence.pass_rejoins_stale",
 	"Workflow.StaleEvidence.settle_rejoins_stale",
 	"Workflow.StaleEvidence.settle_leaves_no_stale",
-	"Workflow.StaleEvidence.stale_once")
+	"Workflow.StaleEvidence.stale_once",
+	"Workflow.StaleEvidence.rerun_rejoins_done",
+	"Workflow.StaleEvidence.settle_waits_on_rerun_need",
+	"Workflow.StaleEvidence.settle_leaves_no_stale_done",
+	"Workflow.StaleEvidence.gate_shut_on_rerun")
 
 func TestLean_StaleEvidenceRules_ownEvidenceStale_iff(t *testing.T) {
 	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.ownEvidenceStale_iff")
@@ -2375,4 +2380,152 @@ func TestLean_Faults_SiblingHeadsWait_control(t *testing.T) {
 
 func TestLean_Faults_SiblingHeadsWait_refutes(t *testing.T) {
 	faultsSiblingHeadsWait.Check(t, "Workflow.Faults.SiblingHeadsWait.refutes")
+}
+
+func TestLean_SettleFixpoint_settle_fixpoint_parts(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_fixpoint_parts")
+}
+
+var rerunDone = leanlink.NewTheorems("../../lean", "Cores.Workflow.RerunDone",
+	"Workflow.RerunDone.rerunDone_tasks",
+	"Workflow.RerunDone.rerunsDone_guard",
+	"Workflow.RerunDone.rerunDone_keeps_done",
+	"Workflow.RerunDone.rerunDone_clear",
+	"Workflow.RerunDone.rerunDone_idem",
+	"Workflow.RerunDone.rerun_stays",
+	"Workflow.RerunDone.still_clear",
+	"Workflow.RerunDone.joins_settleAt")
+
+func TestLean_RerunDone_rerunDone_tasks(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerunDone_tasks")
+}
+
+func TestLean_RerunDone_rerunsDone_guard(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerunsDone_guard")
+}
+
+func TestLean_RerunDone_rerunDone_keeps_done(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerunDone_keeps_done")
+}
+
+func TestLean_RerunDone_rerunDone_clear(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerunDone_clear")
+}
+
+func TestLean_RerunDone_rerunDone_idem(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerunDone_idem")
+}
+
+func TestLean_RerunDone_rerun_stays(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.rerun_stays")
+}
+
+func TestLean_RerunDone_still_clear(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.still_clear")
+}
+
+func TestLean_RerunDone_joins_settleAt(t *testing.T) {
+	rerunDone.Check(t, "Workflow.RerunDone.joins_settleAt")
+}
+
+func TestLean_StaleEvidenceRules_rerun_rejoins_done(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.rerun_rejoins_done")
+}
+
+func TestLean_StaleEvidenceRules_settle_waits_on_rerun_need(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.settle_waits_on_rerun_need")
+}
+
+func TestLean_StaleEvidenceRules_settle_leaves_no_stale_done(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.settle_leaves_no_stale_done")
+}
+
+func TestLean_StaleEvidenceRules_gate_shut_on_rerun(t *testing.T) {
+	staleEvidenceRules.Check(t, "Workflow.StaleEvidence.gate_shut_on_rerun")
+}
+
+var staleInputOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.StaleInputOnMain",
+	"Workflow.StaleInputOnMain.stale_input_on_main",
+	"Workflow.StaleInputOnMain.stale_input_not_revocable",
+	"Workflow.StaleInputOnMain.finishAttested_doneCovered",
+	"Workflow.StaleInputOnMain.rerunDone_doneCovered")
+
+func TestLean_StaleInputOnMain_stale_input_on_main(t *testing.T) {
+	staleInputOnMain.Check(t, "Workflow.StaleInputOnMain.stale_input_on_main")
+}
+
+func TestLean_StaleInputOnMain_stale_input_not_revocable(t *testing.T) {
+	staleInputOnMain.Check(t, "Workflow.StaleInputOnMain.stale_input_not_revocable")
+}
+
+func TestLean_StaleInputOnMain_finishAttested_doneCovered(t *testing.T) {
+	staleInputOnMain.Check(t, "Workflow.StaleInputOnMain.finishAttested_doneCovered")
+}
+
+func TestLean_StaleInputOnMain_rerunDone_doneCovered(t *testing.T) {
+	staleInputOnMain.Check(t, "Workflow.StaleInputOnMain.rerunDone_doneCovered")
+}
+
+var faultsRerunGuard = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunGuard",
+	"Workflow.Faults.RerunGuard.guard_rule",
+	"Workflow.Faults.RerunGuard.order_rule",
+	"Workflow.Faults.RerunGuard.facts",
+	"Workflow.Faults.RerunGuard.facts_order",
+	"Workflow.Faults.RerunGuard.controls",
+	"Workflow.Faults.RerunGuard.controls_order",
+	"Workflow.Faults.RerunGuard.refutes_outOfFlow",
+	"Workflow.Faults.RerunGuard.refutes_verifying",
+	"Workflow.Faults.RerunGuard.refutes_order")
+
+func TestLean_Faults_RerunGuard_guard_rule(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.guard_rule")
+}
+
+func TestLean_Faults_RerunGuard_order_rule(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.order_rule")
+}
+
+func TestLean_Faults_RerunGuard_facts(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.facts")
+}
+
+func TestLean_Faults_RerunGuard_facts_order(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.facts_order")
+}
+
+func TestLean_Faults_RerunGuard_controls(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.controls")
+}
+
+func TestLean_Faults_RerunGuard_controls_order(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.controls_order")
+}
+
+func TestLean_Faults_RerunGuard_refutes_outOfFlow(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.refutes_outOfFlow")
+}
+
+func TestLean_Faults_RerunGuard_refutes_verifying(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.refutes_verifying")
+}
+
+func TestLean_Faults_RerunGuard_refutes_order(t *testing.T) {
+	faultsRerunGuard.Check(t, "Workflow.Faults.RerunGuard.refutes_order")
+}
+
+var faultsRerunLater = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunLater",
+	"Workflow.Faults.RerunLater.later_pass",
+	"Workflow.Faults.RerunLater.rerun_once",
+	"Workflow.Faults.RerunLater.gate_before_later_rerun")
+
+func TestLean_Faults_RerunLater_later_pass(t *testing.T) {
+	faultsRerunLater.Check(t, "Workflow.Faults.RerunLater.later_pass")
+}
+
+func TestLean_Faults_RerunLater_rerun_once(t *testing.T) {
+	faultsRerunLater.Check(t, "Workflow.Faults.RerunLater.rerun_once")
+}
+
+func TestLean_Faults_RerunLater_gate_before_later_rerun(t *testing.T) {
+	faultsRerunLater.Check(t, "Workflow.Faults.RerunLater.gate_before_later_rerun")
 }

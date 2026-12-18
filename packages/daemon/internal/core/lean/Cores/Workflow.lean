@@ -151,6 +151,10 @@ import Cores.Workflow.Witnesses.HandOffLegacy
 import Cores.Workflow.Witnesses.SiblingTesters
 import Cores.Workflow.AttestHeadScope
 import Cores.Workflow.Faults.SiblingHeadsWait
+import Cores.Workflow.RerunDone
+import Cores.Workflow.Faults.RerunGuard
+import Cores.Workflow.Faults.RerunLater
+import Cores.Workflow.StaleInputOnMain
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

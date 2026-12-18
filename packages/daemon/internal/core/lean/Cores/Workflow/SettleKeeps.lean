@@ -407,7 +407,7 @@ theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st)
   repeat' kept_step
 
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
-  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Kept a) (fun _ _ hx => Kept.rejoinAttester hx) (fun _ hx => Kept.settlePass hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
