@@ -64,6 +64,11 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 
 ## The quality report
 
+`pr-title` checks the pull request's text: no draft or schedule.
+A dispatch (a named job, a release comparison, the train or main) starts no `pr-title`: none of its steps checks anything there, so such a run starts only its route's jobs.
+Its name keeps the dispatch's own, so no check run of a dispatch carries the plain `pr-title` whether GitHub names the skipped job or not.
+A run of another label's event than `merge-window:held` starts neither `pr-title` nor `quality` ([the pull-request gate](ci-job-targets.md#the-pull-request-gate)).
+
 On every pull request, including a draft, the `quality` job runs the quality report independently of `targets` and of `pr-title`.
 No job needs it: `ci-ok` and the required `pr-title`, which checks the pull request's text alone, finish without waiting for the report.
 When the report ran in `pr-title`, that job's 90th percentile on the passing pull-request runs of 2026-12-17 was 14.18 minutes, mostly the report's wait, and `ci-ok` waited for it.

@@ -404,6 +404,11 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
+The test-x86_64 legs restore go-envoy-infra for `host_pulumilive_test`'s build of the provider, which compiles the infra module's Pulumi SDKs with the host go.
+Without the entry a host-go build of the same provider (`plugin_schema`'s, which Bazel builds now) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
+The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes first.
+Only a leg whose part holds that test restores it (`ci-leg.sh restores`).
+
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
 own. Unlike the other families, its key also carries the hash of the workspace and module files
