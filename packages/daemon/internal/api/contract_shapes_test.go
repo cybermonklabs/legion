@@ -1653,20 +1653,31 @@ type answerKeyPath struct {
 var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261214082110): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
 		"a setting, every other refusal of every contract since pauseContract left the key out, and no daemon refuses a pause for a configuration now",
+	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261215180718): no claim is suspended; every reader since " +
+		"agentActionsContract takes the key as optional (legionSuspendedBy.optional() in pi-legion v25.5.0's contracts)",
+	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261215180718): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional (z.literal(true).optional())",
+	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261215180718): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional",
 }
 
 // Each row of optionalKeysNoLongerWritten is a key path a record describes and no body carries,
-// so a key that a body writes again, or that no record ever described, is no row of it.
+// so a key that a body writes again, or that no record ever described, is no row of it. The
+// records are this build's (loadContractShapes): the frozen ones and those an entry's fixture
+// composes, since an answer first recorded by an entry above the frozen fixture's last contract —
+// the agent-action answer, at agentActionsContract — has its record there alone.
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
-	onFile, written := readContractShapes(t)
-	if !written {
-		t.Fatal(frozenRecordsMissing())
-	}
+	records := loadContractShapes(t)
 	served := servedShapes(t, callerKinds[0])
 	for exempt := range optionalKeysNoLongerWritten {
-		if !slices.ContainsFunc(onFile, func(record contractShape) bool {
-			return record.Answer == exempt.answer && slices.Contains(record.KeyPaths, exempt.path)
-		}) {
+		described := false
+		for _, record := range records {
+			if record.Answer == exempt.answer && slices.Contains(record.KeyPaths, exempt.path) {
+				described = true
+				break
+			}
+		}
+		if !described {
 			t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which no record describes", exempt.path, exempt.answer)
 		}
 		for key, shape := range served {
@@ -2599,11 +2610,14 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 }
 
 // keyPathsNoLongerWritten is each enumerated row whose key the daemon stopped writing, with the
-// entry that stopped it. The suspension-removed entry serves a caller below it `strandedClaims: []`
-// (withStrandedClaimsStandIn), so no body carries a stranded entry's role or state.
+// entry that stopped it. The claim-suspension-removed entry serves a caller below it
+// `strandedClaims: []` (withStrandedClaimsStandIn), so no body carries a stranded entry's role or
+// state, and it took `suspendedBy` and `suspensionHeldBy` off the agent actions' answer.
 var keyPathsNoLongerWritten = map[string]string{
-	"strandedClaims.*.role":  "suspension-removed (20261215015351)",
-	"strandedClaims.*.state": "suspension-removed (20261215015351)",
+	"strandedClaims.*.role":  "claim-suspension-removed (20261215180718)",
+	"strandedClaims.*.state": "claim-suspension-removed (20261215180718)",
+	"suspendedBy":            "claim-suspension-removed (20261215180718)",
+	"suspensionHeldBy":       "claim-suspension-removed (20261215180718)",
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.

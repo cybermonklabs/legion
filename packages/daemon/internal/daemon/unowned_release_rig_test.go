@@ -31,8 +31,8 @@ const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can
 const idleRigUnownedFoundNothing = "outbox: the release found no Sandbox of the issue to release and released nothing"
 
 // idleRigSessionForgotten is what the daemon logs when a fresh session drops the session its
-// claim recorded, before the start that brings that claim back in a new one (api's
-// forgetRecordedSession). The rig's role process derives its session id from its pod and its
+// claim recorded, before the start that brings that claim back in a new one. The rig's role
+// process derives its session id from its pod and its
 // role, so the id a relaunched process registers is the same string either way: this line and
 // the claim's own record are what tell a retry that resumed the recorded session from one that
 // left it behind.
@@ -40,7 +40,7 @@ const idleRigSessionForgotten = "api: a fresh session left the claim's recorded 
 
 // A start made after the release of a pod no claim owns makes that pod again, with everything
 // the release took: the Sandbox, the pod and its disk. This is INFRA-1341's second release rule
-// over the whole daemon — the rig of TestIdleReleaseAndWake, the Sandbox runtime on a fake
+// over the whole daemon — the idle wake rig (newIdleWakeRig), the Sandbox runtime on a fake
 // Kubernetes API that starts a real `legion launcher` per pod, scripted role processes and a
 // real Envoy listener (idle_rig_test.go says where each part comes from).
 //
@@ -334,7 +334,7 @@ func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	}
 	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
 		stopped := r.api.claim(token)
-		return stopped.State == string(supervise.StateRetired) && stopped.Locator == nil
+		return stopped.State == string(supervise.StateQueued) && stopped.Locator == nil
 	})
 	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
 		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",

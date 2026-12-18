@@ -115,7 +115,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
 		http.StatusOK, AgentActionResponse{State: "retired"})
-	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
 	}
 
@@ -147,8 +147,8 @@ func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
 		http.StatusConflict, claimInATurn,
 		string(token)+" is stored working, and "+retryOp.name+" reaches no agent in a turn. "+retryOp.reaches+". "+wantAskAgainLater)
 	m, _ := h.supervisor.Machine(token)
-	if view := m.View(); view.State != supervise.StateWorking || view.SuspensionHeld {
-		t.Fatalf("after the refusal the claim is %s with a suspension held %t, want it working with none", view.State, view.SuspensionHeld)
+	if view := m.View(); view.State != supervise.StateWorking {
+		t.Fatalf("after the refusal the claim is %s, want it working", view.State)
 	}
 }
 
@@ -234,9 +234,9 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 				t.Fatalf("the refused request changed the claim:\nbefore %+v\nafter  %+v", before, after)
 			}
 			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != before.State || view.SuspensionHeld {
-				t.Fatalf("the refused request left the claim %s with a suspension held %t, want it %s with none",
-					view.State, view.SuspensionHeld, before.State)
+			if view := m.View(); view.State != before.State {
+				t.Fatalf("the refused request left the claim %s, want it %s",
+					view.State, before.State)
 			}
 			if got := len(h.runtime.Calls()); got != calls {
 				t.Fatalf("the refused request reached the runtime: %v", h.runtime.Methods()[calls:])

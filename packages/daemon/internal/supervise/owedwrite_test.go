@@ -38,8 +38,8 @@ func (s *countingStore) record(method string) {
 	s.calls = append(s.calls, method)
 }
 
-// failNext makes the next n PutClaim calls fail with err, writing nothing, as stopTransaction's
-// failNext does for PauseStopped. They are counted all the same.
+// failNext makes the next n PutClaim calls fail with err, writing nothing. They are counted all
+// the same.
 func (s *countingStore) failNext(n int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

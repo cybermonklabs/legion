@@ -48,11 +48,11 @@ func TestALateReportAfterANewerRunStartsKeepsItsOwnStepRef(t *testing.T) {
 		}
 		fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Task: "a", Role: claim.RoleReviewer,
 			Claim: run1.Claim, Entry: run1.Entry.Entry, HandoffRecord: "report-of-run-1"}
-		reported, ref, err := engine.reportedRun(ctx, tx, scope, fact)
+		reported, run, err := engine.reportedRun(ctx, tx, scope, fact)
 		if err != nil {
 			return err
 		}
-		if reported != phase.Reviewing || ref != run1.Ref || ref == run2.Ref {
+		if ref := run.Ref; reported != phase.Reviewing || ref != run1.Ref || ref == run2.Ref {
 			t.Fatalf("the report at entry %d resolved to %s's run %+v, want run 1 %+v, not run 2 %+v",
 				fact.Entry, reported, ref, run1.Ref, run2.Ref)
 		}

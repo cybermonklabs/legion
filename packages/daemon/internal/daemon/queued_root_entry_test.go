@@ -95,13 +95,12 @@ func architectStartCount(t *testing.T, pool *store.Pool, issue string) int {
 // closes for the root beside them, so a claim left alone here is left alone for the reason its row
 // names.
 type leftAloneClaim struct {
-	issue       string
-	tree        string
-	stands      phase.Phase
-	role        claim.Role
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
-	why         string
+	issue  string
+	tree   string
+	stands phase.Phase
+	role   claim.Role
+	state  supervise.ClaimState
+	why    string
 }
 
 // seedLeftAlone records one such claim: the issue, its slot, the role's phases row at entry 1 and
@@ -127,7 +126,7 @@ func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) 
 		t.Fatalf("seed the slot and the phases row of %s: %v", row.issue, err)
 	}
 	if err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
-		Role: row.role, Generation: 1, State: row.state, SuspendedBy: row.suspendedBy}); err != nil {
+		Role: row.role, Generation: 1, State: row.state}); err != nil {
 		t.Fatalf("record the %s claim of %s: %v", row.role, row.issue, err)
 	}
 	return token
@@ -167,7 +166,7 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 		{issue: "LEGION-452", tree: mainPathRoot, stands: phase.Admitted, role: claim.RoleArchitect,
 			state: supervise.StateIdle, why: "a child's own sub-architect claim is outside the rule, since its start carries no task and raises no entry"},
 		{issue: "LEGION-454", tree: mainPathRoot, stands: phase.Implementing, role: claim.RoleImplementer,
-			state: supervise.StateRetired, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
+			state: supervise.StateQueued, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
 	}
 	left := map[string]claim.Token{}
 	for index, row := range aside {

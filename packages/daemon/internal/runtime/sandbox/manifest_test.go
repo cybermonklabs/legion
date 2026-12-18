@@ -1496,8 +1496,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 // deployment names an exchange audience (Runtime.specOwned), protect the names the runtime places
 // in a worker environment itself. Role-init supplies LEGION_REVIEW_GIT after it receives the
 // recorded head and base. Published Git environment names also stay reserved without being set
-// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent that a
-// todo relaunches to restore the work a move to backlog saved (shimwire.RestoreSavedWorkEnv), a
+// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent, a
 // Claude Code worker and the controller, under an enrollment that names an exchange audience
 // and one that names none, which tells no role either exchange variable. A name added to the
 // environment and in no reservation is one a spec could override; any other absent reservation
@@ -1530,12 +1529,10 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			}
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
-			// The resumed tree agent gets the session-exclusive input and, as a todo's relaunch of an
-			// issue a move to backlog saved, the restore of that work. The reviewer gets its recorded
+			// The resumed tree agent gets the session-exclusive input. The reviewer gets its recorded
 			// head and base through agentEnv.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
-			resuming.RestoreSavedWork = true
 			told := map[string]bool{}
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
@@ -1821,7 +1818,11 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 	}
 }
 
-func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
+// A tree role's shim builds no CodeGraph index of the issue's workspace, which holds no file and in
+// which no session works: it is told no --warm-codegraph, and no --stop-grace, which bounded only
+// the wait for that build's lease. Each session's copy gets its index from its own
+// `legion working-copy`.
+func TestATreeRolesShimWarmsNoIndexOfTheIssuesWorkspace(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -1829,17 +1830,10 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	}
 	worker := workerOf(t, r, workerSpec(t))
 	shim := worker.Command[:slices.Index(worker.Command, "--")]
-	if !slices.Contains(shim, "--warm-codegraph") {
-		t.Fatalf("the shim runs as %v, want --warm-codegraph before --", worker.Command)
-	}
-	if envOf(worker)["LEGION_WORKSPACE"] == "" {
-		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
-	}
-	// The shim's wait for the CodeGraph warm-up on its way out is bounded by the stop grace its
-	// launcher kills it at, so the shim is told the same TerminationGrace the launcher runs with.
-	at := slices.Index(shim, "--stop-grace")
-	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
-		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
+	for _, flag := range []string{"--warm-codegraph", "--stop-grace"} {
+		if slices.Contains(shim, flag) {
+			t.Errorf("the shim runs as %v, want no %s: the issue's workspace holds no file", shim, flag)
+		}
 	}
 }
 
@@ -2242,12 +2236,11 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					pod := podOf(t, r, spec)
 					carry(pod, workerOf(t, r, spec))
 				}
-				// No golden case stamps commits, restores a backlog's saved work or starts a reviewer.
-				// Include the fixtures so the test covers the issue key, the restore
-				// (shimwire.RestoreSavedWorkEnv) and the reviewer's recorded head and base.
+				// No golden case stamps commits or starts a reviewer. Include the fixtures so the test
+				// covers the issue key and the reviewer's recorded head and base.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
-				stamping.IssueTrailer, stamping.RestoreSavedWork = stamping.Issue, true
+				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
 				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 				reviewer.Env, reviewer.Secrets = nil, nil

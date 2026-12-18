@@ -34,7 +34,7 @@ func TestAPhaseTaskGoesToItsWorkerAtOnceWhileTheWorkerReportsAJobOfItsOwn(t *tes
 			h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Generation: 5})
 
 			prompts := h.prompts()
-			if len(prompts) != receiver.prompts+1 || prompts[len(prompts)-1].Message != task {
+			if len(prompts) != receiver.prompts+1 || prompts[len(prompts)-1].Message != sentAs(task) {
 				t.Fatalf("the implementer was prompted %+v, want its phase task at once; its machine logged:\n%s",
 					prompts, h.logs.String())
 			}

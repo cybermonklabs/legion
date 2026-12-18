@@ -393,18 +393,9 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 					Title: member, Parent: root, Rank: "A1", Priority: k.own, Resolved: k.resolved}
 			}
 			apply(t, pool, admission, "member-backlog", moved(3, "backlog"), admission.engine)
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "member-saved", intake.BacklogSaved{Issue: member, Generation: 1},
-				admission.engine, admission); err != nil {
-				t.Fatalf("apply the save of %s's pause: %v", member, err)
-			}
-			// The slot comes back once the work is safe (R36): at the close of the pod whose last
-			// read finds nothing unsaved, not at the save.
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "member-released", intake.BacklogReleased{Issue: member, Generation: 1},
-				admission.engine, admission); err != nil {
-				t.Fatalf("apply the release of %s's paused pod: %v", member, err)
-			}
+			// The slot comes back with the move (R36): a move to backlog saves nothing first.
 			if holdsSlot(t, pool, member) {
-				t.Fatalf("%s holds its row once its paused pod is released, want it given back: a row it kept would prove nothing", member)
+				t.Fatalf("%s holds its row once it is paused, want it given back: a row it kept would prove nothing", member)
 			}
 			p0Holder(t, pool, "LEGION-1", "B", record.P1)
 			p0Holder(t, pool, "LEGION-2", "C", record.P3)

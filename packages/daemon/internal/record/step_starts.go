@@ -571,6 +571,45 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	return insertRun(ctx, tx, describe, task, place, starts, start)
 }
 
+// StepReruns is the count of the reruns of place on task at the task's generation since the
+// place's last run there that was no rerun. A run is a rerun where its start moved the task back
+// from from, the phase the place runs as (RunEntry.MovedBack and From), and the task's run just
+// before it at that generation is a run of the place itself: a failed step's rerun of itself
+// (workflow's Walk.reruns). A return into the place from a later step, by a fail that names the
+// place or a backward move, is no rerun, though that step may run as the same phase: the task's
+// run before it is the later step's. The task's runs are ordered by their starts (started_at, a
+// place's count of starts where two of its runs share a moment), and each is counted once by its
+// claim and entry, so a relaunch on another role profile, which starts the step again under the
+// same claim and entry, is the run it splits and counts nothing; a start that raised no entry
+// stores entry 0, so each such row is a run of its own. A run of another generation counts
+// nothing, nor does a run before the place's last one that was no rerun: the step's first run, a
+// return from a later step, or a move back from another phase, each of which starts the count
+// anew. The rerun the caller is about to start is not yet among them.
+func (s *Postgres) StepReruns(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, from phase.Phase) (int64, error) {
+	if task.zero() {
+		return 0, fmt.Errorf("count the reruns of %s/%d: %w", place.Kind, place.Position, errNoTask)
+	}
+	var reruns int64
+	if err := tx.QueryRow(ctx, `with runs as (
+			select kind, place, min(starts) as starts, min(started_at) as at,
+				bool_and(entry_moved_back and entry_from = $6) as back
+			from step_starts
+			where issue = $1 and generation = $2 and task = $3
+			group by kind, place, claim, entry, case when entry = 0 then starts end),
+		walked as (
+			select kind, place, starts,
+				back and coalesce(lag(kind) over walk = kind and lag(place) over walk = place, false) as rerun
+			from runs
+			window walk as (order by at nulls first, kind, place, starts))
+		select count(*) from walked r
+		where r.kind = $4 and r.place = $5 and r.rerun
+			and r.starts > coalesce((select max(f.starts) from walked f where f.kind = $4 and f.place = $5 and not f.rerun), 0)`,
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position, string(from)).Scan(&reruns); err != nil {
+		return 0, fmt.Errorf("count the reruns of %s %s/%s/%d at generation %d: %w", task.issue, task.id, place.Kind, place.Position, task.generation, err)
+	}
+	return reruns, nil
+}
+
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
 // with what start names (StartRun, OpenUncountedStep), answering the stored row. The run's branch
 // is its task's at the task's generation, else the issue's. A caller that decided the own pull

@@ -247,19 +247,7 @@
         "planner": {
           "claim": {
             "session": "ses_planner_208",
-            "state": "suspended",
-            "locator": {
-              "runtime": "sandbox",
-              "claim": "legion-legion-legion-208-planner",
-              "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-              "sandbox": {
-                "namespace": "legion",
-                "name": "legion-legion-legion-208",
-                "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-                "container": "roles",
-                "generation": 2
-              }
-            },
+            "state": "queued",
             "pluginContract": 46,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -445,7 +433,7 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_211",
-            "state": "suspended",
+            "state": "queued",
             "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
@@ -507,7 +495,7 @@
         "tester": {
           "claim": {
             "session": "ses_tester_212",
-            "state": "retired",
+            "state": "queued",
             "pluginContract": 0,
             "updateState": "none"
           },
@@ -651,7 +639,7 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_218",
-        "state": "suspended",
+        "state": "queued",
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -747,7 +735,7 @@
       "defaultBranch": "release/v7.1",
       "architect": {
         "session": "ses_architect_219",
-        "state": "retired",
+        "state": "queued",
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -838,9 +826,6 @@
       },
       "phaseEntry": 2,
       "givenEntry": 2,
-      "architectStalls": [
-        "claim-unreachable"
-      ],
       "treeMovedAt": "2126-09-20T16:42:58Z",
       "quietHours": 40.583888888888886
     },

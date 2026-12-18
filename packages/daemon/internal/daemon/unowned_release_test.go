@@ -109,7 +109,7 @@ func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 		token := mustClaimToken(t, key, claim.RoleImplementer)
 		if err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
 			Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-			State: supervise.StateRetired, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
+			State: supervise.StateQueued, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
 			PluginContract: api.DaemonAPIVersion()}); err != nil {
 			t.Fatalf("seed the retired claim of %s: %v", key, err)
 		}
@@ -271,7 +271,7 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
-	rig.suspendedArchitect(t)
+	rig.queuedArchitect(t)
 	architect := mustClaimToken(t, rig.issue.Key, claim.RoleArchitect)
 
 	quiet := func(t *testing.T, why string, act func()) {

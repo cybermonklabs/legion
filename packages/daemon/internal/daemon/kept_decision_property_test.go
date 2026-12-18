@@ -1645,7 +1645,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())

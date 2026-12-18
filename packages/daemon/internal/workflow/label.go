@@ -23,8 +23,8 @@ func LabelMoves(issue record.Issue, fact intake.DispatchIssue) bool {
 
 // labelMove takes the legion label off a root as a move to backlog (R36), and the label put back
 // as a todo on the pause it made, and says whether the event ends there (LabelMoves). A root whose
-// run started is paused as a backlog pauses it (pausesOnBacklog, pauseForBacklog), a root that
-// waits on a person among them: its work is saved, its agents stop and its slot comes back. issue
+// run started is paused as a backlog pauses it (pausesOnBacklog, stopPause), a root that waits on
+// a person among them: its turns are cut off, its agents' sessions end and its slot comes back. issue
 // is read again with its pause, and the event goes on to its status, which the pause keeps as
 // Dispatch shows it (putStanding). A root a pause already holds keeps it, and a root whose run
 // never started waits in the line no longer (record.HeldLabelOff). The label put back on a paused
@@ -48,7 +48,7 @@ func (e *Engine) labelMove(ctx context.Context, tx pgx.Tx, issue *record.Issue, 
 	if err != nil || !pauses {
 		return false, err
 	}
-	if err := e.pauseForBacklog(ctx, tx, *issue, movedBy(fact)); err != nil {
+	if err := e.stopPause(ctx, tx, *issue, issue.Key+" has no legion label", movedBy(fact)); err != nil {
 		return false, err
 	}
 	paused, err := e.store.Issue(ctx, tx, issue.Key)

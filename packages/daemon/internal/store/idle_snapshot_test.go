@@ -226,7 +226,7 @@ func (s *snapshotInterleave) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 		}
 		defer other.Close(context.Background())
 		_, s.err = other.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', $1, '{"op": "suspend", "role": "implementer"}', 0, now(), '')`, rootIssue)
+			values ('supervise', $1, '{"op":"end_session", "role": "implementer"}', 0, now(), '')`, rootIssue)
 	})
 }
 

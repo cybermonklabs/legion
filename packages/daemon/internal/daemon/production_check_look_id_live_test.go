@@ -946,9 +946,8 @@ func (f *lookIDFixture) stopImplementer() {
 		return
 	}
 	token := f.token(claim.RoleImplementer)
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to stop the implementer's claim", func() bool {
-		state := f.d.claim(token).State
-		return state == string(supervise.StateRetired) || state == string(supervise.StateSuspended)
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to end the implementer's session", func() bool {
+		return f.d.claim(token).State == string(supervise.StateQueued)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil
@@ -1371,8 +1370,8 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	f.t.Helper()
 	token := f.token(role)
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
-		return f.d.claim(token).State == string(supervise.StateSuspended) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+		return f.d.claim(token).State == string(supervise.StateQueued) &&
+			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateQueued
 	})
 }
 
@@ -1571,7 +1570,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	implementer := f.token(claim.RoleImplementer)
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer",
+		State: supervise.StateQueued, Session: "ses_implementer",
 		SessionFile: "/sessions/ses_implementer.jsonl", ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the implementer's suspended claim: %v", err)
@@ -2048,7 +2047,7 @@ func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		var left int
 		if err := f.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1
-			and ((kind = $2 and payload->>'op' = 'suspend') or kind = $3)`,
+			and ((kind = $2 and payload->>'op' = 'end_session') or kind = $3)`,
 			f.key, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend)).Scan(&left); err != nil {
 			f.t.Fatalf("count the suspensions queued for %s: %v", f.key, err)
 		}
@@ -2710,7 +2709,7 @@ func (f *lookIDFixture) movedRows(moved, key string) []string {
 	f.t.Helper()
 	rows, err := f.st.Pool().Query(context.Background(), `select w.kind, w.payload::text from outbox_written w
 		join processed_events p on w.xmin = p.xmin
-		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend')) or w.kind = $3)`,
+		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'end_session')) or w.kind = $3)`,
 		moved, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend))
 	if err != nil {
 		f.t.Fatalf("read the rows the move %s queued: %v", moved, err)

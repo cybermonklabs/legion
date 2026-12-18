@@ -106,7 +106,7 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 					return err
 				}
 				if err := h.store.PutClaimTx(ctx, tx, supervise.Claim{
-					Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleArchitect, State: supervise.StateRetired,
+					Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 				}); err != nil {
 					return err
 				}

@@ -476,8 +476,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.refuseRetiredReport(w, r)
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -538,8 +538,8 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 			if !read {
 				return "", nil, false
 			}
-			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+			if found && c.State == supervise.StateQueued && c.Generation == launch.Generation {
+				s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 				return "", nil, false
 			}
 		}
@@ -630,6 +630,31 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const claimRetired = "CLAIM_RETIRED"
+
+// refuseReportClaim names a claim whose session has ended (queued) after a report's
+// authentication fails. A live machine's state takes precedence over the row; a machine absent
+// from memory is read from the store. Neither report records anything on this path.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
+	var ended bool
+	if machine, found := s.supervisor.Machine(token); found {
+		ended = machine.Claim().State == supervise.StateQueued
+	} else {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
+			return
+		}
+		ended = found && c.State == supervise.StateQueued
+	}
+	if ended {
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
+		return
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
 // removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no

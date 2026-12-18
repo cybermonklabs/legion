@@ -2090,6 +2090,52 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 	}
 }
 
+// A launch over a launcher still running an earlier generation stops that generation first, and
+// the stop's answer can wait past the grace for role-init's removal of the session's copies
+// (stopBound). That wait is the stop's own, not the new start's: the start's deadline moves later by
+// what the stop took, so a stop answered past the start's own deadline, and inside its own, leaves
+// the start its whole bound. The clock is the rig's fake one (g.r.clock), moved only once the
+// launcher holds the stop: a live pod's launcher is connected already, so the launch's wait for it
+// returns at once with the start's deadline the boot timeout from the fake clock's moment.
+func TestAStaleGenerationsStopTakesNothingFromTheNewStartsDeadline(t *testing.T) {
+	t.Parallel()
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	g := newRig(t, nil, withHeldStops(held))
+	spec := workerSpec(t)
+	first := g.spawn(spec)
+	g.eventually("the runtime to hold generation 1 running", func() bool {
+		state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == 1
+	})
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	spec.Generation, spec.BootToken = 2, "boot-g2"
+	spawned := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); spawned <- err }()
+	g.eventually("the stop of generation 1 to reach the launcher", func() bool { return stopsSent(g, spec.Claim) == 1 })
+	// The launcher answers the stop past the start's own deadline, the boot timeout plus the
+	// termination grace, and inside the stop's, the boot timeout plus stopBound.
+	fc.Advance(g.opts.BootTimeout + g.opts.TerminationGrace + workspace.SessionCopiesRemovalAllowance/2)
+	release()
+	if err := testwait.Receive(t, "the launch once its stop was answered", spawned); err != nil {
+		t.Fatalf("the launch after a stop that ran past the start's own deadline = %v, want generation 2 started", err)
+	}
+	var got []string
+	for _, frame := range g.sent(spec.Claim) {
+		switch command := frame.(type) {
+		case shimwire.LauncherStart:
+			got = append(got, fmt.Sprintf("start %d", command.Generation))
+		case shimwire.LauncherStop:
+			got = append(got, fmt.Sprintf("stop %d", command.Generation))
+		}
+	}
+	if strings.Join(got, ", ") != "start 1, stop 1, start 2" {
+		t.Fatalf("the tester's launcher was sent %v, want generation 1 stopped before 2 starts", got)
+	}
+}
+
 // A launcher that answers a Start OK but names another generation than the Start's has said it
 // started something, and not what it was asked. That is no refusal, the one start error after which
 // nothing can be running, so relaunch reads the Start's outcome as unknown and stops the issued

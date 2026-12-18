@@ -54,7 +54,7 @@
 #                                  from the session of its turn, after that turn; it closes as not
 #                                  run at the next merge of the new run (part 9) and at a move to
 #                                  icebox (part 10, a child and then a root), queuing no issue
-#                                  close or suspension of its own; and the ready after a fresh
+#                                  close or end_session row of its own; and the ready after a fresh
 #                                  session sends nothing of a look that ended (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon
 #                                  stopped, what a daemon of the release before leaves there, its

@@ -92,7 +92,7 @@ var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, workspace.AgentEnv: true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
@@ -106,7 +106,6 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
-		shimwire.RestoreSavedWorkEnv:     true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.

@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -58,24 +56,21 @@ func superviseRunningRoot(t *testing.T, rig *childArchitectRig) supervise.Claim 
 	return architect.Claim()
 }
 
-// rootPause is what a person's move of the rig's running root left, once its architect's turn
-// ended and every row that waited for its stop ran again.
+// rootPause is what a person's move of the rig's running root left, once every row that waited for
+// its stop ran again.
 type rootPause struct {
 	issue     record.Issue
 	architect supervise.Claim
 	ended     []string
-	saved     bool
 }
 
-// pauseRunningRoot runs the rig's root as a daemon runs it, its architect in a turn over a
-// workspace that holds work origin does not hold, every slot taken and waitingRoot waiting for
-// one, applies move, a person's Dispatch event of the root, and ends the architect's turn.
+// pauseRunningRoot runs the rig's root as a daemon runs it, its architect in a turn, every slot
+// taken and waitingRoot waiting for one, and applies move, a person's Dispatch event of the root.
 func pauseRunningRoot(t *testing.T, move intake.DispatchIssue) (before record.Issue, working supervise.Claim, after rootPause) {
 	t.Helper()
 	rig := newChildArchitectRig(t)
 	pods := &podEndingRuntime{Runtime: rig.rt}
-	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods, doorRoot)
-	rig.sup.deps.Runtime = saver
+	rig.sup.deps.Runtime = pods
 	working = superviseRunningRoot(t, rig)
 	// Two roots of trees of their own fill the cap with the rig's root: a stop of the rig's root
 	// stops every issue below it, so the issues that keep their slots stand in no tree of it.
@@ -99,19 +94,12 @@ func pauseRunningRoot(t *testing.T, move intake.DispatchIssue) (before record.Is
 
 	rig.apply("person-move", move)
 	rig.drain()
-	handleAll(t, rig.machine(doorRoot, claim.RoleArchitect), supervise.StreamTurnEnd{Claim: working.Token})
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorRoot); err != nil {
 		t.Fatal(err)
 	}
 	rig.drain()
-
-	savedRef := "refs/heads/legion-saved/" + doorRoot + "/" + strings.ToLower(doorRoot)
-	saved := false
-	if _, err := run.Try(filepath.Dir(remote), "git", "--git-dir="+remote, "merge-base", "--is-ancestor", unpushed, savedRef); err == nil {
-		saved = run.Out(filepath.Dir(remote), "git", "--git-dir="+remote, "show", savedRef+":edit.txt") == "uncommitted edit\n"
-	}
 	after = rootPause{issue: *readIssue(t, rig.pool, doorRoot), architect: rig.machine(doorRoot, claim.RoleArchitect).Claim(),
-		ended: pods.endedPods(), saved: saved}
+		ended: pods.endedPods()}
 	if !slotHeld(t, rig.pool, waitingRoot) || slotHeld(t, rig.pool, doorRoot) {
 		t.Errorf("after the move, %s holds a slot %t and %s %t; want the root's slot given back and taken by %s",
 			waitingRoot, slotHeld(t, rig.pool, waitingRoot), doorRoot, slotHeld(t, rig.pool, doorRoot), waitingRoot)
@@ -132,11 +120,10 @@ func rootMoved(seq int64, status string, labels ...string) intake.DispatchIssue 
 
 // A person who takes the legion label off a running root stops its work as a move to backlog
 // does (R36; the owner, 2026-12-15T15:50:09Z, dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639:
-// "If you want to stop a task, move it to the backlog or remove the legion label"): the work its
-// workspace holds, a commit origin does not hold and an uncommitted edit, is saved to origin
-// through its role's shim while its architect is in a turn; once the turn ends its agents stop with
-// their sessions kept, its pod goes and its slot goes to the root waiting in the line. The root
-// keeps its phase and generation, its tree does not linger, and it keeps the status Dispatch shows.
+// "If you want to stop a task, move it to the backlog or remove the legion label"): its
+// architect's running turn is cut off, its agents' sessions end with their sessions kept, its pod
+// goes and its slot goes to the root waiting in the line. Nothing is saved. The root keeps its
+// phase and generation, its tree does not linger, and it keeps the status Dispatch shows.
 func TestTakingTheLabelOffARunningRootPausesItAsAMoveToBacklogDoes(t *testing.T) {
 	t.Parallel()
 	var backlog supervise.Claim
@@ -150,13 +137,10 @@ func TestTakingTheLabelOffARunningRootPausesItAsAMoveToBacklogDoes(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, working, got := pauseRunningRoot(t, tc.move)
-			if got.issue.Backlog == nil || got.issue.Backlog.SavedAt == nil || got.issue.Lingers() || got.issue.Phase != before.Phase ||
+			if got.issue.Backlog == nil || got.issue.Lingers() || got.issue.Phase != before.Phase ||
 				got.issue.Generation != before.Generation || got.issue.Status != tc.status {
-				t.Fatalf("the root after the move = %s at generation %d, status %s, pause %+v, linger %v; want a saved pause at %s and %d, status %s, no linger",
+				t.Fatalf("the root after the move = %s at generation %d, status %s, pause %+v, linger %v; want a pause at %s and %d, status %s, no linger",
 					got.issue.Phase, got.issue.Generation, got.issue.Status, got.issue.Backlog, got.issue.LingerUntil, before.Phase, before.Generation, tc.status)
-			}
-			if !got.saved {
-				t.Error("origin's saved ref of the root holds neither the unpushed commit nor the uncommitted edit")
 			}
 			if got.architect.State == working.State || got.architect.Session != working.Session {
 				t.Errorf("the root's architect after the move = %+v, want it stopped with its session %s kept", got.architect, working.Session)
@@ -190,16 +174,15 @@ func TestPuttingTheLabelBackOnAPausedRootResumesItAsATodoAfterABacklogDoes(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newChildArchitectRig(t)
-			architect := superviseRunningRoot(t, rig)
+			superviseRunningRoot(t, rig)
 			rig.apply("pause", tc.pause)
 			rig.drain()
-			handleAll(t, rig.machine(doorRoot, claim.RoleArchitect), supervise.StreamTurnEnd{Claim: architect.Token})
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorRoot); err != nil {
 				t.Fatal(err)
 			}
 			rig.drain()
 			paused := readIssue(t, rig.pool, doorRoot)
-			if paused.Backlog == nil || paused.Backlog.ReleasedAt == nil || slotHeld(t, rig.pool, doorRoot) {
+			if paused.Backlog == nil || slotHeld(t, rig.pool, doorRoot) {
 				t.Fatalf("the paused root = pause %+v, slot held %t; want a pause that gave its slot back", paused.Backlog, slotHeld(t, rig.pool, doorRoot))
 			}
 			called := len(rig.rt.Calls())

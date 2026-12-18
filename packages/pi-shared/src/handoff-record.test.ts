@@ -125,7 +125,8 @@ test("the implementer's round reports the newest implement record and the pushed
 });
 
 test("the step's working copy agrees with the daemon fixture", () => {
-  const { cases } = daemonFixture("task-dirs.json") as {
+  const { agent: session, cases } = daemonFixture("task-dirs.json") as {
+    agent: string;
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
   };
   for (const [agent, phase] of [
@@ -135,7 +136,7 @@ test("the step's working copy agrees with the daemon fixture", () => {
     for (const row of cases) {
       const copy = () =>
         stepCopy(
-          { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
+          { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42", LEGION_AGENT: session },
           {
             phase: "implementing",
             tasks: [
@@ -941,6 +942,57 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   const legacy = stepCopy(pane, { phase: "implementing", pullRequest: MERGED }, claim);
   expect(legacy.pullRequest).toEqual(MERGED);
   expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
+});
+
+test("a session the record names no task of is told to push from its own copy of the issue's branch", async () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  const own = `${workspace}.agent.implementer`;
+  const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace, LEGION_AGENT: "implementer" };
+  const step = stepCopy(pane, { phase: "implementing" }, "LEGION-208-implementer");
+  const jj: JjRunner = async (args, cwd) => {
+    expect(cwd).toBe(own);
+    const revision = args[args.indexOf("-r") + 1];
+    if (revision === "@-") return STANDING;
+    if (revision === `${REMOTE} & ${STANDING}::`) return "";
+    throw new Error(`unexpected jj ${args.join(" ")}`);
+  };
+  const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+  const report = findHandoffReport({
+    phase: "implementing",
+    completionPhase: "implementing",
+    role: "implementer",
+    env: pane,
+    step,
+    latestHandoff,
+    jj,
+  });
+  await expect(report).rejects.toThrow(
+    `push it with \`jj -R '${own}' bookmark set legion/${ISSUE} -r @- && jj -R '${own}' git push --bookmark legion/${ISSUE}\``
+  );
+});
+
+test("an agent named for a word the copy layout reserves has no working copy", async () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  for (const agent of ["lock", "removing"]) {
+    const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace, LEGION_AGENT: agent };
+    const jj: JjRunner = async (args) => {
+      throw new Error(`unexpected jj ${args.join(" ")}`);
+    };
+    const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+    const report = (async () =>
+      findHandoffReport({
+        phase: "implementing",
+        completionPhase: "implementing",
+        role: "implementer",
+        env: pane,
+        step: stepCopy(pane, { phase: "implementing" }, "LEGION-208-implementer"),
+        latestHandoff,
+        jj,
+      }))();
+    await expect(report).rejects.toThrow(
+      `LEGION_AGENT "${agent}" names no agent session of an issue`
+    );
+  }
 });
 
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {

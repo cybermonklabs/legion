@@ -168,7 +168,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
 		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{implementer, tester}) || calls[0].flag != r.openPause(t)) {
+			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
 			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
 				tokens(calls[0].asked), calls[0].flag)
 		}

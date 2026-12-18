@@ -37,7 +37,6 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
-		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
 		claimsCommand("list", "print every claim the daemon supervises, one line each", claimsList, stdout, stderr),
@@ -243,8 +242,8 @@ func decodeAnswer(answer []byte, into any) error {
 // A second line follows it when the answer says what the request did not do, which only `retry`
 // sets (api.OperatorClaim.PhaseNotRestarted). Both of its forms name a start that waits for its
 // issue's admission slot. `retry --fresh-session` also names a claim back in a new session owing
-// no task whose phase's restart the workflow refused, a start refused after the claim's session
-// was left behind, and a claim that was stopped and whose forget or start the machine refused.
+// no task whose phase's restart the workflow refused, and a claim whose agent the request let go
+// and whose start in a new session the machine then refused.
 // The line above reports the claim as it stands, which reads as a success or as a claim that
 // runs nothing with no reason given, and without this one an operator would read it as work
 // handed back or would not know what the claim waits for.
@@ -345,7 +344,7 @@ func writeClaimLine(w io.Writer, c api.OperatorClaim) {
 
 // openCallWord is the call a claim's record holds open, whatever the claim's state, as the line
 // prints it: the tool, the call id the stream's start and end frames pair by, and when the daemon
-// received the start. Only a working claim's agent is in that call: a retired or suspended claim
+// received the start. Only a working claim's agent is in that call: a retired or queued claim
 // keeps the step it was last in on its record. It is empty for a claim whose record holds no open
 // call — one whose last call ended, and one whose agent has not stepped at all — which the line
 // prints as `-`.
@@ -476,27 +475,9 @@ func claimRequest(request string) func(c *claimsCall) action {
 	}
 }
 
-// claimsForgetSession clears the recorded session of a stopped claim. The operator must name the
-// session being abandoned, so it cannot clear a newly registered session by mistake.
-func claimsForgetSession(c *claimsCall) action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("claim", "session"); !ok {
-			return code
-		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/forget-session",
-			api.ForgetSessionRequest{Session: *session}, printClaim)
-	}
-}
-
 // claimsReleaseNames frees the names of --claim's other sessions once the secrets broker carries
 // nothing of them (api's releaseNames): what a claim refused a new session at the most names one
-// claim may hold needs, often right after a forget-session. A refusal names each enrollment the
+// claim may hold needs, often right after a fresh session. A refusal names each enrollment the
 // broker still carries and when it ends; nothing is freed then, and the operator runs it again.
 // Where the daemon registers pod sessions (exchange_audience), the broker releases the session
 // names among them first, and a broker that does not answer that release (503) or refuses it (502)

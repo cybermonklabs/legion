@@ -10,8 +10,8 @@ import (
 
 // The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
 // durable consumer filters on whole. Its payload names the kind, the role token or the session,
-// the topic for a followed report, and the listener's own clock in epoch milliseconds, the shape
-// Envelope.KeptAt has. The stream's store time is the NATS server's clock, and the daemon
+// the topic for a followed report, and the listener's own clock in epoch milliseconds. The
+// stream's store time is the NATS server's clock, and the daemon
 // measures a wake against its own.
 //
 // A report of a kind this build has no wake for, one that names neither a role nor a session,

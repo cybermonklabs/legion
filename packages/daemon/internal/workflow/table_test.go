@@ -42,29 +42,29 @@ var testLines = [][]phase.Phase{
 // rows.
 func todaysTable() []Row {
 	rows := []Row{
-		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Testing, Trigger: TriggerTesterFailed, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning},
+		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing},
+		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing},
+		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing},
+		{From: phase.Testing, Trigger: TriggerTesterFailed, Guard: allow, To: phase.Implementing},
+		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting},
+		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro},
+		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing},
+		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying},
+		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)
-		rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to, Effects: []EffectKind{EffectStart, EffectNotice}})
+		rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to})
 	}
 	return rows
 }
 
 // An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
-// table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
+// table is today's, row for row and in today's order: the same phases, trigger and target, and a
+// guard that answers every snapshot as today's does (the one guard that reads
 // anything reads the pull request).
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
@@ -75,8 +75,8 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
 	for i := range want {
 		g, w := got[i], want[i]
-		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
-			t.Fatalf("row %d = %s/%s -> %s %v, want today's %s/%s -> %s %v", i, g.From, g.Trigger, g.To, g.Effects, w.From, w.Trigger, w.To, w.Effects)
+		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To {
+			t.Fatalf("row %d = %s/%s -> %s, want today's %s/%s -> %s", i, g.From, g.Trigger, g.To, w.From, w.Trigger, w.To)
 		}
 		if g.Guard == nil {
 			t.Fatalf("row %d (%s/%s) has no guard", i, g.From, g.Trigger)
@@ -301,10 +301,12 @@ func TestTheTableOfALineInAnyOrderGoesBackByTheLine(t *testing.T) {
 
 // Two steps of roles of the deployment both run as step, so the rows of a stored walk are keyed by
 // the place: the line of `implementer checker linter` moves on from step 2 to step 3 and from
-// step 3 to its retro, a failed step goes back to each step before it (step 3 to step 2 and to
-// step 1, step 2 to step 1 alone), and a move back goes from step 3 to step 2. TableOf builds its
-// rows by the positions of the line, not by the first place of each phase, and StoredTableOf adds
-// the fail rows to each earlier step that the fail row to the implementer does not reach.
+// step 3 to its retro, a failed step goes back to each step before it and to itself (step 3 to step
+// 1, step 2 and step 3, step 2 to step 1 and step 2; Walk.returnTarget's rerun of a step with no
+// step of the type implementation before it), and a move back goes from step 3 to step 2. TableOf
+// builds its rows by the positions of the line, not by the first place of each phase, and
+// StoredTableOf adds the fail rows to each earlier step that the fail row to the implementer does
+// not reach, and to the failed step itself.
 func TestTwoPlacesThatRunAsStepAreTwoRows(t *testing.T) {
 	t.Parallel()
 	line := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
@@ -331,8 +333,8 @@ func TestTwoPlacesThatRunAsStepAreTwoRows(t *testing.T) {
 		{"TableOf: step 3 passes to the retro", plain, TriggerStepPassed, step(3), []record.TaskPlace{retro}},
 		{"StoredTableOf: step 2 passes to step 3", stored, TriggerStepPassed, step(2), []record.TaskPlace{step(3)}},
 		{"StoredTableOf: step 3 passes to the retro", stored, TriggerStepPassed, step(3), []record.TaskPlace{retro}},
-		{"StoredTableOf: step 3 fails to step 1 and to step 2", stored, TriggerStepFailed, step(3), []record.TaskPlace{step(1), step(2)}},
-		{"StoredTableOf: step 2 fails to step 1 alone", stored, TriggerStepFailed, step(2), []record.TaskPlace{step(1)}},
+		{"StoredTableOf: step 3 fails to step 1, to step 2 and to itself", stored, TriggerStepFailed, step(3), []record.TaskPlace{step(1), step(2), step(3)}},
+		{"StoredTableOf: step 2 fails to step 1 and to itself", stored, TriggerStepFailed, step(2), []record.TaskPlace{step(1), step(2)}},
 		{"StoredTableOf: step 3 moves back to step 1 and to step 2", stored, TriggerBackward, step(3), []record.TaskPlace{step(1), step(2)}},
 	} {
 		if got := targets(tc.rows, tc.trigger, tc.from); !reflect.DeepEqual(got, tc.want) {
@@ -353,7 +355,7 @@ func validateTable(line []phase.Phase, rows []Row) error {
 					continue
 				}
 				hasRow = true
-				if row.To == "" || row.Guard == nil || len(row.Effects) == 0 {
+				if row.To == "" || row.Guard == nil {
 					return fmt.Errorf("%s/%s is not a complete transition row", current, trigger)
 				}
 				if want, ok := wantTarget(line, current, trigger); ok && row.To != want {

@@ -1282,7 +1282,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
-| `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
+| `LEGION_WORKSPACE` | sets | The issue's jj workspace, the directory the pane starts in, beside which each agent session's own working copies lie. |
+| `LEGION_AGENT` | sets | The agent session the pane is, the name its claim token ends in, by which `legion working-copy` names the session's own working copies. |
 | `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
 | `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
@@ -2147,8 +2148,6 @@ The acts, the op each sends and its bound:
 
 - The outbox's provision or removal of a workspace, its preparation of a review's commits, and a launch's read of whether its workspace needs a provision (`workspace`, with `prepare-review` the review preparation's act): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock, the lock of the shared clone and a checkout place.
 
-- The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
-
 - The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
   The fix-up's own deadline, two minutes, comes first, and no other step of the boot shares it, so a fix-up its helper holds costs the boot those two minutes and the helper's end.
 
@@ -2178,7 +2177,7 @@ What the helper writes there carries what a process it starts for its act prints
 So the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
 A provision or review preparation the daemon makes in its own process, with no pane user, logs its lines within the same bound.
 A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
-The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
+The error each act of the list answers (`workspace`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
 Either way, a URL's credentials and its query in such an error are taken out.
 An error keeps its end because a failed `jj` command ends its error with what to do about a git lock.
 What a pane's own shim sends on the worker stream is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed and its error's provider, model and code, a malformed frame's error, the delivery id that a turn's start, a prompt's result or a replayed refusal names, a tool step's name and call id, the provider and model a message answered with, the command a response names, and each model a launch's totals name.
@@ -2241,7 +2240,7 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary issue workspace that `LEGION_WORKSPACE` names, and reviews in its own working copy of the branch its task names, which its task's `legion working-copy` line makes.
 Fresh and resumed review roles use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
 A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
@@ -2365,7 +2364,7 @@ The instance lock of `legion start` is still a file on each machine, claim recor
 `start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
 A daemon on an empty database then admits nothing and starts nothing until `legion project resume --operator-token-file <file>`.
 It is how a project moves to a new release paused: set the key, start the new release, read `legion state`, and resume.
-A pause holds on every runtime, tmux included: it stops each session but the controller's with its conversation kept, and the resume starts each one it stopped whose issue is still in the workflow, never one in backlog.
+A pause holds on every runtime, tmux included: the operator's pause, which this key opens, stops each session with its conversation kept, the controller's included, and the resume starts again each queued owner of an open step whose issue is still in the workflow, never one in backlog.
 A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
 
 ## Rotating broker-held App keys

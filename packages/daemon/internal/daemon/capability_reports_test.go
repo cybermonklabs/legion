@@ -115,7 +115,7 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	working := reportingClaim("legion-LEGION-209-architect", claim.RoleArchitect, supervise.StateWorking)
 	idle := reportingClaim("legion-LEGION-209-tester", claim.RoleTester, supervise.StateIdle)
 	relaunched := reportingClaim("legion-LEGION-209-planner", claim.RolePlanner, supervise.StateReady)
-	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateSuspended)
+	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateQueued)
 	processless := reportingClaim("legion-LEGION-209-merger", claim.RoleMerger, supervise.StateReady)
 	// The ready of a claim whose machine held no process reported a locator naming the claim alone.
 	bare := sessionReport(processless, "")

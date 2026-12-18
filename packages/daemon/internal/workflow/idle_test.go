@@ -36,7 +36,7 @@ func idleChild() pods.IdleView {
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
 			{
-				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateSuspended,
+				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateQueued,
 				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},

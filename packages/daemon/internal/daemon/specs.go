@@ -395,7 +395,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected, spec.RestoreSavedWork = read.Repo, read.DefaultBranch, read.Corrected, read.RestoreSavedWork
+		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
@@ -482,8 +482,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
 	// defines — is the table the push step of `legion jj` reads to set the author of a commit a push
 	// sends from the role its Legion-Role trailer names, where the step's rules let it
-	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
-	// may be another role's App. The table is built with the claim's own identity for its own App's
+	// (runtime.RoleIdentitiesVariable): an agent session can push a commit another role's session made,
+	// so a commit's author may be another role's App. The table is built with the claim's own identity for its own App's
 	// roles and with one resolution of the other App's (roleIdentities); when the other App's
 	// identity cannot be resolved, the launch goes on with a table of its own App's roles alone, and
 	// a commit whose trailer names a role left out keeps its author. A launch whose context ended
@@ -511,13 +511,16 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 
 // lostRole is the refusal of c's spawn where its role, resolved on its issue, is one the deployment
 // lost (design row 3): a role of the deployment that neither the deployment nor the plan defines
-// now, or a role the plan defines on a model the deployment does not list (s.models, where it lists
-// any). nil for every other claim. supervise fails the claim at once on it (runtime.RoleLost).
+// now, or a role the plan defines on a model the deployment does not list. A role that names no
+// model runs on the deployment's default, which every deployment lists, so it is never lost: the
+// spawn reads the deployment's own rule (stepplan.Deployment.Lists), the rule register_plan judges
+// a plan role's model by and the engine reads for the same step (the workflow's Walk.lostWork).
+// nil for every other claim. supervise fails the claim at once on it (runtime.RoleLost).
 func (s specs) lostRole(c supervise.Claim, resolved claimRole) *runtime.RoleLost {
 	switch {
 	case resolved.source == stepplan.SourceNone && claim.IsDeploymentRole(c.Role):
 		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("neither the deployment nor the plan of %s defines the role %s", c.Issue, c.Role)}
-	case resolved.source == stepplan.SourcePlan && len(s.models) > 0 && !slices.Contains(s.models, resolved.def.Model):
+	case resolved.source == stepplan.SourcePlan && !(stepplan.Deployment{Models: s.models}).Lists(resolved.def.Model):
 		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the plan of %s gives the role %s the model %s, which the deployment no longer lists", c.Issue, c.Role, resolved.def.Model)}
 	}
 	return nil
@@ -1213,15 +1216,13 @@ type LeftPullRequest struct {
 
 // launchRepository is what one read of an issue's record tells a launch of its claims
 // (workflowRuntime.issueLaunchRepository): the repository it works, that repository's default
-// branch, the correction of its repository the record holds, nil for an issue no correction
-// has reached, and whether a move to backlog saved work of the issue's current generation, which
-// the launch's shim restores (runtime.SpawnSpec.RestoreSavedWork). They are one value because one
-// row answers them all and a launch names them together (specs.repository, workerSpawnSpec).
+// branch, and the correction of its repository the record holds, nil for an issue no correction
+// has reached. They are one value because one row answers them all and a launch names them
+// together (specs.repository, workerSpawnSpec).
 type launchRepository struct {
-	Repo             ghrepo.Repository
-	DefaultBranch    string
-	Corrected        *RepositoryCorrection
-	RestoreSavedWork bool
+	Repo          ghrepo.Repository
+	DefaultBranch string
+	Corrected     *RepositoryCorrection
 }
 
 // RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a

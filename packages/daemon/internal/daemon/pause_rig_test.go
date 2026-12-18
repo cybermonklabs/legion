@@ -68,11 +68,11 @@ const (
 )
 
 // The three lines of a pause the checks read (decision 23 of the plan): the pause service's line
-// of the pause and its line for each held row a resume released, and the machine's line for each
-// role it stopped.
+// of the pause and its line for each held row a resume released, and the outbox's line for each
+// stop row of a role it stopped.
 const (
 	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = supervise.PauseRoleStoppedMessage
+	pauseStoppedLine  = "outbox pause stop ended its stop row"
 	pauseReleasedLine = pause.HeldRowReleasedMessage
 )
 
@@ -152,9 +152,8 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 // The pause rig counts a launch only once the fake runtime holds its call, for a spawn and for a
 // resume alike: a test that waits on launchesOf and then reads the launch's boot token from the
 // fake (lastLaunch) reads that launch, never the claim's previous one.
-// TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch dials the relaunched spawn's
-// shim with that token; with the previous launch's token the daemon refused the hello as a stale
-// worker generation.
+// A dial of the relaunched spawn's shim with that token is let in; with the previous launch's
+// token the daemon refused the hello as a stale worker generation.
 func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -262,7 +261,7 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 
 	r.pauseProject()
 	for _, token := range idle {
-		r.awaitState(token, supervise.StateSuspended, "the pause stops an idle role at once")
+		r.awaitState(token, supervise.StateQueued, "the pause stops an idle role at once")
 	}
 
 	mark := r.mark()
@@ -724,7 +723,7 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 }
 
@@ -857,8 +856,8 @@ func (r *pauseDaemonRig) applyFact(source, eventID string, fact intake.Fact) {
 }
 
 // awaitState waits for token's claim to reach state, both as its machine holds it and as the store
-// holds it: a machine publishes its claim before the write that persists it (supervise's
-// persistStop), and what reaches the claim through the workflow next — a listener's wake of a
+// holds it: a machine publishes its claim before the write that persists it, and what reaches the
+// claim through the workflow next — a listener's wake of a
 // stopped role — reads the store.
 func (r *pauseDaemonRig) awaitState(token claim.Token, state supervise.ClaimState, why string) supervise.Claim {
 	r.t.Helper()

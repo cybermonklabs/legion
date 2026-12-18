@@ -68,10 +68,10 @@ func examplePR(key, id string, number int) record.PullRequest {
 		Branch: branch, HeadSHA: "head-" + id, Failing: []string{}}
 }
 
-// resumedBy is the task of role's newest start of key after the boot's resume by rule of role's
-// claim, which the daemon itself suspended level with its entry (startSuspendedOwner): the resume
-// task composed on the scope of the step role works (PromotedScope, as suspendedPhaseOwners reads
-// it), which a worker resumed in a fresh session reads with no earlier task to read anything from.
+// resumedBy is the task of role's newest start of key after the boot's start of role's queued
+// claim, which stands level with its entry (startQueuedOwner): the resume task composed on the
+// scope of the step role works (PromotedScope, as queuedPhaseOwners reads it), which a worker
+// resumed in a fresh session reads with no earlier task to read anything from.
 func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) string {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -83,7 +83,7 @@ func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, rol
 		if err != nil {
 			return err
 		}
-		_, err = engine.startSuspendedOwner(ctx, tx, owner, record.Run{})
+		_, err = engine.startQueuedOwner(ctx, tx, owner, record.Run{})
 		return err
 	})
 	resumed := lastStart(t, pool, key, role)

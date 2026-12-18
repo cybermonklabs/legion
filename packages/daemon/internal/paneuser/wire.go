@@ -194,22 +194,6 @@ type GateRequest struct {
 	RoleReferences string            `json:"role_references,omitempty"`
 }
 
-// WarmCodegraphRequest is the warm-codegraph op: the workspace whose codegraph index is built,
-// which the pane user owns, and the directory the detached build's log file is written in,
-// `<state_dir>/panes`. Both are absolute paths. The build outlives the helper, so its output can
-// go to no pipe of the helper's, which closes when the helper exits.
-//
-// Repairer names the daemon process that asked, one word of letters and digits that is the same
-// for every request of that process (internal/daemon's paneUserActs.WarmCodegraphIndex): each
-// build runs in a process of its own, whose own guard on repairing an index that is not current
-// (internal/workspace's indexed) holds nothing, so the build keeps that guard for the daemon it
-// names, on the workspace's disk (workspace.WarmCodegraphIndexNow). It is no secret.
-type WarmCodegraphRequest struct {
-	Dir      string `json:"dir"`
-	LogDir   string `json:"log_dir"`
-	Repairer string `json:"repairer,omitempty"`
-}
-
 // SearchedDir is one sessions directory a search for a session looks in, and what stands before
 // its path where a refusal that found nothing names it (`the pane's sessions directory
 // /home/…`): the two the launch and the helper read a directory by, which travel together so
@@ -306,7 +290,7 @@ const (
 	LineDone = "done"
 )
 
-// ActLine is one line an act of the workspace, configure-credential, gate or warm-codegraph op
+// ActLine is one line an act of the workspace, configure-credential or gate op
 // writes: a question for the daemon, something it logged, or its own answer (the Line
 // constants).
 type ActLine struct {

@@ -45,12 +45,14 @@ func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 
 // A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
 // the secrets directory (planRolePromptName), between the pod part and the common part Legion puts
-// around it (prompts.Composer.ComposeStep), and with the model the plan gives it. The test plants
-// a marker of its own in Legion's pod part as the boot snapshotted it (roles/pod.md), the part
-// that tells a role of its own pod, and the prompt the launch composes (runtime.ComposePrompt)
-// holds that marker, then the plan's prompt after it; it reads no word of Legion's own texts. Two
-// launches of the claim read one file, written 0600. The plan is read for the claim's own issue: a
-// role nobody defines for that issue is refused, naming the issue and the role, with no prompt.
+// around it (prompts.Composer.ComposeStep), and with the model the plan gives it, which the
+// deployment lists (register_plan refuses a plan role on a model the deployment does not list). The
+// test plants a marker of its own in Legion's pod part as the boot snapshotted it (roles/pod.md),
+// the part that tells a role of its own pod, and the prompt the launch composes
+// (runtime.ComposePrompt) holds that marker, then the plan's prompt after it; it reads no word of
+// Legion's own texts. Two launches of the claim read one file, written 0600. The plan is read for
+// the claim's own issue: a role nobody defines for that issue is refused, naming the issue and the
+// role, with no prompt.
 func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -68,7 +70,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	}
 	const prompt = "# Prober\n\nProbe the change."
 	stateDir := t.TempDir()
-	s := specs{stateDir: stateDir, project: "s1", prompts: composer,
+	s := specs{stateDir: stateDir, project: "s1", prompts: composer, models: []string{"m-one"},
 		planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: prompt})}
 	launch := func(issue string, role claim.Role) (runtime.SpawnSpec, error) {
 		token, err := claim.NewToken("s1", issue, role)
@@ -127,7 +129,9 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 // once: a role of the deployment that neither the deployment nor the issue's plan defines, and a
 // role the plan defines on a model the deployment's `models` no longer lists. Each refusal names
 // the issue, the role and, for a model, the model. The controls: the plan's role on a model the
-// deployment lists launches, and so does it where the deployment lists no model at all.
+// deployment lists launches, and so does a plan role that names no model, which runs on the
+// deployment's default and is listed on every deployment, one that lists none among them
+// (stepplan.Deployment.Lists, the rule register_plan judges a plan role's model by).
 func TestASpawnOfARoleOrAModelTheDeploymentLostIsRefusedAsLost(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -163,9 +167,17 @@ func TestASpawnOfARoleOrAModelTheDeploymentLostIsRefusedAsLost(t *testing.T) {
 			}
 		})
 	}
-	for _, models := range [][]string{{"m-one", "m-two"}, nil} {
-		if spec, err := launch(models, "m-one", "LEGION-43", "prober"); err != nil || spec.Model != "m-one" {
-			t.Fatalf("the prober's spawn spec under models %v = %+v, %v; want it launched on m-one", models, spec.Model, err)
+	for _, tc := range []struct {
+		models []string
+		model  string
+	}{
+		{models: []string{"m-one", "m-two"}, model: "m-one"},
+		{models: nil},
+		{models: []string{"m-a"}},
+	} {
+		spec, err := launch(tc.models, tc.model, "LEGION-43", "prober")
+		if err != nil || spec.Model != tc.model {
+			t.Fatalf("the prober's spawn spec on the model %q under models %v = %q, %v; want it launched on %q", tc.model, tc.models, spec.Model, err, tc.model)
 		}
 	}
 }
@@ -236,10 +248,10 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 
 // The launch resolves a role's harness for a claim of an issue (resolveClaimRole), and the
 // stale-plugin rule reads it from roleBackends (noPluginInstall); both answer the same. The
-// deployment defines prober on Claude Code, and the plan in force of LEGION-43 defines a prober of
-// its own. LEGION-43's prober launches on Oh My Pi, the harness of every role of a plan, and an
-// install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
-// claim no install moves under Kubernetes.
+// deployment defines prober on Claude Code and lists the model m-one, and the plan in force of
+// LEGION-43 defines a prober of its own on m-one. LEGION-43's prober launches on Oh My Pi, the
+// harness of every role of a plan, and an install can move it; LEGION-44's prober is the
+// deployment's, launches on Claude Code and is the claim no install moves under Kubernetes.
 //
 // The control is roleBackends reading worker_backends alone, run by hand: noPluginInstall then
 // finds LEGION-43's prober a claim no install moves, and its check fails.
@@ -258,7 +270,7 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
 	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."})
 	backends := roleBackends(cfg.BackendFor, planRole)
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: []string{"m-one"}, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
 	for _, tc := range []struct {
 		issue     string
 		want      runtime.Backend

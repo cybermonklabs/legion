@@ -194,8 +194,8 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
 // launching write the window held is tried again at the probe interval, a request's whose admission
-// it would hold is made at the window's end (reviveAfterWindow), and a release of an uncertain
-// launch waits for that end (ReleaseUncertainLaunch), which the boot's sweep tries again. No act of
+// it would hold is made at the window's end (reviveAfterWindow), and a release of an unfinished
+// launch waits for that end (ReleaseUnfinishedLaunch), which the boot's sweep tries again. No act of
 // a decision is dropped either: one whose write the window held and left owed keeps its acts and
 // its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
 // armWindowEnd).
@@ -276,7 +276,7 @@ func (m *Machine) rereadWait() error {
 // giveBackHeld is the first half of the rebuild, run before the read so that a read that fails
 // leaves nothing held either: what the refused decision held, given back through each one's own
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
-// placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
+// placeTimer), the wake, a relaunch left waiting, a stale-plugin relaunch's
 // mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
 // forgetOutstanding), and what the refused decision was to do outside the machine once its record
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
@@ -295,7 +295,6 @@ func (m *Machine) rereadWait() error {
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
-	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -366,9 +365,9 @@ func (m *Machine) giveBackHeld() {
 //     none of the row's (build).
 //   - previous, stopUnconfirmed: a process this daemon let go still runs in this runtime, which a
 //     restart has none of; but a previous the row records is the claim's process again, and is
-//     cleared with the mark of its stop. That is the process a suspension of a live process or a
+//     cleared with the mark of its stop. That is the process an end of a live process or a
 //     stop or a close stopped or released before its record, where the store then refused that
-//     record (suspendNow, end): the rebuilt claim records it as the row does, and the next
+//     record (endNow, end): the rebuilt claim records it as the row does, and the next
 //     observation finds it gone and recovers it as a daemon start over the same row would.
 //   - registration, registrationRefused, identity, enrollmentSent, helloKey: kept where the row
 //     records the process each is for, since that process's shim sends this daemon no second
@@ -386,10 +385,10 @@ func (m *Machine) giveBackHeld() {
 // does not — a start whose locator write was refused — is stopped, and it becomes the process the
 // claim last ran (previous): no row names it, and in this daemon's run no orphan sweep stops it. A
 // stop the runtime refuses is logged at Error and leaves stopUnconfirmed set. A process a refused
-// decision let go after the runtime stopped it, which the row still records (suspendNow, end), is
+// decision let go after the runtime stopped it, which the row still records (endNow, end), is
 // no such process: memory's claim records none any more, so it is not stopped again. And a row that
-// names a launch no process carries (Claim.UnfinishedLaunch) — a live state with no process, or a
-// released launch, the two shapes a daemon start repairs as unfinished — is left to be launched
+// names a launch no process carries (Claim.UnfinishedLaunch) — a live state with no process, the
+// shape a daemon start repairs as unfinished — is left to be launched
 // again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
 // every write starts no process.

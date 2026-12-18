@@ -28,10 +28,10 @@ type IssueClose struct {
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
 // short transaction under the shared serializer: false, finishing the close without acting, once
 // the run it closed is over (the root no longer lingers at its generation, the issue is no child
-// that left the workflow done, and no pause it has not come back from holds it with its work saved:
-// a move to backlog, or the legion label taken off a root, record.Issue.ReturnsFromBacklog), a
-// start that will start the issue was written, or the tree's cleanup is reserved, which deletes
-// the Sandbox this close would; a wait while one of the close's
+// that left the workflow done, and no pause it has not come back from holds it: a move to
+// backlog, or the legion label taken off a root, record.Issue.ReturnsFromBacklog), a start that
+// will start the issue was written, or the tree's cleanup is reserved, which deletes the Sandbox
+// this close would; a wait while one of the close's
 // role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
 // stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
 // its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
@@ -72,11 +72,11 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
-		var lingering, saved, labelOff bool
+		var lingering, held, labelOff bool
 		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null,
-				i.backlog_saved_at is not null, i.key = i.tree and not i.handed_over
+				i.backlog_paused_at is not null, i.key = i.tree and not i.handed_over
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &saved, &labelOff)
+			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &held, &labelOff)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -84,8 +84,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 			return err
 		}
 		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
-		paused := saved && (outOfWorkflow(status) || labelOff)
-		if saved && !paused {
+		paused := held && (outOfWorkflow(status) || labelOff)
+		if held && !paused {
 			if paused, err = ancestorHolds(ctx, tx, close.Issue, outOfWorkflow); err != nil {
 				return err
 			}
@@ -190,7 +190,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('suspend', 'issue_close') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'issue_close') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

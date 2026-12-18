@@ -369,7 +369,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -525,7 +525,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	// round's own pod, so the live read finds a later launch than that row.
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {

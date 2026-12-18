@@ -296,23 +296,6 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			if (second.ReviewedHead != "") != own {
 				t.Fatalf("the new entry's reviewed head = %q, want history only for the same agent", second.ReviewedHead)
 			}
-			if tc.moved {
-				if !own {
-					reportsAtEntry(t, pool, engine, "critic-two-fail", key, generation, "critic", "fail", stepCommitY, second.Entry)
-				}
-				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a replacement task.", "implementer", "critic:one"))
-				third.Plan.Tasks[0].ID = "b"
-				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
-				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
-				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-				returned := roleEntryRowOf(t, pool, engine, key, "critic")
-				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
-					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
-					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
-					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitY)) {
-					t.Fatalf("the replacement task inherited review history from task a: %+v", returned)
-				}
-			}
 		})
 	}
 }

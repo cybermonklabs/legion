@@ -175,7 +175,7 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	}
 	r.check("sweep-keeps-launched-controller", func() { r.sweepKeeps(known) })
 	r.check("retired-controller-swept", func() {
-		r.putClaim(supervise.StateRetired)
+		r.putClaim(supervise.StateQueued)
 		sweep := r.sweepUntilGone(r.known())
 		fmt.Printf("   sweep %d deleted the retired controller's Sandbox\n", sweep)
 	})
@@ -217,7 +217,7 @@ func (r *controllerSweepLive) putClaim(state supervise.ClaimState) {
 		r.t.Fatalf("store the controller's claim %s: %v", state, err)
 	}
 	unretired, err := r.st.ClaimUnretired(r.ctx, r.token)
-	if err != nil || unretired != (state != supervise.StateRetired) {
+	if err != nil || unretired != (state != supervise.StateQueued) {
 		r.t.Fatalf("Store.ClaimUnretired(%s) = %t, %v with the claim stored %s", r.token, unretired, err, state)
 	}
 	fmt.Printf("   stored %s %s; Store.ClaimUnretired = %t\n", r.token, state, unretired)

@@ -1090,7 +1090,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	held := runningRoot(issue, phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing}
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1703,7 +1703,7 @@ func (d *daemon) state() api.State {
 
 // claims is the operator's view of every claim the daemon holds, in one read: what a caller that
 // asks about more than one of them takes, rather than listing them again per claim. One listing
-// serves the rig's release wave (idleWakeRig.awaitReleased), where a read per pod at every poll
+// serves the rig's release waves (idleWakeRig.awaitUnownedReleased), where a read per pod at every poll
 // would take the daemon's own Postgres away from the work they wait for.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
@@ -1737,7 +1737,7 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
 		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateQueued)},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1765,8 +1765,8 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "queued" {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}

@@ -298,17 +298,17 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
-		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
+		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateQueued),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
 		// LEGION-302's tester and LEGION-190's architect stand with no phases row naming them.
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
 		observedClaim(t, "LEGION-150", "LEGION-150", claim.RoleArchitect, supervise.StateIdle),
-		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateSuspended),
+		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateQueued),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
-		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
+		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateQueued),
 		// Two claims on issues the workflow does not record, an operator's spawns.
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),
@@ -442,8 +442,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 3 || withGates != 7 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 7", withRows, withPullRequests, withGates)
 		}
 	})
 }

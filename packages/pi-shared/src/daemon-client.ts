@@ -208,13 +208,11 @@ export interface LegionDaemonClient {
    * `legion claims retry --fresh-session` runs for an operator. The answer comes once the start is
    * under way or queued, never once it ended: the claim written `launching`, or its phase's start
    * queued, which runs at once while the issue holds its admission slot; it is empty then, and
-   * `read_state` shows how the start ended. `phaseNotRestarted` carries one of four sentences: the
+   * `read_state` shows how the start ended. `phaseNotRestarted` carries one of three sentences: the
    * workflow's refusal of the phase restart, where the agent came back owing no task; a start
-   * that waits for an admission slot its issue does not hold, naming the issues it waits on; a
-   * start refused after the recorded session was already left behind, with the state that leaves
-   * the claim in; or the machine's refusal of a step that would have started the agent again,
-   * where this request stopped it. Read the state it names in `read_state`, and ask for a fresh
-   * session again only where the claim is suspended. */
+   * that waits for an admission slot its issue does not hold, naming the issues it waits on; or a
+   * start in a new session refused after this request let the agent go, with the state that
+   * leaves the claim in. Read the state it names in `read_state`. */
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;

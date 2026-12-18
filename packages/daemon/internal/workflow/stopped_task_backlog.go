@@ -24,7 +24,7 @@ import (
 // status write to backlog over the status Dispatch shows (record.OrdinaryStatusWrite), with its
 // reason posted on the issue first; it applies the move as a person's move to backlog is applied
 // (leave: the pause of a run that started, the leave of one that never did), so no agent of a paused
-// issue starts (suspendedPhaseOwners reads the pause) and Dispatch's event of that write, which
+// issue starts (queuedPhaseOwners reads the pause) and Dispatch's event of that write, which
 // reaches the daemon after its first admission pass, keeps the pause (backlogLeave); it tells the
 // project's controller, naming the issue and the
 // tasks, and logs a line. Every recorded issue's record is then deleted, a moved one's and one that

@@ -1423,11 +1423,11 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
-// Below the suspension-removed entry the caller is served `strandedClaims: []`, the stand-in its
-// reader requires (withStrandedClaimsStandIn).
+// Below the claim-suspension-removed entry the caller is served `strandedClaims: []`, the stand-in
+// its reader requires (withStrandedClaimsStandIn).
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
-	if contract < entryNumber(suspensionRemovedContract) {
+	if contract < entryNumber(claimSuspensionRemovedContract) {
 		want["strandedClaims"] = []any{}
 	}
 	if contract < entryNumber(p0BoundContract) {

@@ -65,7 +65,7 @@ func lifecycleHarness(t *testing.T, store *epochStore, c Claim) *harness {
 
 func retiredOfEpoch(epoch uint64) Claim {
 	c := queuedClaim()
-	c.State, c.TreeEpoch, c.Session, c.SessionFile, c.Generation = StateRetired, epoch, "ses_kept", "/sessions/kept.jsonl", 3
+	c.State, c.TreeEpoch, c.Session, c.SessionFile, c.Generation = StateQueued, epoch, "ses_kept", "/sessions/kept.jsonl", 3
 	c.Budgets.LaunchFailures = 2
 	return c
 }
@@ -97,7 +97,7 @@ func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *test
 		t.Fatalf("runtime starts during a reserved cleanup = %d, want 0", calls)
 	}
 	stored := h.store.load(h.token)
-	if stored.State != StateRetired || stored.Budgets.LaunchFailures != 2 || stored.TreeEpoch != 1 {
+	if stored.State != StateQueued || stored.Budgets.LaunchFailures != 2 || stored.TreeEpoch != 1 {
 		t.Fatalf("stored claim after the refused retry = %s, launch failures %d, epoch %d; want retired, 2, epoch 1",
 			stored.State, stored.Budgets.LaunchFailures, stored.TreeEpoch)
 	}
@@ -237,7 +237,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		event func(h *harness, store *epochStore) Event
 	}{
 		{"the daemon's suspend", func(h *harness, _ *epochStore) Event {
-			return RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByDaemon}
+			return RequestEnd{Claim: h.token, Reason: "drain"}
 		}},
 		{"the root's exit", func(h *harness, _ *epochStore) Event {
 			return RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"}
@@ -268,9 +268,9 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 
 					switch {
 					case refusal.stopped:
-						if left.State != StateSuspended || left.SuspendedBy != SuspendedByDaemon || left.Locator != nil || suspends != 1 || left.Budgets != retirement.retired {
-							t.Errorf("the refusal after the stop left the claim %s by %q with locator %+v, budgets %+v and %d suspensions; want suspended by the daemon with none, %+v and 1",
-								left.State, left.SuspendedBy, left.Locator, left.Budgets, suspends, retirement.retired)
+						if left.State != StateQueued || left.Locator != nil || suspends != 1 || left.Budgets != retirement.retired {
+							t.Errorf("the refusal after the stop left the claim %s with locator %+v, budgets %+v and %d stops; want queued with none, %+v and 1",
+								left.State, left.Locator, left.Budgets, suspends, retirement.retired)
 						}
 					case left.State != retirement.state || left.Locator == nil || *left.Locator != launched || suspends != 0 || left.Budgets != retirement.kept:
 						t.Errorf("the refusal before the stop left the claim %s with locator %+v, budgets %+v and %d suspensions; want %s on %+v, %+v and none",
@@ -402,39 +402,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 	}
 }
 
-// A suspension that reaches a retirement's relaunch while it waits for the store is held, as one
-// of any launching claim is, and the retry ends the wait in that suspension rather than a
-// relaunch, with no process left to stop. The daemon's suspension ends the claim's phase with
-// it: the phase's task is retired, in memory as in the store, so the next start hands the session
-// its new phase's task. Nothing is launched.
-func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *testing.T) {
-	store := &epochStore{epoch: 1}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
-	h.wantState(StateLaunching)
-
-	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the daemon's suspend of the waiting relaunch = %v, want it held", err)
-	}
-	h.advance(testProbe)
-
-	c := h.claim()
-	if c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || c.Locator != nil {
-		t.Fatalf("after the retry the claim is %s by %q with locator %+v, want suspended by the daemon with none", c.State, c.SuspendedBy, c.Locator)
-	}
-	if c.Pending != nil {
-		t.Errorf("the daemon's suspension left the pending task %+v, want the phase's task retired", c.Pending)
-	}
-	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByDaemon || stored.Pending != nil {
-		t.Errorf("stored %s by %q with pending %+v, want suspended by the daemon with the phase's task retired", stored.State, stored.SuspendedBy, stored.Pending)
-	}
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 0)
-}
-
 // A retirement whose relaunch is checked once the stop has landed, but whose launch the store does
 // not write, has started nothing: the process it let go is stopped, and the claim records none. It
 // keeps the claim's task and tries the same launch again at the probe interval, as an unchecked
@@ -510,7 +477,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {
 		t.Errorf("after the stop the timers are %v with relaunch %t, want the retry and its relaunch both gone", h.m.timers, h.m.relaunch != nil)
 	}

@@ -1700,17 +1700,19 @@ func (c *podClone) jjPointer(dir, pointer string) bool {
 }
 
 // copyPart is the task part of the working copy at dir, "" for the issue's own at issueDir, and
-// whether dir is either: the issue's own, or the one TaskDir names for a task of issue.
+// whether dir is either: the issue's own, or the shared copy an earlier release made of a task of
+// issue, beside it and named <key>.<part>, whose part names a task branch of the issue
+// (workspace.CopyDir refuses one that does not).
 func copyPart(issueDir, issue, dir string) (string, bool) {
 	if dir == issueDir {
 		return "", true
 	}
 	part, ok := strings.CutPrefix(filepath.Base(dir), strings.ToLower(issue)+".")
-	if !ok {
+	if !ok || filepath.Dir(dir) != filepath.Dir(issueDir) {
 		return "", false
 	}
-	want, err := workspace.TaskDir(issueDir, legionclaim.TaskBranch(issue, part))
-	return part, err == nil && want == dir
+	_, err := workspace.CopyDir(issueDir, legionclaim.TaskBranch(issue, part), legionclaim.Agent(legionclaim.RoleImplementer))
+	return part, err == nil
 }
 
 // commitOf is the commit a worktree's HEAD names: its id, the commit of the ref it names, or "" for

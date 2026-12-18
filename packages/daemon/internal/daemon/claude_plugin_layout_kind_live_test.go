@@ -365,8 +365,8 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 	}
 	if !configured {
 		if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
-			r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
+			Generation: 1, State: supervise.StateQueued}); err != nil {
+			r.t.Fatalf("record the queued implementer of %s: %v", issue, err)
 		}
 	}
 	writePrompt(r.t, r.cfg, token)
@@ -503,7 +503,7 @@ func (r *layoutCaptureRun) stop(token claim.Token) {
 	testwait.Until(r.t, string(token)+": the operator's stop ended its process", func() (string, bool) {
 		held := r.d.claim(token)
 		r.requireNotFailed(held)
-		return held.State, held.State == string(supervise.StateRetired) && held.Locator == nil
+		return held.State, held.State == string(supervise.StateQueued) && held.Locator == nil
 	})
 }
 
@@ -524,7 +524,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
-		if c.State == string(supervise.StateRetired) && time.Since(retried) > 10*time.Second {
+		if c.State == string(supervise.StateQueued) && time.Since(retried) > 10*time.Second {
 			retried = time.Now()
 			r.operatorAction(token, "retry", nil)
 		}
@@ -656,7 +656,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		if run.Claim.Launch != ready.Generation {
 			r.t.Fatalf("%s stored launch moved from generation %d to %d before marker delivery", name, ready.Generation, run.Claim.Launch)
 		}
-		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateRetired {
+		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateQueued {
 			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&

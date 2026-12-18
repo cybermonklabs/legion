@@ -442,38 +442,39 @@ func (r *idleRig) declined(t *testing.T) bool {
 	return declined
 }
 
-// suspendedArchitect leaves the pod an architect claim the daemon suspended (suspendedRole).
-func (r *idleRig) suspendedArchitect(t *testing.T) *supervise.Machine {
+// queuedArchitect leaves the pod an architect claim whose session the daemon ended (queuedRole).
+func (r *idleRig) queuedArchitect(t *testing.T) *supervise.Machine {
 	t.Helper()
-	return r.suspendedRole(t, claim.RoleArchitect)
+	return r.queuedRole(t, claim.RoleArchitect)
 }
 
-// suspendedRole leaves the pod a claim of role the daemon suspended, its session kept, as quiet as
-// the rest of the pod, and restored into the supervisor the way the daemon's boot restores it.
-func (r *idleRig) suspendedRole(t *testing.T, role claim.Role) *supervise.Machine {
+// queuedRole leaves the pod a claim of role whose session the daemon ended, queued with its
+// session kept, as quiet as the rest of the pod, and restored into the supervisor the way the
+// daemon's boot restores it.
+func (r *idleRig) queuedRole(t *testing.T, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
 	token := mustClaimToken(t, r.issue.Key, role)
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 	if err := r.st.PutClaim(ctx, stored); err != nil {
-		t.Fatalf("seed the suspended %s: %v", role, err)
+		t.Fatalf("seed the queued %s: %v", role, err)
 	}
 	if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatalf("restore the suspended %s: %v", role, err)
+		t.Fatalf("restore the queued %s: %v", role, err)
 	}
 	if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes'
 		where token = $1`, string(token)); err != nil {
-		t.Fatalf("backdate the suspended %s: %v", role, err)
+		t.Fatalf("backdate the queued %s: %v", role, err)
 	}
 	machine, ok := r.sup.Machine(token)
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the restored %s = %s by %s, want it suspended by the daemon", role, got.State, got.SuspendedBy)
+	if got := machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the restored %s = %s, want it queued", role, got.State)
 	}
 	return machine
 }

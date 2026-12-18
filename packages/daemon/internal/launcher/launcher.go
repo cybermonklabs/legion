@@ -383,7 +383,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
-			acknowledged: make(chan struct{}),
+			acknowledged: make(chan struct{}), copyRemoval: workspace.SessionCopiesRemovalAllowance,
 		})
 	}
 	return managers, nil
@@ -887,7 +887,12 @@ type child struct {
 	// descriptor under one.
 	user   *os.File
 	userMu sync.Mutex
-	done   chan struct{}
+	// shimEnded is closed once role-init has reported the shim's wait status (manager.wait), which
+	// it writes, and closes its end of the pipe, as soon as the shim has exited: what role-init does
+	// after that is the role's teardown and the removal of the session's copies, which the daemon's
+	// stop waits for past its grace (endGeneration). Nil where nothing reports it.
+	shimEnded chan struct{}
+	done      chan struct{}
 }
 
 // sweep kills every process of the generation's role in a microVM pod's container, role-init
@@ -950,6 +955,11 @@ type manager struct {
 	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
 	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
 	stopAsked func()
+	// copyRemoval is how long the daemon's stop of a generation waits past its grace for the role to
+	// end (endGeneration): role-init removes the session's clean working copies after that stop,
+	// once the shim has exited, which the stop's grace does not cover
+	// (workspace.SessionCopiesRemovalAllowance). Zero in a test's manager.
+	copyRemoval time.Duration
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -1279,7 +1289,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, shimEnded: make(chan struct{}), done: make(chan struct{})}
 	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
 	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
 	// cannot have reaped role-init, so the number still names it even if it has already exited.
@@ -1542,6 +1552,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		raw, _ := io.ReadAll(active.status)
 		_ = active.status.Close()
 		reported = parseStatus(raw)
+		if reported != nil && active.shimEnded != nil {
+			close(active.shimEnded)
+		}
 	}
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
@@ -1613,7 +1626,16 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		m.remember(command.ID, body, result)
 		return result
 	}
-	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
+	// The daemon's stop of this generation, which role-init tells apart from the container's own by
+	// this mark in the generation's directory, written before the SIGTERM: after it, role-init
+	// removes the session's working copies that hold nothing unpushed (stoppedByDaemon), where after
+	// the container's stop the pod, and its issue volume, go.
+	if active.dir != "" {
+		if err := os.WriteFile(filepath.Join(active.dir, DaemonStopMark), nil, 0o600); err != nil {
+			m.logf("launcher: mark the daemon's stop of role %s generation %d: %v", m.role, active.generation, err)
+		}
+	}
+	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond, m.copyRemoval); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
 		m.remember(command.ID, body, result)
 		return result
@@ -1633,7 +1655,7 @@ func (m *manager) stopActive() {
 	if active == nil {
 		return
 	}
-	if err := m.endGeneration(active, m.cfg.StopGrace); err != nil {
+	if err := m.endGeneration(active, m.cfg.StopGrace, 0); err != nil {
 		if !m.namespaced {
 			panic(err)
 		}

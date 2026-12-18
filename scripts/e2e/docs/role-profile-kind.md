@@ -22,9 +22,9 @@ The driver provisions its own NATS through the same server's loopback address an
 It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum` and `sha512sum`; `bun` installs the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers and the work directory are deleted on any exit.
-After capture, the driver releases an issue's Sandbox once every selected role is confirmed suspended or failed.
+After capture, the driver releases an issue's Sandbox once every selected role is confirmed stopped or failed.
 It waits for that issue's pods to disappear before the next issue starts.
-An unread or absent claim listing, or a suspension timeout, leaves cleanup until the leg ends.
+An unread or absent claim listing, or a stop that does not land in time, leaves cleanup until the leg ends.
 In that case, the next issue can start beside the earlier pod.
 The root architect and planner share an issue Sandbox, retained until both captures finish.
 The controller and repository cache use separate pods.

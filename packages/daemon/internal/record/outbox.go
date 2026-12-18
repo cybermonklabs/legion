@@ -374,18 +374,9 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue     string
-	CreatedAt time.Time
-	ID        int64
-	// WriteMark is the number outbox_write_mark_seq handed the write that last put this payload
-	// in the row: the insert that queued it, which takes one through the column's own default,
-	// whether that insert is an issue's first start or the one written in place of the start it
-	// already owed (Store.EnqueueStart). It is the row's side of the stop rule, which weighs it
-	// against the mark a claim's retirement took (store's putClaim) to tell a start written
-	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
-	// cannot do that work: a start written in place of an owed one carries that row's
-	// created_at, which is how the issue keeps its place in the line.
-	WriteMark  int64
+	Issue      string
+	CreatedAt  time.Time
+	ID         int64
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
@@ -1377,11 +1368,12 @@ type ArchitectStall struct {
 // rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
-// provider error, and in an outage every claim of the project has a notice of its own to send.
-// It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
-// ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
-// claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its workers can fail in the same outage. Each stored run's claim has its own key.
+// provider error. It is told at exactly the sixth turn in a row and once for each run
+// (supervise.Claim's ProviderErrorRun says what ends a run), and the daemon tells the controller
+// once for each outage, not once for each claim the outage reaches (internal/daemon's
+// outageTold). A notice told for a new outage while an earlier outage's notice of another claim
+// still waits unsent is a notice of its own, so the claim is part of the key; two claims of one
+// issue — an issue's architect and its worker — are two such claims.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -1402,7 +1394,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "tree_close" is the tree's
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -1549,8 +1542,7 @@ type SuperviseRequest struct {
 	// the way back of 20261116234034_phase_reviewed_head deletes the key from each row before that
 	// release boots.
 	RoundNamed bool `json:"roundNamed,omitempty"`
-	// RuleResume marks the boot's resume-by-rule start, and the boot's one-time start of a merger
-	// the `awaiting_merge` cutover left released (workflow's cutoverMergerRepair). If its resumed
+	// RuleResume marks the boot's resume-by-rule start. If its resumed
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
@@ -1612,8 +1604,8 @@ type SuperviseRequest struct {
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn and
+	// RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
 	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
 	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
@@ -1721,14 +1713,12 @@ type SuperviseRequest struct {
 	// or a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before its
-	// role changes a file: the task's first line names `legion working-copy`, which the role runs
-	// to start the working copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// StartAt is where a phase worker's start of a next change starts the role's own working copy
+	// before its role changes a file: the task's first line names `legion working-copy`, which the
+	// role runs to start its copy at the branch the merge moved (supervise's workingCopyLine). Every
 	// start of a phase worker on a next change whose start merge names a merge
-	// (Issue.NextChangeStart) carries it until the issue's mark says a task of that generation was
-	// sent with that start (Issue.BranchStartedGeneration,
-	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
-	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// (Issue.NextChangeStart) carries it (workflow's started), and a start that replaces a start
+	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
@@ -2057,17 +2047,13 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
 // read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
 // IssueSuspend.PodUID).
-//
-// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
-// each working copy's unsaved work (internal/daemon's saveIssueWorkspace); it declines nothing, and
-// a failed save runs again.
 type IssueWorkspaceCheck struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
 	TreeGeneration uint64     `json:"treeGeneration"`
 	Role           claim.Role `json:"role"`
 	// Claim is the claim whose shim is asked, the live claim that works the first of the steps the
-	// check reads for (internal/daemon's checkClaim), where it is not Role's own token
+	// check reads for (internal/daemon's checkOf), where it is not Role's own token
 	// (SuperviseClaimNamed). A row that names none asks Role's own claim (ClaimOrOwn), as a row the
 	// release before wrote does. A launcher's row names none, since no claim's shim reads it. A
 	// release before this field refuses a row that carries it (DisallowUnknownFields).
@@ -2077,8 +2063,6 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// Save asks a live role's shim to push each working copy's unsaved work before backlog.
-	Save bool `json:"save,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -3153,7 +3137,7 @@ const (
 	MergeForwardAsk MergeForwardStep = "ask"
 	// MergeForwardHold tells the worker of the phase the issue stays in, when that is the
 	// planner, the tester, the reviewer, the merger or, at step, the role of the running step, to
-	// stop writing the workspace while the merge runs.
+	// push nothing to the pull request's branch while the merge runs.
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
@@ -3429,8 +3413,9 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the agent of the task's implementation step, or in
-// merging the merger) to merge the base forward in the issue workspace every role of the issue
-// shares, as its role's text says for a forward merge, and to push the issue branch, with no
+// merging the merger) to merge the base forward in its own working copy of the pull request's
+// branch, the one `legion working-copy --branch <branch>` prints (the issue's own branch where the
+// row names none), as its role's text says for a forward merge, and to push that branch, with no
 // handoff and no completion for the merge. Where the record holds that ask as made at the asked
 // agent's own step, in the phase the row names (implementing on today's steps), it also says that
 // the agent's own assignment there and its completion stand: the act starts no phase entry there.
@@ -3439,8 +3424,9 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // reviews still apply.
 //
 // The hold gives why the daemon acted, and tells the worker that the agent of the task's
-// implementation step is asked to merge the head forward in the workspace they share and that the
-// issue stays in its phase, to stop writing the workspace now (the merger also: not to merge the
+// implementation step is asked to merge the head forward in its own working copy and push the pull
+// request's branch, which the worker's copy sees only once it takes the new head, and that the
+// issue stays in its phase, to push nothing to that branch now (the merger also: not to merge the
 // pull request or put it in the merge queue), not to complete its phase at the old head but at the
 // new head the daemon names, to keep its session and its turn's jobs, that it is told the new head
 // when it lands, and that a result it recorded at the old head stays a result of the old head. The
@@ -3479,6 +3465,12 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // read the recorded head (readMerge), as the reviewer's do.
 func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
+	// The merge forward is pr's, whose branch is a task's or the issue's own; a row that records
+	// no branch is the issue's.
+	branch := pr.Branch
+	if branch == "" {
+		branch = claim.IssueBranch(issue)
+	}
 	switch p.Step {
 	case MergeForwardAsk:
 		own := ""
@@ -3492,24 +3484,22 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
-			" Coordinate workspace writes with the active phase worker through its role topic before changing the working copy."+
-			" Preserve that worker's tracked and untracked local edits and evidence before the merge or a relaunch."+
-			" Do not remove or restore another role's files."+
-			" Merge as your role's text says for a forward merge, and push the issue branch."+
+			" Merge %s forward in your own working copy of %s, the directory `legion working-copy --branch %s` prints, and keep every edit of your own there."+
+			" Each other session works in a working copy of its own and sees your merge only once you push it."+
+			" Merge as your role's text says for a forward merge, and push %s."+
 			" Write no handoff and make no completion for this forward merge.%s",
-			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
+			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, branch, branch, branch, own)
 	case MergeForwardHold:
-		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
-		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
+		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push %s; your own working copy sees that merge only once you take the new head.", p.Base, branch)
+		stop, merger, keep := " Push nothing to "+branch+" now.", "", " Keep your session and the jobs of your turn."
 		switch {
 		case p.Role == claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case reviews:
-			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the shared issue workspace."+
-				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
-			stop = " Stop your review and workspace writes now, including your jobs' writes."
-			keep = " Preserve your tracked and untracked local edits and evidence before the merge or relaunch." +
+			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push %s."+
+				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base, branch)
+			stop = " Stop your review now, including your jobs' work."
+			keep = " Preserve your tracked and untracked local edits and evidence in your own working copy before the merge or relaunch." +
 				" Tell the agent of the task's implementation step which paths you changed and where you saved them through its role topic." +
 				" Your session is kept, but it does not preserve uncommitted files." +
 				" The relaunch at the new head ends this process and the jobs of your turn."
@@ -4098,11 +4088,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
-		}
-		if value.Save && (value.Launcher || value.LeftPodClose()) {
-			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
@@ -4316,15 +4303,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return err
 			}
 		}
-		if value.Op == "pause_stop" && (value.Pause <= 0 || !claim.IsRole(value.Role)) {
+		// The controller's role is one an operator's pause stops (store.Pause.HoldsController).
+		if value.Op == "pause_stop" && (value.Pause <= 0 || !(claim.IsRole(value.Role) || value.Role == claim.RoleController)) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names pause %d and role %q", value.Pause, value.Role)
 		}
 		if value.Issue != "" && (value.Op != "pause_stop" || !claim.IsIssueKey(value.Issue) || claim.IsIssueKey(issue)) {
 			return fmt.Errorf("a supervise %s names the issue %q on a row keyed by %q; only a pause's stop keyed by its project names its claim's issue, and that is an issue key",
 				value.Op, value.Issue, issue)
 		}
-		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) {
-			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops", issue)
+		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) && value.Role != claim.RoleController {
+			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops, unless it stops the controller, whose claim has none", issue)
 		}
 		if value.Pause < 0 || (value.Pause != 0 && value.Op != "pause_stop" && value.Op != "start") {
 			return fmt.Errorf("a supervise %s names pause %d; only a pause's stop and a start name one", value.Op, value.Pause)
@@ -4338,8 +4326,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "suspend" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
+		if value.TurnStart != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
@@ -4964,12 +4952,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
-	BacklogSaveFailedNotice,
 }
-
-// BacklogSaveFailedNotice tells the owner of an issue a move to backlog paused that its work could
-// not be saved to origin, so its pod and its slot stay (workflow's backlogSaveFailed).
-const BacklogSaveFailedNotice NoticeKind = "backlog-save-failed"
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository
@@ -5242,7 +5225,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

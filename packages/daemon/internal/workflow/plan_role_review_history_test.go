@@ -51,11 +51,6 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			thirdSteps:  []string{"implementer", "critic:two"}, wantOwn: stepCommitY,
 		},
 		{
-			name:      "a new task inherits no review from another task",
-			firstType: plan.TypeReview, secondTask: "b",
-			secondSteps: []string{"implementer", "tester", "critic:one"},
-		},
-		{
 			name:      "an implicit own claim receives a numbered agent's earlier review",
 			firstType: plan.TypeTesting, secondTask: "a",
 			secondSteps: []string{"implementer", "tester", "critic:two"},
@@ -111,8 +106,67 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			if tc.wantOther != "" && !strings.HasSuffix(latest.EntryTask, reviewround.AnotherAgentsSentence(tc.wantOther)) {
 				t.Errorf("the entering agent was not told the distinct earlier agent's review %s: %s", tc.wantOther, latest.EntryTask)
 			}
-			if tc.secondTask == "b" && strings.Contains(latest.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
-				t.Errorf("task b was given another task's earlier review: %s", latest.EntryTask)
+		})
+	}
+}
+
+// A later version may add a task beside a running one, and a key names one agent across tasks
+// (plan's agentReasons), so a new task's review step can be run by the agent that reviewed the
+// running task. Its history stays on its task: version 1 runs `a` (`implementer critic:one`), whose
+// critic fails a's change at X, and version 2 keeps `a` and adds `b` (`implementer tester
+// critic:<agent>`). b's critic enters with no reviewed head and no sentence of a's review, whether
+// the agent is a's critic itself (`one`, its own review not given) or another (`two`, another
+// agent's review not given). The control drops the task from the review lookup (record's
+// reviewsOnTask), under which b's critic is given a's review.
+func TestANewTaskBesideARunningOneInheritsNoReviewOfIt(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []string{"one", "two"} {
+		t.Run("critic:"+agent, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			roles := []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
+			taskA := givenTask(t, "Build and review a.", "implementer", "critic:one")
+			taskA.ID = "a"
+			first := ownersPlan(t, root.Key, root.Generation, 1, taskA)
+			first.Plan.Roles = roles
+			mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), first))
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			reportsAtEntry(t, pool, engine, "implement-a", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
+			critic := roleEntryRowOf(t, pool, engine, root.Key, "critic")
+			reportsAtEntry(t, pool, engine, "review-a", root.Key, root.Generation, "critic", "fail", stepCommitX, critic.Entry)
+
+			taskB := givenTask(t, "Build and review b.", "implementer", "tester", "critic:"+agent)
+			taskB.ID = "b"
+			second := ownersPlan(t, root.Key, root.Generation, 2, taskA, taskB)
+			second.Plan.Roles = roles
+			mustTake(t, "version 2, which adds b beside the running a", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 2), second))
+
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 43,
+				Branch: "legion/" + root.Key + ".b", HeadSHA: stepCommitY, Failing: []string{}})
+			complete := func(id string, role claim.Role, verdict string) {
+				t.Helper()
+				run := taskRoleRun(t, pool, engine, root.Key, "b", role)
+				token := run.Claim
+				if token == "" {
+					token = claim.Token(treeRoleToken(t, root.Key, role))
+				}
+				mustTake(t, id, applyFacts(t, pool, engine)(id, intake.HandoffComplete{
+					Generation: root.Generation, Issue: root.Key, Role: role, Task: "b", Claim: token, Summary: "reported",
+					Verdict: verdict, Commit: stepCommitY, Entry: run.Entry.Entry, HandoffRecord: id, HandoffVersion: 1,
+				}))
+			}
+			complete("implement-b", claim.RoleImplementer, "")
+			complete("test-b", claim.RoleTester, "pass")
+
+			entered := reviewRunRow(taskRoleRow(t, pool, engine, root.Key, "b", "critic"), taskRoleRun(t, pool, engine, root.Key, "b", "critic"))
+			if entered.EntryTask == "" || entered.StepTask != "b" {
+				t.Fatalf("task b's critic did not enter its step: %+v", entered)
+			}
+			if entered.ReviewedHead != "" || strings.Contains(entered.EntryTask, reviewround.CommitSentence(stepCommitX)) ||
+				strings.Contains(entered.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
+				t.Errorf("task b's critic:%s was given task a's review %s: reviewed head %q, task %q", agent, stepCommitX, entered.ReviewedHead, entered.EntryTask)
 			}
 		})
 	}
@@ -227,12 +281,12 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			t.Fatalf("the valid review lost its run or fabricated legacy history: %+v, run %+v", recorded, run)
 		}
 	}
-	stopped := run
-	stopped.Mark, stopped.EndCommit = record.RunEnded, stepCommitX
+	ended := run
+	ended.Mark, ended.EndCommit = record.RunEnded, stepCommitX
 	if row, err := reviewHistoryRow(t.Context(), nil, nil, issue, "a",
 		record.PhaseRow{Issue: issue.Key, Role: "critic", StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX},
-		[]record.Run{stopped}); err != nil || row.ReviewedHead != "" || len(row.Reviews) != 0 {
-		t.Fatalf("a stop's end commit was treated as a review: %+v, %v", row, err)
+		[]record.Run{ended}); err != nil || row.ReviewedHead != "" || len(row.Reviews) != 0 {
+		t.Fatalf("the end commit of a run no review ended was treated as a review: %+v, %v", row, err)
 	}
 	t.Run("a plan review still enters and completes", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -267,7 +321,10 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		if stored := roleEntryOf(t, pool, engine, root.Key, "critic"); stored.Entry.Task != first.Entry.Task {
 			t.Fatalf("composing new work rewrote the in-flight task: %q, want %q", stored.Entry.Task, first.Entry.Task)
 		}
-		give(2)
+		// A new entry of the critic's step: its move back to the implementer, which records no
+		// review, and the implementer's pass, which starts the critic again.
+		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||

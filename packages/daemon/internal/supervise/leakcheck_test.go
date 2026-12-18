@@ -237,7 +237,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	<-started
 	suspended := make(chan error, 1)
 	go func() {
-		suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the daemon suspended it", By: SuspendedByDaemon})
+		suspended <- h.handle(RequestEnd{Claim: h.token, Reason: "the daemon suspended it"})
 	}()
 	if err := <-cut; err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")
@@ -248,7 +248,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	}
 	h.rt.OnResume = nil
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if got := h.claim().LeakCheckCause; got != "" {
 		t.Errorf("the suspended claim carries the leak-check cause %q, want none: its start was stopped, not refused", got)
 	}

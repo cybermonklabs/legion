@@ -2,6 +2,7 @@ package admit
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -105,24 +106,24 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	} {
 		assertHeld(t, pool, admission, want, key)
 	}
-	// The tree running under the root whose label is off stops: its member is paused through the
-	// backlog's own save, keeps its status and Dispatch is written nothing, and its slot stays until
-	// the save and its pod's close give it back.
+	// The tree running under the root whose label is off stops: its member is paused as a backlog
+	// pauses it, keeps its status and Dispatch is written nothing; its pod closes and its slot comes
+	// back in the same pass, since nothing saves first.
 	member := issue(t, pool, labelOffMember)
 	if member.Backlog == nil || !member.AncestorStopped || member.Status != atWork.Status {
 		t.Fatalf("%s under the label-off root = status %s, pause %+v, stopped %t; want it paused at %s", labelOffMember, member.Status, member.Backlog, member.AncestorStopped, atWork.Status)
 	}
-	saved := false
+	closed := false
 	for _, row := range rowsOf(t, pool, labelOffMember) {
-		if check, ok := row.payload.(record.IssueWorkspaceCheck); ok && check.Save {
-			saved = true
+		if _, ok := row.payload.(record.IssueSuspend); ok {
+			closed = true
 		}
 	}
-	if !saved {
-		t.Fatalf("the pass queued %#v for %s, want its backlog save", rowsOf(t, pool, labelOffMember), labelOffMember)
+	if !closed {
+		t.Fatalf("the pass queued %#v for %s, want the close of its pod", rowsOf(t, pool, labelOffMember), labelOffMember)
 	}
-	if got := slots(t, pool); !reflect.DeepEqual(got, slotsBefore) {
-		t.Fatalf("slots after the pass = %#v, want %#v: the pause holds the slot until its save", got, slotsBefore)
+	if got := slots(t, pool); len(got) != len(slotsBefore)-1 || slices.ContainsFunc(got, func(slot record.Slot) bool { return slot.Issue == labelOffMember }) {
+		t.Fatalf("slots after the pass = %#v, want %#v without %s's: the pause gives its slot back at once", got, slotsBefore, labelOffMember)
 	}
 	assertWaiting(t, pool, nil)
 

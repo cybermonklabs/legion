@@ -3103,7 +3103,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The worker has already had the continuation and done nothing about it, so this run must
-    // settle — the daemon sees the turn end, delivers a queued task, lands a held suspension —
+    // settle — the daemon sees the turn end and delivers a queued task —
     // and the reminder comes from the host's own timer instead.
     test("the settle after the continuation arms a timer, and firing it steers one reminder that starts a turn", async () => {
       const worker = await bootStalling({});

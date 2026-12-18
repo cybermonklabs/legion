@@ -1177,13 +1177,20 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 			return fmt.Errorf("suspend %s: its launcher is not connected and dials a stream this daemon has moved from (%s), so no stop can reach its process, which may still run", loc.Claim, moved)
 		}
 	}
-	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.stopBound())
 	defer cancel()
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
 	return nil
+}
+
+// stopBound is how long a launcher may take to answer a stop: the stop's grace, and past it the
+// launcher's wait for role-init's removal of the session's copies
+// (workspace.SessionCopiesRemovalAllowance), which runs once the role's shim has exited.
+func (r *Runtime) stopBound() time.Duration {
+	return r.terminationGrace + workspace.SessionCopiesRemovalAllowance
 }
 
 // stopFrame stops generation's child within the runtime's stop grace. Its id is the generation's,
@@ -1375,28 +1382,6 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
-// SaveWorkspaceWork has the shim of token's process push the issue workspace's unsaved work to
-// origin (runtime.WorkspaceSaver), through the same rule as the read (runningClaimConn). The answer
-// names the pod the claim's process runs in.
-func (r *Runtime) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
-	conn, held, err := r.runningClaimConn(ctx, issue, token)
-	if err != nil {
-		return runtime.SavedWork{}, err
-	}
-	saver, ok := conn.(interface {
-		SaveWorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.SavedWork, error)
-	})
-	if !ok {
-		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: its connection asks no save", issue, token)
-	}
-	saved, err := saver.SaveWorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
-	if err != nil {
-		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: %w", issue, token, err)
-	}
-	saved.PodUID = held.Locator.Sandbox.PodUID
-	return saved, nil
-}
-
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
 // asked records, through a reader other than the shim of asked. Each reader is sent mergedHeads,
 // the heads the read through asked was sent, so each leaves out the same merged heads. shims is the
@@ -1542,8 +1527,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
-// retired or gone. known is every claim the daemon has not retired, a suspended one included
-// (knownClaims), so a retired controller's Sandbox goes and a suspended one's, which owns the
+// retired or gone. known is every claim the daemon has not retired, a queued one included
+// (knownClaims), so a retired controller's Sandbox goes and a queued one's, which owns the
 // volume its working root is on, stays; known was read before this listing, so a controller
 // launched in between is missing from it, and a Sandbox known does not name is kept while the
 // store holds its claim unretired, read again under the pod's launch turn (controllerOwned). Every

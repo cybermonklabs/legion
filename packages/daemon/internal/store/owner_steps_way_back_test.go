@@ -176,7 +176,9 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				"role": claim.RoleTester, "generation": 1, "reason": "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", kind: record.OutboxKindNotice, payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", kind: record.OutboxKindControllerNotice, payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", kind: record.OutboxKindSupervise, payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			// The release before names the end of a session "suspend", which the current writer no
+			// longer makes.
+			{name: "a suspend", kind: record.OutboxKindSupervise, payload: map[string]any{"op": "suspend", "tree": tree, "role": claim.RoleImplementer, "generation": 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)

@@ -51,7 +51,7 @@ import (
 //     after the issue's close (stopIssueAfterRetro), the old tree's suspend of a left issue
 //     (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
 //     (beginLinger) and the tree's close at its linger's expiry (closeTreeRows), the boot's resume
-//     by rule (booted, over suspendedPhaseOwners and suspendedRuns), the review cap's prompts
+//     by rule (booted, over queuedPhaseOwners and queuedRuns), the review cap's prompts
 //     (capAgents), and the target of a role's step worker that no stored claim is yet
 //     (claimTargets' second loop, through Engine.suspend).
 //   - internal/store: the cancel of a release that did not finish (CancelIssueRelease), the slot
@@ -147,7 +147,7 @@ func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("leftPodStopRows = %v", err)
 	}
-	if !markReaches(t, mark, "suspend", issue, second) {
+	if !markReaches(t, mark, "end_session", issue, second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: leftPodStopRows must reach every claim of the role", issue, second)
 	}
 }
@@ -202,8 +202,8 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 		if !found {
 			t.Fatalf("no machine for %s after the stop", token)
 		}
-		if got := machine.Claim(); got.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the %s claim is suspended by %q (state %s), want the daemon: stopElsewhere must reach every claim of the role", token, got.SuspendedBy, got.State)
+		if got := machine.Claim(); got.State != supervise.StateQueued {
+			t.Fatalf("the %s claim is %s, want it queued: stopElsewhere must reach every claim of the role", token, got.State)
 		}
 	}
 }
@@ -413,11 +413,11 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the reviewer start of the left issue %s = %v, want it finished without acting", issue.Key, err)
 	}
-	if got := machines[own].Claim(); got.State != supervise.StateRetired {
+	if got := machines[own].Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the role's own unstarted claim %s of the left issue %s is %s, want retired: the start's fence retires each claim no start has run against",
 			own, issue.Key, got.State)
 	}
-	if got := machines[second].Claim(); got.State != supervise.StateRetired {
+	if got := machines[second].Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the second unstarted claim %s of the left issue %s is %s, want retired: retireUnstartedOfLeftIssue must retire every unstarted claim of the role",
 			second, issue.Key, got.State)
 	}

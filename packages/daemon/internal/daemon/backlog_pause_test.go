@@ -2,12 +2,8 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"io"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -30,12 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -129,160 +119,17 @@ func (r *podEndingRuntime) IssueKeepsVolume(string, time.Time) bool {
 	return r.kept
 }
 
-type backlogShimSaver struct {
-	*podEndingRuntime
-	conn   net.Conn
-	reader *shimwire.Reader
-	writer *shimwire.Writer
-}
-
-func (r *backlogShimSaver) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, heads []string) (runtime.SavedWork, error) {
-	// Keep the runtime's call record without using its scripted answer.
-	if _, err := r.Runtime.SaveWorkspaceWork(ctx, issue, token, heads); err != nil {
-		return runtime.SavedWork{}, err
-	}
-	answer, err := r.workspaceWork(issue, heads, true)
-	if err != nil {
-		return runtime.SavedWork{}, err
-	}
-	saved, refusal, err := runtime.SavedWorkOf(answer)
-	if err != nil {
-		return runtime.SavedWork{}, err
-	}
-	if refusal != "" {
-		return runtime.SavedWork{}, errors.New(refusal)
-	}
-	return saved, nil
-}
-
-func (r *backlogShimSaver) PodWorkspaceWork(_ context.Context, issue string, heads []string) (runtime.WorkspaceWork, error) {
-	answer, err := r.workspaceWork(issue, heads, false)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	work, refusal, err := runtime.WorkspaceWorkOf(answer)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	if refusal != "" {
-		return runtime.WorkspaceWork{}, errors.New(refusal)
-	}
-	return work, nil
-}
-
-func (r *backlogShimSaver) workspaceWork(issue string, heads []string, save bool) (shimwire.WorkspaceWorkResult, error) {
-	if err := r.conn.SetDeadline(time.Now().Add(3 * time.Minute)); err != nil {
-		return shimwire.WorkspaceWorkResult{}, err
-	}
-	if err := r.writer.WriteFrame(shimwire.WorkspaceWork{ID: "backlog-work", Issue: issue, TimeoutMs: 120000, MergedHeads: heads, Save: save}); err != nil {
-		return shimwire.WorkspaceWorkResult{}, err
-	}
-	for {
-		line, err := r.reader.ReadLine()
-		if err != nil {
-			return shimwire.WorkspaceWorkResult{}, err
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			return shimwire.WorkspaceWorkResult{}, err
-		}
-		if answer, ok := frame.(shimwire.WorkspaceWorkResult); ok && answer.ID == "backlog-work" {
-			return answer, nil
-		}
-	}
-}
-
-// backlogWorkOnRealShim is a role's real shim of issue over a workspace on the issue's branch that
-// holds a commit origin does not hold and an uncommitted edit, and the runtime over pods that sends
-// that shim each save and read of the workspace. It answers the origin's runner and path and the
-// unpushed commit.
-func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime, issue string) (*backlogShimSaver, fixturegit.Runner, string, string) {
-	t.Helper()
-	testbin.RequireJJFilters(t)
-	root := t.TempDir()
-	home, remote, seed := filepath.Join(root, "home"), filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
-	clone, work := filepath.Join(root, "clone"), filepath.Join(root, strings.ToLower(issue))
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := fixturegit.Isolated(t, home)
-	jj := fixturegit.CompiledJJ(t)
-	run.Run(root, fixturegit.InitBare(remote, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, "git", "add", "-A")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "remote", "add", "origin", remote)
-	run.Run(seed, "git", "push", "--quiet", "origin", "main", "main:refs/heads/legion/"+issue)
-	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
-	run.Run(clone, append([]string{jj}, fixturegit.JJInit(clone, true)[1:]...)...)
-	run.Run(clone, jj, "config", "set", "-R", clone, "--repo", "git.abandon-unreachable-commits", "false")
-	run.Run(clone, jj, "bookmark", "track", "-R", clone, "main@origin", "legion/"+issue+"@origin")
-	run.Run(clone, jj, "workspace", "add", "-R", clone, "--name", filepath.Base(work), "-r", "legion/"+issue, work)
-	if err := os.WriteFile(filepath.Join(work, "committed.txt"), []byte("committed work\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(work, jj, "commit", "-R", work, "-m", "unpushed work")
-	unpushed := run.Run(work, jj, "log", "-R", work, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id")
-	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("uncommitted edit\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := run.Try(root, "git", "--git-dir="+remote, "cat-file", "-e", unpushed); err == nil {
-		t.Fatal("origin already holds the unpushed commit")
-	}
-
-	path := testtmp.Socket(t, "backlog")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = workershim.Run(ctx, workershim.Config{Network: "unix", Address: path, BootToken: "backlog-test",
-			Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
-			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+issue), Log: io.Discard})
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := listener.Accept()
-	if err != nil {
-		t.Fatalf("accept the role's shim: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	reader, writer := shimwire.NewReader(conn), shimwire.NewWriter(conn)
-	line, err := reader.ReadLine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := shimwire.Decode(line)
-	if hello, ok := frame.(shimwire.Hello2); err != nil || !ok || hello.BootToken != "backlog-test" {
-		t.Fatalf("the shim's hello = %#v, %v", frame, err)
-	}
-	if err := writer.WriteFrame(shimwire.HelloAck{}); err != nil {
-		t.Fatal(err)
-	}
-	return &backlogShimSaver{podEndingRuntime: pods, conn: conn, reader: reader, writer: writer}, run, remote, unpushed
-}
-
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
-// phase and claims stay, its work is saved through a live role's shim, its agents stop with their
-// sessions kept, its pod goes and its slot is given back.
-func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *testing.T) {
+// phase and claims stay, and the move is a person saying stop now (row 30 of the 2026-12-15
+// design, option (a) by Main's ruling of 2026-12-17): every running turn is cut off at once — a
+// move to backlog freezes every writer of its issue (RequestEnd.CutsTurn) — its agents' sessions
+// end with their sessions kept, its pod goes and its slot is given back. Nothing is saved: every
+// turn's end pushes, so what the cut turn had not pushed is the most a backlog move loses.
+func TestABacklogMoveCutsTheTurnsEndsTheSessionsAndGivesBackItsSlot(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	pods := &podEndingRuntime{Runtime: rig.rt}
-	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods, doorChild)
-	rig.sup.deps.Runtime = saver
+	rig.sup.deps.Runtime = pods
 	before, architect := startedChild(t, rig)
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
@@ -300,7 +147,6 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	rig.apply("waiting-child", intake.DispatchIssue{Key: waiting, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: waiting, Parent: doorRoot, Rank: "W"})
 	rig.drain()
-	childToBacklog(rig)
 	var line []record.LineEntry
 	var slots []record.Slot
 	var rankCurrent bool
@@ -339,44 +185,24 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 		len(waitingOn) != 0 || !slices.ContainsFunc(line, func(entry record.LineEntry) bool {
 		return entry.Issue.Key == waiting && entry.Kind == record.LineFirstPhase
 	}) {
-		t.Fatalf("before the close, slots = %+v, line = %+v, rank current = %t, mirrored todo = %t, blockers = %v; want the child holding one of three slots and %s waiting without one", slots, line, rankCurrent, mirrored, waitingOn, waiting)
+		t.Fatalf("before the backlog, slots = %+v, line = %+v, rank current = %t, mirrored todo = %t, blockers = %v; want the child holding one of three slots and %s waiting without one", slots, line, rankCurrent, mirrored, waitingOn, waiting)
 	}
-	const savedRef = "refs/heads/legion-saved/LEGION-2/legion-2"
-	savedHead := run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "rev-parse", savedRef)
-	run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "merge-base", "--is-ancestor", unpushed, savedRef)
-	for file, want := range map[string]string{"committed.txt": "committed work\n", "edit.txt": "uncommitted edit\n"} {
-		if got := run.Out(filepath.Dir(remote), "git", "--git-dir="+remote, "show", savedRef+":"+file); got != want {
-			t.Fatalf("%s on the saved ref = %q, want %q", file, got, want)
-		}
+	childToBacklog(rig)
+	// The phase task the cut turn held is retired with the session's end, so the start that
+	// brings the child back hands over its step's task; the record keeps the turn it cut off.
+	if cut := rig.machine(doorChild, claim.RolePlanner).Claim(); !cut.EndedWork.Turn || cut.Pending != nil {
+		t.Fatalf("the planner after the backlog = %+v, want its running turn recorded cut off and its phase task retired", cut)
 	}
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended while the planner was in its turn, want the pod kept until its stop", ended)
-	}
-	// The planner is in its turn, so its stop waits for the turn to end, and the pod's close for
-	// that stop: the turn ends, and the rows that waited are made due again.
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
 
 	got := readIssue(t, rig.pool, doorChild)
-	if got.Phase != before.Phase || got.Generation != before.Generation || got.Status != record.BacklogStatus {
-		t.Fatalf("the child after the backlog = %s at generation %d, %s; want %s at %d in backlog", got.Phase, got.Generation, got.Status, before.Phase, before.Generation)
-	}
-	if got.Backlog == nil || got.Backlog.SavedAt == nil || got.SavedWorkGeneration != before.Generation {
-		t.Fatalf("the child's pause = %+v, saved work of generation %d; want a saved pause of generation %d", got.Backlog, got.SavedWorkGeneration, before.Generation)
-	}
-	if !slices.Equal(got.Backlog.SavedHeads, []string{savedHead}) {
-		t.Fatalf("the pause saved heads %v, want the origin ref's head %s", got.Backlog.SavedHeads, savedHead)
-	}
-	if calls(rig, "SaveWorkspaceWork") == 0 {
-		t.Fatal("the backlog saved nothing through a role's shim")
+	if got.Phase != before.Phase || got.Generation != before.Generation || got.Status != record.BacklogStatus || got.Backlog == nil {
+		t.Fatalf("the child after the backlog = %s at generation %d, %s, pause %+v; want %s at %d in backlog, paused",
+			got.Phase, got.Generation, got.Status, got.Backlog, before.Phase, before.Generation)
 	}
 	for _, agent := range []supervise.Claim{architect, working} {
 		stopped := rig.machine(doorChild, agent.Role).Claim()
-		if stopped.State != supervise.StateSuspended || stopped.SuspendedBy != supervise.SuspendedByDaemon || stopped.Session != agent.Session {
-			t.Fatalf("the child's %s after the backlog = %+v, want it stopped by the daemon with its session %s kept", agent.Role, stopped, agent.Session)
+		if stopped.State != supervise.StateQueued || stopped.Session != agent.Session {
+			t.Fatalf("the child's %s after the backlog = %+v, want its session ended and kept (%s) and the claim queued", agent.Role, stopped, agent.Session)
 		}
 	}
 	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
@@ -395,68 +221,8 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	}
 }
 
-// Work an agent makes in the turn it is in when the save runs is not on origin, so once every stop
-// has landed the pod's launcher reads the workspace again before the pod goes, leaving out the
-// commits the save pushed, which origin now holds: a pod that holds other work stays, the pause
-// shows what it holds, the owner is told and the issue keeps its slot; the pod goes and the slot
-// comes back once a read finds nothing unsaved.
-func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	saved := strings.Repeat("b", 40)
-	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: saved}})
-	startedChild(t, rig)
-	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
-	rig.drain()
-	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
-	childToBacklog(rig)
-	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
-	due := func() {
-		if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-			t.Fatal(err)
-		}
-		rig.drain()
-	}
-	due()
-
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended while the paused pod holds work made after the save, want it kept", ended)
-	}
-	reads := slices.DeleteFunc(rig.rt.Calls(), func(c fake.Call) bool { return c.Method != "PodWorkspaceWork" })
-	if len(reads) == 0 || !slices.Contains(reads[len(reads)-1].MergedHeads, saved) {
-		t.Fatalf("the launcher's last reads = %+v, want the commit %s the save pushed among the heads it leaves out", reads, saved)
-	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "late1") {
-		t.Fatalf("the pause = %+v, want it to show the commit made after the save", got.Backlog)
-	}
-	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)
-	if !slices.ContainsFunc(told, func(n record.Notice) bool { return n.Kind == record.BacklogSaveFailedNotice }) {
-		t.Fatalf("the notices published = %+v, want the owner told the pod holds unsaved work", told)
-	}
-	if !slotHeld(t, rig.pool, doorChild) {
-		t.Fatal("the paused child gave back its slot while its pod holds work made after the save")
-	}
-
-	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{})
-	due()
-	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
-		t.Fatalf("the pods ended once the workspace read clean = %v, want the paused child's", ended)
-	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SaveFailure != "" {
-		t.Fatalf("the pause after its pod went = %+v, want it with no failure", got.Backlog)
-	}
-	if slotHeld(t, rig.pool, doorChild) {
-		t.Fatal("the paused child still holds its slot once the close's read found nothing unsaved")
-	}
-}
-
-// A todo restores a paused issue at the same generation, so a second pause of it has the same
-// generation as the first. Its release at the close must still give the slot back: the release
-// fact is keyed by the pause's moment, not the generation, so the second does not reuse the
-// first's event id and get dropped.
+// A second pause at the same generation as the first — the todo resumed the child, and a person
+// moved it to backlog again — gives its slot back too, and ends the sessions the todo resumed.
 func TestASecondPauseAtTheSameGenerationGivesItsSlotBack(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -471,8 +237,6 @@ func TestASecondPauseAtTheSameGenerationGivesItsSlotBack(t *testing.T) {
 	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil || got.Generation != before.Generation || !slotHeld(t, rig.pool, doorChild) {
 		t.Fatalf("the child after its todo = pause %+v, generation %d, slot held %t; want it resumed at generation %d on a slot", got.Backlog, got.Generation, slotHeld(t, rig.pool, doorChild), before.Generation)
 	}
-	// The todo resumed every claim of the child, which the second pause suspends again; each stop
-	// lands once its launch has booted and its turn has ended, as the first pause's workers did.
 	var resumed []*supervise.Machine
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer} {
 		if m, found := rig.sup.Machine(mustClaimToken(t, doorChild, role)); found && m.Claim().State == supervise.StateLaunching {
@@ -485,16 +249,14 @@ func TestASecondPauseAtTheSameGenerationGivesItsSlotBack(t *testing.T) {
 	rig.apply("person-backlog-again", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
 	rig.drain()
-	for _, m := range resumed {
-		handleAll(t, m, supervise.StreamTurnEnd{Claim: m.Claim().Token})
-	}
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
 
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.ReleasedAt == nil || slotHeld(t, rig.pool, doorChild) {
-		t.Fatalf("the child after its second pause and close = pause %+v, slot held %t; want its slot given back", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("the child after its second pause = pause %+v, slot held %t; want it paused with its slot given back", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	}
+	for _, m := range resumed {
+		if c := m.Claim(); c.State != supervise.StateQueued {
+			t.Fatalf("the child's %s after its second pause is %s, want its session ended", c.Role, c.State)
+		}
 	}
 }
 
@@ -510,9 +272,14 @@ func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
-	childToBacklog(rig)
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SavedAt == nil || !slotHeld(t, rig.pool, doorChild) {
-		t.Fatalf("after the backlog: pause %+v, slot held %t; want a saved pause holding its slot", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	// The move is applied and its admission pass settled, but the outbox has not run its rows yet,
+	// so the pod's close is still pending when the todo comes.
+	rig.dispatch.issue = childAt("backlog", 3)
+	rig.apply("person-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("after the backlog: pause %+v, slot held %t; want a pause that gave its slot back", got.Backlog, slotHeld(t, rig.pool, doorChild))
 	}
 	var closeID int64
 	if err := rig.pool.QueryRow(rig.ctx, `select id from outbox where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindIssueSuspend)).Scan(&closeID); err != nil {
@@ -546,8 +313,8 @@ func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
 			m.Wait()
 		}
 	}
-	if got := readIssue(t, rig.pool, doorChild); got.Status != "todo" || got.Backlog == nil || !slotHeld(t, rig.pool, doorChild) {
-		t.Fatalf("held todo: status %s, pause %+v, slot held %t; want the saved pause holding its slot", got.Status, got.Backlog, slotHeld(t, rig.pool, doorChild))
+	if got := readIssue(t, rig.pool, doorChild); got.Status != "todo" || got.Backlog == nil || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("held todo: status %s, pause %+v, slot held %t; want the pause waiting in the line with no slot", got.Status, got.Backlog, slotHeld(t, rig.pool, doorChild))
 	}
 	var waited string
 	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(last_error, '') from outbox where id = $1`, closeID).Scan(&waited); err != nil || !strings.Contains(waited, "waits for its todo to resume it") {
@@ -580,250 +347,6 @@ func TestBacklogAgainBeforeHeldTodoPromotionStillClosesPod(t *testing.T) {
 	}
 }
 
-// A todo on a paused issue that still holds its slot, its pod kept for work made after the save,
-// resumes it at once on that slot: the work was never safe, so the slot was never given back, and
-// no second admission is asked of a full cap. The close that waited takes nothing.
-func TestATodoOnAPauseThatStillHoldsItsSlotResumesItAtOnce(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	_, architect := startedChild(t, rig)
-	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
-	rig.drain()
-	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
-	childToBacklog(rig)
-	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
-	// Members at work fill the cap's three slots with the child's, if it still holds one; the root's
-	// own slot is left out, since the root gives it back while it waits for its open children.
-	var taken int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from slots where issue <> $1`, doorRoot).Scan(&taken); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"LEGION-5", "LEGION-6", "LEGION-7"}[:3-taken] {
-		rig.put(rig.member(key, doorRoot, phase.Implementing, "in_progress", "T"))
-		if _, err := rig.pool.Exec(rig.ctx, `insert into slots (issue, index, admitted_at) select $1, coalesce(max(index), -1) + 1, now() from slots`, key); err != nil {
-			t.Fatalf("give %s a slot: %v", key, err)
-		}
-	}
-	called := len(rig.rt.Calls())
-
-	rig.dispatch.issue = childAt("todo", 4)
-	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
-	rig.drain()
-
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil || !slotHeld(t, rig.pool, doorChild) {
-		t.Fatalf("the child after a todo on its held slot = pause %+v, slot held %t; want the pause ended on its slot", got.Backlog, slotHeld(t, rig.pool, doorChild))
-	}
-	if launches := launchesSince(rig.rt, architect.Token, called); len(launches) != 1 || launches[0].Method != "Resume" {
-		t.Fatalf("the todo launched the child's architect %+v, want one resume of its session", launches)
-	}
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended after the child resumed, want its pod kept", ended)
-	}
-}
-
-// pausedWithPlannerTurn is the rig's child started with its planner in a turn, then moved to
-// backlog by a person and saved, and the turn ended, with between the save and the turn's end
-// whatever between does; the rows that waited for the stop are made due again and run.
-func pausedWithPlannerTurn(t *testing.T, rig *childArchitectRig, between func()) {
-	t.Helper()
-	startedChild(t, rig)
-	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
-	rig.drain()
-	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
-	childToBacklog(rig)
-	between()
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
-}
-
-// A pod that is gone by the time every stop has landed leaves no disk to read: the close runs
-// with no last read, whatever a read would have found.
-func TestAPausedIssueWhosePodIsGoneClosesWithNoLastRead(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	pausedWithPlannerTurn(t, rig, func() {
-		rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
-		pods.mu.Lock()
-		pods.gone = true
-		pods.mu.Unlock()
-	})
-
-	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
-		t.Fatalf("the closes = %v, want the paused child's run with no read", ended)
-	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SaveFailure != "" {
-		t.Fatalf("the pause after its close = %+v, want no failure", got.Backlog)
-	}
-}
-
-// A pod that is gone while the issue's Sandbox keeps its volume leaves the work on that volume,
-// which no launcher can read with no pod: the close waits rather than delete the volume, and the
-// pause says why.
-func TestAPausedIssueWhosePodIsGoneButWhoseVolumeIsKeptWaits(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	pausedWithPlannerTurn(t, rig, func() {
-		pods.mu.Lock()
-		pods.gone, pods.kept = true, true
-		pods.mu.Unlock()
-	})
-
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the closes = %v, want none while a kept volume holds unread work", ended)
-	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "kept volume") {
-		t.Fatalf("the pause = %+v, want it to say its kept volume was not read", got.Backlog)
-	}
-}
-
-// A last read that cannot be made keeps the pod as a read that finds work does: the pause shows
-// why, and the close waits.
-func TestAPausedPodWhoseLastReadFailsStaysAndSaysWhy(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	pausedWithPlannerTurn(t, rig, func() {
-		rig.rt.FailWorkspaceWork(doorChild, errors.New("the launcher is not ready"))
-	})
-
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended with no read of their workspace, want the pod kept", ended)
-	}
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "the launcher is not ready") {
-		t.Fatalf("the pause = %+v, want it to say the read failed", got.Backlog)
-	}
-}
-
-// (b) A save that fails keeps the pod, the agents and the slot, shows why and tells the owner once;
-// the next save that succeeds stops the agents, and the close of the pod that then finds nothing
-// unsaved frees the slot.
-func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	rig.rt.FailSaveWorkspaceWork(doorChild, errors.New("push refused by origin"))
-	pausedChild(t, rig)
-
-	got := readIssue(t, rig.pool, doorChild)
-	if got.Backlog == nil || got.Backlog.SavedAt != nil || !strings.Contains(got.Backlog.SaveFailure, "push refused by origin") {
-		t.Fatalf("the child's pause after a failed save = %+v, want it unsaved with the failure", got.Backlog)
-	}
-	if !slotHeld(t, rig.pool, doorChild) {
-		t.Fatal("the child gave back its slot while its save fails")
-	}
-	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateSuspended {
-		t.Fatal("the child's architect stopped while its work is unsaved")
-	}
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended while the save fails, want the child's pod kept", ended)
-	}
-	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)
-	if !slices.ContainsFunc(told, func(n record.Notice) bool { return n.Kind == record.BacklogSaveFailedNotice }) {
-		t.Fatalf("the notices published = %+v, want the owner told the save failed", told)
-	}
-
-	rig.rt.FailSaveWorkspaceWork(doorChild, nil)
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindIssueBundle)); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SavedAt == nil {
-		t.Fatalf("the child's pause after a save that succeeded = %+v, want it saved", got.Backlog)
-	}
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
-	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) || slotHeld(t, rig.pool, doorChild) {
-		t.Fatalf("after its save and its close: pods ended %v, slot held %t; want the child's pod gone and its slot back", ended, slotHeld(t, rig.pool, doorChild))
-	}
-}
-
-// A pause whose pod no role process runs in has no shim to push with, so the pod's launcher reads
-// the workspace: a workspace that holds no unsaved work is saved, since there is nothing to lose,
-// and one that holds some fails the save with what it holds.
-func TestASaveWithNoRoleRunningReadsThePodThroughItsLauncher(t *testing.T) {
-	t.Parallel()
-	const idle = "LEGION-9"
-	for _, tc := range []struct {
-		name  string
-		work  runtime.WorkspaceWork
-		saved bool
-	}{
-		{name: "a clean workspace", saved: true},
-		{name: "a workspace with an unpushed commit", work: runtime.WorkspaceWork{Head: "h", Commits: []string{"c1"}, Count: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newChildArchitectRig(t)
-			rig.rt.ScriptIssuePod(idle, "pod-9")
-			rig.rt.ScriptWorkspaceWork(idle, tc.work)
-			_, err := rig.runner.saveWorkspace(rig.ctx, record.Issue{Key: idle, Tree: idle, Project: "LEGION", Generation: 1})
-			if tc.saved != (err == nil) {
-				t.Fatalf("the save of %s with no role running = %v, want saved %t", tc.name, err, tc.saved)
-			}
-			if !tc.saved && !strings.Contains(err.Error(), "c1") {
-				t.Fatalf("the failed save = %v, want it to name the commit the pod holds", err)
-			}
-			if calls(rig, "PodWorkspaceWork") != 1 {
-				t.Fatalf("the launcher read %d times, want once", calls(rig, "PodWorkspaceWork"))
-			}
-		})
-	}
-}
-
-// A start that comes while the save of a pause runs waits for the save: a todo before the save
-// succeeds ends the pause with nothing stopped, and no promotion queues the start again, so the
-// start runs once that todo comes.
-func TestAStartDuringTheSaveWaitsAndRunsOnceATodoEndsThePause(t *testing.T) {
-	t.Parallel()
-	rig := newChildArchitectRig(t)
-	rig.rt.FailSaveWorkspaceWork(doorChild, errors.New("push refused by origin"))
-	_, architect := pausedChild(t, rig)
-	start, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
-		Generation: architect.Generation}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	start.ID = 9001
-	if err := rig.runner.execute(rig.ctx, start); !routineWait(err) {
-		t.Fatalf("the start during the save = %v, want it waiting for the save", err)
-	}
-
-	rig.dispatch.issue = childAt("todo", 4)
-	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
-	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil {
-		t.Fatalf("the pause after a todo before its save = %+v, want it ended", got.Backlog)
-	}
-	if err := rig.runner.execute(rig.ctx, start); err != nil {
-		t.Fatalf("the start after the todo = %v, want it run", err)
-	}
-	if got := rig.machine(doorChild, claim.RoleArchitect).Claim().LastStartRow; got != start.ID {
-		t.Fatalf("the architect's last start row after the todo = %d, want the start %d that waited", got, start.ID)
-	}
-}
-
 // A production check's look of an issue a backlog stopped waits for the pause to end rather than
 // launching its checker in a pod the pause gave back: no promotion queues a look again.
 func TestALookOfAPausedIssueWaitsForThePauseToEnd(t *testing.T) {
@@ -833,11 +356,11 @@ func TestALookOfAPausedIssueWaitsForThePauseToEnd(t *testing.T) {
 	check := openCheck(root, "first")
 	check.Generation = root.Generation
 	putProductionCheck(t, pool, records, check)
-	if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), `update issues set backlog_paused_at = now() where key = $1`, root.Key); err != nil {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	queuedImplementer(t, sup, root)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
 	look := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: check.Role, Generation: root.Generation,
@@ -852,9 +375,7 @@ func TestALookOfAPausedIssueWaitsForThePauseToEnd(t *testing.T) {
 }
 
 // (c) A todo brings the paused child back at the same generation and phase once admission gives it
-// a slot: its architect resumes on its session, and the launch asks the shim to restore the saved
-// work. The rig's launches are built as the daemon builds them (specs over the record's launch
-// read), since the restore is the record's answer to that read.
+// a slot: its architect resumes on its session.
 func TestATodoBringsThePausedChildBackAtTheSameGenerationAndResumesItsClaims(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -864,7 +385,6 @@ func TestATodoBringsThePausedChildBackAtTheSameGenerationAndResumesItsClaims(t *
 	}
 	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
 		repository: launchReadRuntime(rig.pool, rig.records, quietLogger(), "acme/widgets").issueLaunchRepository}
-	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: strings.Repeat("a", 40)}})
 	before, architect := pausedChild(t, rig)
 	called := len(rig.rt.Calls())
 
@@ -881,8 +401,8 @@ func TestATodoBringsThePausedChildBackAtTheSameGenerationAndResumesItsClaims(t *
 		t.Fatal("the returned child holds no slot")
 	}
 	launches := launchesSince(rig.rt, architect.Token, called)
-	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != architect.SessionFile || !launches[0].Spec.RestoreSavedWork {
-		t.Fatalf("the todo launched the child's architect %+v, want one resume of %s that restores the saved work", launches, architect.SessionFile)
+	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != architect.SessionFile {
+		t.Fatalf("the todo launched the child's architect %+v, want one resume of %s", launches, architect.SessionFile)
 	}
 }
 
@@ -1104,7 +624,7 @@ func TestTheOwningArchitectsBacklogOnItsChildIsSetBack(t *testing.T) {
 	if got.Backlog != nil || got.Phase != before.Phase || got.Status != before.Status {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s, pause %+v; want it running as %s, %s", got.Phase, got.Status, got.Backlog, before.Phase, before.Status)
 	}
-	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateSuspended {
+	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateQueued {
 		t.Fatal("the owning architect's backlog stopped the child's architect")
 	}
 	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)

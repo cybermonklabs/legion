@@ -163,7 +163,7 @@ func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise
 }
 
 func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
-	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateQueued }), nil
 }
 
 func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
@@ -723,40 +723,6 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	}
 }
 
-// forget-session posts the exact session the operator is abandoning and prints the failed claim as
-// the daemon left it.
-func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-	d.succeed(d.spawnArgs()...)
-	d.ready(architectClaim)
-	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
-	d.runtime.ScriptResume(refused, refused)
-	machine, _ := d.claimSupervisor.Machine(architectClaim)
-	if err := machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
-	}}); err == nil {
-		t.Fatal("the missing-session relaunches answered no error")
-	}
-
-	session := machine.Claim().Session
-	out := d.succeed(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim), "--session", session)...)
-
-	seen := d.lastOperatorRequest()
-	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/forget-session")
-	var sent api.ForgetSessionRequest
-	decodeStrict(t, seen.body, &sent)
-	if sent.Session != session {
-		t.Fatalf("forget-session sent %+v, want %s", sent, session)
-	}
-	// The claim carries why it failed: its process was found gone and the relaunches the runtime
-	// refused spent the launch budget, which fails it under the death rather than under the
-	// refusals (supervise.Claim.PendingCause).
-	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 3 " + thisBinarysContract + " - - - -\n"; out != want {
-		t.Fatalf("forget-session stdout = %q, want %q", out, want)
-	}
-}
-
 // release-names posts to the claim's release route with no body and prints the release as one
 // line: how many names it freed and how it knew no grant follows one. The ready claim holds only
 // the names of the session it records, which the release keeps, so it frees none and says it
@@ -1279,20 +1245,8 @@ func TestClaimsRefusesAPositionalArgument(t *testing.T) {
 	d.wantNothingReached()
 }
 
-func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	code, out, errb := d.claims(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim))...)
-
-	if code != 2 || out != "" || !strings.Contains(errb, "legion claims forget-session: --session is required") {
-		t.Fatalf("forget-session without --session: exit %d, stdout %q, stderr %q; want usage failure naming --session", code, out, errb)
-	}
-	d.wantNothingReached()
-}
-
-// A claim's line names its state, including suspended and failed claims.
-func TestClaimLineNamesSuspendedAndFailedClaims(t *testing.T) {
+// A claim's line names its state, including queued and failed claims.
+func TestClaimLineNamesQueuedAndFailedClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1300,10 +1254,10 @@ func TestClaimLineNamesSuspendedAndFailedClaims(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "suspended by the daemon",
+			name: "queued, its session ended",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
-				State: "suspended", SuspendedBy: "daemon", Generation: 1, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-209-tester tester LEGION-209 suspended - 1 " + thisBinarysContract + " - - - -\n",
+				State: "queued", Session: "ses_tester", Generation: 1, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "failed",

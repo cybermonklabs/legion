@@ -39,7 +39,7 @@
 //     which no controller of this run ever does;
 //   - replace-unsafe: the pod the first round keeps is deleted behind the daemon's back once the
 //     keep is read, a worker replaced silently while its work is not safe;
-//   - discard-task: the operator suspends the implementer, forgets its session and resumes it
+//   - discard-task: the operator asks a fresh session of the implementer (`retry --fresh-session`)
 //     while its pod stands on the first image, so the task comes back with nothing of what it did;
 //   - discard-work: origin's issue branch is set back to the default branch as soon as the second
 //     round takes the pod, so the replacement's workspace does not hold the work.
@@ -703,10 +703,10 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 }
 
 // stands reads the task for upgradeStand once the implementer's first turn has ended: it stays in
-// the pod built from the old image, its implementer is neither suspended nor failed and keeps its
+// the pod built from the old image, its implementer is neither queued nor failed and keeps its
 // session, origin does not hold work 1, and no round opens. No pod is released for idle time, so
 // the quiet pod is the old image's until something makes it again. The control discard-task then
-// suspends the implementer, forgets its session and resumes it in that pod.
+// asks a fresh session of the implementer, which leaves its session behind, in that pod.
 func (r *upgradeRun) stands(s *upgradeStep) {
 	began := time.Now()
 	for time.Since(began) < upgradeStand {
@@ -717,7 +717,7 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 				time.Since(began).Round(time.Second), pods, r.pod1.UID, r.images[0])
 		}
 		listed := r.listed(r.implementer)
-		if state, _ := listed["state"].(string); state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) {
+		if state, _ := listed["state"].(string); state == string(supervise.StateQueued) || state == string(supervise.StateFailed) {
 			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
 				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
 		}
@@ -734,15 +734,13 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 	s.note("for %s the task stayed in the pod %s on %s, its implementer in session %s with work 1 unpushed, and no round opened",
 		upgradeStand, r.pod1.UID, r.images[0], r.session)
 	if r.control == "discard-task" {
-		r.operator(s, "suspend", nil)
-		s.await(3*time.Minute, "the operator's suspension of the implementer", func() (bool, string) {
+		r.operator(s, "retry", api.RetryRequest{FreshSession: true})
+		s.await(3*time.Minute, "the operator's fresh session of the implementer", func() (bool, string) {
 			listed := r.listed(r.implementer)
-			state, _ := listed["state"].(string)
-			return state == string(supervise.StateSuspended), upgradeClaimLine(listed)
+			fresh, _ := listed["session"].(string)
+			return fresh != r.session, upgradeClaimLine(listed)
 		})
-		r.operator(s, "forget-session", api.ForgetSessionRequest{Session: r.session})
-		r.operator(s, "resume", nil)
-		s.note("control discard-task: the operator suspended the implementer, forgot its session %s and resumed it", r.session)
+		s.note("control discard-task: the operator asked a fresh session of the implementer, leaving session %s behind", r.session)
 	}
 }
 

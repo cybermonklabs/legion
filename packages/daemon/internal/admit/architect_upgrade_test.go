@@ -153,7 +153,8 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
 		seededEntry, seededEntryTask(working), fixedNow)
 	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
-		supervise.StateWorking, "")
+		supervise.StateWorking)
+
 	markGivenEntry(t, pool, worker, seededEntry)
 	putWorkerTask(t, pool, worker, architectUpgradeGeneration, phase.Implementing, true)
 
@@ -220,7 +221,7 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 	}{
 		{name: "a claim that failed", state: supervise.StateFailed,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
-		{name: "a claim that is retired", state: supervise.StateRetired,
+		{name: "a claim that is retired", state: supervise.StateQueued,
 			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,7 +357,7 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 	applyArchitectUpgrade(t, pool)
 	if row := architectRow(t, pool, root); row.Entry != 1 {
 		t.Fatalf("the architect row of the parked %s = entry %d, want the 1 the fill wrote", root, row.Entry)
@@ -417,7 +418,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 	if _, err := pool.Exec(context.Background(), `update claims set serving_generation = 0 where token = $1`, string(token)); err != nil {
 		t.Fatalf("record the architect claim of %s as the release before left it, serving no run: %v", root, err)
 	}

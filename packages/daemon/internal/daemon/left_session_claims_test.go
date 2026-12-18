@@ -667,7 +667,7 @@ func (r *leftRig) runStarts(issue string, role claim.Role) {
 func (r *leftRig) runSuspends(issue string) {
 	r.t.Helper()
 	for _, row := range r.outboxRows(`select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' order by id`, issue) {
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' order by id`, issue) {
 		if r.suspended[row.ID] {
 			continue
 		}
@@ -1531,9 +1531,9 @@ var leftPaths = []leftPath{
 	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-gone")
 		r.dispatch.takes(leftRoot, "ses-gone")
-		r.must(token, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon})
+		r.must(token, supervise.RequestEnd{Claim: token})
 		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
-		r.must(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
+		r.must(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 		return token, "ses-gone"
 	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
@@ -1585,13 +1585,6 @@ var leftPaths = []leftPath{
 		r.operator(token, "stop", nil, http.StatusOK)
 		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
 		return token, "ses-asked"
-	}},
-	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {
-		token := r.implementing("ses-forgotten")
-		r.dispatch.takes(leftRoot, "ses-forgotten")
-		r.operator(token, "stop", nil, http.StatusOK)
-		r.operator(token, "forget-session", api.ForgetSessionRequest{Session: "ses-forgotten"}, http.StatusOK)
-		return token, "ses-forgotten"
 	}},
 	{"the table's forgetSession, from the operator's legion claims retry --fresh-session", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-retried")

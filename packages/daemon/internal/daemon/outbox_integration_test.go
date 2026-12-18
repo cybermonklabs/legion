@@ -665,7 +665,7 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 // `triage` wake for a root the controller is told to leave alone.
 //
 // The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
-// admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying
+// admit.New, the pair the hand-over tests wire): with a nil pool the retry's read returns before applying
 // anything, so the wake assertion would hold whether the retry applies its read or not. The cases
 // share the pool and take a key each, so one case's wake is never read for another's.
 func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
@@ -1276,7 +1276,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 		t.Fatalf("stop the root at its tree's close: %v", err)
 	}
 
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("root claim state after the tree's close = %s, want retired", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
@@ -1315,7 +1315,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
-	if got := machine.Claim().State; got == supervise.StateRetired {
+	if got := machine.Claim().State; got == supervise.StateQueued {
 		t.Fatal("a refused operator close retired the root claim")
 	}
 
@@ -1326,7 +1326,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}, time.Now())); err != nil {
 		t.Fatalf("the workflow's tree close: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("root claim state after the workflow's tree close = %s, want retired", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {

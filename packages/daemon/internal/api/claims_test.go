@@ -573,7 +573,7 @@ func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("exit = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
-	if stored := h.stored(token); stored.State != supervise.StateRetired || stored.Locator != nil {
+	if stored := h.stored(token); stored.State != supervise.StateQueued || stored.Locator != nil {
 		t.Fatalf("stored %+v, want the claim retired with no process", stored)
 	}
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token ||

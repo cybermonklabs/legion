@@ -66,7 +66,7 @@ func (child wakeChild) settlement(failing ...string) intake.PullRequestChecks {
 // architectLive records issue's architect claim as live between two turns (idle).
 func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
-	tag, err := pool.Exec(context.Background(), `update claims set state = 'idle', suspended_by = '' where token = $1`,
+	tag, err := pool.Exec(context.Background(), `update claims set state = 'idle' where token = $1`,
 		string(wakeTokenOf(t, issue, claim.RoleArchitect)))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the architect of %s live: %d claims changed, %v", issue, tag.RowsAffected(), err)

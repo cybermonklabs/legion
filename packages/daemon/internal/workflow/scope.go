@@ -86,11 +86,18 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
-func (s TaskScope) stepIsOf(role claim.Role) bool {
-	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
+// worksStep says whether role's completion, of run (reportedRun), is of the step s's task stands
+// at, where the phase alone cannot say: at phase.Step, every role the deployment defines runs as
+// the one phase, so only the role of a running step there (RunsAt) works it, or the open run of the
+// task's place, whose step a later version may have given another role for its next attempt
+// (plan.RunningChange): that attempt is judged by the role it runs as. At every other phase it
+// answers true.
+func (s TaskScope) worksStep(run record.Run, role claim.Role) bool {
+	if s.at() != phase.Step || s.issue.RunsAt(phase.Step, role) {
+		return true
+	}
+	return run.Mark == record.RunOpen && run.Role == role && run.Ref.Task().String() == s.walk.Task &&
+		run.Ref.Kind() == record.PlaceStep && run.Ref.Position() == s.walk.Place.Position
 }
 
 // reviewerRunsAt says whether the reviewer's step of this task runs at p. At a join, the task's
@@ -543,7 +550,7 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 // ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
 // (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
 // (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// (queuedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
 // the resume for each running step of the issue it resumes, and the ready for the ask and
 // the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {

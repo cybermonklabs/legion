@@ -13,7 +13,10 @@ body: |-
     stand in any order.
   - A failed step whose report names no step goes back to the first step of the type
     implementation before it, and runs again itself where none stands before it. The rerun counts
-    no pass, round or move pair and tells no owner.
+    the task's pass, which keys each attempt's completion, and no round, move pair, hook or notice.
+    The task each rerun is given names its run of the step, counted from the run that brought the
+    task to the step, a return from a later step among them, and tells its agent that from run 3 on
+    it reports no fail but tells the task's owner on Envoy what blocks the step.
   - A step that attests the tasks its task needs, whose run attests none of them, records its fail
     as a defect of the issue, which the issue's next change carries, and counts as passed.
   - A deployment that lost a role, or the model of a plan's role, boots. A step of that role
@@ -21,12 +24,18 @@ body: |-
     the controller is told, naming the issue, the task and the step.
   - A later version of the plan may change a running task's steps that have not started, and the
     role, agent or model of its running step's next attempt in the same phase; the running attempt
-    is never interrupted.
+    is never interrupted, and its report is judged by the role it runs as.
 
-  Migration 20261215174634 holds each stopped task at its place for a failed claim's hold (its
-  issue held from its phase where no task of it runs), narrows `plan_tasks.state`, drops
-  `plan_tasks.stopped_reason`, and deletes queued `step_stop` and `task-stopped` outbox rows. Its
-  way back adds the column and the state again; the tasks it held stay held.
+  Migration 20261215174634 puts each stopped task of an issue's current run back where it stood,
+  running at its act or waiting at no act, and records it; a stopped task of an earlier run is
+  left. It narrows `plan_tasks.state`, drops `plan_tasks.stopped_reason`, and deletes queued
+  `step_stop` and `task-stopped` outbox rows. The daemon's first boot of this release then moves
+  each recorded issue to backlog, before admission, through the path a person's move takes, and
+  tells the controller; the daemon gains no other move to backlog. A todo on such an issue whose
+  save has not succeeded starts its stopped step again where it stands. The way back adds the
+  column and the state again, and stops each task it recorded that no boot has moved. It cannot
+  restore a stopped task of an earlier run, which stays left, nor the reason of a stop: each task
+  it stops again has an empty reason, so the release before names its stop with none.
 time: 2026-12-16T08:34:26Z
 custom:
-    Issue: stop-lane
+    Issue: INFRA-3570

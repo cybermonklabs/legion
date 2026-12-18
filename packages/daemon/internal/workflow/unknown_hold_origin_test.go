@@ -109,13 +109,12 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
 // held notice on this task datum. The owner's escalation keeps the unknown origin, with its reason
 // on the issue's copy, read back, and the escalated issue keeps its slot under the rule of held
-// alone, so the way back keeps the copies of the three holds, each null held_from with it, and
-// the plan of the hold from admitted and of the escalated one, and gives each hold of no phase
+// alone, so the way back keeps the copies of the three holds, each null held_from with it, and the
+// plan of the hold from admitted, and gives each hold of no phase, the escalated one among them,
 // back the record the release before held of it, a hold with no plan rows, which that release's
-// writer takes as given. The roll forward, with no write of the release before between, writes
-// the held plans of one task again from the copies and knows the origin unknown again, and the
-// escalated task, whose rows the way back kept, stands as it stood. Its reason is read back
-// through the issue's copy.
+// writer takes as given. The roll forward, with no write of the release before between, writes the
+// held plans of one task again from the copies and knows the origin unknown again, the escalated
+// task's with it, whose reason is read back through the issue's copy.
 //
 // The fault it catches is an unknown origin read as the admitted of no act (its control:
 // record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
@@ -169,12 +168,13 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	escalatedStands(true)
 
-	// A rollback runs the ways back newest first: the release with no idle pod release's, which
-	// makes again the tables it dropped that an older way back rewrites (pod_resumes), the legacy
-	// reviewer runs', which deletes its version row alone, then those of the owner of a wait on open
-	// children and of the waits on step runs, which go back before the step runs do, then the step
-	// runs'.
-	wayBacks := []int{idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// A rollback runs the ways back newest first: the claim suspension removal's, which puts back
+	// the columns the idle pod release's way back constrains, the release with no idle pod
+	// release's, which makes again the tables it dropped that an older way back rewrites
+	// (pod_resumes), the legacy reviewer runs', which deletes its version row alone, then those of
+	// the owner of a wait on open children and of the waits on step runs, which go back before the
+	// step runs do, then the step runs'.
+	wayBacks := []int{claimSuspensionRemovedMigration, idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -188,8 +188,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it", got, want)
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
-		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0", "LEGION-323 default held '' 0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the plan tasks after the way back = %q, want %q: the plans of the hold from admitted and of the escalated task stay, each hold of no phase has none", got, want)
+		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan tasks after the way back = %q, want %q: the plan of the hold from admitted stays, each hold of no phase has none", got, want)
 	}
 	if got := textRows(t, pool, `select count(*)::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
@@ -205,7 +205,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, unknown, record.Hold{}, phase.Held, record.TaskHeld, true)
 	assertLegacyHold(t, pool, admitted, record.Hold{From: phase.Admitted}, phase.Admitted, record.TaskHeld, false)
-	escalatedStands(false)
+	escalatedStands(true)
 }
 
 // The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that
@@ -314,11 +314,14 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
-// their ways back, newest first, before the step runs'. idleReleaseRemovedMigration is the newest
-// migration (20261214120300_idle_release_removed.up.sql), whose way back makes again the table the
-// step run waits' way back rewrites.
+// their ways back, newest first, before the step runs'. idleReleaseRemovedMigration
+// (20261214120300_idle_release_removed.up.sql) has a way back that makes again the table the step
+// run waits' way back rewrites, and constrains claims.suspended_by, which
+// claimSuspensionRemovedMigration (20261215171155_claim_suspension_removed.up.sql) drops and its way
+// back puts back, so that one runs first.
 const (
-	stepRunWaitsMigration       = 20261208231848
-	childrenWaitOwnerMigration  = 20261209072212
-	idleReleaseRemovedMigration = 20261214120300
+	stepRunWaitsMigration           = 20261208231848
+	childrenWaitOwnerMigration      = 20261209072212
+	idleReleaseRemovedMigration     = 20261214120300
+	claimSuspensionRemovedMigration = 20261215171155
 )

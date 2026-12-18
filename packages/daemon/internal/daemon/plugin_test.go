@@ -251,7 +251,7 @@ func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), jsonLogger(logs))
 
 	awaitHeldForTurn(t, logs, seed.working)
-	if c := storedClaim(t, cfg, seed.controller); c.State != supervise.StateRetired {
+	if c := storedClaim(t, cfg, seed.controller); c.State != supervise.StateQueued {
 		t.Fatalf("the controller's claim an earlier daemon left is %s, want it retired: this daemon runs no controller", c.State)
 	}
 	if lines := loggedLines(t, logs.String(), staleRelaunchMessage); len(lines) != 0 {
@@ -683,7 +683,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	// records no process: a suspension lets its own go (supervise's letGo).
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
-	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil)}
+	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateQueued, nil)}
 	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
 	// the round still standing on the claim as published (refreshStalePlugins, Published).
 	passed := make(chan struct{})
@@ -761,22 +761,21 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	}
 	sus, _ := sup.Machine(suspended)
 	sus.Wait()
-	if c := sus.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateSuspended)
+	if c := sus.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
 }
 
-// A stale claim found in a task's turn that began before this daemon started, with a suspension
-// held for that turn (the workflow asked to suspend it, and the machine is waiting for the turn to
-// end), is posted by the boot pass and left running, and the turn's end runs that suspension
-// rather than a relaunch: the process the relaunch would have replaced is stopped there anyway,
-// charged nothing, and no pod is launched only to be suspended on the hold's own retry. The boot
-// pass must not cut the turn to get there — a worker below the contract that introduced
-// ready_for_update cannot be asked to push first, so what it had not pushed would go with the turn
-// (supervise's holdStaleRelaunch).
-func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T) {
+// A stale claim found in a task's turn that began before this daemon started, whose session the
+// workflow asked to end during that turn (the end is answered supervise.ErrInTurn, and the outbox
+// asks it again), is posted by the boot pass and left running. The boot pass must not cut the turn
+// to get there — a worker below the contract that introduced ready_for_update cannot be asked to
+// push first, so what it had not pushed would go with the turn (supervise's holdStaleRelaunch).
+// Once the turn has ended, the end asked again ends the session, and nothing of the stale relaunch
+// is charged to the claim.
+func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testing.T) {
 	t.Parallel()
-	sup, rt := newPluginSupervisor(t, 24, true)
+	sup, _ := newPluginSupervisor(t, 24, true)
 	project, _ := claim.ProjectToken("legion")
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	now := time.Now()
@@ -799,8 +798,8 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
+		t.Fatalf("end mid-turn = %v, want ErrInTurn", err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true, started: now}}
 
@@ -822,14 +821,15 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 		t.Fatalf("the turn ended: %v", err)
 	}
 
-	testwait.Eventually(t, "the held suspension to end the stale claim", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
-	if final := m.Claim(); final.Budgets != (supervise.Budgets{}) {
-		t.Fatalf("budgets after the held suspension ended the claim = %+v, want zero", final.Budgets)
+	m.Wait()
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); err != nil {
+		t.Fatalf("the end asked again after the turn = %v, want the session ended", err)
 	}
-	if calls := rt.CallsOf("Resume"); len(calls) != 0 {
-		t.Fatalf("resumed %v, want the held suspension to end it instead", calls)
+	testwait.Eventually(t, "the end asked after the turn to end the stale claim", func() bool {
+		return m.Claim().State == supervise.StateQueued
+	})
+	if final := m.Claim(); final.Budgets != (supervise.Budgets{}) || final.Session != "ses_impl" {
+		t.Fatalf("the ended claim = budgets %+v on %q, want zero budgets and its session kept", final.Budgets, final.Session)
 	}
 }
 

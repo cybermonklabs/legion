@@ -1114,17 +1114,12 @@ const legionClaimLeft = z.object({
   at: timestamp.optional(),
 });
 
-/** `api.BacklogView` — an issue's pause by a move to backlog. `pausedAt` is the move. `savedAt`
- * is when every working copy's unpushed work was on origin, on the branch
- * `legion-saved/<KEY>/<working copy>`, its agents stopped and its pod and slot given back; absent
- * while the save has still to succeed, during which the issue keeps its slot. `saveFailure` is why
- * the last save failed, absent before any failed and once one succeeded. The daemon always writes
- * `pausedAt`; the reader takes every member as optional, since no plugin code reads them
+/** `api.BacklogView` — an issue's pause by a move to backlog. `pausedAt` is the move, which cut the
+ * issue's running turns off, ended its agents' sessions and gave its slot back. The daemon always
+ * writes `pausedAt`; the reader takes it as optional, since no plugin code reads it
  * (LEGION_ANSWER_READS). */
 const legionBacklog = z.object({
   pausedAt: timestamp.optional(),
-  savedAt: timestamp.optional(),
-  saveFailure: z.string().optional(),
 });
 
 /** `api.NoReaderNoticeView` — the record of one notice of a pod that no path could read (the
@@ -2819,33 +2814,15 @@ const legionDeliveryView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-/** Who a suspension is held for (`supervise.SuspendSource`). `daemon` is the workflow's own
- * suspension, `exit` a tree root's agent that reported its own exit, and `unknown` a suspension
- * recorded before migration 0038. Older readers also admit `operator`, `controller`, and
- * `released`; current daemons no longer write those sources. */
-const legionSuspendedBy = z.enum([
-  "unknown",
-  "operator",
-  "controller",
-  "daemon",
-  "exit",
-  "released",
-]);
-
 /** `api.AgentActionResponse`, what two of the controller's four actions on an agent (stop, retry,
  * compact and fresh session of one agent, named by its issue and role) answer: stop and retry
  * (`POST /legion/v1/agents/stop|retry`, each taking `LegionClaimRequest`, the agent-actions
  * contract): the claim's `state` after the request — `retired` after a stop; `launching` after a
  * retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker
- * whose start its issue's phase queued. `suspendedBy` (while the claim is suspended) and
- * `suspensionHeld` with `suspensionHeldBy` (while a suspension is held for the agent's turn or its
- * ready) say whose suspension is over the agent. These routes are the one session-facing surface
- * that names a suspender, since no plugin below the agent-actions contract calls them; the state
- * does not ("no session-facing response carries suspendedBy"
- * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no
- * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state` among them,
- * though the daemon always writes it. The three enumerations are the entry's enumerated rows
- * (`enumeratedRows` of `contracts/20261125182642_agent-actions.json`), each whole at the
+ * whose start its issue's phase queued. The `legion` tool hands the answer to its agent whole,
+ * which is no read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state`
+ * among them, though the daemon always writes it. The state enumeration is the entry's enumerated
+ * row (`enumeratedRows` of `contracts/20261125182642_agent-actions.json`), whole at the
  * agent-actions contract. `phaseNotRestarted` (the claim-start entry, dispatch://INFRA-5649) is
  * what the controller's `retry` did that the state cannot say: the retry of a failed or retired
  * phase worker whose phase's start waits for its issue's admission slot, which the issue does not
@@ -2854,9 +2831,6 @@ const legionSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionSuspendedBy.optional(),
   phaseNotRestarted: z.string().optional(),
 });
 
@@ -2948,10 +2922,9 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
 export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
- * /legion/v1/operator/claims`, `…/{token}/deliver|stop|retry|forget-session|close`):
- * the claim as its supervisor holds it, but its hashes. `forgottenSession` and
- * `forgottenSessionFile` appear only in a successful `forget-session` response, and
- * `phaseNotRestarted` only in a `retry` that asked for a fresh session. The Go CLI reads this
+ * /legion/v1/operator/claims`, `…/{token}/deliver|stop|retry|close`):
+ * the claim as its supervisor holds it, but its hashes. `phaseNotRestarted` appears only in a
+ * `retry` that asked for a fresh session. The Go CLI reads this
  * answer and the plugin's client parses it nowhere, so a field the daemon always writes stays
  * required here and the read-set census never reaches it.
  */
@@ -2964,13 +2937,11 @@ export const LegionOperatorClaimResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES),
   session: z.string(),
   sessionFile: z.string(),
-  forgottenSession: nonEmptyString.optional(),
-  forgottenSessionFile: nonEmptyString.optional(),
   /** What the request did to the claim that the claim itself does not record, on a `retry` that
    * asked for a fresh session (`{"freshSession":true}`) and nowhere else: the claim is back in a
    * new session owing no task and the workflow refused the restart that would have handed it
-   * one, or the request stopped the claim and a step that would have brought it back — the
-   * forget of its session, or its start — was refused, and the sentence names the state that
+   * one, or the request let the claim's agent go and its start in a new session was refused,
+   * and the sentence names the state that
    * left the claim in. Either rides a successful answer, because the request changed the claim;
    * absent when the claim came back and nothing else is to be said. */
   phaseNotRestarted: nonEmptyString.optional(),
@@ -2983,13 +2954,6 @@ export const LegionOperatorClaimResponse = z.object({
   }),
   uncertainStreak: z.number().int().nonnegative(),
   pending: legionDeliveryView.optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  /** A suspension the claim's machine holds for the agent's turn to end; absent when none is. */
-  suspensionHeld: z.literal(true).optional(),
-  /** Who asked for that held suspension; absent when none is held. The store writes none of
-   * these three, so the state route would serve a constant for each and this route, which reads
-   * the live machine, is the one that carries them. */
-  suspensionHeldBy: legionSuspendedBy.optional(),
   /** The claim is working because its session is being compacted rather than because a turn is;
    * absent otherwise. */
   compacting: z.literal(true).optional(),
@@ -3128,11 +3092,13 @@ const legionAnsweredPause = z.object({
  * From the contract entry 20261125174555 (running-step) a task that runs also carries `running` (a list of `api.RunningStep`): one
  * entry, the act the task stands at once the version is taken. It names its `kind` (`step`,
  * `retro` or `merge`), its `place` (from 1 for a step, 0 for the retro and the merge) and the
- * `role` whose agent works it. A later version can change only the text of a running task, and
- * that agent reads no new start of it, so it is the agent the owner sends a message to for a
- * decision about the act that runs now. From the contract entry 20261204223640 (several-tasks)
- * the daemon takes a plan of several tasks, each task carries `needs`, the ids of the tasks it
- * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
+ * `role` whose agent works it. A later version can change a running task's text, its steps that
+ * have not started, and who runs its running step's next attempt in the same phase, never the
+ * attempt that runs, and that agent reads no new start of it, so it is the agent the owner sends
+ * a message to for a decision about the act that runs now. From the contract entry
+ * 20261204223640 (several-tasks) the daemon takes a plan of several tasks, each task carries
+ * `needs`, the ids of the tasks it needs as register_plan resolved them, an empty list for none,
+ * never null, and the plan carries
  * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
  * every task of a generation's first version, an empty list for a version that adds none, never
  * null, and the same list for a registration of the version in force given again. A plan whose
@@ -3331,8 +3297,8 @@ export function legionPlanRatingLoneField(
  * names (`head`, the 40-character lower-case commit the work the handoff reports was done
  * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
- * commit its task's working copy stands on (`@-`, in the directory the task's `Working copy:` line
- * names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own branch) is not on its
+ * commit the session's own working copy of its task's branch stands on (`@-`, in the directory
+ * the task's `Working copy:` line names, which `legion working-copy --branch <branch>` prints) is not on its
  * task's branch at origin (`legion/<issue>@origin` for that task), and when the record's head is
  * not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
  * the reviewer's completion without one. Retro and every completion of a phase its

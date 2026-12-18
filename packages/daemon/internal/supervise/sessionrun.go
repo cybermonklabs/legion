@@ -45,8 +45,8 @@ const (
 // agent said ready, where the machine charges the death a launch failure or a death (died); a
 // process whose agent never registered or never said ready, retired at its deadline and charged a
 // launch failure (registrationDeadline); and a controller turn the daemon ended because it stayed
-// open past its bound (endTurnPastBound), which charges no budget. Not counted: an operator's
-// suspension, a held suspension, the stale-plugin relaunch, a process found at a stale address or
+// open past its bound (endTurnPastBound), which charges no budget. Not counted: the end of a
+// session the daemon or an operator asked for, the stale-plugin relaunch, a process found at a stale address or
 // displaced, a death or a deadline the roll edge or a resume by Oh My Pi's own lookup leaves
 // uncharged (endOutcome, Charges), and a start the runtime refused, which is retried inside its
 // own launch (launchTries) and says nothing of the session — a pod the cluster cannot place is
@@ -178,14 +178,12 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // controller for its session's age, and an old session is replaced at the next launch the daemon
 // makes anyway — every launch of the controller that no operator's request raised, a death's, a
 // launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-// its bound, the keeper's spawn, retry or resume by rule, and the boot relaunch of an unfinished
-// launch among them. It is not asked where replaceEndedSession applied, forgotten or refused, so
-// one launch asks mayForget once. An operator's task delivered to a suspended controller and an
-// operator's retry of a controller held for its failed launches each keep the recorded session
-// (deliverResuming, askedRetry). Both launches are exempt (exemptWake); a fresh session refuses
-// the controller, a retry of a controller not held for failed launches is refused, the operator's
-// spawn route names an issue, and the keeper's start message resumes nothing
-// (RequestDeliver.ResumesNothing). The wake gate lets every launch of the controller through by
+// its bound, the keeper's spawn or retry, and the boot relaunch of an unfinished launch among
+// them. It is not asked where replaceEndedSession applied, forgotten or refused, so one launch
+// asks mayForget once. An operator's retry of a controller held for its failed launches keeps the
+// recorded session (askedRetry); it is exempt (exemptWake), a retry of a controller not held for
+// failed launches is refused, and the operator's spawn route names an issue. The wake gate lets
+// every launch of the controller through by
 // identity, so for the controller exempt is read for this rule alone. The fresh agent is told in
 // its first prompt which session it replaces and why (abandonedTask), and one Warn line names the
 // old session, the reason and when it started (R4). The old session's transcript stays in its
@@ -252,7 +250,7 @@ func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
 //
 // Otherwise it ends the launch as the stall backstop ends a stalled turn, whether or not steps still
 // arrive in the turn (replaceProcess): the task the turn served goes back to waiting and is sent to
-// the relaunched agent again, a held suspension ends in a suspension, and the recorded session is
+// the relaunched agent again, and the recorded session is
 // resumed on a new process — unless this end is the session's second in a row, when the relaunch
 // starts a fresh one (countEnd, replaceEndedSession). The end itself charges no budget, as the
 // backstop's does not, so a controller ended past its bound does not spend its launch budget.

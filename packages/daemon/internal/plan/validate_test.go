@@ -745,6 +745,8 @@ func TestAStepThatJudgesWorkNeedsWorkToJudge(t *testing.T) {
 		{name: "a role of the deployment of the type review", plan: oneTask("a", "lint critic:c"), want: []Refusal{{Task: "a", Reason: judgesNothingReason("a", "critic:c", 2, TypeReview)}}},
 		{name: "no step that judges", plan: oneTask("a", "planner lint"),
 			want: []Refusal{{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet}}},
+		{name: "a step of the type implementation before a step that judges", plan: oneTask("a", "coder critic"),
+			want: []Refusal{{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet}}},
 		{name: "Legion's tester, reviewer and acceptance before the implementer", plan: oneTask("a", "tester reviewer acceptance:owner implementer")},
 		{name: "the planner first", plan: oneTask("a", "planner tester implementer reviewer")},
 		{name: "roles of the deployment before the implementer", plan: oneTask("a", "lint critic coder implementer tester")},

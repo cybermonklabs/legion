@@ -182,8 +182,8 @@ func (s *clearFaults) ClearIssueRelease(ctx context.Context, project, issue stri
 // release this way: the retry reads the mark as a release that took its pod, because a record
 // names the mark (store.ReleaseDecision.PodTaken), so it asks the runtime nothing, and its record
 // takes the first one's. The release line follows the record, so the retry logs it no second
-// time. A record whose write fails before workflow.WakeHeldForRelease after the mark is the
-// teardown's error (outbox.recordPodRelease, outbox.recordGivenUp): that attempt stops before its
+// time. A record whose write fails after the mark is the
+// teardown's error (outbox.recordPodRelease): that attempt stops before its
 // later steps, so it records nothing, logs no release line and no warning of its own, never
 // reaches the clear and leaves the mark, and the row's failure line names the record's error once.
 // The next attempt records the release and logs the release line, and its clear fails, so the

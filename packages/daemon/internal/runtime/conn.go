@@ -19,18 +19,6 @@ import (
 // running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
-// ErrBranchStartMarkUnavailable is the daemon's store failing to read the issue's mark that a turn
-// of a task of its generation that carried the start of the working copy at the branch began
-// (supervise's Deps.BranchStarted): supervise's Machine.branchStarted wraps it around the error
-// the hook gave, and around nothing else. Like
-// a lost frame it is charged nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the
-// mark is the daemon's own record, so the failure is no answer about this workspace or this agent.
-//
-// It is a sentinel of its own rather than one more unnamed uncharged failure because the
-// supervisor's log is where an operator diagnoses a send that never lands: reported as a transport
-// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
-var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read")
-
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests

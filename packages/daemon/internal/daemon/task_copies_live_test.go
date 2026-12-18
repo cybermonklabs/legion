@@ -167,11 +167,11 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		}
 	}
 	a, b := l.told["a"], l.told["b"]
-	if want := l.copyFor(claim.IssueBranch(l.key)); a != want {
+	if want := l.copyFor(claim.IssueBranch(l.key), a.agent); a != want {
 		l.t.Fatalf("task a's first step was told the working copy %+v, want the issue's own, %+v", a, want)
 	}
-	if branch := claim.TaskBranch(l.key, "b"); b != l.copyFor(branch) {
-		l.t.Fatalf("task b's first step was told the working copy %+v, want its own, on %s in %s", b, branch, l.taskDir(branch))
+	if branch := claim.TaskBranch(l.key, "b"); b != l.copyFor(branch, b.agent) {
+		l.t.Fatalf("task b's first step was told the working copy %+v, want its own, on %s in %s", b, branch, l.taskDir(branch, b.agent))
 	}
 	l.inCopy("a", a)
 	l.inCopy("b", b)

@@ -57,8 +57,12 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 				strings.Contains(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
 				t.Errorf("the non-review step received review history: %s", second.EntryTask)
 			}
-			// The task stands at its implementer's step, so version 3 changes the critic's step.
+			// The critic's step runs at its second entry, so version 3 takes effect at its next
+			// attempt (plan.RunningChange, design row 2): the critic's fail returns the work to the
+			// implementer, whose pass enters the critic again, as a review.
 			give(3, plan.TypeReview)
+			reportsAtEntry(t, pool, engine, "check-failed", key, generation, "critic", "fail", stepCommitY, second.Entry)
+			reportsAtEntry(t, pool, engine, "impl-3", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			third := roleEntryRowOf(t, pool, engine, key, "critic")
 			if third.Entry <= second.Entry {
 				t.Fatalf("the restored review step's entry = %d, want a new entry after %d", third.Entry, second.Entry)

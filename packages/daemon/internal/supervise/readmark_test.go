@@ -5,7 +5,6 @@ package supervise
 // These tests pin when the mark is set, kept and cleared, and the run a claim serves because of it.
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -405,8 +404,8 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	first, old := h.wantPrompts(base + 1)[base], h.conn.Sequence()
 	h.advance(2 * testRPC)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.DeliveredAt.IsZero() {
@@ -434,8 +433,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.advance(2 * testRPC)
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
@@ -464,7 +463,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-// A re-send can start and never be acknowledged: its read of the issue's mark fails, the transport loses it, or
+// A re-send can start and never be acknowledged: the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,
@@ -480,17 +479,11 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// mark is the task's start at the branch, which another task of its generation carried, so
-		// each send of it reads the issue's mark; the re-send cannot read it.
-		mark bool
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
 		confirmed bool
 		resend    func(h *harness)
 	}{
-		{name: "the re-send's read of the issue's mark fails", mark: true, resend: func(h *harness) {
-			h.observe(runtime.Alive)
-		}},
 		{name: "the transport loses the re-send", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
 			h.observe(runtime.Alive)
@@ -521,27 +514,13 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			failReads := false
-			if tc.mark {
-				h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
-					if failReads {
-						return false, errBoom
-					}
-					return true, nil
-				}
-				h.restart()
-			}
 			h.reach(StateReady)
 			base := len(h.prompts())
 			deliver := RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}
-			if tc.mark {
-				deliver.StartAt = nextChangeAt
-			}
 			h.must(deliver)
 			first := h.wantPrompts(base + 1)[base]
 			h.advance(2 * testRPC)
 
-			failReads = tc.mark
 			tc.resend(h)
 			if p := h.pending(); p.DeliveredAt.IsZero() || p.ConfirmedAt.IsZero() == tc.confirmed {
 				t.Fatalf("pending after the lost re-send = %+v, want it under the given-up prompt's mark, confirmed %v", p, tc.confirmed)

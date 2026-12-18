@@ -74,8 +74,10 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // agent's, version 2 adds f (`implementer`, needing nothing, which z now needs in place of k),
 // changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
 // takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
-// started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
+// started. Version 3 gives the running a's step 1 a role of another phase (a tester's in place of
+// its implementer's, which plan.RunningChange refuses: the running step keeps its phase) and is
+// refused with the one reason that names a, and a keeps the steps it started with: its
+// implementation passes, on stepRoot's #42 on
 // the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
 // whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
 // on g's own pull request, moving it to its new review under its own reviewer; no tester ever
@@ -83,7 +85,9 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 //
 // The fault it catches is a version that changes what runs, or that loses a task it adds or
 // changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
-// assertion of the refusal fails).
+// assertion of the refusal fails), and a version 3 that register_plan refuses before the engine
+// reads it, so the engine judges a plan no owner can give (its control: the version 3 `tester:at
+// reviewer:ar`, whose tester has no work to judge, under which plan.Refusals answers a reason).
 func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -114,11 +118,16 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		t.Fatalf("task g's steps after version 2 = %v, want implementer:g reviewer:gr", got)
 	}
 
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+	third := laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"tester:at", "implementer:a", "reviewer:ar"}), fBlock, gChanged, zBlock)
+	// The route holds each version to plan.Refusals before the engine reads it (api's plan route).
+	if refused := plan.Refusals(third.Plan, engine.cfg.Deployment); len(refused) != 0 {
+		t.Fatalf("version 3 is a plan register_plan refuses before the engine reads it: %+v", refused)
+	}
+	result := apply("version-3", third)
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+		t.Fatalf("version 3, which gives the running a's step 1 a role of another phase, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
 	}
 	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
 		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)

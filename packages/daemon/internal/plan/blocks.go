@@ -503,11 +503,16 @@ func RunningChange(held, next Plan, task string, at int) *Refusal {
 // keepsStarted says whether next's steps of a task, was in held and now in next, keep what the task
 // started, standing at its step at (RunningChange): every step before at as it was, with each role
 // those steps name the same (sameRoles), and at at a step whose role runs as the role held there
-// runs as. At no step (at 0) every step and role stays.
+// runs as. At no step (at 0) every step and role stays. Steps next keeps as they were keep what
+// started where the roles of the steps before at stay: so a task of the project's default steps,
+// whose block names no step in either version, keeps its steps wherever it stands.
 func keepsStarted(held, next Plan, was, now Task, at int) bool {
 	kept := len(was.Steps)
 	if at > 0 {
-		kept = at - 1
+		kept = min(at-1, kept)
+	}
+	if slices.Equal(was.Steps, now.Steps) {
+		return sameRoles(Task{Steps: was.Steps[:kept]}, rolesByName(held), rolesByName(next))
 	}
 	if kept > len(now.Steps) || !slices.Equal(was.Steps[:kept], now.Steps[:kept]) ||
 		!sameRoles(Task{Steps: was.Steps[:kept]}, rolesByName(held), rolesByName(next)) {
@@ -517,6 +522,19 @@ func keepsStarted(held, next Plan, was, now Task, at int) bool {
 		return len(was.Steps) == len(now.Steps)
 	}
 	return at <= len(was.Steps) && at <= len(now.Steps) && RunsAs(was.Steps[at-1].Role) == RunsAs(now.Steps[at-1].Role)
+}
+
+// StepsChange says whether next writes the steps of task anew over held: it names other steps for
+// the task, or defines otherwise a role one of its steps names (sameRoles), whose type each stored
+// step carries. A task RunningChange takes is written anew where it is so (the workflow's
+// givenVersion.reassigned) and keeps its stored steps where it is not.
+func StepsChange(held, next Plan, task string) bool {
+	i := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
+	j := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
+	if i < 0 || j < 0 {
+		return i != j
+	}
+	return !slices.Equal(held.Tasks[i].Steps, next.Tasks[j].Steps) || !sameRoles(held.Tasks[i], rolesByName(held), rolesByName(next))
 }
 
 // RunningTaskChanged is the reason a later version of the plan is refused when it removes task,

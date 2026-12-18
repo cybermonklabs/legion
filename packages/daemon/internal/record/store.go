@@ -161,9 +161,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // awaiting_answered_document_at = awaiting_answered_at: a daemon of an earlier release writes a
 // later answer and leaves the four columns as they were, and that answer then reads as one with
 // no document (PutStanding). It reads claim_left, the entry of the newest claim release that left the
-// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
-// branch_started_generation, the newest generation a task of which carried the start of the working
-// copy at the issue's branch (MarkBranchStarted), as it stands, the step role the issue stands at, computed
+// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, the step role the issue
+// stands at, computed
 // from its step-run rows as it is read (observedStepRoleColumn, Issue.ObservedStepRole), and not
 // the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
 // it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
@@ -184,11 +183,11 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
-	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` + string(ancestorStoppedColumn) + `, ` +
+	`backlog_paused_at, ` + string(ancestorStoppedColumn) + `, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
@@ -406,8 +405,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
 // MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
 // and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's;
-// claim_left, which is RecordClaimLeft's; and branch_started_generation, which is
-// MarkBranchStarted's. For the repository that is what lets a correction
+// and claim_left, which is RecordClaimLeft's. For the repository that is what lets a correction
 // stand: an observation prepared before it carries the old repository and writes none of it,
 // so it neither writes over repo_before nor restores a pending change the correction cleared,
 // and a correction has a writer of its own, CorrectIssueRepository, beside which this
@@ -419,10 +417,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // MarkTreeStalledTold's alone, is named in neither half, so a root recorded again carries the
 // stall it was already told about with it. claim_left is named in neither half either: a claim
 // release runs on a lane of its own, so a copy read before it wrote its entry would write the
-// entry away, and a copy that carries an older entry would write that one back. Nor is
-// branch_started_generation, for the same reason: the supervisor marks a carried start at the branch
-// on the claim's own lane (MarkBranchStarted), so a newly recorded issue takes the column's
-// default, 0, and a copy read before the mark never writes it away. The four
+// entry away, and a copy that carries an older entry would write that one back. The four
 // memory_* columns are named here no more than they are on Issue, which no longer carries
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
@@ -1069,16 +1064,13 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait, childrenWaitReadmission []byte
-	var nextChange, branchStarted, treeGeneration, readmittedGeneration int64
+	var nextChange, treeGeneration, readmittedGeneration int64
 	var bindingTree, bindingTask, bindingHead *string
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
-	var backlogAt, backlogSavedAt, backlogReleasedAt *time.Time
-	var backlogFailure string
-	var backlogHeads []string
-	var savedWorkGeneration int64
+	var backlogAt *time.Time
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -1090,11 +1082,11 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
-		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
+		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &issue.AncestorStopped, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &issue.AncestorStopped, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1108,10 +1100,6 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		return nil, fmt.Errorf("issue %s has negative next change %d: %w", issue.Key, nextChange, ErrIssueUnreadable)
 	}
 	issue.NextChange = uint64(nextChange)
-	if branchStarted < 0 {
-		return nil, fmt.Errorf("issue %s has negative branch start generation %d: %w", issue.Key, branchStarted, ErrIssueUnreadable)
-	}
-	issue.BranchStartedGeneration = uint64(branchStarted)
 	if treeGeneration < 0 {
 		return nil, fmt.Errorf("issue %s has negative tree generation %d: %w", issue.Key, treeGeneration, ErrIssueUnreadable)
 	}
@@ -1146,8 +1134,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
 	}
-	issue.Backlog = backlogPauseOf(backlogAt, backlogSavedAt, backlogReleasedAt, backlogFailure, backlogHeads)
-	issue.SavedWorkGeneration = uint64(savedWorkGeneration)
+	issue.Backlog = backlogPauseOf(backlogAt)
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
@@ -1524,9 +1511,8 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
 // a generation, next change, branch start generation or tree generation below zero, each of which the row's own
-// CHECK keeps any write from storing. A write that reads the record on its way, a project pause's
-// stop among them (internal/daemon's stopTx), meets it again for as long as the row holds it, so
-// that write reads it as refused.
+// CHECK keeps any write from storing. A write that reads the record on its way meets it again for
+// as long as the row holds it, so that write reads it as refused.
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
@@ -5863,27 +5849,6 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	return nil
 }
 
-// MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
-// nowhere, so a copy of the issue read before the supervisor marked a carried start never writes the
-// mark away or writes an older one back. The statement matches the row only where it raises the
-// mark, so a second mark of the same generation, and a late one of an earlier generation, write
-// nothing. A key with no record matches no row and writes nothing. The column is no observed
-// column (observedIssueColumns), so the write queues no state change. It keeps the record mark as
-// every writer of an issues row does where its statement matches a row, and names no issue among
-// IssuesWritten, since the end of a step's run reads nothing of it.
-func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	if generation > maxInt64 {
-		return fmt.Errorf("mark the start of %s's working copy at its branch: generation %d does not fit a bigint", issue, generation)
-	}
-	tag, err := tx.Exec(ctx, "update issues set branch_started_generation = $2 where key = $1 and branch_started_generation < $2",
-		issue, int64(generation))
-	if err != nil {
-		return fmt.Errorf("mark the start of %s's working copy at its branch in generation %d: %w", issue, generation, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
 func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
@@ -6068,8 +6033,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed, retired or
-// suspended claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed or retired
+// claim holds none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {
@@ -6101,9 +6066,8 @@ type RoleHolder struct {
 // HoldSessions, plan E's t-e-54), and none of those names is one no hold can cover
 // (supervise.UnholdableNames). Every session a registration records is held first, and the boot
 // holds every recorded name no row held before any machine exists. So a claim that holds its role
-// is left out only where it records a session it does not hold, which the boot suspends: a
-// name two claims recorded under a daemon from before the hold, or one past the bound, while that
-// claim's suspension waits for the end of its turn, or after a suspension the runtime refused.
+// is left out only where it records a session it does not hold, which the boot fails: a
+// name two claims recorded under a daemon from before the hold, or one past the bound.
 // Published, such a session would name the claim's role as the holder of another claim's session,
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.
@@ -6501,15 +6465,6 @@ var joinRoles = plan.RolesThatRunTogether()
 // later one, which would delete the later task with nothing to re-place it: the issue's pending
 // delivery holds the resume pass off (StillWorked) and every completion of it is refused.
 //
-// Every insert takes a fresh number from outbox_write_mark_seq through the column's own default.
-// A row written over the one an issue owed keeps the created_at that holds its place in the
-// line, so its created_at says when the issue first came to wait and nothing about when this
-// payload was written; the write mark says the second, which is what the stop rule needs of it
-// (admit's stopOutlivedStart, and store's putClaim for what the sequence orders). A row that
-// carried the earlier row's mark would hand that rule a start written after an operator's stop
-// under the number the row took before it, and the rule would end the start the retry had just
-// written.
-//
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
@@ -6524,9 +6479,9 @@ var joinRoles = plan.RolesThatRunTogether()
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
 // hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// have run. That costs nothing: a start of a working copy already at the branch moves nothing
+// (workspace.StartAtBranch). It rides over whatever role the row written starts, since each role's
+// session starts its own working copy at the branch.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -6596,7 +6551,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
@@ -6608,7 +6563,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	return owed, nil
 }
 
-var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
+var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
 		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
@@ -7177,11 +7132,11 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 // issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
-// whose role runs `legion working-copy` (one on a task's own branch, or one that names a start at
-// the issue's branch), by a daemon whose pods' `legion` cannot run it (pods.StartWaitsForPodSQL),
-// one for each role, claim, task branch and start at the branch and in the order of its oldest row,
-// each with the claim and slot it acts on (claim.ResolveSlot), its task branch ("" for the issue's
-// own), whether it names a start at the branch, and when its wait began: the oldest
+// of a phase, whose role runs `legion working-copy`, by a daemon whose pods cannot run it
+// (pods.StartWaitsForPodSQL), one for each role, claim, task branch, start at the branch and
+// phase-ness, in the order of its oldest row, each with the claim and slot it acts on
+// (claim.ResolveSlot), its task branch ("" for the issue's own), whether it names a start at the
+// branch, whether it is of a phase, and when its wait began: the oldest
 // awaits_pod_since of its rows that wait. RetryOutbox writes that column, by the daemon's clock, at
 // the first try of a row that ends in the wait and keeps it at each later one, so it is the moment
 // the wait began; a row's created_at is not, since a start may begin to wait long after its row was
@@ -7194,7 +7149,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), payload ? 'startAt', awaits_pod_since from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), payload ? 'startAt', coalesce(payload->>'phase', '') <> '', awaits_pod_since from outbox
 		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
@@ -7204,7 +7159,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.StartAt, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.StartAt, &start.Phase, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
 		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
@@ -7215,7 +7170,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		// here, at the oldest row's place and the earliest wait, so this loop is the one statement of
 		// the grouping, order and earliest Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
-			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch && w.StartAt == start.StartAt
+			return w.Role == start.Role && w.Token == start.Token && w.Branch == start.Branch && w.StartAt == start.StartAt && w.Phase == start.Phase
 		}); at >= 0 {
 			if start.Since.Before(waiting[issue][at].Since) {
 				waiting[issue][at].Since = start.Since
@@ -7823,13 +7778,6 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
 // statement, which selects and strictly decodes every supervise row of every issue that owes a
 // start, once per admission pass.
-//
-// Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
-// claims must be read after the owed rows they are judged against, so that a stop made between
-// the two reads is in the claim read here and the rule acts on this pass rather than the next.
-// The mark it weighs each owed row against is RoleClaim.RetiredAtWriteMark, taken in store's
-// putClaim, whose doc holds what the sequence behind it orders. That is where the call sits —
-// the pass reads its owed rows into record.LineFacts first, and weighs them here after.
 func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error) {
 	held := make(map[claim.Token]*RoleClaim, len(tokens))
 	if len(tokens) == 0 {
@@ -7910,7 +7858,7 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
@@ -7953,7 +7901,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
