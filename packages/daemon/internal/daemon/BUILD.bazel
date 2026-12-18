@@ -283,9 +283,10 @@ go_test(
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
     # 2.15.1, and a Postgres server, not the job's. So it runs in the sandbox under block-network,
     # reaches no server a job runs, and its passes are cached. TestMain's fixture guard
-    # (fixtureenv.MustGuard) runs jj, and a daemon boot's tmux runtime runs tmux, both declared tools.
+    # (fixtureenv.MustGuard) runs jj, a daemon boot's tmux runtime runs tmux, and the Claude plugin
+    # layout's capture wrapper runs node (claude_plugin_layout_config_test.go), all declared tools.
     # The groups 1 to 5 inherit its env and services and, as every part, name their own tools, the
-    # same two, since deal_test_groups.py moves tests among the groups; daemon_kept_property_test
+    # same three, since deal_test_groups.py moves tests among the groups; daemon_kept_property_test
     # takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
@@ -307,6 +308,7 @@ go_test(
     ],  # keep
     tools = [
         "jj",
+        "node",
         "tmux",
     ],  # keep
     deps = [
@@ -496,6 +498,7 @@ go_test_part(
     shared = True,
     tools = [
         "jj",
+        "node",
         "tmux",
     ],
 )
@@ -518,6 +521,7 @@ go_test_part(
     ],
     tools = [
         "jj",
+        "node",
         "tmux",
     ],
 )
@@ -543,6 +547,7 @@ go_test_part(
     ],
     tools = [
         "jj",
+        "node",
         "tmux",
     ],
 )
@@ -564,6 +569,7 @@ go_test_part(
     ],
     tools = [
         "jj",
+        "node",
         "tmux",
     ],
 )
@@ -585,6 +591,7 @@ go_test_part(
     ],
     tools = [
         "jj",
+        "node",
         "tmux",
     ],
 )
