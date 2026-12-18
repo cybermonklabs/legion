@@ -10,12 +10,14 @@ import (
 )
 
 // dispatchSlots are the slots of the lane's Postgres that this test binary's Dispatch processes
-// hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
-// every lane's server is sized to serve at once, and fewer where the binary's take of the test
-// connection budget took fewer slots than it asked (storetest.RunProcesses, which TestMain runs),
-// but never fewer than testlimits.FewestProcesses. TestMain makes the pool at that size before
-// m.Run, so no test reads it before then. startDispatchProcessWith and the memory harness take a
-// process's slot with take; reserve is the other way a test holds slots.
+// hold, one each from its start until it exits. Its size is what the binary's take of the test
+// connection budget allows (storetest.RunProcesses, which TestMain runs):
+// testlimits.MaxProcessesAtOnce, the most every lane's server is sized to serve at once, lowered by
+// a partial take no lower than testlimits.FewestProcesses. FewestProcesses equals
+// MaxProcessesAtOnce, so the pool is always MaxProcessesAtOnce; it is a constant of its own so that
+// a lower floor is one change, and reserve then names it. TestMain makes the pool before m.Run, so
+// no test reads it before then. startDispatchProcessWith and the memory harness take a process's
+// slot with take; reserve is the other way a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -139,8 +141,8 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	}
 	if !s.pool.takeFree(1) {
 		return fmt.Errorf("it starts its process number %d at once, and no process slot is free: this binary "+
-			"may run %d at once (testlimits.MaxProcessesAtOnce is %d; its take of the test connection "+
-			"budget may lower it, no lower than testlimits.FewestProcesses, %d)",
+			"may run %d at once (testlimits.MaxProcessesAtOnce is %d, and a take of the test connection "+
+			"budget lowers it no lower than testlimits.FewestProcesses, %d)",
 			running+1, s.pool.size, testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses)
 	}
 	return nil
@@ -187,6 +189,9 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 				"testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
 				"constant: raise it, so the lanes grow with it", name, n, err, n, testlimits.MaxProcessesAtOnce)
 		}
+		// Reached only where testlimits.FewestProcesses is below MaxProcessesAtOnce: take refuses n
+		// at most MaxProcessesAtOnce only on a pool a partial take made smaller, so this names the
+		// floor that let it.
 		t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
 			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
 			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)

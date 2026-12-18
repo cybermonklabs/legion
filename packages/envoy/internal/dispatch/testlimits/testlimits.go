@@ -39,8 +39,8 @@ const MaxProcessesAtOnce = 8
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
 // take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
-// server, as little as store.MinBudget() (21 connections) on the smallest a suite runs on, so all
-// MaxProcessesAtOnce processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
+// server, as little as store.MinBudget() on the smallest a suite runs on, so all MaxProcessesAtOnce
+// processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
 // (processSlots.reserve), and a serial test's start beside its own running processes, when no slot
 // is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce

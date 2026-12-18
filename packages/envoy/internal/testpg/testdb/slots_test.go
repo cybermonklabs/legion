@@ -31,17 +31,17 @@ import (
 // set, TestSlotsChild is that child.
 const slotsChildEnv = "TESTDB_SLOTS_CHILD"
 
-// slotsServer is the server name the children of takeSlotsIn's rows print in their lines; no
+// slotsServer is the server name the children of takeSlotsInFD's rows print in their lines; no
 // server is asked anything there.
 const slotsServer = "slots-test:5432"
 
 // slotsOrders is what a child does.
 type slotsOrders struct {
-	Dir                      string // the slot directory of takeSlotsIn
-	Count                    int    // the slot count of takeSlotsIn
-	Tests, Processes, Fewest int    // the need of takeSlotsIn; Processes and Fewest TakeSlots's too
+	Dir                      string // the slot directory of takeSlotsInFD
+	Count                    int    // the slot count of takeSlotsInFD
+	Tests, Processes, Fewest int    // the need of takeSlotsInFD; Processes and Fewest TakeSlots's too
 	Hold                     bool   // once it took, hold the slots until its stdin ends
-	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsIn on Dir
+	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsInFD on Dir
 	Umask                    int    // where nonzero, the umask the child sets before its take
 	SwapRoot                 string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
 	SwapID                   string
@@ -106,7 +106,13 @@ func TestSlotsChild(t *testing.T) {
 	case orders.Server:
 		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
 	default:
-		slots, err = takeSlotsIn(orders.Dir, slotsServer, orders.Count, need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}, os.Stderr)
+		dirFD, _, openErr := openDirNoFollow(unix.AT_FDCWD, orders.Dir, orders.Dir)
+		if openErr != nil {
+			err = openErr
+			break
+		}
+		slots, err = takeSlotsInFD(dirFD, orders.Dir, slotsServer, orders.Count, need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}, os.Stderr)
+		_ = unix.Close(dirFD)
 	}
 	if err != nil {
 		fmt.Printf("testdb-slots-child: error: %v\n", err)
@@ -616,8 +622,9 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 // <system_identifier>, at mode 1777 as /tmp is, and the gate and the slot files at 0666, whatever
 // the umask, so every account sharing that slot directory can share the budget: under umask 077
 // the child's directories are 1777 and its files 0666, and a dispatch-test-slots this account made
-// at 0755 beforehand the take sets to 1777. It follows no symlink: a slot-0 that is a symlink
-// fails the take, which leaves the symlink's target as it was. Control: the take that made the directory
+// at 0755 beforehand the take sets to 1777. It follows no symlink and no second link: a slot-0 that
+// is a symlink, or a hard link to a file of 0600, fails the take naming it, which leaves the
+// target's mode and content as they were. Control: the take that made the directory
 // with os.MkdirAll(dir, 0o755) and opened its files at 0o644 through symlinks leaves, under umask
 // 077, directories at 0700 and files at 0600, the 0755 directory at 0755, and takes slot-0 through
 // the symlink, writing its pid and name into the target.
@@ -718,6 +725,41 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 		}
 		if string(got) != content {
 			t.Errorf("the symlink's target reads %q after the take, want %q as it was", got, content)
+		}
+	})
+	t.Run("a slot file that is a hard link", func(t *testing.T) {
+		tmp := t.TempDir()
+		slot := filepath.Join(took(t, tmp)[7], "slot-0")
+		target := filepath.Join(t.TempDir(), "target")
+		const content = "not a slot\n"
+		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, 0o600); err != nil { // 0600 whatever this process's umask
+			t.Fatal(err)
+		}
+		if err := os.Remove(slot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(target, slot); err != nil {
+			t.Fatal(err)
+		}
+		child := take(t, tmp)
+		if err := child.wait(t, "the child's exit"); err == nil {
+			t.Errorf("the child exited 0 with slot-0 a hard link:\n%s", child.Output.String())
+		}
+		if failure := slotsError.FindStringSubmatch(child.Output.String()); failure == nil || !strings.Contains(failure[1], slot) {
+			t.Errorf("the child printed no error naming %s:\n%s", slot, child.Output.String())
+		}
+		if got := modeOf(t, target); got != 0o600 {
+			t.Errorf("the hard link's target is %v after the take, want %v as it was", got, os.FileMode(0o600))
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != content {
+			t.Errorf("the hard link's target reads %q after the take, want %q as it was", got, content)
 		}
 	})
 }

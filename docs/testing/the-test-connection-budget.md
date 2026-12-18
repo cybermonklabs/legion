@@ -50,4 +50,4 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 From `testlimits.FullSizeServerConnections` plus the superuser reserve (1055, what CI's Postgres allows), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
 On a pod's `legion-testpg` at `testlimits.ServerConnections` plus reserve (1047), it scales each process down by one connection.
-On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget` (21 connections, one more than a slot's `SlotConnections`) at that smallest server.
+On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

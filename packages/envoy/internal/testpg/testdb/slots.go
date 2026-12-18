@@ -31,7 +31,7 @@ import (
 // packages under -p 4) peaked at 205. A Dispatch process that cmd/dispatch starts is one slot too,
 // as one api test is one Dispatch server on a test database, not store.ConnectionsPerTestProcess;
 // on smaller servers testlimits.PoolBudget scales a test Dispatch process's pools down to as little
-// as store.MinBudget() (21 connections, one more than this constant). No CI step samples that
+// as store.MinBudget(), the cap of its pools there, not what it uses. No CI step samples that
 // count; a server whose connections run out logs a 53300 refusal (a Bazel target's
 // postgres-<port>.log, bazel/postgres/pg_server.sh).
 const SlotConnections = 20
@@ -63,9 +63,9 @@ const (
 	// unix.S_ISVTX rather than os.ModeSticky (0x100000), which is a Go FileMode bit and must not
 	// be passed to unix.Mkdirat or unix.Fchmod.
 	sharedDirUnixMode uint32 = 0o777 | unix.S_ISVTX
-	// sharedFileMode is the mode of the gate and of each slot file: every account opens them to
-	// write.
-	sharedFileMode os.FileMode = 0o666
+	// sharedFileUnixMode is the POSIX mode of the gate and of each slot file: every account opens
+	// them to write.
+	sharedFileUnixMode uint32 = 0o666
 )
 
 // Slots is what TakeSlots took.
@@ -105,10 +105,10 @@ var heldSlots []*os.File
 // SlotsDirEnv sets the slot directory, defaulting to os.TempDir()/dispatch-test-slots. Both levels
 // of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set so after they
 // are made whatever the umask, so every account sharing that slot directory can share the budget;
-// the take follows no symlink there (shareSlotDir, openSharedAt).
+// the take follows no symlink and no second link there (shareSlotDir, openSharedAt).
 // A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
 // command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
-// takeSlotsIn takes them, waits while the budget is spent, and lowers -test.parallel and the
+// takeSlotsInFD takes them, waits while the budget is spent, and lowers -test.parallel and the
 // processes where it takes fewer.
 //
 // A failure names the server by its host and port only, since adminURL carries a credential. The
@@ -404,9 +404,10 @@ type need struct{ tests, processes, fewest int }
 // connection, its admin pool and its copies), and one for each Dispatch process.
 func (n need) slots() int { return n.tests + 1 + n.processes }
 
-// takeSlotsIn is TakeSlots's take of a binary of need n, of the count slots of dir, the slot
-// directory of the server named server (its host:port, which the lines print); it writes its
-// lines to w.
+// takeSlotsInFD is TakeSlots's take of a binary of need n, of the count slots of the slot directory
+// open at dirFD, dir as the lines print it, of the server named server (its host:port, which the
+// lines print); it writes its lines to w. Every read, open and lock of the gate and the slot files
+// resolves relative to dirFD, never by dir's path again.
 //
 // A copy of a binary that holds slots takes none and waits for none (copyOf). Every other binary
 // takes k, n's slots but at most count: it locks dir's gate, then slot-0 .. slot-<count-1> until it
@@ -425,18 +426,6 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 //
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.
-func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, error) {
-	dirFD, _, err := openDirNoFollow(unix.AT_FDCWD, dir, dir)
-	if err != nil {
-		return Slots{}, err
-	}
-	defer unix.Close(dirFD)
-	return takeSlotsInFD(dirFD, dir, server, count, n, w)
-}
-
-// takeSlotsInFD is takeSlotsIn anchored to the already-open slot directory descriptor dirFD, so
-// every read, open, and lock of gate and slot files resolves relative to dirFD rather than
-// re-traversing dir by path.
 func takeSlotsInFD(dirFD int, dir, server string, count int, n need, w io.Writer) (Slots, error) {
 	started := time.Now()
 	holders, err := slotHolders(dirFD, dir)
@@ -572,15 +561,16 @@ func (t *take) try() (bool, error) {
 type openatFunc func(dirfd int, name string, flags int, mode uint32) (int, error)
 
 // openSharedAt opens the gate or a slot file named name under the open slot directory dirFD to
-// read and write, creating it where missing, and sets its mode to sharedFileMode through fchmod on
-// the open descriptor whatever the umask. path is name as errors print it.
+// read and write, creating it where missing, and sets its mode to sharedFileUnixMode through fchmod
+// on the open descriptor whatever the umask. path is name as errors print it.
 //
 // It opens an existing file without O_CREAT first, creating with O_CREAT|O_EXCL only on ENOENT
 // and retrying the plain open on EEXIST: under Linux's fs.protected_regular in a sticky 1777
 // directory, opening another account's existing file with O_CREAT fails with EACCES, whereas
 // opening it without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW), verifies via fstat that
-// the opened descriptor is a regular file, and answers an error naming path where its mode is
-// another that this account cannot change.
+// the opened descriptor is a regular file with one link, and answers an error naming path where its
+// mode is another that this account cannot change. A second link means another account linked the
+// name to a file of its choice, which the fchmod and the holder's write would then change.
 func openSharedAt(dirFD int, name, path string) (*os.File, error) {
 	return openSharedAtWith(dirFD, name, path, openat)
 }
@@ -603,7 +593,7 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 		if !errors.Is(err, unix.ENOENT) {
 			return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 		}
-		fd, err = openFn(dirFD, name, baseFlags|unix.O_CREAT|unix.O_EXCL, uint32(sharedFileMode&^0o111))
+		fd, err = openFn(dirFD, name, baseFlags|unix.O_CREAT|unix.O_EXCL, sharedFileUnixMode)
 		if err == nil {
 			lastErr = nil
 			break
@@ -626,11 +616,15 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if mode := uint32(stat.Mode) & 0o7777; mode != uint32(sharedFileMode&^0o111) {
-		if err := fchmod(fd, uint32(sharedFileMode&^0o111)); err != nil {
+	if stat.Nlink != 1 {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("%s has %d links, not 1: another account linked it to a file of its own", path, stat.Nlink)
+	}
+	if mode := uint32(stat.Mode) & 0o7777; mode != sharedFileUnixMode {
+		if err := fchmod(fd, sharedFileUnixMode); err != nil {
 			_ = unix.Close(fd)
 			return nil, fmt.Errorf("%s is mode %04o, not %04o, and this account cannot change it (%w): another account made it so",
-				path, mode, uint32(sharedFileMode&^0o111), err)
+				path, mode, sharedFileUnixMode, err)
 		}
 	}
 	return os.NewFile(uintptr(fd), path), nil
@@ -768,16 +762,16 @@ func slotHolders(dirFD int, dir string) ([]holder, error) {
 }
 
 // lockedBy is the pid and name the slot file named name under dirFD names, where a lock is held on
-// it right now; it opens relative to dirFD without following symlinks and requires a regular file,
-// as openSharedAt does. A probe lock that it takes, on a file no lock is held on, it releases and
-// closes at once.
+// it right now; it opens relative to dirFD without following symlinks and requires a regular file
+// with one link, as openSharedAt does. A probe lock that it takes, on a file no lock is held on, it
+// releases and closes at once.
 func lockedBy(dirFD int, name string) (int, string, bool) {
 	fd, err := openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return 0, "", false
 	}
 	var stat unix.Stat_t
-	if err := fstat(fd, &stat); err != nil || uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG {
+	if err := fstat(fd, &stat); err != nil || uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 {
 		_ = unix.Close(fd)
 		return 0, "", false
 	}
