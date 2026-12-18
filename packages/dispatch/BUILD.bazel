@@ -11,11 +11,12 @@ load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s: the contracts build (the cached harness
-# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
-# those four commands, so a command the script gains fails here rather than running in no target.
-_TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
+# The package's `test` script is five `bun run`s: the contracts build (the cached harness
+# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), the
+# raw-color scan (bun_test_web_colors), and the harness lane (bun_test_harness's two tests). Each
+# lane's `before` holds the script to those five commands, so a command the script gains fails here
+# rather than running in no target.
+_TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx --path-ignore-patterns web/src/theme/no-raw-colors.test.ts && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:web web/src/theme/no-raw-colors.test.ts && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 
@@ -48,14 +49,20 @@ _LANE_DATA = glob(
     ],
 ) + _LANE_LABELS
 
-# The web lanes' data, the same for both: what every target reads, every test file of web/ (the
-# files a lane does not run stay in its copy), the base script, which
+# The web lanes' data, the same for both: what every target reads but e2e/, every test file of web/
+# (the files a lane does not run stay in its copy), the base script, which
 # web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, and the
-# history step's script, which its pull request row runs in the checkout it makes as CI does.
-_WEB_DATA = _LANE_DATA + glob([
+# history step's script, which its pull request row runs in the checkout it makes as CI does. Of
+# e2e/ the lanes read two files: e2e/tsconfig.json, which the package tsconfig.json references, and
+# the probe's fixture web/src/api/issue-pages.test.ts reads. The one web test that walks e2e/, the
+# raw-color scan, runs in bun_test_web_colors with e2e/'s scripts beside this data, so an edit under
+# e2e/ runs that one file again, not the web lanes.
+_WEB_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
+    "e2e/acceptance/priority-page-request.json",
+    "e2e/tsconfig.json",
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
@@ -64,8 +71,14 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
+# The web test files that run in a lane of their own, which the web lane leaves out.
+_WEB_SIGN_OUT = "web/src/app-sign-out.test.tsx"
+
+_WEB_COLORS = "web/src/theme/no-raw-colors.test.ts"
+
 # Job test-arm64: the web lane (`bun run test:web web/src --path-ignore-patterns
-# web/src/app-sign-out.test.tsx`), eight workers in random order (bunfig.toml). Its
+# web/src/app-sign-out.test.tsx --path-ignore-patterns web/src/theme/no-raw-colors.test.ts`), eight
+# workers in random order (bunfig.toml). Its
 # web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
 # packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
 # of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
@@ -78,13 +91,18 @@ bun_test(
             "web/**/*.test.ts",
             "web/**/*.test.tsx",
         ],
-        exclude = ["web/src/app-sign-out.test.tsx"],
+        exclude = [
+            _WEB_COLORS,
+            _WEB_SIGN_OUT,
+        ],
     ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     bun_args = [
         "web/src",
         "--path-ignore-patterns",
-        "web/src/app-sign-out.test.tsx",
+        _WEB_SIGN_OUT,
+        "--path-ignore-patterns",
+        _WEB_COLORS,
     ],
     data = _WEB_DATA,
     script = "test:web",
@@ -99,14 +117,37 @@ bun_test(
 bun_test(
     name = "bun_test_web_sign_out",
     timeout = "long",
-    srcs = ["web/src/app-sign-out.test.tsx"],
+    srcs = [_WEB_SIGN_OUT],
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     bun_args = [
         "--timeout",
         "410000",
-        "web/src/app-sign-out.test.tsx",
+        _WEB_SIGN_OUT,
     ],
     data = _WEB_DATA,
+    script = "test:web",
+)
+
+# Job test-arm64: the raw-color scan (`bun run test:web web/src/theme/no-raw-colors.test.ts`), which
+# walks every script of web/src and of e2e/ that is not a unit test: the web lanes' data and e2e/'s
+# scripts, with the web lane's preloads, copy and generated texts.
+bun_test(
+    name = "bun_test_web_colors",
+    srcs = [_WEB_COLORS],
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    bun_args = [_WEB_COLORS],
+    data = _WEB_DATA + glob(
+        [
+            "e2e/**/*.ts",
+            "e2e/**/*.tsx",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+        ],
+    ),
     script = "test:web",
 )
 
