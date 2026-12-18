@@ -3814,7 +3814,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     if (!restored) {
       expect(
         answered(olderReads).slice(1),
-        `${builds.b}'s page on its return: its text read gets 410 ARTIFACT_DELETED`
+        `${builds.b}'s page on its return: its open editor's text read gets 410 ARTIFACT_DELETED`
       ).toContain("410 ARTIFACT_DELETED");
     }
 
