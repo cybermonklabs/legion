@@ -3178,6 +3178,14 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
     So the pass at start publishes what such a release left, and a pass that passed over an issue whose lease such a release held publishes, a second later, what that release's settle stored, though it deleted the mark this process was woken for.
     The event of such a state is appended when this release publishes it, not when the state changed.
 
+  - **The backlog's events are quiet.**
+    The rows such a release left before this process's settler started are its backlog: the settler reads them once, at its start, before its first pass, again each 30 s while the read fails.
+    The event of a backlog row whose state, or set of checks, is still the one stored and the one the settle computes carries `quiet: true` (`model.CheckStateChangedEventPayload.Quiet`), and `events.Quiet` reads it, so the outbox publishes it on the issue's topic with `quiet: true` and no session is shown it as a card; the stream, the event log and the Legion daemon read it as every other.
+    A state that changed, and a row such a release stores after this process started, publishes as any other change; a settle's commit drops its issue from the backlog.
+    While the backlog holds an issue and a live process (`processes.Live`) serves another build, a pass leaves that issue, its due marks with it: such a process may hold the outbox and, by its own build's `events.Quiet`, send the backlog as cards.
+    So a rolling deploy from a release that withheld the event delays those issues' states by the deploy.
+    The first start's backlog is paced as every pass is: at most 20 issues a pass (`checkStatesProduction.batch`), each settled under its own lease in one transaction of all its events, and the next pass at least a second (`minGap`) after a pass that read a full batch; each process settles the issues whose lease it takes.
+
   - **A `test` handoff waits for no mark** and stores no `check_states_serial`, as in `legion-envoy-v37.0.0` (`recordHandoff`, `api/handoffs.go`).
     The wait's refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx; and with no wait, a serial read at the handoff could name states its tester's results have yet to change.
     A release that stores the serial again restores the wait with it.

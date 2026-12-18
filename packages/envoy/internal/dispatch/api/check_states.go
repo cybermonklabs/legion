@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -52,6 +54,12 @@ import (
 // state it has yet to publish. A pass settles each issue that holds one (owedIssues), with no mark
 // needed, so a process's pass at start publishes what such a release left; and a settle appends the
 // event for each such row, carrying the state it computes then, even where that state is the row's.
+// The rows such a release left before this process's settler started are its backlog
+// (checkStatesBacklog): the first start of this release publishes one event for each check of
+// every head they hold, none of them a change anybody made then, so the event of a backlog row
+// whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
+// reaches no follower of the issue as a card. A row such a release stores after this process
+// started, and every state that changed, publishes as any other change.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
 // the document service, the reader of the CI record and the reader of the heads. The state of a
@@ -111,6 +119,11 @@ type checkStatesSettler struct {
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
+	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
+	backlog *checkStatesBacklog
+	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
+	// backlog holds waits until every live process serves it (fleetServesThisBuild).
+	buildCommit string
 }
 
 // newCheckStatesSettler is the settler of a server of deps, on leases, the process's reservation
@@ -119,7 +132,7 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
-		schedule: schedule, hooks: hooks,
+		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -136,24 +149,190 @@ func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-
 }
 
 // run is a woken loop (duty.RunWoken) with no lease of its own, since each issue has its lease. It
-// runs a pass at start, which settles what a process that stopped left owed, every mark written
-// before this process listened, and at its first start every issue the backfill migration marked;
-// one on each wake; and one at each due time a pass answers. A notification sent while the hub has
-// no connection reaches no process, and the hub's wake after its next LISTEN earns the pass that
-// settles its mark, so the loop needs no periodic pass: with nothing owed and no mark held for
-// later it holds no timer and sends the database nothing. The passes run on this goroutine, under
-// the issues' leases, so the loop needs one connection of the lease pool and no more.
+// first reads the backlog (readBacklog), again each retry while the read fails, so that no settle
+// runs before the backlog is known. It then runs a pass at start, which settles what a process that
+// stopped left owed, every mark written before this process listened, and at its first start every
+// issue the backfill migration marked; one on each wake; and one at each due time a pass answers. A
+// notification sent while the hub has no connection reaches no process, and the hub's wake after
+// its next LISTEN earns the pass that settles its mark, so the loop needs no periodic pass: with
+// nothing owed and no mark held for later it holds no timer and sends the database nothing. The
+// passes run on this goroutine, under the issues' leases, so the loop needs one connection of the
+// lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	for {
+		err := c.readBacklog(ctx)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("dispatch: read the check states no event carried", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(c.schedule.retry):
+		}
+	}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
+}
+
+// checkStatesBacklog is each row of check_states and check_state_sets that no event carried
+// (event_seq 0) when this process's settler started, by issue, as it was stored then: what a
+// release that withheld check.state_changed left. A settle marks quiet the event of such a row
+// whose state, or set of checks, is still the one stored then and still the one it computes, and
+// once its transaction commits drops the issue, whose every row then names an event: a row such a
+// release stores after that, or after this process started, is no part of it.
+type checkStatesBacklog struct {
+	mu     sync.Mutex
+	issues map[string]*issueBacklog
+}
+
+// issueBacklog is the backlog of one issue: each state by check and head, each set by head.
+type issueBacklog struct {
+	states map[checkStateKey]publishedCheckState
+	sets   map[checkSetKey][]string
+}
+
+// readBacklog reads the backlog (checkStatesBacklog), through the partial indexes
+// check_states_unpublished and check_state_sets_unpublished, which hold those rows alone.
+func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
+	backlog := &checkStatesBacklog{issues: map[string]*issueBacklog{}}
+	of := func(issue string) *issueBacklog {
+		held := backlog.issues[issue]
+		if held == nil {
+			held = &issueBacklog{states: map[checkStateKey]publishedCheckState{}, sets: map[checkSetKey][]string{}}
+			backlog.issues[issue] = held
+		}
+		return held
+	}
+	rows, err := c.pool.Query(ctx, `
+		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case
+		from check_states where event_seq = 0`)
+	if err != nil {
+		return fmt.Errorf("read the check states no event carried: %w", err)
+	}
+	for rows.Next() {
+		var issue string
+		var key checkStateKey
+		var row publishedCheckState
+		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the check states no event carried: %w", err)
+		}
+		of(issue).states[key] = row
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the check states no event carried: %w", err)
+	}
+	setRows, err := c.pool.Query(ctx, `select issue_key, repo, head_sha, checks from check_state_sets where event_seq = 0`)
+	if err != nil {
+		return fmt.Errorf("read the sets of checks no event carried: %w", err)
+	}
+	for setRows.Next() {
+		var issue string
+		var key checkSetKey
+		var checks []string
+		if err := setRows.Scan(&issue, &key.repo, &key.head, &checks); err != nil {
+			setRows.Close()
+			return fmt.Errorf("read the sets of checks no event carried: %w", err)
+		}
+		of(issue).sets[key] = checks
+	}
+	setRows.Close()
+	if err := setRows.Err(); err != nil {
+		return fmt.Errorf("read the sets of checks no event carried: %w", err)
+	}
+	c.backlog = backlog
+	return nil
+}
+
+// heldState reports whether row, a row no event carried, is the state the backlog holds at key of
+// issue: one stored before this process's settler started and unchanged since.
+func (b *checkStatesBacklog) heldState(issue string, key checkStateKey, row publishedCheckState) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, ok := b.issues[issue]
+	if !ok {
+		return false
+	}
+	stored, ok := held.states[key]
+	return ok && stored.state == row.state && stored.reason == row.reason && stored.ciCase == row.ciCase &&
+		sameStringSet(stored.roles, row.roles)
+}
+
+// heldSet reports whether checks, the set of a row no event carried, is the set the backlog holds
+// at key of issue.
+func (b *checkStatesBacklog) heldSet(issue string, key checkSetKey, checks []string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, ok := b.issues[issue]
+	if !ok {
+		return false
+	}
+	stored, ok := held.sets[key]
+	return ok && sameStringSet(stored, checks)
+}
+
+// drop forgets issue, whose every row a settle's commit left naming an event.
+func (b *checkStatesBacklog) drop(issue string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.issues, issue)
+}
+
+// holds reports whether the backlog holds a row of issue; with issue "", whether it holds any.
+func (b *checkStatesBacklog) holds(issue string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue == "" {
+		return len(b.issues) > 0
+	}
+	_, held := b.issues[issue]
+	return held
+}
+
+// fleetServesThisBuild reports whether every live server process (processes.Live) serves this
+// process's commit. The outbox's publisher marks an event quiet on the wire by its own build's
+// events.Quiet, and a build that withholds check.state_changed reads no Quiet of the event, so
+// while a process of another build lives, it may hold the outbox and send a backlog's quiet event
+// to every follower of its issue as a card.
+func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, error) {
+	live, err := processes.Live(ctx, c.pool)
+	if err != nil {
+		return false, err
+	}
+	for _, process := range live {
+		if process.Commit != c.buildCommit {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // pass settles up to batch issues that hold a due mark or a state no event published (owedIssues),
 // each under its own lease, and answers when the loop next runs with no wake: minGap from now where
-// it skipped an issue another process held, read a full batch or left a due mark after an issue's
-// last round; retry from now where a settle failed; else the earliest due time of a mark it did
-// not settle, now where one fell due while it ran; and the zero time, no next pass, where no mark
-// is held.
+// it skipped an issue another process held or the backlog holds, read a full batch or left a due
+// mark after an issue's last round; retry from now where a settle failed; else the earliest due
+// time of a mark it did not settle, now where one fell due while it ran; and the zero time, no next
+// pass, where no mark is held. While the backlog holds an issue and a live process serves another
+// build, it leaves that issue for a later pass (fleetServesThisBuild), its due marks with it, so a
+// rolling deploy delays such an issue's states by the deploy and sends none of its backlog as a
+// card.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -165,7 +344,22 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	}
 	soon := len(issues) >= c.schedule.batch
 	failed := false
+	holdBacklog := false
+	if c.backlog.holds("") {
+		uniform, err := c.fleetServesThisBuild(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return time.Time{}
+			}
+			slog.Warn("dispatch: read whether every server process serves this build", "error", err)
+		}
+		holdBacklog = !uniform
+	}
 	for _, issue := range issues {
+		if holdBacklog && c.backlog.holds(issue) {
+			soon = true
+			continue
+		}
 		ran, settleFailed, owed := c.settle(ctx, issue)
 		if ctx.Err() != nil {
 			return time.Time{}
@@ -887,8 +1081,10 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
 // and holds a timer for it, and the mark is settled when it falls due though this process stops
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest published. It answers the events, which the caller publishes
-// once the transaction has committed.
+// rows it reads here are the newest published. The event of a row the backlog holds as it is
+// (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
+// issue from the backlog. It answers the events, which the caller publishes once the transaction
+// has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -928,14 +1124,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
-			if row, held := published[key]; held && row.eventSeq != 0 && row.sameState(state) {
+			row, held := published[key]
+			if held && row.eventSeq != 0 && row.sameState(state) {
 				continue
 			}
+			// A row no event carried whose state the settle still computes, and that the backlog
+			// holds as it is, is the backlog's: its event tells nobody of a change.
+			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
+				Quiet: backlog,
 			})
 			if err != nil {
 				return nil, err
@@ -947,16 +1148,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		set := checkSetKey{head.repo, head.head}
 		keptSets[set] = true
-		if row, held := sets[set]; held && row.eventSeq != 0 && sameStringSet(row.checks, head.checks) {
+		row, held := sets[set]
+		if held && row.eventSeq != 0 && sameStringSet(row.checks, head.checks) {
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
 		// check's event at this head carries the new set; with none, the set form tells it, so a
-		// reader can tell a head with no check from a head no event has reached yet.
+		// reader can tell a head with no check from a head no event has reached yet. The set form
+		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is.
 		if setEventSeq == 0 {
+			backlog := held && row.eventSeq == 0 && sameStringSet(row.checks, head.checks) && c.backlog.heldSet(issue, set, row.checks)
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks,
+				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog,
 			}); err != nil {
 				return nil, err
 			}
@@ -1015,6 +1219,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
 	}
+	// Every row of the issue now names an event, so none of it is the backlog's any more.
+	c.backlog.drop(issue)
 	return events, nil
 }
 
