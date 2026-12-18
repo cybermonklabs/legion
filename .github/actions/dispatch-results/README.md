@@ -17,10 +17,12 @@ The action asks GitHub for a token of the job with GitHub's default audience, si
 It reads the workflow file at the token's `job_workflow_sha`, and where the check run's `head_sha` holds `.dispatch/spec`, the spec files there, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
 It also holds the token to the project's default repository by the GitHub ids of the repository and its owner, the token's `repository_id` and `repository_owner_id`.
-Dispatch records those ids when the default repository is set, and for a project that holds none, as every project does after the release that adds them, reads them once through its own GitHub App at the job's first write.
-Once they are recorded, a repository another account registers under the same name writes nothing; a takeover of the name before that first read is recorded as the repository.
-Where GitHub refuses the App that read, or Dispatch has no App, each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`; where GitHub does not answer, with `REPOSITORY_IDS_UNREADABLE`, and the job's next write reads again.
-With an App, a set of the same default repository while GitHub answers records the ids by hand:
+Dispatch records those ids when the default repository is set.
+For a project that holds none, as every project does after the release that adds them, Dispatch's fill reads them through its own GitHub App at boot and every 10 minutes after, never at a job's write, and checks them against every id Dispatch recorded for that name before.
+Where one disagrees, as after another account registered the name, or where GitHub refuses the App the read for good, the fill records a refusal with its reason and no ids, and each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`, as it is where Dispatch has no App; only a person's set of the default repository replaces that refusal.
+Until the fill has read them, as while GitHub does not answer, each write is refused with `REPOSITORY_IDS_UNREADABLE`, and the job's next write passes once the fill has: the fill repeats so that a GitHub failure at boot does not hold the writes until Dispatch restarts.
+Once they are recorded, a repository another account registers under the same name writes nothing; a name Dispatch never recorded an id for is taken as GitHub names it at the fill.
+With an App, a set of the same default repository while GitHub answers records the ids by hand, a project whose fill recorded none among them:
 
 ```sh
 dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'

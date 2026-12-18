@@ -183,14 +183,16 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS),
 //     and the token's repository_id and repository_owner_id are the ids Dispatch recorded of that
 //     repository and its owner (403 REPOSITORY_ID_NOT_THE_PROJECTS naming both ids): recorded when
-//     a person set the default, or, for a project with none, read once through Dispatch's own
-//     GitHub App, the identity it reads pull requests with, at this first write and stored
-//     (fillDefaultRepositoryIDs; 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED with no App or where
-//     GitHub refuses the App that read, naming the command that records them by hand; 503
-//     REPOSITORY_IDS_UNREADABLE where GitHub does not answer it). A token's own claims never
-//     supply them, and once recorded they are never read of GitHub again, so from then on a
-//     repository another account registers under the same name writes no result; a takeover of
-//     the name before the first read is recorded as the repository (project_default_repository.go);
+//     a person set the default, or, for a project with none, by Dispatch's fill at boot and every
+//     interval after, read through its own GitHub App and checked against every id Dispatch
+//     recorded for that name before (RunDefaultRepositoryIDsFill). The route never reads GitHub for
+//     them, and a token's claims never supply them. 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED where
+//     Dispatch has no App, or the fill recorded a refusal (an id that disagrees, or GitHub
+//     refusing the read for good), naming the set that records them by hand; 503
+//     REPOSITORY_IDS_UNREADABLE where the fill has not read them yet (defaultRepositoryIDsRefusal).
+//     So a repository another account registers under a name Dispatch has seen with another id
+//     writes no result, and once recorded the ids are never read again; a name Dispatch never saw
+//     is taken as GitHub names it at the fill (project_default_repository.go);
 //   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
 //     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref among them; 403
 //     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or
@@ -247,16 +249,14 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			"%s, the repository of this token's run, is not the default repository of project %s", token.Repository, project))
 		return
 	}
-	recorded, err := specresults.DefaultRepositoryIDs(ctx, s.deps.Store.Pool, project)
+	recorded, refusal, err := specresults.DefaultRepositoryIDs(ctx, s.deps.Store.Pool, project)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if recorded == nil {
-		if recorded, err = s.fillDefaultRepositoryIDs(ctx, project, token.Repository); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		s.writeHandlerError(w, r, s.defaultRepositoryIDsRefusal(project, token.Repository, refusal))
+		return
 	}
 	if token.RepositoryID != recorded.ID || token.RepositoryOwnerID != recorded.OwnerID {
 		writeError(w, r, apicode.RepositoryIDNotTheProjects, fmt.Sprintf(

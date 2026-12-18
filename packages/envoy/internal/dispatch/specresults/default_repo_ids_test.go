@@ -12,7 +12,7 @@ import (
 // TestAFillNeverReplacesTheIdsASetRecordsMeanwhile: a set of a project's default repository from A
 // to B records B's ids in a transaction that holds the project's owner lock, as package api's
 // writeProjectDefaultRepository does. A fill for A that starts before the set commits waits on that
-// lock, and once the set commits it finds the project no longer defaults to A: it answers nil and
+// lock, and once the set commits it finds the project no longer defaults to A: it writes nothing,
 // writes nothing, so the project keeps B's ids. Without the lock, the fill read A as the default,
 // waited on the set's uncommitted row, and then replaced B's ids with A's.
 func TestAFillNeverReplacesTheIdsASetRecordsMeanwhile(t *testing.T) {
@@ -41,13 +41,13 @@ func TestAFillNeverReplacesTheIdsASetRecordsMeanwhile(t *testing.T) {
 	}
 
 	type answer struct {
-		ids *githubapp.RepositoryIDs
-		err error
+		written bool
+		err     error
 	}
 	filled := make(chan answer, 1)
 	go func() {
-		ids, err := FillDefaultRepositoryIDs(ctx, db.Pool, project, first, githubapp.RepositoryIDs{ID: 101, OwnerID: 10})
-		filled <- answer{ids, err}
+		written, err := FillDefaultRepositoryIDs(ctx, db.Pool, project, first, &githubapp.RepositoryIDs{ID: 101, OwnerID: 10}, "")
+		filled <- answer{written, err}
 	}()
 	// The fill waits on a lock the set holds: on the owner lock, or, without it, on the set's
 	// uncommitted row. Either way a backend of this database waits on a lock before the set commits.
@@ -77,8 +77,8 @@ func TestAFillNeverReplacesTheIdsASetRecordsMeanwhile(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("the fill for %s: %v", first, got.err)
 	}
-	if got.ids != nil {
-		t.Errorf("the fill for %s answered %+v, want nil: the project defaults to %s now", first, *got.ids, second)
+	if got.written {
+		t.Errorf("the fill for %s wrote its row, want none: the project defaults to %s now", first, second)
 	}
 	var repo string
 	var held githubapp.RepositoryIDs

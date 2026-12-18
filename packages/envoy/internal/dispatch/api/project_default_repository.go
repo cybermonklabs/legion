@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,15 +29,19 @@ import (
 // so does a person. PATCH /api/v2/projects/{key} writes it as its default_repository member
 // (patchProjectV2), by the same rule and through the same write.
 //
-// A set of the default repository also records GitHub's ids of it and of its owner, read through
-// the App before the write (defaultRepositoryIDs), as the project's row of project_default_repo_ids.
-// The results route holds a CI job's GitHub Actions token to them (recordActionsTokenResult), so
-// once they are recorded a repository another account registers under the same `owner/name` writes
-// no result. Where GitHub does not answer, the default is set all the same: a new repository gets
-// no row, which the results route fills from the App's first read at its first write
-// (fillDefaultRepositoryIDs), so a takeover of the name before that read would be recorded as the
-// repository; a set of the repository the project holds already keeps the row it holds. A set of
-// the same repository while GitHub answers records ids by hand, for a project whose fill failed:
+// A person's set of the default repository also records GitHub's ids of it and of its owner, read
+// through the App before the write (defaultRepositoryIDs), as the project's row of
+// project_default_repo_ids. Where GitHub does not answer, the default is set all the same: a set of
+// the repository the project holds already keeps the row it holds, and a change or a clear deletes
+// it. A project with no row for its default, every project after the migration that added the
+// table among them, gets one from Dispatch's fill (RunDefaultRepositoryIDsFill) at boot and every
+// DefaultRepositoryIDsFillInterval after: the ids, checked against every id Dispatch recorded for
+// that name before, or a refusal where one disagrees or GitHub refuses the read for good. A CI
+// job's write never reads GitHub for them. The results route holds the job's GitHub Actions token
+// to the ids (recordActionsTokenResult), so a repository another account registers under a name
+// Dispatch has seen with another id writes no result; a name it never saw is taken as GitHub names
+// it at the fill. A set of the same repository while GitHub answers records the ids by hand,
+// a project the fill refused among them:
 //
 //	dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'
 
@@ -113,7 +118,7 @@ func (s *server) defaultRepositoryIDs(ctx context.Context, repo *string) *github
 	}
 	ids, err := s.readRepositoryIDs(ctx, *repo)
 	if err != nil {
-		s.log().Warn("dispatch: the default repository's GitHub ids were not read; the results route reads them through the App at its first write",
+		s.log().Warn("dispatch: the default repository's GitHub ids were not read; Dispatch's fill reads them at its next pass",
 			"repository", *repo, "error", err)
 		return nil
 	}
@@ -133,47 +138,114 @@ func (s *server) readRepositoryIDs(ctx context.Context, repo string) (githubapp.
 	return s.deps.GitHub.RepositoryIDs(ctx, token, owner, name)
 }
 
-// fillDefaultRepositoryIDs records, once, the ids of project's default repository, repo, and of
-// its owner, read through the App (readRepositoryIDs), for a project that holds none, and answers
-// the ids the project holds after the write (specresults.FillDefaultRepositoryIDs, under the
-// project's owner lock a set takes too). The read comes before that lock is taken, so no lock is
-// held across a call to GitHub.
-//
-// Its refusals: a Dispatch with no GitHub App, which can read no ids, so it writes no result of a
-// GitHub Actions token, is 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED saying so; GitHub refusing the
-// App the read for good (its 403 or 404, a repository the App is not installed on, or a suspended
-// installation) is the same 409, naming the set that records the ids by hand once GitHub answers;
-// any other failure of the read is GitHub not answering, 503 REPOSITORY_IDS_UNREADABLE, which asks
-// for the write again, as every other unanswered read of the route does (githubUnanswered), and the
-// next write reads again; and a project that no longer defaults to repo is the 409 naming the set.
-func (s *server) fillDefaultRepositoryIDs(ctx context.Context, project, repo string) (*githubapp.RepositoryIDs, error) {
-	byHand := fmt.Sprintf(`record them by hand with a set of the same default repository while GitHub answers: dispatch api --method PUT --path /api/v1/projects/%s/default-repository --body '{"repo":"%s"}'`, project, repo)
-	noApp := errorf(apicode.DefaultRepositoryIDsNotRecorded,
-		"Dispatch holds no GitHub ids of %s, the default repository of project %s, and has no GitHub App to read them with, so it cannot tell this token's repository from another of the same name: a Dispatch with no GitHub App writes no result of a GitHub Actions token",
-		repo, project)
-	if s.deps.GitHub == nil {
-		return nil, noApp
+// DefaultRepositoryIDsFillInterval is the pause between two passes of Dispatch's fill of the
+// default repositories' GitHub ids (RunDefaultRepositoryIDsFill).
+const DefaultRepositoryIDsFillInterval = 10 * time.Minute
+
+// RunDefaultRepositoryIDsFill fills the GitHub ids of every project's default repository that has
+// none recorded (fillDefaultRepositoryIDs), at once and then every DefaultRepositoryIDsFillInterval,
+// until ctx ends. Every process runs it: a pass reads GitHub only for a project with no row, and
+// writes each row under the project's owner lock, so two processes' passes write each row once. A
+// Dispatch with no GitHub App runs none, and writes no result of a GitHub Actions token.
+func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
+	if deps.GitHub == nil {
+		return
 	}
+	s := &server{deps: deps}
+	for {
+		s.fillDefaultRepositoryIDs(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(DefaultRepositoryIDsFillInterval):
+		}
+	}
+}
+
+// fillDefaultRepositoryIDs is one pass of the fill: for each project with a default repository and
+// no row for it (specresults.ProjectsOwingRepositoryIDs), it reads the ids through the App
+// (readDefaultRepositoryIDs), outside any lock, and writes the ids or a refusal under the project's
+// owner lock where the project still defaults to the repository and still holds no row for it
+// (specresults.FillDefaultRepositoryIDs). A read GitHub does not answer writes nothing, and the next
+// pass reads again. It logs each row it writes and each read that failed.
+func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
+	owing, err := specresults.ProjectsOwingRepositoryIDs(ctx, s.deps.Store.Pool)
+	if err != nil {
+		s.log().Warn("dispatch: the fill of the default repositories' GitHub ids read no projects", "error", err)
+		return
+	}
+	for _, project := range owing {
+		ids, refusal, err := s.readDefaultRepositoryIDs(ctx, project.Repo)
+		if err != nil {
+			s.log().Warn("dispatch: GitHub did not answer the read of a default repository's ids; the next pass reads again",
+				"project", project.Project, "repository", project.Repo, "error", err)
+			continue
+		}
+		written, err := specresults.FillDefaultRepositoryIDs(ctx, s.deps.Store.Pool, project.Project, project.Repo, ids, refusal)
+		switch {
+		case err != nil:
+			s.log().Warn("dispatch: the fill of a default repository's GitHub ids wrote nothing",
+				"project", project.Project, "repository", project.Repo, "error", err)
+		case written && ids != nil:
+			s.log().Info("dispatch: recorded a default repository's GitHub ids",
+				"project", project.Project, "repository", project.Repo, "repository_id", ids.ID, "owner_id", ids.OwnerID)
+		case written:
+			s.log().Warn("dispatch: recorded no GitHub ids of a default repository; its project writes no result of a GitHub Actions token until a person sets it again",
+				"project", project.Project, "repository", project.Repo, "refusal", refusal)
+		}
+	}
+}
+
+// readDefaultRepositoryIDs reads GitHub's ids of repo and of its owner through the App, and checks
+// the repository's against every id Dispatch recorded for that name before
+// (specresults.KnownRepositoryIDs). It answers the ids where none disagrees; or a refusal, why
+// Dispatch records none, where one disagrees, as when another account registered the name after a
+// repository Dispatch read under it, or where GitHub refuses the App the read for good (its 403 or
+// 404, an App not installed or suspended, or an App with no key); or err where GitHub did not
+// answer, which a later pass reads again.
+func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo string) (*githubapp.RepositoryIDs, string, error) {
 	read, err := s.readRepositoryIDs(ctx, repo)
 	switch {
-	case errors.Is(err, githubapp.ErrNoAppKey):
-		return nil, noApp
-	case errors.Is(err, githubapp.ErrRepositoryUnreadable), errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
-		return nil, errorf(apicode.DefaultRepositoryIDsNotRecorded,
-			"Dispatch holds no GitHub ids of %s, the default repository of project %s, and GitHub refuses its GitHub App the read of them (%v), so it cannot tell this token's repository from another of the same name: %s",
-			repo, project, err, byHand)
+	case errors.Is(err, githubapp.ErrRepositoryUnreadable), errors.Is(err, githubapp.ErrNoInstallation),
+		errors.Is(err, githubapp.ErrInstallationSuspended), errors.Is(err, githubapp.ErrNoAppKey):
+		return nil, fmt.Sprintf("GitHub refuses Dispatch's GitHub App the read of %s (%v)", repo, err), nil
 	case err != nil:
-		return nil, githubUnanswered("the GitHub ids of "+repo+", the default repository of project "+project, apicode.RepositoryIDsUnreadable, err)
+		return nil, "", err
 	}
-	recorded, err := specresults.FillDefaultRepositoryIDs(ctx, s.deps.Store.Pool, project, repo, read)
+	known, err := specresults.KnownRepositoryIDs(ctx, s.deps.Store.Pool, repo)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if recorded == nil {
-		return nil, errorf(apicode.DefaultRepositoryIDsNotRecorded,
-			"project %s no longer defaults to %s, so Dispatch recorded no GitHub ids of it: %s", project, repo, byHand)
+	for _, id := range known {
+		if id != read.ID {
+			return nil, fmt.Sprintf("GitHub names %s the repository %d, and Dispatch recorded that name as the repository %d before, so another repository may hold the name now",
+				repo, read.ID, id), nil
+		}
 	}
-	return recorded, nil
+	return &read, "", nil
+}
+
+// defaultRepositoryIDsRefusal is the refusal of a GitHub Actions token's result for project, whose
+// default repository is repo, where Dispatch holds no GitHub ids of repo, with refusal, why the
+// fill recorded none, or "" where it holds no row for repo yet. A Dispatch with no GitHub App
+// records none and writes no such result: 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED saying so. A
+// refusal is the same 409 with the refusal and the set that records the ids by hand. No row yet is
+// 503 REPOSITORY_IDS_UNREADABLE: the fill reads them at its next pass, never at a write, so the
+// job's write again passes once it has.
+func (s *server) defaultRepositoryIDsRefusal(project, repo, refusal string) error {
+	switch {
+	case s.deps.GitHub == nil:
+		return errorf(apicode.DefaultRepositoryIDsNotRecorded,
+			"Dispatch holds no GitHub ids of %s, the default repository of project %s, and has no GitHub App to read them with, so it cannot tell this token's repository from another of the same name: a Dispatch with no GitHub App writes no result of a GitHub Actions token",
+			repo, project)
+	case refusal != "":
+		return errorf(apicode.DefaultRepositoryIDsNotRecorded,
+			`Dispatch recorded no GitHub ids of %s, the default repository of project %s: %s. Once %s is the repository the project means, record its ids by hand with a set of the same default repository while GitHub answers: dispatch api --method PUT --path /api/v1/projects/%s/default-repository --body '{"repo":"%s"}'`,
+			repo, project, refusal, repo, project, repo)
+	}
+	return errorf(apicode.RepositoryIDsUnreadable,
+		"Dispatch has not yet read GitHub's ids of %s, the default repository of project %s: it reads them at boot and every %s after, never at a write, so the result was not judged; write it again",
+		repo, project, DefaultRepositoryIDsFillInterval)
 }
 
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the

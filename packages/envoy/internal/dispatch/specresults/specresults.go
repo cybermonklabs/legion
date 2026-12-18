@@ -713,43 +713,41 @@ func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, 
 	return isDefault, nil
 }
 
-// DefaultRepositoryIDs is GitHub's ids of the default repository of project and of its owner, as
-// Dispatch recorded them in project_default_repo_ids: when a person set the default (package api's
-// project_default_repository.go, RecordDefaultRepositoryIDs), or at the results route's first write
-// for a project that had none (FillDefaultRepositoryIDs). It is nil where no row is recorded for
-// the repository the project defaults to now. The results route holds a GitHub Actions token's
-// repository_id and repository_owner_id to them.
-func DefaultRepositoryIDs(ctx context.Context, q store.Queryer, project string) (*githubapp.RepositoryIDs, error) {
-	return recordedIDs(ctx, q, project, "")
-}
-
-// recordedIDs is the project's recorded ids where their row's repository is the project's default
-// repository now, and, where repository is not empty, that repository too; nil otherwise.
-func recordedIDs(ctx context.Context, q store.Queryer, project, repository string) (*githubapp.RepositoryIDs, error) {
-	var ids githubapp.RepositoryIDs
-	err := q.QueryRow(ctx, `
-		select i.repo_id, i.owner_id from project_default_repo_ids i join projects p on p.key = i.project
-		where i.project = $1 and lower(i.repo) = lower(p.default_repo) and ($2 = '' or lower(i.repo) = lower($2))
-	`, project, repository).Scan(&ids.ID, &ids.OwnerID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+// DefaultRepositoryIDs is what Dispatch recorded in project_default_repo_ids for the repository
+// project defaults to now: GitHub's ids of that repository and of its owner, or refusal, why it
+// recorded none, or neither where it holds no row for that repository yet. A person's set of the
+// default writes the ids (package api's project_default_repository.go, RecordDefaultRepositoryIDs),
+// and Dispatch's fill writes the ids or a refusal for a project with no row (package api's
+// RunDefaultRepositoryIDsFill, FillDefaultRepositoryIDs). The results route holds a GitHub Actions
+// token's repository_id and repository_owner_id to the ids, and reads no GitHub for them.
+func DefaultRepositoryIDs(ctx context.Context, q store.Queryer, project string) (ids *githubapp.RepositoryIDs, refusal string, err error) {
+	var id, ownerID *int64
+	var refused *string
+	err = q.QueryRow(ctx, `
+		select i.repo_id, i.owner_id, i.refusal from project_default_repo_ids i join projects p on p.key = i.project
+		where i.project = $1 and lower(i.repo) = lower(p.default_repo)
+	`, project).Scan(&id, &ownerID, &refused)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, "", nil
+	case err != nil:
+		return nil, "", fmt.Errorf("read the GitHub ids of the default repository of %s: %w", project, err)
+	case refused != nil:
+		return nil, *refused, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read the GitHub ids of the default repository of %s: %w", project, err)
-	}
-	return &ids, nil
+	return &githubapp.RepositoryIDs{ID: *id, OwnerID: *ownerID}, "", nil
 }
 
 // RecordDefaultRepositoryIDs writes ids, GitHub's ids of repository and of its owner, as the
-// project's row of project_default_repo_ids, in place of the one it holds: a person's set of the
-// default repository, in its transaction q.
+// project's row of project_default_repo_ids, in place of the one it holds, a refusal among them: a
+// person's set of the default repository, in its transaction q.
 func RecordDefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, repository string, ids githubapp.RepositoryIDs) error {
 	var written string
 	err := q.QueryRow(ctx, `
 		insert into project_default_repo_ids (project, repo, repo_id, owner_id) values ($1, $2, $3, $4)
-		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id
+		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id, refusal = null
 		where (project_default_repo_ids.repo, project_default_repo_ids.repo_id, project_default_repo_ids.owner_id)
-			is distinct from (excluded.repo, excluded.repo_id, excluded.owner_id)
+			is distinct from (excluded.repo, excluded.repo_id, excluded.owner_id) or project_default_repo_ids.refusal is not null
 		returning project
 	`, project, repository, ids.ID, ids.OwnerID).Scan(&written)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -758,55 +756,103 @@ func RecordDefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, r
 	return nil
 }
 
+// ProjectOwingIDs is a project whose default repository, Repo, has no row of
+// project_default_repo_ids.
+type ProjectOwingIDs struct {
+	Project, Repo string
+}
+
+// ProjectsOwingRepositoryIDs is every project with a default repository and no row of
+// project_default_repo_ids for it, by key: what Dispatch's fill reads GitHub for.
+func ProjectsOwingRepositoryIDs(ctx context.Context, q store.Queryer) ([]ProjectOwingIDs, error) {
+	rows, err := q.Query(ctx, `
+		select p.key, p.default_repo from projects p
+		where p.default_repo is not null and not exists (
+			select 1 from project_default_repo_ids i where i.project = p.key and lower(i.repo) = lower(p.default_repo))
+		order by p.key
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list the projects that owe their default repository's GitHub ids: %w", err)
+	}
+	owing, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectOwingIDs])
+	if err != nil {
+		return nil, fmt.Errorf("list the projects that owe their default repository's GitHub ids: %w", err)
+	}
+	return owing, nil
+}
+
+// KnownRepositoryIDs is every GitHub id Dispatch recorded for the repository named repository
+// before, compared without case: the base_repo_id of its pull requests' texts and the
+// repository_id of its visibility, distinct and in order. A repository keeps its id through a
+// rename, and one another account registers under the name has another.
+func KnownRepositoryIDs(ctx context.Context, q store.Queryer, repository string) ([]int64, error) {
+	rows, err := q.Query(ctx, `
+		select base_repo_id from pull_request_texts where lower(repo) = lower($1) and base_repo_id is not null
+		union
+		select repository_id from github_repository_visibility where lower(repository) = lower($1)
+		order by 1
+	`, repository)
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub ids Dispatch recorded for %s: %w", repository, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub ids Dispatch recorded for %s: %w", repository, err)
+	}
+	return ids, nil
+}
+
 // Beginner starts a transaction: a pool's connection, or a savepoint of a transaction.
 type Beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// FillDefaultRepositoryIDs records ids, GitHub's ids of repository and of its owner as Dispatch's
-// own GitHub App read them, for project, where the project defaults to repository and holds no
-// row for it (none at all, or one of an earlier default), and answers the ids the project holds
-// for repository after the write: these ids, or those a set or fill recorded first, or nil where
-// the project no longer defaults to repository. A project's ids are filled once: a later fill
-// finds them recorded and writes nothing, so a repository another account registers under the
-// same name after the fill never replaces them.
+// FillDefaultRepositoryIDs writes, for project, where the project still defaults to repository and
+// holds no row for it (none at all, or one of an earlier default), either ids, GitHub's ids of
+// repository and of its owner as Dispatch's own GitHub App read them, or, where ids is nil,
+// refusal, why Dispatch records none; it answers whether it wrote the row. A project's row is
+// filled once: a later fill finds it and writes nothing, so a repository another account
+// registers under the same name after the fill never replaces the ids.
 //
 // It writes in a transaction of its own that takes the project's owner lock first, as a set of the
 // default repository does (package api's writeProjectDefaultRepository), so the two never
 // interleave: without it, a fill that read the old default could wait on a set's uncommitted row
 // and, once the set committed, replace the ids the set recorded with the old repository's.
-func FillDefaultRepositoryIDs(ctx context.Context, db Beginner, project, repository string, ids githubapp.RepositoryIDs) (*githubapp.RepositoryIDs, error) {
+func FillDefaultRepositoryIDs(ctx context.Context, db Beginner, project, repository string, ids *githubapp.RepositoryIDs, refusal string) (bool, error) {
+	var id, ownerID *int64
+	var refused *string
+	if ids != nil {
+		id, ownerID = &ids.ID, &ids.OwnerID
+	} else {
+		refused = &refusal
+	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
+		return false, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		return nil, err
+		return false, err
 	}
-	var filled githubapp.RepositoryIDs
-	recorded := &filled
+	var written string
 	err = tx.QueryRow(ctx, `
-		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
-		select p.key, p.default_repo, $3, $4 from projects p where p.key = $1 and `+defaultRepositoryIs("$2")+`
-		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id
+		insert into project_default_repo_ids (project, repo, repo_id, owner_id, refusal)
+		select p.key, p.default_repo, $3, $4, $5 from projects p where p.key = $1 and `+defaultRepositoryIs("$2")+`
+		on conflict (project) do update set repo = excluded.repo, repo_id = excluded.repo_id, owner_id = excluded.owner_id, refusal = excluded.refusal
 		where lower(project_default_repo_ids.repo) <> lower(excluded.repo)
-		returning repo_id, owner_id
-	`, project, repository, ids.ID, ids.OwnerID).Scan(&filled.ID, &filled.OwnerID)
+		returning project
+	`, project, repository, id, ownerID, refused).Scan(&written)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// No row was written: a set or fill recorded the ids of repository first, or the project
-		// no longer defaults to it.
-		if recorded, err = recordedIDs(ctx, tx, project, repository); err != nil {
-			return nil, err
-		}
+		// A set or fill wrote the row of repository first, or the project no longer defaults to it.
+		return false, nil
 	case err != nil:
-		return nil, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
+		return false, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
+		return false, fmt.Errorf("record the GitHub ids of the default repository of %s: %w", project, err)
 	}
-	return recorded, nil
+	return true, nil
 }
 
 // defaultRepositoryIs is the SQL test that a row of projects defaults to the repository the

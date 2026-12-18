@@ -3,16 +3,20 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// recordedRepositoryIDs is project LEGION's row of project_default_repo_ids: the repository its
-// ids were read for and the ids, or held false where it has none.
+// recordedRepositoryIDs is project LEGION's row of project_default_repo_ids where it holds ids: the
+// repository they were read for and the ids, or held false where it has no row or a refusal.
 func recordedRepositoryIDs(t *testing.T, rig *actionsResultsRig) (repo string, id, ownerID int64, held bool) {
 	t.Helper()
-	err := rig.database.Pool.QueryRow(t.Context(), `select repo, repo_id, owner_id from project_default_repo_ids where project = $1`, actionsProject).Scan(&repo, &id, &ownerID)
+	err := rig.database.Pool.QueryRow(t.Context(), `select repo, repo_id, owner_id from project_default_repo_ids where project = $1 and refusal is null`, actionsProject).Scan(&repo, &id, &ownerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, 0, false
 	}
@@ -20,6 +24,21 @@ func recordedRepositoryIDs(t *testing.T, rig *actionsResultsRig) (repo string, i
 		t.Fatal(err)
 	}
 	return repo, id, ownerID, true
+}
+
+// recordedRefusal is project LEGION's refusal in project_default_repo_ids, why Dispatch's fill
+// recorded no ids of its default repository, or "" where it holds none.
+func recordedRefusal(t *testing.T, rig *actionsResultsRig) string {
+	t.Helper()
+	var refusal string
+	err := rig.database.Pool.QueryRow(t.Context(), `select refusal from project_default_repo_ids where project = $1 and refusal is not null`, actionsProject).Scan(&refusal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return refusal
 }
 
 // setLegionDefaultRepository sets project LEGION's default repository to repo, nil to clear it, as a
@@ -72,8 +91,8 @@ func TestASetOfTheDefaultRepositoryRecordsItsIDs(t *testing.T) {
 // TestASetWhoseReadFailsKeepsTheIDsOfTheSameRepositoryAndDeletesThemOnAChange: through each route,
 // with GitHub refusing the App the repository's read, a set of the repository the project holds
 // already keeps the ids it recorded, while a change of the repository deletes them, as a clear
-// does, which reads nothing: a deleted row is filled again from the App's first read at the
-// results route's next write, and a kept one is never read again.
+// does, which reads nothing: a deleted row is filled again at Dispatch's next fill pass, and a kept
+// one is never read again.
 func TestASetWhoseReadFailsKeepsTheIDsOfTheSameRepositoryAndDeletesThemOnAChange(t *testing.T) {
 	t.Parallel()
 	for _, v2 := range []bool{false, true} {
@@ -111,37 +130,69 @@ func TestASetWhoseReadFailsKeepsTheIDsOfTheSameRepositoryAndDeletesThemOnAChange
 	}
 }
 
-// TestAFillAnswersEachGitHubFailureAsTheRouteDoes: for a project with no recorded ids, a read of
-// them that GitHub refuses the App for good (its 404) is 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED
-// naming the set that records them by hand, a read GitHub does not answer (its 502) is 503
-// REPOSITORY_IDS_UNREADABLE, which asks for the write again, and the write again, once GitHub
-// answers, records them and stores the result.
-func TestAFillAnswersEachGitHubFailureAsTheRouteDoes(t *testing.T) {
+// TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees: for a project with no row of
+// recorded ids, a fill pass whose read GitHub does not answer (its 502) writes nothing, so the
+// job's write is 503 REPOSITORY_IDS_UNREADABLE, which asks for the write again. A pass whose read
+// answers an id other than one Dispatch recorded for that name before (here its visibility row,
+// as after another account registered the name) records a refusal and no ids, so the write is 409
+// DEFAULT_REPOSITORY_IDS_NOT_RECORDED naming both ids and the set that records them by hand. The
+// refusal stays through a later pass that finds no disagreement: the fill writes a project's row
+// once. A person's set of the same repository while GitHub answers records the ids, and the write
+// is stored.
+func TestTheFillRecordsNoIDsGitHubDidNotAnswerOrAnIDDisagrees(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
 	forgetDefaultRepositoryIDs(t, rig)
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
-	for _, row := range []struct {
-		status int
-		answer int
-		code   string
-	}{
-		{http.StatusNotFound, http.StatusConflict, "DEFAULT_REPOSITORY_IDS_NOT_RECORDED"},
-		{http.StatusBadGateway, http.StatusServiceUnavailable, "REPOSITORY_IDS_UNREADABLE"},
-	} {
-		rig.github.mu.Lock()
-		rig.github.repositoryStatus = row.status
-		rig.github.mu.Unlock()
-		refused := rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead))
-		if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != row.answer || refusal.Code != row.code {
-			t.Fatalf("with GitHub answering the repository's read %d the write got %d %+v, want %d %s", row.status, refused.Code, refusal, row.answer, row.code)
-		}
+	write := func() *httptest.ResponseRecorder {
+		return rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead))
+	}
+	rig.github.mu.Lock()
+	rig.github.repositoryStatus = http.StatusBadGateway
+	rig.github.mu.Unlock()
+	fillPass(t, rig)
+	if refused := write(); refused.Code != http.StatusServiceUnavailable || decodeBody[refusalAnswer](t, refused).Code != "REPOSITORY_IDS_UNREADABLE" {
+		t.Fatalf("after a pass GitHub did not answer the write got %d %s, want 503 REPOSITORY_IDS_UNREADABLE", refused.Code, refused.Body.String())
+	}
+	if refusal := recordedRefusal(t, rig); refusal != "" {
+		t.Fatalf("a pass GitHub did not answer recorded the refusal %q, want nothing", refusal)
 	}
 	rig.github.mu.Lock()
 	rig.github.repositoryStatus = 0
 	rig.github.mu.Unlock()
-	stored201(t, rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
-	if _, _, _, held := recordedRepositoryIDs(t, rig); !held {
-		t.Fatal("after the write once GitHub answers the project holds no ids")
+	seedExec(t, rig.database, "an earlier id of the name", `insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at) values ($1, $2, 'PUBLIC', 0, now())`,
+		actionsRepository, specGitHubRepositoryID+7)
+	fillPass(t, rig)
+	refused := write()
+	refusal := decodeBody[refusalAnswer](t, refused)
+	hand := `dispatch api --method PUT --path /api/v1/projects/LEGION/default-repository --body '{"repo":"` + actionsRepository + `"}'`
+	if refused.Code != http.StatusConflict || refusal.Code != "DEFAULT_REPOSITORY_IDS_NOT_RECORDED" ||
+		!strings.Contains(refusal.Error, "the repository 1146927990, and Dispatch recorded that name as the repository 1146927997 before") || !strings.Contains(refusal.Error, hand) {
+		t.Fatalf("after a pass whose id disagrees the write got %d %+v, want 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED naming both ids and %s", refused.Code, refusal, hand)
+	}
+	if _, _, _, held := recordedRepositoryIDs(t, rig); held {
+		t.Fatal("a pass whose id disagrees recorded ids")
+	}
+	seedExec(t, rig.database, "no earlier id", `delete from github_repository_visibility where repository = $1`, actionsRepository)
+	fillPass(t, rig)
+	if refused := write(); refused.Code != http.StatusConflict {
+		t.Fatalf("after a later pass with no disagreement the write got %d %s, want the 409 the refusal keeps", refused.Code, refused.Body.String())
+	}
+	setLegionDefaultRepository(t, rig, false, actionsRepository)
+	stored201(t, write())
+	if repo, id, ownerID, held := recordedRepositoryIDs(t, rig); !held || repo != actionsRepository || id != specGitHubRepositoryID || ownerID != specGitHubOwnerID {
+		t.Fatalf("after a person's set the project holds %q %d %d (held %t), want %s's ids %d and %d", repo, id, ownerID, held, actionsRepository, specGitHubRepositoryID, specGitHubOwnerID)
+	}
+}
+
+// TestWithNoGitHubAppTheRefusalNamesNoStep: a Dispatch with no GitHub App records no ids, and
+// its refusal of a GitHub Actions token's result says so and names no set, since no set would
+// record them; the refusal of a recorded refusal names the set.
+func TestWithNoGitHubAppTheRefusalNamesNoStep(t *testing.T) {
+	t.Parallel()
+	var refusal *apiError
+	if !errors.As((&server{}).defaultRepositoryIDsRefusal(actionsProject, actionsRepository, ""), &refusal) ||
+		refusal.code != apicode.DefaultRepositoryIDsNotRecorded || strings.Contains(refusal.message, "dispatch api") || !strings.Contains(refusal.message, "has no GitHub App") {
+		t.Fatalf("with no App the refusal is %+v, want DEFAULT_REPOSITORY_IDS_NOT_RECORDED saying there is no App and naming no set", refusal)
 	}
 }

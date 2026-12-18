@@ -104,8 +104,8 @@ failing_example:
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
 	})
-	// The repository's ids, which the results route reads once through the App and holds each
-	// token's repository_id and repository_owner_id to.
+	// The repository as GitHub answers any read of it, with the ids the project's row of
+	// project_default_repo_ids holds (seeded with the project below) and each token carries.
 	mux.HandleFunc("GET /repos/"+repository, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":8801,"owner":{"id":8802}}`, repository)
 	})
@@ -145,8 +145,14 @@ failing_example:
 				home = filepath.Dir(filepath.Dir(filepath.Dir(path)))
 			}
 			database := storetest.Open(t)
+			// The project and the ids of its default repository, as a person's set records them: the
+			// fill that records them for a project with none runs at a process's boot, before this
+			// project exists, and the route never reads them.
 			if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`, repository); err != nil {
 				t.Fatalf("seed the project's default repository: %v", err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `insert into project_default_repo_ids (project, repo, repo_id, owner_id) values ('ACME', $1, 8801, 8802)`, repository); err != nil {
+				t.Fatalf("seed the default repository's ids: %v", err)
 			}
 			start := func(retired bool) http.Handler {
 				values := map[string]string{"DISPATCH_GITHUB_API_BASE": github, "DISPATCH_PROOF_ORIGINS": proofOnly}
