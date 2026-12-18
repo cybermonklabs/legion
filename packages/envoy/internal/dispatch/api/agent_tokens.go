@@ -413,8 +413,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // read-only gate holds to the read class: its scopes are the person scope where the row holds it,
 // and never read, which marks the credential and is no scope a route can require. A token's use is
 // written to its own row at most once a minute, so a busy agent costs its row one write a minute
-// rather than one a request. Both statements run on the system store: they resolve the caller,
-// before any viewer is read for it.
+// rather than one a request.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string

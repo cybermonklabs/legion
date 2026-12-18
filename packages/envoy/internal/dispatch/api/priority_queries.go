@@ -728,8 +728,7 @@ func backlogMoveLateral(issue, gate string) string {
 // false answer it reads again at most once a fillRecordReread, on the first request after that, so
 // a process started before the fill finished turns to the stored membership within a second of the
 // finish. A read of the record that fails answers false, since the walk answers right on any
-// store, and the next read after fillRecordReread tries again (fillRecordRead.done). The record is
-// the deployment's machinery, not the caller's content, so it is read on the system store.
+// store, and the next read after fillRecordReread tries again (fillRecordRead.done).
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
 	return s.priorityMembers.done(ctx, s.clock(), s.deps.System.PriorityMembersFillDone,
 		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")

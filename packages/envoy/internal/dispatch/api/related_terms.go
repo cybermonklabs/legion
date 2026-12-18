@@ -429,8 +429,8 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 // that refresh ends. A check that finds a project with no totals row (one created since the last
 // pass, or a server whose first pass has not reached it) calls it and picks in probe mode
 // meanwhile; many checks of that project then cost one refresh, not one each. The refresh runs on
-// the server's lifetime and the system store, bounded by one interval, by which the leased pass
-// would have refreshed the project anyway.
+// the server's lifetime, bounded by one interval, by which the leased pass would have refreshed
+// the project anyway.
 func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
 	return s.termStats.DoChan(project, func() (any, error) {
 		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
