@@ -1,12 +1,13 @@
-/** What the application shell draws when its own assets fail to download, and what it reserves
+/** @stack stub
+ *  What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
  *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row
  *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes.
  *  None of it is a claim about what the server computes, so each runs against a recording rather
- *  than against a harness (packages/dispatch/README.md, "The stubbed layer"). Three of them run
- *  with no recording at all, and take no `scene`: their page never reaches the API, because the
- *  row answers `whoami` itself or the entry chunk never loads.
+ *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of
+ *  them run with no recording at all, and take no `scene`: their page never reaches the API,
+ *  because the row answers `whoami` itself or the entry chunk never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */
@@ -18,6 +19,14 @@ import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
+
+declare global {
+  interface Window {
+    /** Whether this document began a navigation of its own; unset where the browser has no
+     *  Navigation API to say so. */
+    __dispatchNavigationBegun?: boolean;
+  }
+}
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -148,6 +157,16 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
   let entryMissing = false;
   const counts = await missEntryChunk(page, () => entryMissing, baseURL ?? "");
+  // Each document notes, from before its own scripts run, whether it began a navigation of its
+  // own: the Navigation API's `navigate` event fires in the task that begins one, the recovery's
+  // `location.reload()` included (`web/index.html`).
+  await page.addInitScript(() => {
+    if (!("navigation" in window) || !(window.navigation instanceof EventTarget)) return;
+    window.__dispatchNavigationBegun = false;
+    window.navigation.addEventListener("navigate", () => {
+      window.__dispatchNavigationBegun = true;
+    });
+  });
 
   await page.goto(`/issues/${scene.unreachable}`, { waitUntil: "commit" });
   // The issue page's code failed, reloaded the page three times, and failed again.
@@ -157,10 +176,15 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
   entryMissing = true;
   await page.reload({ waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBe(5);
-  // The recovery's reload starts from the failed-asset handler of the load that just happened,
-  // so a sixth document request would already be out; this window is four frames of margin for
-  // it, and the wall clock is the measurement because there is no reload to await.
-  await page.waitForTimeout(250);
+  // The recovery's reload would start from the entry chunk's failed-asset handler, and the
+  // document's `load` comes after that error event, so by then a reload is begun or never will
+  // be: begun and not yet committed, this document noted it; committed, its document request
+  // was counted on the way.
+  await page.waitForLoadState("load");
+  expect(
+    await page.evaluate(() => window.__dispatchNavigationBegun),
+    "the document whose entry chunk is missing began a navigation of its own, or could not say"
+  ).toBe(false);
   expect(counts).toEqual({ documents: 5, entryRequests: 5 });
   await expect(page.locator("#root")).toBeEmpty();
 });

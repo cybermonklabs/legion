@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,7 +20,7 @@ import (
 func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 	t.Parallel()
 	service, artifactID, entered, release := heldAppendService(t)
-	first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
 		t.Fatal("the document's first block has no id to repeat")
 	}
@@ -61,7 +60,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 
 	// Bob's paragraph repeats the first block's id, which is what gives the backfill something
 	// to stamp at all.
-	first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
 		t.Fatal("the document's first block has no id to repeat")
 	}

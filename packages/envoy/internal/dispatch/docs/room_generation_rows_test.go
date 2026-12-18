@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen is TD13 (dispatch://INFRA-7423, D2 and D6):
+// TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen:
 // a document whose history the build before this one wrote has no room state row, so a room that
 // loads it records generation 0 (readStoredLog, roomLoad.start). The first append of this build
 // writes the row at that same generation, which leaves the room open, and the first replacement -

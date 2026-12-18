@@ -140,7 +140,7 @@ func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStateme
 	}
 }
 
-// assertSingleTxWriterLock asserts D4 for every single-transaction room writer:
+// assertSingleTxWriterLock asserts, for one single-transaction room writer:
 // no session advisory lock on any pooled connection, and the writer takes pg_advisory_xact_lock
 // (or pg_try_advisory_xact_lock when wantTry is true) as the very first statement after `begin`
 // on a connection of wantPool.
@@ -217,7 +217,7 @@ func parkedUpdate(client crdt.ClientID) []byte {
 	return crdt.EncodeStateAsUpdateV1(other, atBase)
 }
 
-// TestNoRoomWriterHoldsASessionLockOnAPooledConnection is TD6 (dispatch://INFRA-7423, D4):
+// TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
 // every single-transaction room writer takes a transaction advisory lock as the first statement
 // after `begin` on its pool (try form for a compaction that does not wait), no room writer holds a
 // session advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
@@ -302,7 +302,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Run("browser batch", func(t *testing.T) {
 		traced, service, _, tracer, artifactID := setupTraced(t, 1)
 		server := newTestServer(t, service)
-		peer := connectPeer(t, server.URL, artifactID, "alice")
+		peer := connectWriter(t, server.URL, artifactID, "alice")
 		if err := peer.WaitForText(peerMarkdown, "Paragraph 1.\n", roomWait(t)); err != nil {
 			t.Fatalf("wait for peer sync: %v", err)
 		}
@@ -488,7 +488,7 @@ func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string)
 	})
 }
 
-// TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter is TD7 (dispatch://INFRA-7423, D4): the
+// TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter: the
 // lock key is the one the build before this one takes, hashtext(room), so the two builds exclude
 // each other while they serve one database. The test holds that build's own statement,
 // `select pg_advisory_lock(hashtext($1))`, on a connection of its own (holdDocumentLock). Every
@@ -610,7 +610,7 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 			t.Fatalf("seed the document: %v", err)
 		}
 		server := newTestServer(t, service)
-		peer := connectPeer(t, server.URL, artifactID, "alice")
+		peer := connectWriter(t, server.URL, artifactID, "alice")
 		if err := peer.WaitForText(peerMarkdown, "Paragraph 1.\n", roomWait(t)); err != nil {
 			t.Fatalf("wait for peer sync: %v", err)
 		}

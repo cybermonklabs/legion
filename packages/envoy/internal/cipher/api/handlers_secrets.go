@@ -57,6 +57,15 @@ type settingsResponse struct {
 	// file, as for a broker with no profiles file or no policy. Always written: a broker from
 	// before this field writes none.
 	Kinds []settingsKind `json:"kinds"`
+	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
+	// through PUT /v1/operator/containers/{name}: what `agent-secrets container set` reads to name
+	// the container a person stores in. It is absent on a broker that writes no container.
+	PersonDomain string `json:"person_domain,omitempty"`
+	// PersonContainers are the kinds of container BROKER_PERSON_CONTAINERS declares, each with its
+	// type, tiers, scopes and github_owners: what `agent-secrets container set` reads to refuse an
+	// undeclared kind or tier and to check a value's type before it sends it. It is absent on a
+	// broker that writes no container.
+	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
 	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
 	// by MarshalJSON: the store's and the identity providers', each documented in its own
 	// SettingsFields struct.
@@ -121,6 +130,9 @@ type settingsKind struct {
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+	if s.deps.PersonContainers.Writer != nil {
+		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
+	}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
 		for _, kind := range set.Kinds() {
@@ -216,7 +228,9 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
 // INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
 // during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
-// in force here, whichever way its request ended.
+// in force here, whichever way its request ended, and after a reread of a word's name whose own
+// read failed once the reread of the word's App had merged (policy.ErrWordNameUnread), whose 500
+// INTERNAL is that failure's.
 func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	recorder := answer.FromContext(r.Context())
@@ -263,13 +277,15 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 
 // refreshAndTell rereads name on ctx (policy.Current.RefreshOne) and tells the other pods to
 // reread it too (notifyPeers) once this pod has merged what it read: when the reread succeeded,
-// and when only its value read was cut (policy.ErrValueUnchecked), since the tags it read are in
-// force here then too. It is the one place both of the route's rereads, a session's and the one
+// when only its value read was cut (policy.ErrValueUnchecked), since the tags it read are in
+// force here then too, and when the read of a word's own name failed after the reread of the
+// word's App had merged (policy.ErrWordNameUnread), since the App's new state is in force here. It
+// is the one place both of the route's rereads, a session's and the one
 // run after a 202, decide whether the peers are told, and it hands the fan-out's caller what the
 // reread moved (policy.Lookup.Moved, Deps.NotifyReread).
 func (s *server) refreshAndTell(ctx context.Context, name string, beforeNotify func()) (policy.Lookup, error) {
 	lk, err := s.deps.Policy.RefreshOne(ctx, name)
-	if err == nil || errors.Is(err, policy.ErrValueUnchecked) {
+	if err == nil || errors.Is(err, policy.ErrValueUnchecked) || errors.Is(err, policy.ErrWordNameUnread) {
 		if beforeNotify != nil {
 			beforeNotify()
 		}
@@ -336,7 +352,9 @@ const rereadAfterAnswerTimeout = 45 * time.Second
 // of it has merged what it read into the live policy: on a session's 200, and on the answer of a
 // reread whose request ended during its value read alone (policy.ErrValueUnchecked), the 503
 // REQUEST_ENDED of a caller that went away or the 500 of a reread that passed the request bound,
-// which serves the tags it read here as a 200 would; and once a reread run after its answer
+// which serves the tags it read here as a 200 would, and of a reread of a word's name whose own
+// read failed after its App's reread had merged (policy.ErrWordNameUnread), which serves the
+// App's new state here; and once a reread run after its answer
 // (rereadAfterAnswer) has done the same. A reread that merged nothing
 // - a name no secret can carry, a request that ended before or during the metadata read, a store
 // that failed, or the 429 refuseReread wrote before any work - is nothing for a peer to copy, and

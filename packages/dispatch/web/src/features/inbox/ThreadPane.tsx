@@ -11,10 +11,8 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -23,8 +21,10 @@ import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
+import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
@@ -41,6 +41,8 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
       data-inbox-thread-subject=""
     >
       <PostPreview
+        // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
+        taskComments={EMPTY_CUT}
         className="min-w-0"
         deleted={deleted}
         lines={1}
@@ -48,6 +50,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         surface="my-reply-subject"
         tree={thread.subject_tree}
+        wholeText={!thread.subject_piece}
       />
       <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />
     </h2>
@@ -90,13 +93,29 @@ function ThreadBodyContent({
   );
 }
 
+/** What Done draws around an ask's thread in place of the thread column's own (`DonePane.tsx`):
+ *  its head, what the frame is of, and what stands under the thread - the reader's record of
+ *  their answers and replies on the ask. */
+export interface AskThreadFrame {
+  readonly after: ReactNode;
+  readonly head: ReactNode;
+  readonly label: string;
+}
+
 /** A thread that needs no document: a comment thread anchored to no text, an issue message
  *  conversation, an ask that is not a decision block, and a thread whose document the column
  *  could not open, which shows the quote the thread is anchored to in place of it. */
-function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
+function ThreadBodyPane({
+  frame,
+  ...pane
+}: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
   return (
-    <PaneFrame head={<ThreadPaneHead thread={pane.thread} />} label="Selected thread">
+    <PaneFrame
+      head={frame?.head ?? <ThreadPaneHead thread={pane.thread} />}
+      label={frame?.label ?? "Selected thread"}
+    >
       <ThreadBodyContent {...pane} />
+      {frame?.after}
     </PaneFrame>
   );
 }
@@ -119,6 +138,7 @@ function ThreadDocumentBody({
   artifactId,
   blockId,
   body,
+  frame,
   issueKey,
   loadingName,
   questionDocument,
@@ -128,6 +148,7 @@ function ThreadDocumentBody({
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
+  frame?: AskThreadFrame;
   issueKey: string | null;
   /** The document the skeleton says it is opening. */
   loadingName: string;
@@ -138,28 +159,30 @@ function ThreadDocumentBody({
 }): ReactNode {
   return (
     <DocumentPane
+      after={frame?.after}
       anchoredThread={anchoredThread}
       artifactId={artifactId}
       blockId={blockId}
       fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
       // The open-page link lands at the section only where the row's own page is the document's:
       // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
-      head={(document) => (
-        <ThreadPaneHead
-          questionDocument={document.showsDocument ? questionDocument : undefined}
-          sectionBlockId={
-            thread.kind === "comment" && thread.document === undefined
-              ? undefined
-              : document.sectionBlockId
-          }
-          thread={thread}
-        />
-      )}
+      head={(document) =>
+        frame?.head ?? (
+          <ThreadPaneHead
+            questionDocument={document.showsDocument ? questionDocument : undefined}
+            sectionBlockId={
+              thread.kind === "comment" && thread.document === undefined
+                ? undefined
+                : document.sectionBlockId
+            }
+            thread={thread}
+          />
+        )
+      }
       issueKey={issueKey}
       item={thread.thread_id}
-      label="Selected thread"
+      label={frame?.label ?? "Selected thread"}
       loadingName={loadingName}
-      onAskAnswered={noAnswer}
       paneBody={body}
     />
   );
@@ -167,18 +190,33 @@ function ThreadDocumentBody({
 
 /** The thread of an ask. A decision block's ask opens its document at its section, where the
  *  block hosts its own answer form and exchange, as an open question's does; every other ask
- *  shows its card, with its answer and its thread. */
-function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
+ *  shows its card, with its answer and its thread. Done draws an answered ask whose thread the
+ *  reader dismissed this way too, inside its own frame (`frame`). */
+export function AskThreadPane({
+  frame,
+  thread,
+}: {
+  frame?: AskThreadFrame;
+  thread: MyReplyThreadRow;
+}): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
-  const read = useQuery(askThreadQuery(thread.thread_id));
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const ask = read.data?.ask;
-  if (ask !== undefined && isDecisionAsk(ask)) {
+  const decision = ask !== undefined && isDecisionAsk(ask);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && decision && ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id,
+    "ask"
+  );
+  if (decision) {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}
         artifactId={ask.block_artifact.id}
         blockId={ask.block_id}
         body="ask"
+        frame={frame}
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
         questionDocument={
@@ -190,7 +228,7 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
       />
     );
   }
-  return <ThreadBodyPane body="ask" quote={false} thread={thread} />;
+  return <ThreadBodyPane body="ask" frame={frame} quote={false} thread={thread} />;
 }
 
 /** The reading column for a Reply or an Agent row: one body per shape the thread comes in. */
@@ -256,7 +294,3 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     />
   );
 }
-
-/** A thread's document answers nothing of the column's: an ask answered in one of its blocks is
- *  the block's own business, and the list reads its rows again on the event. */
-function noAnswer(): void {}

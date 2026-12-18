@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -222,7 +223,7 @@ func TestAJoinedWriteRightAfterARoomBatchsCommitStoresEachUpdateOnce(t *testing.
 // the stored rows past the room's cursor (readCatchUp), made once the catch-up has taken the
 // cursor's committed run - until release is called.
 type heldCatchUpRead struct {
-	Queryer
+	store.Queryer
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once

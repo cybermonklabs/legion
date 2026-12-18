@@ -13,7 +13,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 		return r.blanksAfterDefinitionItem(last, next), true
 	}
 	spaced, spacing := r.spacingAfterList(list, next)
-	if spaced != nil && spaced.Attrs["spread"] == true {
+	if spaced != nil && listSpread(spaced).Value() {
 		return spacing, true
 	}
 	// next can open on the list's next line: a list opens there whatever its first item, and so
@@ -28,7 +28,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	// (emptyItemEndsOuterItem).
 	frame := r.scope()
 	blankWouldSpread := spaced != nil && spacing == 1 ||
-		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && spacedAfter(list, false).Attrs["spread"] != true ||
+		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && !listSpread(spacedAfter(list, false)).Value() ||
 		frame.items > 0 && endsInEmptyItem(list)
 	if opensOnNextLine && blankWouldSpread {
 		return 0, true
@@ -45,7 +45,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 // one before anything else, which would continue the definition's paragraph - except after a
 // definition ending in a list no line continues (endsInClosedList), where none is.
 func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
-	if item.Attrs["spread"] == true && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
+	if listSpread(item).Value() && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
 		return definitionSpreadBlanks(next)
 	}
 	if next != nil && quoteListOrDefinition(next) || next == nil || next.Type == "list_item" || endsInClosedList(item.Children[len(item.Children)-1]) {
@@ -135,7 +135,7 @@ func (r *renderer) inQuotedTypedBlock() bool {
 }
 
 func spreadByItsOwnLines(spaced *Node, quoted, nested bool) bool {
-	if spaced.Attrs["spread"] != true {
+	if !listSpread(spaced).Value() {
 		return false
 	}
 	if spaced.Type == "list_item" {
@@ -187,7 +187,7 @@ func (r *renderer) blanksEndingQuotedList(blocks []*Node, prefix string, atFence
 	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
 		return
 	}
-	if spaced := spacedAfter(last, true); spaced.Attrs["spread"] == true && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
+	if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
 		blanks := 2
 		if item := spaced.Children[len(spaced.Children)-1]; atFence && r.inQuotedTypedBlock() && item.Children[len(item.Children)-1].Type == "blockquote" {
 			blanks = 3
@@ -261,7 +261,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 	case "heading":
 		return !holdsHardBreak(block.Children)
 	case "bullet_list", "ordered_list":
-		if block.Type == "ordered_list" && int(num(block.Attrs["order"], 1)) != 1 {
+		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
 		return !holdsOnlyAnEmptyParagraph(block.Children[0])
@@ -307,7 +307,7 @@ func continuesTable(block *Node) bool {
 	case "heading":
 		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
-		return int(num(block.Attrs["order"], 1)) != 1
+		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}
 	return false
 }
@@ -336,17 +336,17 @@ func (r *renderer) blanksAfterItem(list, item *Node) int {
 	switch last := item.Children[len(item.Children)-1]; {
 	case r.inFootnote() && quoted && isList(last):
 		// The blank lines are the list's, spacing what they would after its last item there.
-		if spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes).Attrs["spread"] == true {
+		if listSpread(spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes)).Value() {
 			return 2
 		}
 		return 0
 	case r.inFootnote():
-		if item.Attrs["spread"] == true && !spreadByItsOwnLines(item, false, false) {
+		if listSpread(item).Value() && !spreadByItsOwnLines(item, false, false) {
 			return 1
 		}
 		return 0
 	case quoted && isList(last):
-		if spaced := spacedAfter(last, true); spaced.Attrs["spread"] == true && !spreadByItsOwnLines(spaced, true, true) {
+		if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, true) {
 			return 2
 		}
 		return 0
@@ -359,7 +359,7 @@ func (r *renderer) blanksAfterItem(list, item *Node) int {
 		// Goldmark ends the list item around this list at a blank line after an empty item
 		// (emptyItemEndsOuterItem), and one after another item spreads the list as well.
 		return 0
-	case list.Attrs["spread"] == true:
+	case listSpread(list).Value():
 		return 1
 	default:
 		return 0
@@ -369,7 +369,7 @@ func (r *renderer) blanksAfterItem(list, item *Node) int {
 // spreadAtAnotherItem reports whether list is spread and one of its items but the last is neither
 // empty nor ends in a list, so that blank lines after it spread the list.
 func spreadAtAnotherItem(list *Node) bool {
-	if list.Attrs["spread"] != true {
+	if !listSpread(list).Value() {
 		return false
 	}
 	for _, item := range list.Children[:len(list.Children)-1] {

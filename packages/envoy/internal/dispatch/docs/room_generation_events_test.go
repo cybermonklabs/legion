@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestBrowserAppendsWriteNoEventsRows is TD3 (dispatch://INFRA-7423, R5): a room's batch of
+// TestBrowserAppendsWriteNoEventsRows: a room's batch of
 // browser updates writes its rows and its room state row and nothing else, so a browser typing
 // into a document costs the event log nothing however many keystrokes it sends. Fifty keystrokes
 // go through one socket with settlement held off (Settle one hour), so the only writer while they
@@ -37,7 +37,7 @@ func TestBrowserAppendsWriteNoEventsRows(t *testing.T) {
 	server := newTestServer(t, service)
 	seedServiceText(t, service, artifactID, "Base line.\n")
 
-	alice := connectPeer(t, server.URL, artifactID, "alice")
+	alice := connectWriter(t, server.URL, artifactID, "alice")
 	if err := alice.WaitForText(peerMarkdown, storedMarkdown(t, database, artifactID), roomWait(t)); err != nil {
 		t.Fatalf("the browser never received the document: %v", err)
 	}

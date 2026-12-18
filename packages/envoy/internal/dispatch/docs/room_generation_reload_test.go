@@ -106,7 +106,7 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// TestARoomReloadsWhenItsDocumentsGenerationRises is TD1 (dispatch://INFRA-7423, D8, R2):
+// TestARoomReloadsWhenItsDocumentsGenerationRises:
 // process A holds a room it loaded at cursor V and history generation 0, with a browser on it,
 // and A's room sync is not running while process B changes the stored history - so both the
 // announcements and every sweep are missed, and nothing has decided anything when B is done.

@@ -31,7 +31,7 @@ import (
 
 // roomAppendsApplication is the application_name the connections of a document room's batches
 // carry on either build: the room-appends pool sets it on its own connections (store's
-// roomAppendsApplicationName, the pools table of cmd/dispatch/README.md). It is what tells a
+// roomAppendsApplicationName). It is what tells a
 // room's batch from every other backend of the same process - a settlement's, a live write's, a
 // load's - which run on other pools.
 const roomAppendsApplication = "dispatch-room-appends"
@@ -124,7 +124,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 
 	previousParagraph := "Typed on the " + previous.name + "."
 	typeParagraph(t, previousEditor, previousParagraph)
-	previousPID, previousStatement := queuedBackend(t, builds.database, holder, roomAppendsApplication, appendInsertStatement, roomWriterWait)
+	previousPID, previousStatement := queuedBackend(t, builds.database, holder, []string{roomAppendsApplication}, appendInsertStatement, roomWriterWait)
 	if !holdsRoomLock(t, builds.database, previousPID, classid, objid) {
 		t.Fatalf("the %s's room batch, backend %d, waits for the artifact row the test holds in %q, but holds no advisory lock on the document's key: a batch that reached its insert has taken the document's room lock",
 			builds.previousName(), previousPID, previousStatement)

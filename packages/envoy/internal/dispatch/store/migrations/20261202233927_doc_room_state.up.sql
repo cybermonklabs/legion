@@ -7,10 +7,8 @@
 -- No foreign key (as doc_compaction_owed): a removal deletes the artifact's row in its own
 -- transaction (removeArtifact), and the room state row outlives it with removed set, so that a
 -- process that missed the removal reads it. The next removal deletes removed rows older than a day.
--- No backfill: reading doc_updates would cross the pre-deploy census limit, and a reader with
--- no row reads the history.
---
--- The release before this one neither reads nor writes the table; its census answers 0.
+-- No backfill: a backfill reads all of doc_updates, and a reader that finds no row reads the
+-- history, as the release before this one, which neither reads nor writes the table, does.
 create table doc_room_state (
   artifact_id uuid primary key,
   generation bigint not null default 0,

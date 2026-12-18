@@ -56,7 +56,7 @@ func replayHeadPayload(t *testing.T, database *store.Store, payload string) {
 	}
 }
 
-// TestTheHeadNotificationCarriesTheGeneration is TD11 (dispatch://INFRA-7423, D3 and D8): the
+// TestTheHeadNotificationCarriesTheGeneration: the
 // payload of a stored change carries the room generation that change left, and what this
 // process's room sync does with one. Every payload here is one a real Postgres sent while the
 // test listened - this build's from its own writes, the build before's from that build's select

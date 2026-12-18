@@ -13,7 +13,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -493,7 +492,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		// transaction (storeRepair), which is the append whose commit fails here. Its own
 		// append has landed before the failure is armed, so the settlement's commit is the
 		// next one the trigger meets.
-		first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+		first := liveTree(t, service, artifactID).Children[0].Attrs.BlockID.Value()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
 		}

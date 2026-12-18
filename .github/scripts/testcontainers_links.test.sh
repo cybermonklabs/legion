@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `testcontainers_links.py`: a command, or a test binary that starts itself, that links
-# testcontainers-go fails the check, named with its import chain; every other binary passes it.
-#
-# Each case builds Go modules under a temporary directory and runs the real script over them, so
-# the script under test is the file CI runs. A module there stands for testcontainers-go, under
-# its own module path, and the fixture module reaches it through a `replace` of a directory, so no
-# case downloads anything: every go command runs with GOPROXY=off, GOWORK=off and
-# GOTOOLCHAIN=local.
-#
-# Run from anywhere: .github/scripts/testcontainers_links.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,7 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# gofile <path> <line>...: a file of those lines, its directory made first.
 gofile() {
   local path=$1
   shift
@@ -37,8 +25,6 @@ testcontainers() {
   gofile "$root/tc/tc.go" 'package testcontainers' '' 'var Processes int' '' 'func init() { Processes = 1 }'
 }
 
-# module <root> <name>: an empty module example.com/<name> at <root>/<name> that requires the
-# stand-in through a replace of its directory.
 module() {
   local root=$1 name=$2
   gofile "$root/$name/go.mod" "module example.com/$name" '' 'go 1.22' '' \
@@ -69,8 +55,6 @@ shapes() {
     'func Under(t *testing.T) { _ = exec.Command(os.Args[0], "-test.run", t.Name()) }'
 }
 
-# run_check <directory>...: runs the script under test from $work over the given module
-# directories, and sets out (both streams) and status.
 run_check() {
   set +e
   out=$(cd "$work" && env GOFLAGS= GOPROXY=off GOWORK=off GOTOOLCHAIN=local "$checker" "$@" 2>&1)
@@ -94,8 +78,6 @@ check "counts one command and one self-starting test binary" \
 check "prints no error" "$(is "$(contains "$out" '::error::')" false)"
 
 echo "case: a command that reaches the stand-in through the rig fails, named with its chain"
-# Before the change of this check's first commit: requestseed imported the broker rig for its pod
-# client, and the rig imports storetest, which imports testpg.
 shapes "$work" command
 gofile "$work/command/cmd/seed/main.go" 'package main' '' \
   'import (' '	"example.com/command/internal/client"' '	"example.com/command/internal/rig"' ')' '' \
@@ -109,7 +91,6 @@ check "counts it" "$(contains "$out" '^command: 0 of 1 binaries link no testcont
 
 echo "case: a test binary that starts itself and links the stand-in fails; one that does not start itself passes"
 shapes "$work" tests
-# internal/rig's tests start their own binary and import testpg: refused.
 gofile "$work/tests/internal/rig/rig_test.go" 'package rig' '' \
   'import (' '	"os"' '	"os/exec"' '	"testing"' ')' '' \
   'func TestChild(t *testing.T) {' '	self, _ := os.Executable()' '	_ = exec.Command(self).Run()' '}'
@@ -229,5 +210,24 @@ run_check clean command
 check "exits 1" "$(is "$status" 1)"
 check "passes the clean one" "$(contains "$out" '^clean: 2 of 2 binaries link no testcontainers-go')"
 check "fails the other" "$(contains "$out" '^::error::command: the command example.com/command/cmd/seed links')"
+
+echo "case: the NATS image helper, which a test binary starts at most once, may link the stand-in; another command may not"
+gofile "$work/envoy/go.mod" 'module github.com/sjawhar/envoy' '' 'go 1.22' '' \
+  'require github.com/testcontainers/testcontainers-go v0.0.0' '' \
+  'replace github.com/testcontainers/testcontainers-go => ../tc'
+gofile "$work/envoy/internal/testpg/testpg.go" 'package testpg' '' \
+  'import testcontainers "github.com/testcontainers/testcontainers-go"' '' \
+  'func Count() int { return testcontainers.Processes }'
+gofile "$work/envoy/internal/testnats/cmd/natsimage/main.go" 'package main' '' \
+  'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
+gofile "$work/envoy/cmd/other/main.go" 'package main' '' \
+  'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
+run_check envoy
+check "exits 1, for the other command" "$(is "$status" 1)"
+check "says the helper is exempt" \
+  "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/testnats/cmd/natsimage is exempt: a test binary starts it at most once')"
+check "names the other command" "$(contains "$out" '^::error::envoy: the command github.com/sjawhar/envoy/cmd/other links testcontainers-go')"
+check "does not name the helper as an offender" \
+  "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/testnats/cmd/natsimage')" false)"
 
 summary "testcontainers_links.py"

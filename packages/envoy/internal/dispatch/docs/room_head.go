@@ -4,13 +4,15 @@ import (
 	"context"
 	"fmt"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The room head contract (dispatch://INFRA-7423): where a document's stored history stands, for
-// a reader that writes nothing and holds no lock. There are two reads of it, and the package's
-// own documentation (api.go) states what each answers and what a reader may rest on:
-// ReadRoomHead, one statement through the caller's transaction or pool, and
-// Service.ResidentRoomHead, the value a resident room keeps, which makes no statement at all.
+// The room head contract: where a document's stored history stands, for a reader that writes
+// nothing and holds no lock. There are two reads of it, and the package's own documentation
+// (api.go) states what each answers and what a reader may rest on: ReadRoomHead, one statement
+// through the caller's transaction or pool, and Service.ResidentRoomHead, the value a resident
+// room keeps, which makes no statement at all.
 
 // RoomHead is where a document's stored history stands as one read of it saw it.
 //
@@ -63,7 +65,7 @@ const readRoomHeadStatement = `
 //     false;
 //   - a row that records a removal, or no artifact row at all, with or without a room state row:
 //     Removed true.
-func ReadRoomHead(ctx context.Context, q Queryer, artifactID string) (RoomHead, error) {
+func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (RoomHead, error) {
 	var present, stands, removed bool
 	var generation, rowHead, storedHead int64
 	if err := q.QueryRow(ctx, readRoomHeadStatement, artifactID).
@@ -121,7 +123,7 @@ func (s *Service) raiseResidentRoomHead(room string, generation, head int64) {
 }
 
 // roomHeadWatermark is the committed room head one resident room instance keeps
-// (dispatch://INFRA-7423, Service.ResidentRoomHead): the greatest (generation, head) pair this
+// (Service.ResidentRoomHead): the greatest (generation, head) pair this
 // process has seen a committed transaction leave on the document's room state row. It is set
 // where the instance is made, to the generation and head its load read (roomLoad.start), and
 // raised afterwards by every head notification carrying a generation for the document, this

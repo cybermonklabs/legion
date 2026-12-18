@@ -332,7 +332,7 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 	}
 }
 
-// TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction is TA1 (dispatch://INFRA-7423):
+// TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction:
 // every transaction that changes a document's stored history writes doc_room_state in that same
 // transaction and announces {r,v,p,g} on dispatch_doc_head; no-write operations leave the row
 // alone; a transaction that rolls back leaves row, history, checkpoint and notifications unchanged;

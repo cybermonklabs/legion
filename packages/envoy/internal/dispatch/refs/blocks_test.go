@@ -102,7 +102,7 @@ func windowFixture(t *testing.T) pgx.Tx {
 func indexVersionAndWindow(t *testing.T, tx pgx.Tx, artifact string, version int, markdown string, blocks []model.ArtifactBlock, what string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index %s: %v", what, err)
 	}
 	if err := WriteDocumentWindows(ctx, tx, artifact, markdown, blocks); err != nil {
@@ -369,7 +369,7 @@ func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown st
 	}
 	stored := respelledVersionBlocks(t, tree, markdown, cuts)
 	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion-1, versionOneAt)
-	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}); err != nil || !won {
+	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
 		t.Fatalf("index version 1 (won %v): %v", won, err)
 	}
 	return tree, stored
@@ -382,7 +382,7 @@ func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks 
 	t.Helper()
 	versionTwoAt := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, versionTwoAt)
-	moved, won, _, err := IndexBlocks(context.Background(), tx, artifact, 2, versionTwoAt, markdown, blocks, nil, nil, text.Origins{})
+	moved, won, _, err := IndexBlocks(context.Background(), tx, artifact, 2, versionTwoAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index version 2 (won %v): %v", won, err)
 	}
@@ -690,7 +690,7 @@ func TestABlockWhoseFootnoteShapedTextBecomesAReferenceTakesTheNewVersion(t *tes
 
 	tree.Children[0].Children = []*pmdoc.Node{
 		{Type: "text", Text: "Opening paragraph, see "},
-		{Type: "footnote_reference", Attrs: pmdoc.Attrs{"label": "1"}},
+		{Type: "footnote_reference", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("1")}}},
 		{Type: "text", Text: " here."},
 	}
 	markdown, blocks := renderedBlocks(t, tree)
@@ -819,7 +819,7 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	// X keeps its id and stands alone at the top level, c's item in a new list under b.
 	x := tree.Children[0].Children[0].Children[1]
 	itemB, itemC := x.Children[0], x.Children[1]
-	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{}, Children: []*pmdoc.Node{itemC}})
+	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
 	x.Children = []*pmdoc.Node{itemB}
 	tree.Children = []*pmdoc.Node{x}
 	pmdoc.EnsureBlockIDs(tree)

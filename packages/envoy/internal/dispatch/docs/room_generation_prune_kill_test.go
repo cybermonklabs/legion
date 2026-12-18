@@ -74,8 +74,8 @@ func TestPruneInACopyOfThisProcess(t *testing.T) {
 	t.Fatalf("the prune of %s down to %d returned: the test was to kill this copy inside its second transaction", room, target)
 }
 
-// TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration is TD2 (dispatch://INFRA-7423, D2
-// and R2): a prune raises the document's history generation once, in the transaction that
+// TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration: a prune raises the document's
+// history generation once, in the transaction that
 // commits its checkpoint, and the second transaction - the one that deletes the rows above the
 // target - writes no row. So a prune killed between the two leaves a stored history that reads
 // at the target (headVersion takes the checkpoint's ceiling), a room state row at (g+1, target),

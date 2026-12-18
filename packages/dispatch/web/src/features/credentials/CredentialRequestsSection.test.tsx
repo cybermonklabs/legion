@@ -1,20 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import type { CredentialRequests } from "./pending";
+import { type CredentialRequests, useCredentialRequests } from "./pending";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -289,6 +291,38 @@ test("Dismiss on an expired row sends that record's dismissal and reads the list
   }
 });
 
+// Dismiss is held (`aria-disabled`), never disabled, from its press through the read of the list
+// that takes the row away: the dismissal's answer alone does not let it go, so it keeps the focus
+// and the press is still the cause of the row's going (`causedByReader`). Once that read settles
+// the button is let go.
+test("Dismiss stays held and keeps the focus after its dismissal lands, until the list is read again", async () => {
+  const user = userEvent.setup();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reread = Promise.withResolvers<void>();
+  const invalidate = spyOn(client, "invalidateQueries").mockReturnValue(reread.promise);
+  try {
+    renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
+    const button = screen.getByRole("button", {
+      name: "Dismiss expired secret request DEEL_API_KEY",
+    });
+    await user.click(button);
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] })
+    );
+    expect(dismiss.mock.calls).toEqual([["req-9", keyedAttempt]]);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveFocus();
+
+    await act(async () => reread.resolve());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(button).toHaveFocus();
+  } finally {
+    dismiss.mockRestore();
+  }
+});
+
 // The broker's refusal is shown under the row it names, and the list is read again, since the
 // refusal says the list the page holds is not what the broker holds.
 test("a refused dismissal shows the broker's message and reads the list again", async () => {
@@ -342,6 +376,75 @@ test("a dismissal the reader stopped says it may have been made, not that it fai
   }
 });
 
+/** The section over the list it reads itself, as the Inbox draws it (`useCredentialRequests`). */
+function ListedSection(): ReactNode {
+  return <CredentialRequestsSection credentials={useCredentialRequests()} />;
+}
+
+// `DispatchQueryClient` answers the invalidation of the idle list after a dismissal with the
+// list's own fetch, which TanStack pauses while the browser is offline, and no request deadline
+// runs while a fetch is paused. So Dismiss's hold through that read has a timer of its own, the
+// request deadline (`REQUEST_DEADLINE_MS`): Dismiss whose dismissal landed offline is let go
+// then, and the row says the list is not read yet and why. Once the network returns, the list is
+// read and the row goes.
+test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why", async () => {
+  const online = onlineManager.isOnline();
+  const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [expiredSecretRow()],
+  });
+  // The dismissal's answer, held until the case moves the clock, so what it sets off runs in `act`.
+  const dismissal = Promise.withResolvers<void>();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockImplementation(() => {
+    getPending.mockResolvedValue({ pending: [] });
+    return dismissal.promise;
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ListedSection />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const name = "Dismiss expired secret request DEEL_API_KEY";
+  const button = await screen.findByRole("button", { name });
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    onlineManager.setOnline(false);
+    await user.click(button);
+    await tick(0);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    dismissal.resolve();
+    await tick(1_000);
+    expect(client.getQueryState(["credential-pending"])?.fetchStatus).toBe("paused");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    // The dismissal landed within the second before, which is when the hold's timer started.
+    await tick(REQUEST_DEADLINE_MS - 2_000);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    await tick(2_000);
+    expect(button).not.toHaveAttribute("aria-disabled");
+    const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
+    expect(within(row).getByText(/^Couldn't load credential requests\./).textContent).toBe(
+      "Couldn't load credential requests. Dispatch could not be reached."
+    );
+
+    act(() => onlineManager.setOnline(true));
+    await tick(0);
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  } finally {
+    // The section and its reads go before the network returns, so no read paused offline goes on.
+    view.unmount();
+    client.clear();
+    onlineManager.setOnline(online);
+    realClock();
+    getPending.mockRestore();
+    dismiss.mockRestore();
+  }
+});
+
 test("renders nothing while the list loads or when it lists none, a broker-less Dispatch's answer", () => {
   for (const status of ["loading", "listed"] as const) {
     const view = renderSection({ requests: [], status });
@@ -360,7 +463,7 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
 // line carries the full id: a request's id is an unsigned claim, and a short form is shared by
 // any id with the same first eight characters.
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-1", request: null } })],
@@ -385,9 +488,9 @@ test("a row's session reads as a running session's title, linked to its live con
 // percent-encoded before it reaches the live link, or an id crafted with `/` and `..` segments
 // would navigate somewhere other than `/agents/:sessionId/live`.
 test("encodes a running session's id before building its live link", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "../../settings" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "../../settings" })])
+  );
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "../../settings", request: null } })],
@@ -404,7 +507,7 @@ test("encodes a running session's id before building its live link", async () =>
 // not running, still linked, then its full id and "isn't running" in words, with no directory or
 // machine.
 test("a row's session naming an id the agents list doesn't carry reads as not running", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -425,7 +528,7 @@ test("a row's session naming an id the agents list doesn't carry reads as not ru
 // unknown state, never not running, and the line says in words, with the full id, that it
 // couldn't check.
 test("a row's session reads as unknown while the agents list cannot be read", async () => {
-  const agents = spyOn(api, "listAgents").mockRejectedValue(new Error("envoy unavailable"));
+  const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("envoy unavailable"));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -447,7 +550,7 @@ test("a row's session reads as unknown while the agents list cannot be read", as
 // A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
 // session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: null, request: "sess-1" } })],
@@ -466,13 +569,12 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// LEGION-587's review (round 3): the whole pending-requests list reads the Agents list once,
-// never once per row. Each row mounts more than the query's 10s `staleTime` after the last, so a
-// per-row reader that refetched on mount (with already-stale cached data) would fire its own
-// request - three rows would then cost three fetches instead of the one the initial mount
-// already made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`).
-test("reads the agents list once for the whole list, not once per pending row", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+// Mount rows beyond the query's 10 s staleTime to expose per-row refetches that deduplication
+// would hide if all rows mounted together.
+test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent()])
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (requests: CredentialPendingRow[]) => (
     <MemoryRouter>
@@ -486,35 +588,40 @@ test("reads the agents list once for the whole list, not once per pending row", 
     const row1 = pendingSecretRow({ session: { enrollment: "sess-1", request: null } });
     const { rerender } = render(tree([row1]));
     await act(async () => {});
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
 
-    // A second row mounts 11s later - past the 10s staleTime.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row2 = pendingSecretRow({
       record_id: "req-2",
-      session: { enrollment: "sess-2", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2]));
     await act(async () => {});
 
-    // A third row mounts another 11s later.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row3 = pendingSecretRow({
       record_id: "req-3",
-      session: { enrollment: "sess-3", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2, row3]));
     await act(async () => {});
 
-    // Still the one fetch from the first mount: adding rows past the staleTime window never
-    // starts a second read of the shared Agents list.
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
+
+    const row4 = pendingSecretRow({
+      record_id: "req-4",
+      session: { enrollment: "sess-4", request: null },
+    });
+    rerender(tree([row1, row2, row3, row4]));
+    await act(async () => {});
+    expect(listAgentStates).toHaveBeenCalledTimes(2);
+    expect(listAgentStates.mock.calls[1]?.[0]).toEqual(["sess-1", "sess-4"]);
   } finally {
     jest.useRealTimers();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });

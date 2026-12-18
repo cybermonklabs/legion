@@ -82,10 +82,11 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", Entry: 1})
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
 	}); err != nil {
 		t.Fatalf("record the tester's phase: %v", err)
 	}
+	seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 1}, time.Time{})
 	publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester)))
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
@@ -95,8 +96,8 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	applyFact(t, pool, "github", "conflict-second", read, engine)
 	applyFact(t, pool, "api", "tester-passed", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleTester,
 		Claim: "tester-claim", Commit: read.HeadSHA, Verdict: "pass", Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
-	if issue, _, err := issueRecord(ctx, pool, runner.records, key); err != nil || issue == nil || issue.Phase != phase.Reviewing {
-		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", issue, err)
+	if recorded, err := issueRecord(ctx, pool, runner.records, key, ""); err != nil || recorded.issue == nil || recorded.issue.Phase != phase.Reviewing {
+		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", recorded.issue, err)
 	}
 
 	// The reviewer now owns the phase, but the old notice has never had a delivery attempt.

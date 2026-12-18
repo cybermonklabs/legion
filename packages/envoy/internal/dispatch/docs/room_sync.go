@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Room sync is how the envoy-dispatch processes on one Postgres learn of each other's document
@@ -27,7 +28,7 @@ import (
 //     it with its socket, so membership needs no heartbeat and nothing to collect.
 //   - one NOTIFY connection (roomSyncSender), which sends what a process announces outside a
 //     transaction of its own. It is not a connection of the shared pool, so a request holding one
-//     of that pool's transactions sends through it without taking a second (store.ErrNestedAcquire).
+//     of that pool's transactions sends through it without taking a second (poolguard.ErrNestedAcquire).
 //
 // A document's durable change is still announced inside the transaction that made it
 // (announceDocumentReplacement, appendUpdateTxClass, Ledger.announceAppends), not through the
@@ -61,11 +62,13 @@ const (
 	// issueOpenChangedChannel carries the key of an issue that was closed or reopened, sent by the
 	// trigger migration 20261101181500 puts on issues.closed_at (Service.issueOpenChanged).
 	issueOpenChangedChannel = "dispatch_issue_open_changed"
-	// documentRemovedChannel carries the bare id of a document a removal has just deleted, sent
-	// inside that removal's own transaction (AnnounceDocumentRemoved), so every process closes
-	// its room of it (Service.documentRemoved). It is a close, not a change: the row has gone,
-	// and documentHeadChannel would announce a head of 0, which a catch-up reads as a room
-	// already at the stored head and closes nothing.
+	// documentRemovedChannel carries the bare id of a document whose row a removal has just
+	// deleted (api's removeArtifact), whose retirement has just retired it, or whose delete by an
+	// earlier build has just marked it, sent inside that write's own transaction
+	// (AnnounceDocumentRemoved), so every process closes its room of it (Service.documentRemoved).
+	// It is a close, not a change: none of the three stores a version, so no head announcement
+	// (documentHeadChannel) would reach a catch-up, and a catch-up of a room already at the stored
+	// head closes nothing.
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentQueryChannel carries one process's question about a room to every other member,
 	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
@@ -99,7 +102,7 @@ const roomSyncMembersStatement = `
 // through q, so a caller inside a transaction passes that transaction and takes no second
 // connection of the pool. A process whose hub is redialing is not a member until its next
 // LISTEN stands.
-func roomSyncMembers(ctx context.Context, q Queryer) ([]string, error) {
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, roomSyncMembersStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the room-sync members: %w", err)
@@ -186,8 +189,9 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 // close or a reopen notified while the hub had no connection reached nobody. The removal lane is
 // its own, because closing a room of a row that has gone (Service.documentRemoved) must not wait
 // behind a catch-up reading another document's stored history; it reads the rows of this
-// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal notified
-// while the hub had no connection reached nobody and nothing announces it again.
+// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal or a
+// retirement notified while the hub had no connection reached nobody and nothing announces it
+// again.
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	return []roomSyncHandler{
@@ -230,7 +234,7 @@ func (r *roomSync) connected(ctx context.Context) {
 // gets a lane of its own, and what the hub calls - on its own goroutine, which must not block -
 // only queues work there.
 //
-// Each lane runs on a context with a pool hold mark of its own (store.ForConcurrentWorker). The
+// Each lane runs on a context with a pool hold mark of its own (poolguard.ForConcurrentWorker). The
 // pool's one-connection guard is per mark, so lanes sharing one would refuse each other: while
 // the catch-up lane held a transaction or an open cursor, the issue-open lane's read of the
 // issue would be taken for the same caller's second connection and refused, and the close or
@@ -259,7 +263,7 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	return func(ctx context.Context) {
 		var running sync.WaitGroup
 		for _, lane := range lanes {
-			laneCtx := store.ForConcurrentWorker(ctx)
+			laneCtx := poolguard.ForConcurrentWorker(ctx)
 			running.Add(1)
 			go func() {
 				defer running.Done()
@@ -515,10 +519,10 @@ var announceDocumentReplacementStatement = `
 // never one before it.
 //
 // The announcement is a statement, not a trigger on doc_updates, and there is no queue table: a
-// trigger or a table would need a migration, and Dispatch's pre-deploy census refuses a migration
-// touching a table at or above 1 GiB, which doc_updates is. Nothing durable is wanted of it
-// either. What a process does with it - catch up the room it holds - is worth nothing once that
-// process is gone, so rows nobody would ever read back are the whole cost of a table.
+// trigger or a table would need a migration that locks doc_updates, a table at or above 1 GiB.
+// Nothing durable is wanted of it either. What a process does with it - catch up the room it
+// holds - is worth nothing once that process is gone, so rows nobody would ever read back are the
+// whole cost of a table.
 func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64, processID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		queueAnnounceDocumentReplacement(b, room, head, processID)
@@ -548,13 +552,13 @@ func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) e
 	return writeExec(ctx, tx, "announce the document's room state", announceRoomStateStatement, room, room, processID)
 }
 
-// announceDocumentRemovedStatement writes the room state row of the document the removal has
-// just deleted ($2, the uuid the rows are keyed by) and announces the removal of it ($1, the
-// same id as text) on documentRemovedChannel. The row keeps the generation and the head it held
-// and reads removed from now on, so a process that missed the notification reads the removal
-// from the row; a document with no row yet gets one at (0, 0). Keeping the pair costs nothing
-// and loses nothing: an artifact id is a uuid no document takes again, and a room of a removed
-// document is closed on this channel rather than by a generation.
+// announceDocumentRemovedStatement writes the room state row of the document a removal has just
+// deleted ($2, the uuid the rows are keyed by) and announces the removal of it ($1, the same id
+// as text) on documentRemovedChannel. The row keeps the generation and the head it held and reads
+// removed from now on, so a process that missed the notification reads the removal from the row;
+// a document with no row yet gets one at (0, 0). Keeping the pair costs nothing and loses
+// nothing: an artifact id is a uuid no document takes again, and a room of a removed document is
+// closed on this channel rather than by a generation.
 //
 // The same statement deletes every other removed row whose removal is more than a day old. The
 // rows are kept for the readers that missed the notification, which a day outlives, and the
@@ -565,35 +569,47 @@ func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) e
 // announceDocumentHead's are.
 const announceDocumentRemovedStatement = `
 	with state as (
-		insert into doc_room_state (artifact_id, removed, removed_at) values ($2, true, now())
+		insert into doc_room_state (artifact_id, removed, removed_at) values ($2::uuid, true, now())
 		on conflict (artifact_id) do update set removed = true, removed_at = now()
 	), stale as (
 		delete from doc_room_state
-		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2
+		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2::uuid
 	)
 	select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
+// announceDocumentRetiredStatement announces a retirement ($1, the document's id) on the removal's
+// channel and writes no room state: a retired document keeps its artifact row, which a restore
+// takes out of its retirement, and its history stands, so its row stays as that history left it.
+const announceDocumentRetiredStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just deleted, and records the removal on that document's room state
-// row. The removal's transaction is package api's (removeArtifact), so this is the seam it sends
-// through: a package function taking that transaction, as the other document work a removal or
-// an upload runs inside its own transaction is (MoveApprovalAsk, WriteAskResolution,
-// RecordTaskProgress). It needs no room and no state of this process, which is what the API
-// interface's methods are for.
+// document whose row tx deletes (api's removeArtifact, the removal of an untouched document), and
+// marks its room state row removed (announceDocumentRemovedStatement). The removal's transaction
+// is package api's, so this is the seam it sends through: a package function taking that
+// transaction, as other document work a route runs inside its own transaction is
+// (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of this
+// process, which is what the API interface's methods are for. The row's write and the
+// notification are one write (write): queued on ctx's ledger when the caller joined one, so it
+// goes in the transaction's write phase in the order the caller made it, beside the removal's own
+// writes.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentReplacement gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a removal a
-// test refused, or one whose commit failed, closes nobody's room and marks no row removed -
-// nothing announces the removal of a document the store still holds.
+// Postgres delivers a notification only if the transaction that sent it commits, so a removal
+// refused, or one whose commit failed, closes nobody's room and marks no row removed - nothing
+// announces the removal of a document whose row is still live.
 //
 // The removing process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the removal evicts its own
-// room after the commit anyway (removeArtifact), which is the ordering the person at that process
-// is owed. Whichever close runs second finds the name holding no room and closes nothing
-// (Service.documentRemoved).
+// tolerated: it needs no process id in the payload and no filter, and the removal closes its own
+// room after the commit anyway (Service.Evict), which is the ordering the person at that process
+// is owed. Whichever close runs second finds the name holding no room and closes nothing.
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID, artifactID); err != nil {
-		return fmt.Errorf(writeRoomStateWhat+" and announce the document's removal: %w", err)
-	}
-	return nil
+	return writeExec(ctx, tx, writeRoomStateWhat+" and announce the document's removal", announceDocumentRemovedStatement, artifactID, artifactID)
+}
+
+// announceDocumentRetired tells every envoy-dispatch process to close its room of artifactID, the
+// document tx just retired (RetireDocument), whose mark keeps its row and refuses its socket, as
+// AnnounceDocumentRemoved does for a removal and in the same write order, and writes no room state
+// (announceDocumentRetiredStatement).
+func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, "announce the document's retirement", announceDocumentRetiredStatement, artifactID)
 }

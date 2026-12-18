@@ -153,8 +153,8 @@ func (r *roundTripRecorder) recorded() []roundTrip {
 // each the whole of one transaction that holds the document's lock: from the pipeline that begins
 // it and takes that lock (lockRoomTxStatement) to the trip that ends it, its commit or its
 // rollback (holdRoom, withRoomTx, appendRoomTx). Nothing else runs on that connection meanwhile -
-// the holder marks its context as holding the connection (store.HoldsConnection) and does all its
-// work through it - so a run is the whole cost of one such store. A room's own batch sends
+// the holder marks its context as holding the connection (poolguard.HoldsConnection) and does all
+// its work through it - so a run is the whole cost of one such store. A room's own batch sends
 // `begin` and the lock as the first two statements of one pipeline and the commit in the last of
 // another, so a run begins at the pipeline whose first statement is that `begin` and ends at the
 // trip that holds the commit. The prepare pgx sends just before a

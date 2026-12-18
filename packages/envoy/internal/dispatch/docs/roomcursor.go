@@ -78,6 +78,11 @@ type roomInstance struct {
 	// a close behind the first finds the room gone, or a room a browser loaded in the gap, and
 	// leaves it standing.
 	issueCloseStarted atomic.Bool
+	// deleteCloseStarted is taken by the first refusal of this instance's updates the gate made
+	// because the document is deleted (ErrDocumentDeleted), and that refusal alone starts the
+	// room's close (Service.refuseDeletedDocumentAppend), for the reason issueCloseStarted saves
+	// one: a goroutine and a close pass per refused keystroke.
+	deleteCloseStarted atomic.Bool
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
@@ -104,6 +109,8 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
+	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
+	guarded []byte
 	// appended are the versions took recorded before the instance existed and a commit has
 	// landed, folded into its cursor when the instance exists (start). reserved are the versions
 	// took recorded that no commit has answered for yet, kept apart from appended because the
@@ -117,7 +124,7 @@ type roomLoad struct {
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
 	// state the load took (takePreload, admissionRendering): the tree it read from it and what it
 	// rendered of that tree, which the room's load takes rather than reading and rendering the
-	// room again (takeLoaded) and hands the room's replica (keepReplica); zero when the load read
+	// room again (takeLoaded) and keeps as its first rendering (keepRendering); zero when the load read
 	// the store itself.
 	size     int
 	rendered admissionRendering
@@ -135,17 +142,20 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 	return load
 }
 
-// read records what the load's read of the store saw: the head, the version the room it loads
-// holds every update through, the generation that read saw beside it (StoredLoad), the state
-// through that head, which the room's load applies next (takeState), and rendered, what a
-// document socket's admission read and rendered of that state, when the load took that socket's
-// preload, zero when the load read the store itself (takeLoaded). The head and the generation are
-// of one read, so the room this load leaves behind stands on one history.
-func (load *roomLoad) read(head persistence.Version, generation int64, state []byte, rendered admissionRendering) {
+// read records what the load's read of the store saw, loaded: its version, the head the room it
+// loads holds every update through; its generation, the history generation that read saw beside
+// that head (StoredLoad); its update, the state through that head, which the room's load applies
+// next (takeState); and its guarded bytes, which the room restores once it is ready
+// (takeGuarded). rendered is what a document socket's admission read and rendered of that state,
+// when the load took that socket's preload, zero when the load read the store itself (takeLoaded).
+// The head and the generation are of one read, so the room this load leaves behind stands on one
+// history.
+func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.head, load.generation = int64(head), generation
-	load.state, load.size, load.rendered = state, len(state), rendered
+	load.head, load.generation = int64(loaded.Version), loaded.Generation
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
+	load.guarded = loaded.guarded
 }
 
 // takeState hands over the state the load read, once, so the record holds no copy of it for as
@@ -156,6 +166,14 @@ func (load *roomLoad) takeState() []byte {
 	state := load.state
 	load.state = nil
 	return state
+}
+
+func (load *roomLoad) takeGuarded() []byte {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	guarded := load.guarded
+	load.guarded = nil
+	return guarded
 }
 
 // takeLoaded is the size of the history the load read, and what a socket's admission read and
@@ -229,21 +247,23 @@ func (load *roomLoad) dropReservedLocked(version int64) bool {
 // history generation that read saw, with every version took recorded and a commit landed since
 // folded in, in order and only where each follows the one before, as every advance of a cursor is
 // (advanceRoomCursor), and with the reservations no commit has answered for yet in flight on its
-// cursor. The generation is set here and never moves: an instance stands on the history it
-// loaded, and a stored history at a higher generation is one it can only be closed and loaded
-// again for (historyReplaced). The load holds the instance from here, so a version appended
-// before ygo publishes the loaded room still reaches it.
+// cursor. It records deletes, the document's count of deletes as the load read it from a live row
+// (readLiveDeletes), which the gate holds every run of the instance to
+// (roomCursor.outlivedDelete). The generation is set here and never moves: an instance stands on
+// the history it loaded, and a stored history at a higher generation is one it can only be closed
+// and loaded again for (historyReplaced). The load holds the instance from here, so a version
+// appended before ygo publishes the loaded room still reaches it.
 //
 // The pair the load read is also the instance's kept room head, the committed value the contract
 // answers for a resident room (roomHeadWatermark): the read was of one snapshot of the stored
 // history and its room state row, so nothing it names is ahead of that row, and every commit
 // since raises it through the document's head notification or a catch-up's read.
-func (load *roomLoad) start() *roomInstance {
+func (load *roomLoad) start(deletes int64) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
 		hold:      roomHold{loaded: load.head},
-		cursor:    roomCursor{through: load.head, generation: load.generation},
+		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
 	}
 	for _, version := range load.appended {
@@ -285,13 +305,15 @@ func (s *Service) tookResidentVersions(room string, versions []persistence.Versi
 // the load the instance stands for, which its updates' bytes count against (classifyDrained), and
 // retired the clients the document's rebuilds retired, which the load read (readRetiredClients);
 // both are set before the instance is listed, so every reader of a listed instance reads them too.
+// deletes is the document's count of deletes the load read (readLiveDeletes), the instance's own
+// from here (roomCursor.deletes).
 //
 // It also schedules one catch-up of the instance (roomCatchUps.schedule), which waits for ygo to
 // publish it once this load hook returns (roomCatchUps.takeLoading): a load reads the store with
 // no lock, so another process's append can commit between that read and the moment this room is
 // resident, and its notification can be decided while the room is still loading, when there is no
 // room to catch up. Without this the room would be born behind with nothing left to come for it.
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}) *roomInstance {
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		// A room ygo loaded without reading the store through this service's persistence stands
@@ -299,7 +321,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 		value = s.beginRoomLoad(room)
 	}
 	load := value.(*roomLoad)
-	instance := load.start()
+	instance := load.start(deletes)
 	instance.resident, instance.retired = counted, retired
 	listResident(&s.instances, live, instance)
 	// The cleanup holds the service weakly because runtime.AddCleanup keeps a cleanup's closure
@@ -344,9 +366,11 @@ func (s *Service) cursorOf(live *crdt.Doc) *roomCursor {
 
 // residentCursorResolved waits until the cursor of the instance resident for room holds no
 // in-flight version (roomCursor.resolved), for a decision taken under the document's advisory
-// lock that reads that cursor outside a transaction's own write or flush: a version's capture
-// of the room it versions (captureLiveTextAndAuthors). A document no room of this process holds
-// waits for nothing.
+// lock that reads that instance before it has a transaction's own write or flush of it: a
+// version's capture of the room it versions (captureLiveTextAndAuthors) and a live write's
+// lookup of the room it forks from (roomToForkFrom), which read the instance's mark
+// (roomCursor.dropRefused) as well as its cursor. A document no room of this process holds waits
+// for nothing.
 func (s *Service) residentCursorResolved(ctx context.Context, room string) error {
 	live := s.srv.GetDoc(room)
 	if live == nil {
@@ -406,6 +430,80 @@ type roomCursor struct {
 	// head again. closeTaken is set once an append stored that way has asked for the instance's
 	// close (takeReplaced), so later ones do not ask again.
 	replaced, closeTaken bool
+	// refusalDropped is set once the instance's persistence has dropped an update of it that the
+	// append gate refused, for the document's delete or its closed issue (appendRoomTx,
+	// dropRefused). The instance holds that update and the store never will, and every later
+	// update of the instance can build on it, so from then on nothing of the instance is stored:
+	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
+	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
+	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
+	// comes before the gate only spares the gate its connection and lock (StoreUpdateStored,
+	// storeParked), or chooses what a writer renders from, which the gate does not judge
+	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The call whose append
+	// set it starts the instance's close once it returns, not before (refuseDeletedDocumentAppend,
+	// refuseClosedIssueAppend), and so does the writer that set it for an instance it found
+	// outlived a delete (dropOutlivedInstance); a room that loads after it is a new instance, read
+	// from the store. It sits on the cursor, which is the instance's, because every path that
+	// stores the instance's updates carries the cursor, where some carry nothing else of it (a
+	// flush, a parked append).
+	//
+	// It is set where the update is dropped, not where it is refused, and that is what keeps the
+	// rule to updates that build on the dropped one. The closed issue's other refusals drop nothing
+	// of the room's tree: a settlement's own flush that the gate refused rolls back and leaves the
+	// update queued, and a commit's parked bytes are in no tree (storeParked). After either the
+	// room's persistence still stores what the room took inside the close margin, as the close's
+	// own flush does (issueCloseStarted, which they take, says only that the close has started).
+	// The append that drops the update sets it before a writer that takes the document's advisory
+	// lock after that append can read it: under the lock for a run the gate refused, and for a run
+	// the gate cut the update from, after its commit and before that run's versions land, which
+	// such a writer waits for (appendRoomTx, roomCursor.resolved). The update leaves the room's
+	// queue only when that append's call returns (finishUpdateClass). A writer that reads the
+	// queue holds the same lock, so it reads either before the append's gate has refused the
+	// update, which its own append's gate then judges, or after the mark: it never finds the
+	// refused update still queued with no mark, which its own append's gate - lifted by the
+	// restore or the reopen it may be part of - would no longer refuse. For the document's delete
+	// the gate refuses a stale instance by its count whatever this mark says (deletes), so a
+	// writer that finds an instance that outlived the delete sets the mark itself where it chooses
+	// what to render from (dropOutlivedInstance), and the choosers and the settlement's reads then
+	// treat it as one that dropped an update.
+	refusalDropped atomic.Bool
+	// deletes is the count of the document's deletes (artifact_deletions.delete_count) as of the read the
+	// instance's room load made of a live document (readLiveDeletes), set once when the instance
+	// starts (roomLoad.start) and never changed. The document's count is raised by each delete
+	// in the transaction that sets the mark and by nothing else, so a count in the row above this
+	// one says a delete committed after the instance loaded: the instance was open when the
+	// document was deleted, and it holds what its browsers typed while it was deleted, which no
+	// restore makes safe to store. The gate refuses every run of such an instance
+	// (gateAppend, outlivedDelete), the mark of the delete itself or not, so the refusal does not
+	// depend on a close that may not have run, nor on the restore not having committed yet.
+	deletes int64
+}
+
+// outlivedDelete reports whether the document has been deleted since the instance's room loaded,
+// given deletes, the document's count as the row holds it now (appendGateRead.deletes): the
+// instance recorded a lower one when it loaded (roomCursor.deletes). False for a nil cursor, which
+// is an append no instance made.
+func (cursor *roomCursor) outlivedDelete(deletes int64) bool {
+	return cursor != nil && cursor.deletes < deletes
+}
+
+// dropRefused records that the instance's persistence is dropping an update of it the append
+// gate refused (refusalDropped). A nil cursor, an update no class was recorded for, records
+// nothing: nothing says which instance took it. The room's append calls it holding the
+// document's lock for a run the gate refused, and, for a run the gate cut the caller's update
+// from, once its commit has answered and before the run lands (appendRoomTx): a reader under
+// that lock reads the mark once the cursor holds no in-flight version (roomCursor.resolved).
+func (cursor *roomCursor) dropRefused() {
+	if cursor != nil {
+		cursor.refusalDropped.Store(true)
+	}
+}
+
+// droppedRefusal reports whether the instance has dropped an update the append gate refused
+// (refusalDropped), false for a nil cursor. The gate reads it for every run it judges
+// (gateAppend).
+func (cursor *roomCursor) droppedRefusal() bool {
+	return cursor != nil && cursor.refusalDropped.Load()
 }
 
 // advanceRoomCursor records that cursor's room instance now holds the durable update stored at
@@ -716,6 +814,12 @@ func transactionCursor(ctx context.Context, room string, cursor *roomCursor) doc
 // write renders from the store instead - it holds no room, its update commutes with whatever
 // landed since its read, and the room that loads after its publish reads the store, which holds
 // both by then.
+//
+// The gate takes the cursor its caller read here once it holds the document's advisory lock and
+// the cursor holds no in-flight version (resolvedAppendingCursor, gateAppend): a peer of the same
+// room whose append committed under that lock has landed its versions on it by then, and an
+// append that dropped a refused update under that lock has already marked the instance
+// (droppedRefusal).
 func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documentCursor {
 	if write := ledgerFrom(ctx).liveWriteFor(room); write != nil {
 		if write.point.cursor == nil {
@@ -745,21 +849,19 @@ type roomStand struct {
 	generation int64
 }
 
-// appendingStand is where appendingCursor stands, read now, and whether any cursor gates the
-// append at all: what an append made under ctx hands its gate (gateAppend). Its caller reads it
-// once it holds the document's advisory lock, so a peer of the same room whose append committed
-// under that lock has already landed its versions on the cursor.
-//
-// It waits first until that cursor holds no in-flight version (roomCursor.resolved): the lock
-// passes on at a writer's commit, so the run that writer is storing can still be unresolved when
-// this append takes the lock, and the gate reads the committed run alone.
-func appendingStand(ctx context.Context, room string, flush *RoomFlush) (stand roomStand, gated bool, err error) {
+// resolvedAppendingCursor is appendingCursor once that cursor holds no in-flight version
+// (roomCursor.resolved): the cursor an append made under ctx hands its gate (gateAppend), nil
+// when no cursor gates the append. Its caller reads it once it holds the document's advisory
+// lock. The lock passes on at a writer's commit, so the run a peer of the same room is storing
+// can still be unresolved when this append takes the lock, and the gate reads the committed run
+// alone (standOf).
+func resolvedAppendingCursor(ctx context.Context, room string, flush *RoomFlush) (documentCursor, error) {
 	cursor := appendingCursor(ctx, room, flush)
 	if cursor == nil {
-		return roomStand{}, false, nil
+		return nil, nil
 	}
 	if err := cursor.resolved(ctx); err != nil {
-		return roomStand{}, false, err
+		return nil, err
 	}
-	return standOf(cursor), true, nil
+	return cursor, nil
 }

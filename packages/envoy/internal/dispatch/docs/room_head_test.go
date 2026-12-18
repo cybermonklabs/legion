@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The room head contract (dispatch://INFRA-7423, D7, R3): the two reads of where a document's
+// The room head contract: the two reads of where a document's
 // stored history stands. ReadRoomHead answers from one statement, over every state the row and
 // the history can be in, including the two a build before this one leaves behind
 // (TestReadRoomHeadAnswersEveryRowState); Service.ResidentRoomHead answers the value a resident
@@ -24,7 +24,7 @@ import (
 // (TestTheResidentRoomHeadIsNeverAheadOfTheRow).
 
 // roomHeadThrough is ReadRoomHead through q, failing the test on an error.
-func roomHeadThrough(t *testing.T, ctx context.Context, q Queryer, artifactID, what string) RoomHead {
+func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifactID, what string) RoomHead {
 	t.Helper()
 	head, err := ReadRoomHead(ctx, q, artifactID)
 	if err != nil {
@@ -80,7 +80,7 @@ func appendAsTheBuildBefore(t *testing.T, database *store.Store, artifactID stri
 	return version
 }
 
-// TestReadRoomHeadAnswersEveryRowState is TD5 (dispatch://INFRA-7423, D7, R3): the contract's one
+// TestReadRoomHeadAnswersEveryRowState: the contract's one
 // read through the database, over every state of its table. The rows a build before this one
 // leaves are written with that build's own statements - rows in doc_updates and no
 // doc_room_state write (appendAsTheBuildBefore, pruneAsTheBuildBefore) - since what those rows
@@ -187,7 +187,7 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 		if version := appendAsTheBuildBefore(t, database, artifactID); version != head {
 			t.Fatalf("the build before appended back to version %d, want the row's head %d", version, head)
 		}
-		// D7's last row: this state cannot be told from a row that records the history, and the
+		// The contract's last row: this state cannot be told from a row that records the history, and the
 		// read says so by answering exactly that. What sees it is the bounds rule that stands
 		// beside the generation under the document's lock (historyReplaced), until a transaction
 		// of this build writes the row again.
@@ -288,12 +288,12 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	return release
 }
 
-// TestTheResidentRoomHeadIsNeverAheadOfTheRow is TD4 (dispatch://INFRA-7423, D7, R3): the value a
+// TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
 // resident room keeps, read with no statement, is the stored row or a pair that row held before
 // now, and never one it has not held. Process A holds the room; the writers are A's own browser
 // batch and process B's appends and prune.
 //
-// Each state of D7's table is a step of one of the subtests below: the load; A's batch held
+// Each state of the contract is a step of one of the subtests below: the load; A's batch held
 // between its writes and its commit, where neither the kept value nor the row has moved; that
 // batch committed and its own notification heard; B's write with A's notification not yet
 // decided, where the kept value stands behind the row; that notification decided; B's prune,

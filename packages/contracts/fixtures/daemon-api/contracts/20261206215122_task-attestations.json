@@ -1,0 +1,14 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "failedTasks",
+        "failedTasks.*"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

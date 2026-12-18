@@ -165,11 +165,11 @@ func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.L
 	return loaded.loadResult(), nil
 }
 
-// TestEveryLockedDecisionReadsTheRoomsGeneration is TD8 (dispatch://INFRA-7423, D8):
+// TestEveryLockedDecisionReadsTheRoomsGeneration:
 // process A holds a resident room at (g, V) with a browser peer and room sync running after its
 // first sweep. Each subtest replaces the stored history in SQL leaving doc_room_state at (g+1, V)
-// and doc_updates at 1..V with no notification, then drives one decision from D8 and asserts its
-// verdict and R2's outcome (A's peer socket ends and a new socket loads the new history).
+// and doc_updates at 1..V with no notification, then drives one locked decision and asserts its
+// verdict and its outcome (A's peer socket ends and a new socket loads the new history).
 func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -396,8 +396,8 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			t.Fatalf("begin RebuildTx tx: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		// RebuildTx takes the head and the generation its caller read of the history it judged
-		// (step 6). The caller here read (V, genOld), and doc_room_state now stands at genNew at
+		// RebuildTx takes the head and the generation its caller read of the history it judged.
+		// The caller here read (V, genOld), and doc_room_state now stands at genNew at
 		// that same head, so the rebuild must refuse: the history it would replace is not the one
 		// it judged.
 		_, rebuildErr := versioned.RebuildTx(ctx, tx, pair.artifactID, persistence.Version(V), genOld, seed)
