@@ -74,7 +74,8 @@
 #   --base <commit>                 check out this full commit and copy --commit's e2e files over it.
 #   --client <commit>               build this full commit's web client in the Job and serve it in
 #                                   place of the tree's: a negative control of the client alone
-#                                   (above); not with --base or a stub project.
+#                                   (above); not with --base, --commit's own commit or a stub
+#                                   project.
 #   --expect-fail <regex>           read the run as a negative control (Exit statuses, below): the
 #                                   regular expression, as jq's test reads it, that the first line
 #                                   of each failed row's first error must match.
@@ -133,8 +134,10 @@
 # the place of 0, 1 and Playwright's own status, and 2 and 3 keep their meanings:
 #
 #   0      the control held: Playwright exited 1, the report holds at least one failed row, the
-#          first error of each failed row is an assertion whose message's first line the regex
-#          matches, and no row was interrupted, skipped, flaky or not run.
+#          last result of each failed row ended failed and its first error is an assertion whose
+#          message's first line the regex matches, an assertion of a locator or a page having
+#          waited out its timeout (a `Timeout:` line) and ended on no error (no `Error: ` line
+#          after the matcher's line), and no row was interrupted, skipped, flaky or not run.
 #   1      the control did not hold; the script prints why, for each row and for the run.
 #
 # The line `PLAYWRIGHT EXIT STATUS: <n>` tells Playwright's own status apart from this script's.
@@ -218,7 +221,9 @@ usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
   --base           check out this full commit and copy --commit's files under
                    packages/dispatch/e2e/ over it: a negative control.
   --client         build this full commit's web client in the Job and serve it in place of the
-                   tree's: a negative control of the client alone; not with --base.
+                   tree's: a negative control of the client alone; not with --base, with
+                   --commit's own commit or with a stub project, whose file server serves the
+                   tree's dist.
   --expect-fail    read the run as a negative control, whose failed rows' first errors are
                    assertions whose first lines this regular expression (jq's) matches.
   --namespace      the namespace the Job is created in.
@@ -1070,27 +1075,43 @@ if [ "$total" -eq 0 ]; then
   exit 2
 fi
 if [ -n "$expect_fail" ]; then
-  # Each row's verdict in the negative control, from its outcome and the first error of its last
-  # result. The error is matched and printed without CSI sequences or any other control character
-  # but a tab and a line feed: the tested commit writes the report. An assertion's message opens
-  # with the matcher's line, `expect(<receiver>)…`, after `Error: `, or, where the assertion names
-  # a message of its own, with `Error: <that message>`, a blank line and the matcher's line.
+  # Each row's verdict in the negative control, from its outcome, the status of its last result
+  # and that result's first error. The error is matched and printed without CSI sequences or any
+  # other control character but a tab and a line feed: the tested commit writes the report. An
+  # assertion's message opens with the matcher's line, `expect(<receiver>)…`, after `Error: `, or,
+  # where the assertion names a message of its own, with `Error: <that message>`, a blank line and
+  # the matcher's line. An assertion of a locator or a page retries until its timeout, and Playwright
+  # reports an error that ends the wait, a crashed or closed page or a box never found, as that
+  # assertion failing with the same first lines; it writes `Timeout: <n>ms` after the matcher's
+  # line only where the wait ran out, and the error as an `Error: ` line. So such an assertion
+  # counts only with that Timeout line and no Error line after the matcher's line. A result that
+  # timed out or was interrupted after a soft assertion failed does not count either.
   read -r -d '' control_program << 'JQ' || true
 def shown: gsub("\u001b\\[[0-9;?]*[ -/]*[@-~]"; "") | gsub("[\\x00-\\x08\\x0b-\\x1f\\x7f]"; "");
 def first_line: split("\n")[0];
-def asserted: split("\n\n") as $p
-  | ($p[0] | test("^(Error: )?expect\\(")) or (($p[0] | startswith("Error: ")) and (($p[1] // "") | startswith("expect(")));
+def matcher: split("\n") as $l | split("\n\n") as $p
+  | if ($l[0] | test("^(Error: )?expect\\(")) then [$l[0], $l[1:]]
+    elif ($l[0] | startswith("Error: ")) and (($p[1] // "") | startswith("expect(")) then
+      ($p[1:] | join("\n\n") | split("\n")) as $m | [$m[0], $m[1:]]
+    else null end;
 [.[] | "[\(.project)] \(.at) \(.title)" as $row | (.error | if . == null then null else shown end) as $e
+  | ($e | if . == null then null else matcher end) as $m
+  | (($m // [""])[0] | test("^(Error: )?expect\\((locator|page)\\)")) as $waits
+  | (($m // [null, []])[1] | map(select(startswith("Error: "))) | first) as $ended
+  | (($m // [null, []])[1] | map(select(test("^Timeout: +[0-9]+ms$"))) | first) as $timeout
   | if .ran == 0 then {held: false, why: "did not run"}
     elif .interrupted then {held: false, why: "was interrupted"}
     elif .outcome == "flaky" then {held: false, why: "was flaky"}
     elif .outcome == "skipped" then {held: false, why: "was skipped"}
     elif .outcome == "expected" then {held: true, why: "passed"}
     elif .outcome != "unexpected" then {held: false, why: "has the outcome \(.outcome)"}
+    elif .status != "failed" then {held: false, why: "failed, and its last result ended \(.status), not failed"}
     elif $e == null then {held: false, why: "failed with no error in the report"}
-    elif ($e | asserted | not) then {held: false, why: "failed first at no assertion: \($e | first_line)"}
-    elif ($e | first_line | test($re)) then {held: true, failed: true, why: "failed first at an assertion the regex matches: \($e | first_line)"}
-    else {held: false, why: "failed first at an assertion whose first line the regex does not match: \($e | first_line)"}
+    elif $m == null then {held: false, why: "failed first at no assertion: \($e | first_line)"}
+    elif ($e | first_line | test($re) | not) then {held: false, why: "failed first at an assertion whose first line the regex does not match: \($e | first_line)"}
+    elif $waits and $ended != null then {held: false, why: "failed first at an assertion that ended on an error, not on the value it waited for: \($ended)"}
+    elif $waits and $timeout == null then {held: false, why: "failed first at an assertion of a locator or page that ended before its timeout: \($e | first_line)"}
+    else {held: true, failed: true, why: "failed first at an assertion the regex matches\(if $waits then ", having waited out its timeout (\($timeout))" else "" end): \($e | first_line)"}
     end
   | {row: $row, held, failed: (.failed // false), why}]
 JQ

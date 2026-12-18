@@ -1,5 +1,13 @@
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -11,10 +19,14 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 // status and lines, the environment of the Job's container in the manifest it created, and the
 // calls it made.
 //   - kubectl answers the gate's two `auth can-i`, the create, whose manifest it keeps, the wait's
-//     `get job` (a started Job that completed) and the cleanup's delete, and refuses any other call.
+//     `get job` (a started Job that completed), the cleanup's delete and a dry run's server dry run,
+//     and refuses any other call.
 //   - curl answers the metadata server's token, and the report object's metadata and bytes: a
 //     tarball the row builds with run.txt (Playwright's exit status), rows.txt, job.log and the
 //     JSON report Playwright writes.
+// Row j1 runs the Job's own command, read from the manifest a dry run prints, with its scratch
+// directory moved under the row's and stand-ins for git, curl, unzip, bun, go, node and ls, so it
+// checks the commands the Job's container runs rather than the manifest's words.
 // DISPATCH_SPEC_JOB_SCRIPT names another copy of the script to run, such as an older commit's.
 const script =
   process.env.DISPATCH_SPEC_JOB_SCRIPT || join(import.meta.dir, "..", "dispatch-spec-job.sh");
@@ -22,11 +34,14 @@ const scratch = temporaryDirectories("dispatch-spec-job");
 // A row's run of the script is killed at the end of the row's waits (lib/row-waits.ts), so a run
 // that hangs fails with its output.
 const waits = rowWaits(libRowBoundMs);
-const host = hostGate({ programs: ["bash", "python3", "jq", "tar", "gzip", "setsid"] });
+const host = hostGate({
+  programs: ["bash", "python3", "jq", "tar", "gzip", "setsid", "sha256sum", "ls"],
+});
 const bash = hostTool("bash") ?? "bash";
 const python = hostTool("python3") ?? "python3";
 const tar = hostTool("tar") ?? "tar";
 const realJq = hostTool("jq");
+const realLs = hostTool("ls") ?? "ls";
 
 const commit = "0123456789abcdef0123456789abcdef01234567";
 const client = "2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2";
@@ -89,6 +104,11 @@ elif words == ["delete", "job", JOB, "--ignore-not-found"]:
     call["verb"] = "delete"
     record()
     print('job.batch "%s" deleted' % JOB)
+elif words is not None and len(words) == 6 and words[:3] == ["create", "--dry-run=server", "-f"] and words[4] == "-o":
+    call["verb"] = "dry-run"
+    record()
+    print("admitted: job.batch/%s" % JOB)
+    print("spec.managedBy: kueue.x-k8s.io/multikueue")
 else:
     call["refused"] = "no answer for this call"
     record()
@@ -162,16 +182,88 @@ else:
 record()
 `;
 
-// What Playwright writes for a failed assertion, as its JSON report holds it: `Error: ` and the
-// message the assertion names, a blank line, the matcher's line in the colours of a terminal, and
-// the quoted code and the stack after them.
+// What Playwright 1.64 writes for a failed assertion of a locator, as its JSON report holds it
+// (formatMatcherMessage in playwright/lib/matchers/expect.js): `Error: ` and the message the
+// assertion names, a blank line, the matcher's line in the colours of a terminal, the Locator,
+// Expected and Received lines, `Timeout:` where the assertion waited out its timeout, an
+// `Error: ` line where the wait ended on an error (a crashed or closed page, a box never found),
+// the call log, and the quoted code and the stack after them.
 const esc = "\u001b";
 const matcher = `${esc}[2mexpect(${esc}[22m${esc}[31mlocator${esc}[39m${esc}[2m).${esc}[22mtoHaveValue${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m)${esc}[22m failed`;
 const message = "the comment box writes the bullet the newline key adds";
-const asserted = `Error: ${message}\n\n${matcher}\n\nLocator: getByRole('textbox')\nExpected: "- a\\n- "\nReceived: "- a\\n"\n\n  136 |   await page.keyboard.press("Enter");\n    at /scratch/src/packages/dispatch/e2e/textarea-list-tab.e2e.ts:137:5`;
+const quoted = `\n  136 |   await page.keyboard.press("Enter");\n    at /scratch/src/packages/dispatch/e2e/textarea-list-tab.e2e.ts:137:5`;
+const locatorAssertion = (ended: { timeout?: true; error?: string; log?: string[] }): string =>
+  `Error: ${message}\n\n${matcher}\n\nLocator: getByRole('textbox')\nExpected: "- a\\n- "\nReceived: "- a\\n"\n` +
+  (ended.timeout ? "Timeout: 15000ms\n" : "") +
+  (ended.error === undefined ? "" : `Error: ${ended.error}\n`) +
+  `\nCall log:\n  - Expect "toHaveValue" with timeout 15000ms\n${(ended.log ?? []).map((line) => `  - ${line}\n`).join("")}` +
+  quoted;
+const asserted = locatorAssertion({ timeout: true });
+const valueAssertion = `Error: ${message}\n\n${esc}[2mexpect(${esc}[22m${esc}[31mreceived${esc}[39m${esc}[2m).${esc}[22mtoBe${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m) // Object.is equality${esc}[22m\n\nExpected: 2\nReceived: 1\n${quoted}`;
+const thrown = `Error: ${message}\n    at openBox (/scratch/src/packages/dispatch/e2e/textarea-lists.ts:88:11)${quoted}`;
 const setupAssertion = `Error: ${matcher.replace("toHaveValue", "toBeVisible")}\n\nLocator: getByRole('textbox')`;
 const timedOut = "Test timeout of 30000ms exceeded.";
 const held = `^Error: ${message}$`;
+
+// Stand-ins for the programs the Job's command runs that would reach the network or build: each
+// records its arguments and working directory as one JSON line, through python3, since jq reads an
+// option such as --version among its positional arguments. bun's build:web writes the dist's
+// index.html where it runs, and the Job's bunx is bun under that name.
+const record = (file: string) =>
+  `${python} -c 'import json, os, sys; print(json.dumps({"name": os.path.basename(sys.argv[1]), "argv": sys.argv[2:], "cwd": os.path.realpath("."), "webDist": os.environ.get("DISPATCH_E2E_SERVER_WEB_DIST")}))' "$0" "$@" >> "$SPEC_TEST_RECORDS/${file}"`;
+const bunDouble = `#!${bash}
+${record("bun.jsonl")}
+if [ "$(basename "$0") $*" = "bun --version" ]; then echo 1.4.4; fi
+if [ "$(basename "$0") $*" = "bun run build:web" ]; then mkdir -p web/dist && echo '<!doctype html>' > web/dist/index.html; fi
+exit 0
+`;
+const gitDouble = `#!${bash}
+${record("git.jsonl")}
+dir=$PWD
+if [ "$1" = -C ]; then dir=$2; shift 2; fi
+while [ "$1" = -c ]; do shift 2; done
+case "$1" in
+  init) mkdir -p "\${!#}" ;;
+  remote | config | fetch | status) ;;
+  checkout) cp -R "$SPEC_TEST_TREE/." "$dir/" ;;
+  rev-parse) echo 1111111111111111111111111111111111111111 ;;
+  log) echo "commit 1111111111111111111111111111111111111111" ;;
+  *) echo "stand-in git: no answer for $*" >&2; exit 1 ;;
+esac
+`;
+const jobCurlDouble = `#!${bash}
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -H | -X | --data-binary | --retry) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+echo "$url" >> "$SPEC_TEST_RECORDS/curl.urls"
+case "$url" in
+  https://go.dev/dl/*) cp "$SPEC_TEST_GO_TARBALL" "$out" ;;
+  https://github.com/oven-sh/bun/releases/*) echo "a stand-in of bun's zip" > "$out" ;;
+  *computeMetadata*) printf '{"%s":"%s"}\\n' access_token stand-in ;;
+  https://storage.googleapis.com/upload/*) echo '{"generation":"7"}' ;;
+  *) echo "stand-in curl: no answer for $url" >&2; exit 22 ;;
+esac
+`;
+const unzipDouble = `#!${bash}
+mkdir -p "\${!#}/bun-linux-x64" && cp "$SPEC_TEST_BUN" "\${!#}/bun-linux-x64/bun" && chmod +x "\${!#}/bun-linux-x64/bun"
+`;
+const goDouble = `#!${bash}
+echo "go $* in $(pwd -P)" >> "$SPEC_TEST_RECORDS/go.calls"
+[ "$1" != version ] || echo "go version go1.27.3 linux/amd64"
+`;
+const nodeDouble = `#!${bash}
+echo v26.13.0
+`;
+const lsDouble = `#!${bash}
+if [ "$*" = /ms-playwright ]; then echo chromium-1234; else exec ${realLs} "$@"; fi
+`;
 
 interface Result {
   status: string;
@@ -341,6 +433,26 @@ function controlLines(run: Run): Record<string, string> {
   return found;
 }
 
+const verdictOf = (row137: string) =>
+  `[chromium] textarea-list-tab.e2e.ts:137 comment › bullet list keys: ${row137}`;
+const against = (why: string) => `AGAINST ${verdictOf(why)}`;
+const ok = (why: string) => `ok      ${verdictOf(why)}`;
+
+/** A negative control over one failed row, `bullet list keys` at line 137, of OUTCOME and RESULTS:
+ *  the script's exit and that row's verdict line. */
+function control(
+  id: string,
+  outcome: string,
+  results: Result[]
+): { exit: number | null; line: string | undefined } {
+  const run = runScript(id, ["--expect-fail", held], {
+    status: 1,
+    rows: [row("bullet list keys", 137, outcome, results)],
+  });
+  expectWholeRun(run);
+  return { exit: run.exit, line: run.lines.find((line) => line.includes(verdictOf(""))) };
+}
+
 host.test(
   "g1: --grep hands the Job's container the regex as DSJ_GREP, each $ doubled against Kubernetes's expansion of an env value, and the run names it",
   () => {
@@ -473,29 +585,124 @@ host.test(
   }
 );
 
+host.test("w3a: --expect-fail does not hold where a row was interrupted: exit 1", () => {
+  expect(control("w3a", "skipped", [{ status: "interrupted", errors: [] }])).toEqual({
+    exit: 1,
+    line: against("was interrupted"),
+  });
+});
+
+host.test("w3b: --expect-fail does not hold where a row was skipped: exit 1", () => {
+  expect(control("w3b", "skipped", [{ status: "skipped", errors: [] }])).toEqual({
+    exit: 1,
+    line: against("was skipped"),
+  });
+});
+
+host.test("w3c: --expect-fail does not hold where a row did not run: exit 1", () => {
+  expect(control("w3c", "skipped", [])).toEqual({ exit: 1, line: against("did not run") });
+});
+
+host.test("w3d: --expect-fail does not hold where a row was flaky: exit 1", () => {
+  expect(control("w3d", "flaky", [...failedAt(asserted), ...passed])).toEqual({
+    exit: 1,
+    line: against("was flaky"),
+  });
+});
+
 host.test(
-  "e4: --expect-fail does not hold where a row was interrupted, skipped, flaky or not run: exit 1",
+  "w1a: --expect-fail does not hold where the page crashed before the named assertion read the box: exit 1",
   () => {
-    const rows = [
-      ...threeFailed,
-      row("interrupted list keys", 206, "skipped", [{ status: "interrupted", errors: [] }]),
-      row("skipped list keys", 229, "skipped", [{ status: "skipped", errors: [] }]),
-      row("flaky list keys", 252, "flaky", [...failedAt(asserted), ...passed]),
-      row("unrun list keys", 275, "skipped", []),
-    ];
-    const run = runScript("e4", ["--expect-fail", held], { status: 1, rows });
-    expectWholeRun(run);
-    expect({ exit: run.exit, rows: controlLines(run) }).toEqual({
+    const crashed = locatorAssertion({ error: "Page crashed", log: ["Page crashed"] });
+    expect(control("w1a", "unexpected", failedAt(crashed))).toEqual({
       exit: 1,
-      rows: {
-        "137 bullet list keys": "ok",
-        "160 numbered list keys": "ok",
-        "183 task list keys": "ok",
-        "206 interrupted list keys": "AGAINST",
-        "229 skipped list keys": "AGAINST",
-        "252 flaky list keys": "AGAINST",
-        "275 unrun list keys": "AGAINST",
-      },
+      line: against(
+        "failed first at an assertion that ended on an error, not on the value it waited for: Error: Page crashed"
+      ),
+    });
+  }
+);
+
+host.test(
+  "w1b: --expect-fail does not hold where the page crashed after the named assertion read the box, which leaves no Timeout line: exit 1",
+  () => {
+    const crashed = locatorAssertion({ log: ['unexpected value "- a\\n"', "Page crashed"] });
+    expect(control("w1b", "unexpected", failedAt(crashed))).toEqual({
+      exit: 1,
+      line: against(
+        `failed first at an assertion of a locator or page that ended before its timeout: Error: ${message}`
+      ),
+    });
+  }
+);
+
+host.test(
+  "w1c: --expect-fail does not hold where the page closed during the named assertion: exit 1",
+  () => {
+    const closed = locatorAssertion({ error: "Target page, context or browser has been closed" });
+    expect(control("w1c", "unexpected", failedAt(closed))).toEqual({
+      exit: 1,
+      line: against(
+        "failed first at an assertion that ended on an error, not on the value it waited for: Error: Target page, context or browser has been closed"
+      ),
+    });
+  }
+);
+
+host.test(
+  "w1d: --expect-fail does not hold where the named assertion waited out its timeout for a box it never found: exit 1",
+  () => {
+    const missing = locatorAssertion({ timeout: true, error: "element(s) not found" });
+    expect(control("w1d", "unexpected", failedAt(missing))).toEqual({
+      exit: 1,
+      line: against(
+        "failed first at an assertion that ended on an error, not on the value it waited for: Error: element(s) not found"
+      ),
+    });
+  }
+);
+
+host.test(
+  "w1e: --expect-fail holds where the named assertion of a locator waited out its timeout on the box's value, and names that timeout: exit 0",
+  () => {
+    expect(control("w1e", "unexpected", failedAt(asserted))).toEqual({
+      exit: 0,
+      line: ok(
+        `failed first at an assertion the regex matches, having waited out its timeout (Timeout: 15000ms): Error: ${message}`
+      ),
+    });
+  }
+);
+
+host.test(
+  "w1f: --expect-fail holds where the named assertion is of a value, which waits for nothing: exit 0",
+  () => {
+    expect(control("w1f", "unexpected", failedAt(valueAssertion))).toEqual({
+      exit: 0,
+      line: ok(`failed first at an assertion the regex matches: Error: ${message}`),
+    });
+  }
+);
+
+host.test(
+  "w2: --expect-fail does not hold where a failed row's first error is a thrown error whose first line the regex matches, with no matcher line: exit 1",
+  () => {
+    expect(control("w2", "unexpected", failedAt(thrown))).toEqual({
+      exit: 1,
+      line: against(`failed first at no assertion: Error: ${message}`),
+    });
+  }
+);
+
+host.test(
+  "w5: --expect-fail does not hold where a row timed out after a soft assertion the regex matches: exit 1",
+  () => {
+    const softThenTimeout: Result[] = [
+      { status: "timedOut", errors: [{ message: asserted }, { message: timedOut }] },
+    ];
+    expect(control("w5", "unexpected", softThenTimeout)).toEqual({
+      exit: 1,
+      line: against("failed, and its last result ended timedOut, not failed"),
     });
   }
 );
@@ -526,5 +733,239 @@ host.test(
       runScript("e6-regex", ["--expect-fail", "("]),
       /--expect-fail \[\(\] is no regular expression/
     );
+  }
+);
+
+interface Container {
+  command: string[];
+  args: string[];
+  env: { name: string; value: string }[];
+}
+
+/** The Job's container in the manifest a dry run of the script prints with EXTRA. */
+function dryRunContainer(id: string, extra: string[]): Container {
+  const run = runScript(id, ["--dry-run", ...extra]);
+  const heading = "== the manifest, rendered and not created\n";
+  const start = run.stdout.indexOf(heading);
+  expect({
+    exit: run.exit,
+    refused: run.calls.filter((call) => call.refused !== undefined),
+    printed: start !== -1 ? true : `${run.stdout}${run.stderr}`,
+  }).toEqual({ exit: 0, refused: [], printed: true });
+  const text = run.stdout.slice(start + heading.length);
+  const manifest = Bun.YAML.parse(text.slice(0, text.indexOf("\n\n== "))) as {
+    spec: { template: { spec: { containers: Container[] } } };
+  };
+  const container = manifest.spec.template.spec.containers[0];
+  if (container === undefined) throw new Error(`the dry run printed no container: ${text}`);
+  return container;
+}
+
+/** TEXT as Kubernetes hands it to a container whose environment is ENV: each $$ made one $, and
+ *  each $(NAME) of ENV made its value. */
+function expanded(text: string, env: Record<string, string>): string {
+  return text.replace(/\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (found, name: string | undefined) =>
+    found === "$$" ? "$" : name !== undefined && name in env ? (env[name] as string) : found
+  );
+}
+
+interface BunCall {
+  name: string;
+  argv: string[];
+  cwd: string;
+  webDist: string | null;
+}
+
+/** CONTAINER's command run with its environment, its scratch directory moved under the row's, and
+ *  the stand-ins first on its PATH, each tree it checks out a copy of a small tree that holds the
+ *  spec and the pins the tools step reads. */
+function runJob(id: string, container: Container) {
+  const dir = scratch(id);
+  const bin = join(dir, "bin");
+  const records = join(dir, "records");
+  const tree = join(dir, "tree");
+  const root = join(dir, "scratch");
+  for (const made of [bin, records, root, join(dir, "home"), join(dir, "go-src", "go")]) {
+    mkdirSync(made, { recursive: true });
+  }
+  if (realJq !== null) symlinkSync(realJq, join(bin, "jq"));
+  const bun = join(dir, "bun-stand-in");
+  writeFileSync(bun, bunDouble, { mode: 0o755 });
+  const doubles = {
+    git: gitDouble,
+    curl: jobCurlDouble,
+    unzip: unzipDouble,
+    go: goDouble,
+    node: nodeDouble,
+    ls: lsDouble,
+  };
+  for (const [name, text] of Object.entries(doubles))
+    writeFileSync(join(bin, name), text, { mode: 0o755 });
+  const goTarball = join(dir, "go.tgz");
+  const packed = Bun.spawnSync([tar, "-C", join(dir, "go-src"), "-czf", goTarball, "go"]);
+  expect(packed.exitCode, packed.stderr.toString()).toBe(0);
+  const goSha256 = createHash("sha256").update(readFileSync(goTarball)).digest("hex");
+  const files: Record<string, string> = {
+    "packages/dispatch/e2e/textarea-list-tab.e2e.ts": "// the spec, a stand-in\n",
+    "packages/envoy/go.mod": "module stand-in\n",
+    "packages/daemon/docker/worker.Dockerfile": `ARG GO_VERSION=1.27.3\nARG GO_SHA256=${goSha256}\n`,
+    ".bun-version": "1.4.4\n",
+    ".github/scripts/ci-tools.sh": [
+      "ci_tools_field() { echo 1.4.4; }",
+      `ci_tools_digest() { echo ${"a".repeat(64)}; }`,
+      "ci_tools_verify() { return 0; }",
+      "ci_tools_source_name() { echo primary; }",
+      "",
+    ].join("\n"),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(tree, path, ".."), { recursive: true });
+    writeFileSync(join(tree, path), text);
+  }
+  const env = Object.fromEntries(
+    container.env.map((each) => [each.name, expanded(each.value, {})])
+  );
+  const lines = expanded(container.args[0] ?? "", env).split("\n");
+  expect({
+    command: container.command,
+    scratchLines: lines.filter((line) => line === "S=/scratch").length,
+  }).toEqual({ command: ["/bin/bash", "-c"], scratchLines: 1 });
+  const body = lines.map((line) => (line === "S=/scratch" ? `S=${root}` : line)).join("\n");
+  const run = Bun.spawnSync([bash, "-c", body], {
+    cwd: dir,
+    env: {
+      ...env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HOME: join(dir, "home"),
+      GCE_METADATA_HOST: "metadata.spec-test.test",
+      SPEC_TEST_RECORDS: records,
+      SPEC_TEST_TREE: tree,
+      SPEC_TEST_GO_TARBALL: goTarball,
+      SPEC_TEST_BUN: bun,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: Math.max(1, Math.floor(waits.end() - performance.now())),
+    killSignal: "SIGKILL",
+  });
+  return {
+    exit: run.exitCode,
+    stdout: run.stdout.toString(),
+    root,
+    physical: realpathSync(root),
+    bun: jsonLines<BunCall>(join(records, "bun.jsonl")),
+    git: jsonLines<{ argv: string[] }>(join(records, "git.jsonl")).map((call) => call.argv),
+  };
+}
+
+host.test(
+  "j1: the Job's command builds --client's web client in a tree of its own, serves it through DISPATCH_E2E_SERVER_WEB_DIST, and runs Playwright in --project with --grep; with none of them it runs main's command",
+  () => {
+    const grep = "comment: (bullet|numbered|task) list keys$";
+    const job = runJob(
+      "j1-client",
+      dryRunContainer("j1-client-dry", ["--client", client, "--project", "webkit", "--grep", grep])
+    );
+    const plain = runJob("j1-plain", dryRunContainer("j1-plain-dry", []));
+    const builds = (S: string): BunCall[] => [
+      { name: "bun", argv: ["--version"], cwd: `${S}/src`, webDist: null },
+      {
+        name: "bun",
+        argv: ["install", "--frozen-lockfile", "--ignore-scripts"],
+        cwd: `${S}/src`,
+        webDist: null,
+      },
+      {
+        name: "bun",
+        argv: ["run", "build:contracts"],
+        cwd: `${S}/src/packages/dispatch`,
+        webDist: null,
+      },
+      { name: "bun", argv: ["run", "build:web"], cwd: `${S}/src/packages/dispatch`, webDist: null },
+    ];
+    const playwright = (project: string, extra: string[]) => [
+      "playwright",
+      "test",
+      "--config",
+      "e2e/playwright.config.ts",
+      `--project=${project}`,
+      "--workers=1",
+      "--reporter=list,json,html,./e2e/failure-reporter.ts",
+      ...extra,
+      "e2e/textarea-list-tab.e2e.ts",
+    ];
+    const clientDist = `${job.root}/client/packages/dispatch/web/dist`;
+    const uploadedLine =
+      /^UPLOADED: gs:\/\/example-bucket\/spec-test\/[0-9a-f]{8}\/report\.tgz#7$/m;
+    expect({
+      exit: job.exit,
+      uploaded: uploadedLine.test(job.stdout) ? true : job.stdout,
+      bun: job.bun,
+      clientCheckout: job.git.filter((argv) => argv[0] === "-C"),
+      clientDistBuilt: existsSync(join(clientDist, "index.html")),
+    }).toEqual({
+      exit: 0,
+      uploaded: true,
+      bun: [
+        ...builds(job.physical),
+        {
+          name: "bun",
+          argv: ["install", "--frozen-lockfile", "--ignore-scripts"],
+          cwd: `${job.physical}/client`,
+          webDist: null,
+        },
+        {
+          name: "bun",
+          argv: ["run", "build:contracts"],
+          cwd: `${job.physical}/client/packages/dispatch`,
+          webDist: null,
+        },
+        {
+          name: "bun",
+          argv: ["run", "build:web"],
+          cwd: `${job.physical}/client/packages/dispatch`,
+          webDist: null,
+        },
+        {
+          name: "bunx",
+          argv: playwright("webkit", ["--grep", grep]),
+          cwd: `${job.physical}/src/packages/dispatch`,
+          webDist: clientDist,
+        },
+      ],
+      clientCheckout: [
+        [
+          "-C",
+          `${job.root}/client`,
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/cybermonklabs/legion",
+        ],
+        ["-C", `${job.root}/client`, "fetch", "-q", "--depth", "1", "origin", client],
+        ["-C", `${job.root}/client`, "checkout", "-q", "--detach", client],
+        ["-C", `${job.root}/client`, "log", "-1", "--format=fuller", "HEAD"],
+      ],
+      clientDistBuilt: true,
+    });
+    expect({
+      exit: plain.exit,
+      uploaded: uploadedLine.test(plain.stdout) ? true : plain.stdout,
+      bun: plain.bun,
+      clientCheckout: plain.git.filter((argv) => argv[0] === "-C"),
+    }).toEqual({
+      exit: 0,
+      uploaded: true,
+      bun: [
+        ...builds(plain.physical),
+        {
+          name: "bunx",
+          argv: playwright("chromium", []),
+          cwd: `${plain.physical}/src/packages/dispatch`,
+          webDist: null,
+        },
+      ],
+      clientCheckout: [],
+    });
   }
 );

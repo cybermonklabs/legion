@@ -31,7 +31,9 @@ Each way prints the log of the commits it read and `git status --short`, records
 
 ## The client
 
-`--client <k>` goes with `--commit <c>` alone or with `--merge-main`, never with `--base`, and with no stub project (`stub`, `stub-…`): their file server, `e2e/stub/static-server.ts`, serves the tree's own dist and reads no variable that names another.
+`--client <k>` goes with `--commit <c>` alone or with `--merge-main`, never with `--base` or with `c` itself, and with no stub project (`stub`, `stub-…`).
+A stub project loads its page from its own file server, `e2e/stub/static-server.ts`, which serves `webDistOf("a")` of `e2e/harness-processes.ts`: the dist `DISPATCH_E2E_WEB_DIST` names, or the tree's `web/dist`.
+It never reads `DISPATCH_E2E_SERVER_WEB_DIST`, the variable the Job hands `k`'s dist in, so a stub run with `--client` would test the tree's own client and read as a control of `k`'s.
 After the tree's builds, the Job fetches `k` at depth one into a repository of its own and prints its log, runs `bun install --frozen-lockfile --ignore-scripts` there with the tree's Bun, and `bun run build:contracts` and `bun run build:web` in its `packages/dispatch`.
 It hands that `web/dist` to the harness as `DISPATCH_E2E_SERVER_WEB_DIST`, which `e2e/run-server.sh` serves in place of the tree's own (`packages/dispatch/e2e/README.md`), so the tree's server and specs run against `k`'s client.
 `run.txt` records `client=` and the command with that variable before it.
@@ -127,17 +129,32 @@ A delete that fails turns a run that passed into exit 2, so the script creates n
 
 With `--expect-fail <regex>` the run is a negative control, and the script reads its verdict from the JSON report, never from what a reporter printed.
 The regular expression is jq's (`test`, Oniguruma), and the script refuses one that jq does not read before it creates anything.
-The control holds, and the script exits 0, only when Playwright exited 1, the report holds at least one failed row, the first error of each failed row's last result is an assertion whose message's first line the regular expression matches, and no row was interrupted, skipped, flaky or not run.
+The control holds, and the script exits 0, only when all of these hold:
+
+- Playwright exited 1, and the report holds at least one failed row;
+
+- the last result of each failed row ended `failed`, so a row that timed out or was interrupted after a soft assertion (`expect.soft`) failed holds no control, whatever that soft assertion said;
+
+- the first error of that result is an assertion whose message's first line the regular expression matches;
+
+- where that assertion is of a locator or a page (`expect(locator)…`, `expect(page)…`), it waited out its timeout and ended on no error: its message holds a `Timeout: <n>ms` line after the matcher's line, and no `Error: ` line after it;
+
+- and no row was interrupted, skipped, flaky or not run.
+
 A row that passed does not count against it.
 An assertion's message opens with the matcher's line, `expect(<receiver>)…`, after `Error: `, or, where the assertion names a message of its own, with `Error: <that message>`, a blank line and the matcher's line;
-a timeout, a fixture or a hook that throws, or an assertion before the one the regular expression names, such as a setup's `toBeVisible`, holds no control.
+a test timeout, a fixture or a hook that throws, a thrown error, or an assertion before the one the regular expression names, such as a setup's `toBeVisible`, holds no control.
+An assertion of a locator or a page retries until its timeout, and Playwright reports an error that ends the wait as that assertion failing, with the same first lines: a crashed or closed page, or a box never found.
+It writes `Timeout:` only where the wait ran out, and the error as an `Error: ` line after the matcher's line (`Error: Page crashed`, `Error: element(s) not found`), so the condition on an assertion of a locator or a page holds none of these as a control.
+An assertion of a value (`expect(received)…`) waits for nothing, and needs no `Timeout:` line.
 The script reads the message without its CSI sequences and without any other control character but a tab and a line feed.
 Otherwise the control does not hold, and the script exits 1, whatever Playwright exited with.
 It prints one line for each row, `ok` or `AGAINST`, with why, a line for each condition of the run that fails, and the verdict:
 
 ```text
 ======== the negative control: --expect-fail ^Error: the comment box writes the bullet the newline key adds$
-ok      [chromium] textarea-list-tab.e2e.ts:137 comment › bullet list keys: failed first at an assertion the regex matches: Error: the comment box writes the bullet the newline key adds
+ok      [chromium] textarea-list-tab.e2e.ts:137 comment › bullet list keys: failed first at an assertion the regex matches, having waited out its timeout (Timeout: 15000ms): Error: the comment box writes the bullet the newline key adds
+AGAINST [chromium] textarea-list-tab.e2e.ts:160 comment › numbered list keys: failed first at an assertion that ended on an error, not on the value it waited for: Error: Page crashed
 AGAINST [chromium] textarea-list-tab.e2e.ts:206 comment › slow list keys: failed first at no assertion: Test timeout of 30000ms exceeded.
 the negative control did not hold, so this run exits 1
 ```
