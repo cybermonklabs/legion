@@ -1,5 +1,4 @@
-import Cores.Workflow.Progress
-import Cores.Workflow.C5Frames
+import Cores.Workflow.ProgressReportRound
 
 /-!
 # Each engine write keeps the invariant within a fact (`WriteKeeps`)
@@ -24,7 +23,14 @@ pull request and whether the set holds its close), or the write gives what the t
 - a re-admission that is not an orphan's leaves every task unstarted, at place 0 waiting for nothing, which carries
   what it must in any state (`carried_unstarted`, `ledger_readmitFresh`);
 - the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
-- no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`).
+- no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`);
+- the engine's review handler and its settle of a review round (`EngineWrite.reviewHandler`, `EngineWrite.roundSettle`)
+  run the core's own round tail (`rejectedAttestation` then `returnWork`, or `approveAttestation` then `moveOn`) on a
+  task that stands at its review and is not passed, so it runs at a step: each step of the tail keeps the whole
+  invariant within the fact or wraps the effect counter (`ProgressEntry.Keeps`, `returnWork_keeps`, `moveOn_keeps`), and
+  the write's ids above 0 exclude the wrap (`invAt_reviewHandler`, `invAt_roundSettle`). The premise that the task is
+  not passed matters: `passed_round_breaks` is a passed task whose round a request for changes rejects, which the write
+  leaves passed and waiting for its attestation, outside `Ledger []`.
 -/
 
 namespace Workflow
@@ -553,6 +559,154 @@ theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s task
   · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
 
+/-! ## The review handler and the settle of a review round -/
+
+/-- A stepping's exit, read as a write's state and effects: the invariant within the fact holds of the state, or an
+effect has an id not above 0 (the counter wrapped, `ProgressEntry.Bad`). -/
+def RoundExit (P : List (String × Int64)) (p : State × List Effect) : Prop := (∃ f ∈ p.2, f.id ≤ 0) ∨ InvAt P p.1
+
+theorem roundExit_of_keeps {P : List (String × Int64)} {x : Stepping} (h : ProgressEntry.Keeps P x) :
+    RoundExit P (x.s, x.effects) := h
+
+/-- The write's effects have ids above 0, so its counter did not wrap (`ProgressEntry.Keeps.invAt`). -/
+theorem invAt_of_roundExit {P : List (String × Int64)} {p : State × List Effect} (h : RoundExit P p)
+    (hp : IdsPositive p.2) : InvAt P p.1 := by
+  rcases h with ⟨f, hf, hle⟩ | h
+  · have := hp f hf
+    rw [Int64.lt_iff_toInt_lt] at this
+    rw [Int64.le_iff_toInt_le] at hle
+    simp at this hle
+    omega
+  · exact h
+
+/-- A task that stands at its review (`standing`, `Stepping.lean:148-155`) and is not passed runs at a step. -/
+theorem standing_running {t : Task} (hs : standing t = Reviewing) (hp : t.state ≠ TaskPassed) :
+    t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true := by
+  unfold standing at hs
+  by_cases hr : t.state = TaskRunning
+  · refine ⟨hr, ?_⟩
+    have hc : (t.state == TaskRunning || t.state == TaskPassed) = true := by simp [hr]
+    simp only [hc, ↓reduceIte] at hs
+    rcases hst : stepAt t t.«at» with ⟨step, ok⟩
+    rw [hst] at hs
+    dsimp only at hs
+    cases ok
+    · simp only [Bool.false_eq_true, ↓reduceIte] at hs
+      exact absurd hs (by decide)
+    · rfl
+  · exfalso
+    have hc : (t.state == TaskRunning || t.state == TaskPassed) = false := by simp [hr, hp]
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at hs
+    split at hs
+    · exact absurd hs (by decide)
+    split at hs
+    · exact absurd hs (by decide)
+    split at hs
+    · exact absurd hs (by decide)
+    · exact absurd hs (by decide)
+
+/-- The tail both review writes run once the round's task `t` (at index `ti`) stands at its review, running at a step
+(`reviewHandler`, `ReviewHandler.lean:62-77`; `roundSettle`, `Fact.lean`): a rejection that returns work writes the
+failing evidence and returns the task (`returnWork_keeps`), an approval writes the passing evidence and moves the task
+on (`moveOn_keeps`), and every other exit is a stepping the tail reached by evidence writes alone. Each exit keeps the
+invariant within the fact, its exemptions as they were, or wrapped the counter. -/
+theorem roundExit_tail {P : List (String × Int64)} {s : State} {st : Stepping} {ti : Nat} {t : Task} {row : Row}
+    (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length) (ht : st.s.tasks.getD ti default = t)
+    (hr : t.state = TaskRunning) (hok : (stepAt t t.«at»).2 = true) (carried : Handoff) (r : Round) :
+    RoundExit P (if r.outcome == .roundRejected then
+      (if s.lingers then (st.s, st.effects) else
+        match rejectedAttestation st t row with
+        | (returns, st) => if !returns then (st.s, st.effects) else
+          ((returnWork st ti 0 carried r.body default default).s,
+            (returnWork st ti 0 carried r.body default default).effects))
+    else if r.outcome == .roundApproved then
+      match approveAttestation st t row with
+      | (approves, st) => if !approves then (st.s, st.effects) else
+        ((moveOn st ti carried default default).s, (moveOn st ti carried default default).effects)
+    else (st.s, st.effects)) := by
+  have frj : ProgressEntry.Fr st (rejectedAttestation st t row).2 :=
+    ProgressReport.fr_evidenceOnly (rejectedAttestation_shape st t row).1
+  have fra : ProgressEntry.Fr st (approveAttestation st t row).2 :=
+    ProgressReport.fr_evidenceOnly (approveAttestation_shape st t row).1
+  rcases hR : rejectedAttestation st t row with ⟨ret, st1⟩
+  rcases hA : approveAttestation st t row with ⟨app, st2⟩
+  rw [hR] at frj
+  rw [hA] at fra
+  obtain ⟨j1, j2, j3, j4⟩ := ProgressReport.fr_task_at frj ti
+  obtain ⟨a1, a2, a3, a4⟩ := ProgressReport.fr_task_at fra ti
+  subst ht
+  dsimp only
+  split
+  · split
+    · exact roundExit_of_keeps h
+    split
+    · exact roundExit_of_keeps (h.fr frj)
+    · exact roundExit_of_keeps (ProgressEntry.returnWork_keeps (h.fr frj) (by rw [j4]; exact hi)
+        ⟨by rw [j1]; exact hr, by rw [j2, Rows.stepAt_congr j3]; exact hok⟩
+        (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx) _ _ _ _)
+  · split
+    · split
+      · exact roundExit_of_keeps (h.fr fra)
+      · exact roundExit_of_keeps (ProgressEntry.moveOn_keeps (h.fr fra) (by rw [a4]; exact hi)
+          (Or.inl ⟨by rw [a1]; exact hr, by rw [a2, Rows.stepAt_congr a3]; exact hok⟩) (fun _ hx _ => hx) _ _ _)
+    · exact roundExit_of_keeps h
+
+/-- The index `taskIndex` finds, where it finds the task, is an index of the list. -/
+theorem index_lt {l : List Task} {id : String} {ti : Nat} (hx : taskIndex l id = (ti, true)) : ti < l.length := by
+  have := C5Frames.taskIndex_found (l := l) (id := id) (by rw [hx])
+  rw [hx] at this
+  exact this.1
+
+/-- **The review handler keeps the invariant within a fact**: where its task's round stands, the decision's row write
+keeps every field the invariant reads (`fr_rows`), and the round's tail keeps it (`roundExit_tail`). -/
+theorem invAt_reviewHandler {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
+    (hI : InvAt P s) (hp : (s.tasks.getD (taskIndex s.tasks v.task).1 default).state ≠ TaskPassed)
+    (hids : IdsPositive (Workflow.reviewHandler s «at» v).2) : InvAt P (Workflow.reviewHandler s «at» v).1 := by
+  refine invAt_of_roundExit ?_ hids
+  unfold Workflow.reviewHandler
+  generalize hx : taskIndex s.tasks v.task = x at hp
+  obtain ⟨ti, found⟩ := x
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inr hI
+  rename_i hg
+  have hf : found = true := by
+    cases found
+    · simp at hg
+    · rfl
+  subst hf
+  have hst : standing (s.tasks.getD ti default) = Reviewing := by simpa using hg
+  obtain ⟨hrun, hok⟩ := standing_running hst hp
+  refine roundExit_tail (st := { s := { s with rows := putRow s.rows { rowAt s.rows (s.tasks.getD ti default).id
+      (rolePlace (s.tasks.getD ti default) Reviewer) Reviewer with decision := { (default : ReviewDecision) with
+        state := v.state, head := v.head, body := v.body, person := v.person } } }, effects := [], «at» })
+    ?_ (index_lt hx) rfl hrun hok _ _
+  exact ProgressEntry.Keeps.fr (ProgressEntry.Keeps.start (st := { s := s, effects := [], «at» }) hI)
+    (ProgressEntry.fr_rows { s := s, effects := [], «at» } _)
+
+/-- **The settle of a review round keeps the invariant within a fact**: where its task's round stands, the round's tail
+keeps it (`roundExit_tail`). -/
+theorem invAt_roundSettle {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
+    (hI : InvAt P s) (hp : (s.tasks.getD (taskIndex s.tasks task).1 default).state ≠ TaskPassed)
+    (hids : IdsPositive (roundSettle s «at» task).2) : InvAt P (roundSettle s «at» task).1 := by
+  refine invAt_of_roundExit ?_ hids
+  unfold roundSettle
+  generalize hx : taskIndex s.tasks task = x at hp
+  obtain ⟨ti, found⟩ := x
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inr hI
+  rename_i hg
+  have hf : found = true := by
+    cases found
+    · simp at hg
+    · rfl
+  subst hf
+  have hst : standing (s.tasks.getD ti default) = Reviewing := by simpa using hg
+  obtain ⟨hrun, hok⟩ := standing_running hst hp
+  exact roundExit_tail (st := { s := s, effects := [], «at» }) (ProgressEntry.Keeps.start hI) (index_lt hx) rfl hrun hok
+    _ _
+
 /-! ## Every write -/
 
 end Writes
@@ -562,6 +716,7 @@ Q R` after which the contract, the absence of holds and the running steps hold l
 s'`. -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
+  have hI0 := hI
   obtain ⟨hC, -, hL, -⟩ := hI
   refine ⟨hC', hN', ?_, hO'⟩
   have hN : (s.tasks.map (·.id)).Nodup := hC.1.1
@@ -569,7 +724,7 @@ theorem writeKeeps : WriteKeeps := by
       x ∉ (P ++ Q).filter (fun p => p ∉ ([] : List (String × Int64))) → x ∉ P ∧ x ∉ ([] : List (String × Int64)) :=
     fun _ hx => ⟨(Writes.not_mem_append_filter hx).1, List.not_mem_nil⟩
   cases hW with
-  | readAnswer i inputs _ => exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs) hnil hL
+  | readAnswer i inputs _ => exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i _) hnil hL
   | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
   | runEnd r _ hover =>
@@ -582,9 +737,111 @@ theorem writeKeeps : WriteKeeps := by
   | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
+  | reviewHandler «at» v hp hids =>
+    exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1)
+      (Writes.invAt_reviewHandler hI0 hp hids).2.2.1
+  | roundSettle «at» task hp hids =>
+    exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1)
+      (Writes.invAt_roundSettle hI0 hp hids).2.2.1
 
 /-- info: 'Workflow.Progress.writeKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms writeKeeps
+
+/-! ## The premise that the round's task is not passed matters -/
+
+namespace Writes.PassedRound
+
+local instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+set_option synthInstance.maxSize 1024 in
+local instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
+
+/-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
+local macro "inv_decide" : tactic => `(tactic| (
+  try unfold Contract
+  try unfold Rows.Contract
+  try unfold Rows.ImplementsAtSteps
+  try unfold OneMerge
+  try unfold OwesApart
+  try unfold EntriesBelow
+  try unfold RunsApart
+  try unfold NoHolds
+  try unfold Ledger
+  try unfold Occupants
+  repeat' apply And.intro
+  all_goals decide +kernel))
+
+def implStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "impl", implements := true }
+
+def reviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "rev", attests := true }
+
+/-- `a` implements; done at `a1`. -/
+def inputA : Task :=
+  { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "a1" }
+
+/-- `m` implements nothing; its line is one review that attests `a`, which it needs, joined at `a1`; it passed there,
+so it stands at that review (`standing` reads a passed task's step). -/
+def passedM : Task :=
+  { (default : Task) with
+    id := "m", line := [reviewStep], «at» := 1, state := TaskPassed, needs := ["a"], passedHead := "m1",
+    joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1 }
+
+/-- An attesting plan of the two tasks. -/
+def before : State :=
+  { (default : State) with attests := true, runningAgentsKnown := true, tasks := [inputA, passedM] }
+
+/-- A review of `m` requesting changes at `a1`. -/
+def changes : ReviewFact :=
+  { task := "m", state := DecisionChangesRequested, head := "a1", body := "a is wrong", person := false }
+
+/-- The state the review handler leaves. -/
+def after : State := (Workflow.reviewHandler before 100 changes).1
+
+/-- The plan's needs: `a` below `m`. -/
+def rank (id : String) : Nat := if id == "m" then 1 else 0
+
+/-- **The passed task's round.** From `before`, which keeps the invariant, the handler takes the request for changes on
+`m`, passed: it fails `a` at `a1` and returns it (running at its implementation), and leaves `m` passed and waiting for
+its attestation (`returnAttested`'s `waitAttestation`), which `Carried` refuses. The written state meets the contract,
+holds no hold and its running steps, its ids are above 0, and it fails `Ledger []`: only the premise that the round's
+task is not passed (`record.PhaseAt` reads a passed task done, `record/plan.go:767-770`) excludes it. -/
+theorem passed_round_breaks :
+    Inv before ∧ (before.tasks.getD (taskIndex before.tasks changes.task).1 default).state = TaskPassed ∧
+      IdsPositive (Workflow.reviewHandler before 100 changes).2 ∧
+      Contract after ∧ NoHolds after ∧ Occupants after ∧ ¬ Ledger [] after ∧
+      (after.tasks.getD 1 default).state = TaskPassed ∧ (after.tasks.getD 1 default).wait = WaitAttestation ∧
+      (after.tasks.getD 0 default).state = TaskRunning := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    first | (unfold IdsPositive; decide +kernel) | (unfold Ledger; decide +kernel) | inv_decide
+
+/-- `WriteKeeps`' review-handler case without the premise that the round's task is not passed is false. -/
+theorem passed_round_refutes :
+    ¬ ∀ (s : State) («at» : Core.Time) (v : ReviewFact), InvAt [] s →
+      IdsPositive (Workflow.reviewHandler s «at» v).2 → Contract (Workflow.reviewHandler s «at» v).1 →
+      NoHolds (Workflow.reviewHandler s «at» v).1 → Occupants (Workflow.reviewHandler s «at» v).1 →
+      Ledger [] (Workflow.reviewHandler s «at» v).1 := by
+  intro h
+  obtain ⟨hI, -, hids, hC, hN, hO, hL, -⟩ := passed_round_breaks
+  exact hL (h before 100 changes hI hids hC hN hO)
+
+end Writes.PassedRound
+
+/--
+info: 'Workflow.Progress.Writes.PassedRound.passed_round_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.PassedRound.passed_round_breaks
+/--
+info: 'Workflow.Progress.Writes.PassedRound.passed_round_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.PassedRound.passed_round_refutes
+/-- info: 'Workflow.Progress.Writes.invAt_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Writes.invAt_reviewHandler
+/-- info: 'Workflow.Progress.Writes.invAt_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Writes.invAt_roundSettle
 
 end Progress
 end Workflow

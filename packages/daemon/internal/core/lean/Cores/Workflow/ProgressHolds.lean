@@ -1,4 +1,4 @@
-import Cores.Workflow.Progress
+import Cores.Workflow.ProgressWrites
 
 /-!
 # ProgressHolds: each hold `NoHolds` excludes, against progress (INFRA-6532)
@@ -22,10 +22,12 @@ the old reading and the new.
 - (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
 - (4) `held` (R42): no state that meets `Ledger []` has a task in `held`, `held_for_children` or `awaiting_children`
   (`ledger_unheld`), so these three parts of `NoHolds` add nothing to `Inv`; (2) and (3) reach the last two through
-  `beneath`, `resting` and `openChildren`. No engine write puts a task in one of those states (`write_keeps_unheld`),
-  and no rule file of the copy writes `held`; they only read it (`Step.lean:55, 95, 774`, `Stepping.lean:152, 301`). A
-  held task has no next move (`stopped_no_move`), shown on a state outside `Ledger []`: `held_cx`, control
-  `held_control`.
+  `beneath`, `resting` and `openChildren`. No engine write from a state that keeps the invariant within a fact puts a
+  task in one of those states (`write_keeps_unheld`); the review handler and the settle of a review round move a task as
+  the core does, so where `beneath`, `resting` or `openChildren` stands they put it there as (2) and (3) do
+  (`review_holds_cx`). No rule file of the copy writes `held`; they only read it (`Step.lean:55, 95, 774`,
+  `Stepping.lean:152, 301`). A held task has no next move (`stopped_no_move`), shown on a state outside `Ledger []`:
+  `held_cx`, control `held_control`.
 - (5) An agent held by children (R29): no progress counterexample. The held start of a task whose agent is held by
   children stays held after every fact (`agentWaitReady`, `Step.lean:163-164`), yet M2 holds of it, since no occupant
   and no earlier held start holds its agent: `agent_held_moves`; control `agent_free_control`. What refutes this hold
@@ -399,10 +401,14 @@ theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld 
   rcases ((h t ht).2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
-/-- No engine write puts a task in a held state: each keeps every task's state, moves one task to running or to
-verifying or done, or (a fresh re-admission) leaves every task running at place 0. -/
-theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (h : ∀ t ∈ s.tasks, Unheld t) : ∀ t ∈ s'.tasks, Unheld t := by
+/-- No engine write from a state that keeps the invariant within a fact puts a task in a held state: each keeps every
+task's state, moves one task to running or to verifying or done, or (a fresh re-admission) leaves every task running at
+place 0; the review handler and the settle of a review round keep the whole invariant (`Writes.invAt_reviewHandler`,
+`Writes.invAt_roundSettle`), whose `NoHolds` holds no task held. -/
+theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
+    (hI : InvAt P s) : ∀ t ∈ s'.tasks, Unheld t := by
+  have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
+    ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
   cases hw with
   | readAnswer i inputs _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
   | joinAnswer i head inputs _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
@@ -436,6 +442,45 @@ theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : E
     · exact unheld_set h (isDone_unheld hf)
     · exact unheld_set h (running_unheld hr)
   | wanted out => exact h
+  | reviewHandler «at» v hp hids =>
+    intro t ht
+    have hN := (Writes.invAt_reviewHandler hI hp hids).2.1.2.2.2.2.1 t ht
+    exact ⟨hN.1, hN.2.1, hN.2.2.1⟩
+  | roundSettle «at» task hp hids =>
+    intro t ht
+    have hN := (Writes.invAt_roundSettle hI hp hids).2.1.2.2.2.2.1 t ht
+    exact ⟨hN.1, hN.2.1, hN.2.2.1⟩
+
+/-- A review step that attests nothing (the retro after it is `retroStep`). -/
+def reviewPlain : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "L-1/reviewer" }
+
+/-- Task `a` at its review, before its retro, waiting for nothing; its own pull request merged; an issue beneath. -/
+def reviewBeneath : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", runningAgentsKnown := true,
+    beneath := ["L-8"],
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h1", task := "a" },
+    tasks := [{ (default : Task) with id := "a", line := [reviewPlain, retroStep], «at» := 1, state := TaskRunning }] }
+
+/-- The approval of `a`'s pull request at `h1`. -/
+def approval : ReviewFact := { task := "a", state := DecisionApproved, head := "h1", body := "", person := false }
+
+/-- **The review writes move a task as the core does.** From `reviewBeneath`, where no task is held but an issue
+beneath stands (`NoHolds` fails in its part `beneath = []` alone), the review handler takes the approval of `a`, which is
+not passed and mints ids above 0: `a` moves on to its retro, which the issue beneath holds (`holdsStart`,
+`retroHoldOf`): held for children. So `write_keeps_unheld` reads the invariant of its start, whose `NoHolds` excludes
+the trees' holds. -/
+theorem review_holds_cx :
+    (∀ t ∈ reviewBeneath.tasks, Unheld t) ∧ ¬ NoHolds reviewBeneath ∧
+    EngineWrite reviewBeneath (Workflow.reviewHandler reviewBeneath 300 approval).1 [] [] ∧
+    ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).state = TaskHeldForChildren := by
+  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel)
+    (by unfold IdsPositive; decide +kernel), by decide +kernel⟩
+  intro t ht
+  simp only [reviewBeneath, List.mem_singleton] at ht
+  subst ht
+  exact running_unheld rfl
 
 /-- (4)'s control: `planning implementStep` without its running step's record, which keeps the invariant. -/
 def unheldStart : State := { planning implementStep with runningAgents := [] }
@@ -598,6 +643,8 @@ theorem stale_children_excluded :
 #guard_msgs in #print axioms ledger_unheld
 /-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms write_keeps_unheld
+/-- info: 'Workflow.Progress.Holds.review_holds_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms review_holds_cx
 /-- info: 'Workflow.Progress.Holds.held_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_control
 /-- info: 'Workflow.Progress.Holds.held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/

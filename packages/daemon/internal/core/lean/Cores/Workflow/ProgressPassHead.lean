@@ -20,9 +20,11 @@ new one:
 - a review round's rejection (`rejectedAttestation`, `Review.lean:425-455`): its one row is a fail
   (`Review.lean:452-455`).
 
-No engine write changes the evidence (`EngineWrite`, `CloseAct`, `Fact.lean`). So every core event keeps
-`PassReadHead`, whatever the state (`step_passReadHead`), every engine write does (`write_passReadHead`), and hence every
-act list a fact's contract admits, every fact and every run of facts (`factOf_passReadHead`, `runFacts_passReadHead`).
+The engine writes the evidence only through the same two review functions: its review handler and its settle of a
+review round (`EngineWrite.reviewHandler`, `EngineWrite.roundSettle`, `Fact.lean`) run `approveAttestation` and
+`rejectedAttestation`; no other engine write and no `CloseAct` changes it. So every core event keeps `PassReadHead`,
+whatever the state (`step_passReadHead`), every engine write does (`write_passReadHead`), and hence every act list a
+fact's contract admits, every fact and every run of facts (`factOf_passReadHead`, `runFacts_passReadHead`).
 
 The corollary (`coverBad_eq`, `not_noReadHead`, `run_no_noReadHead`): where `PassReadHead` holds, `attesterCovered`'s
 check of an input (`DoneOnly.coverBad`) fails exactly where the stale-evidence rerun's test (`ownEvidenceStaleAt`,
@@ -919,6 +921,14 @@ theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' ph_step
 
+/-- The stale-pass rerun of a review enters the task again (`enter`), writing no evidence. -/
+theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterReview st ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  · exact Ph.enter h
+  · exact h
+
 theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -928,9 +938,10 @@ theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' ph_step
 
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, keeps the rule, as each pass. -/
+/-- The settle of the attestations, its pass (the rerun of the done attesters, each a rejoin, then `settlePass`)
+repeated until a pass changes nothing, keeps the rule, as each pass. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
+  SettleRepeat.settle_inv2 Ph (fun _ _ hx => Ph.rejoinAttester hx) (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
@@ -1052,7 +1063,10 @@ open PassHead
 
 /-! ## Every write, every act list, every fact and every run -/
 
-/-- **Every engine write keeps `PassReadHead`**: no write changes the evidence (`EngineWrite`, `Fact.lean:183-252`). -/
+/-- **Every engine write keeps `PassReadHead`**: no write but the review handler's and the round's changes the
+evidence (`EngineWrite`, `Fact.lean`), and those two write it as a review round does: an approval's rows are passes at
+the decision's head, which it checked is not empty, and a rejection's one row is a fail (`Ph.approveAttestation`,
+`Ph.rejectedAttestation`). -/
 theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : PassReadHead s) : PassReadHead s' := by
   cases hw with
@@ -1073,6 +1087,12 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | ancestry => exact h
   | engineMove => exact h
   | wanted => exact h
+  | reviewHandler =>
+    ok_unfold [Workflow.reviewHandler]
+    repeat' ph_step
+  | roundSettle =>
+    ok_unfold [Progress.roundSettle]
+    repeat' ph_step
 
 /-- Every act list the contract on acts admits keeps `PassReadHead`, whatever its guard, and ends where `final` holds. -/
 theorem acts_passReadHead {guard : State → Act → Prop} {final : State → Prop} :
@@ -1104,7 +1124,10 @@ theorem runFacts_passReadHead :
     ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), PassReadHead s → FactsOK step s facts →
       PassReadHead (runFacts step s facts)
   | [], _, h, _ => h
-  | (_, _, _) :: facts, _, h, ⟨hF, hrest⟩ => runFacts_passReadHead facts _ (factOf_passReadHead h hF) hrest
+  | (acts, «at», mid) :: facts, s, h, hok => by
+    have hok' : FactActs step «at» mid s [] acts ∧ FactsOK step (factOf step s acts «at» mid) facts := hok
+    rw [runFacts]
+    exact runFacts_passReadHead facts _ (factOf_passReadHead h hok'.1) hok'.2
 
 /-- The facts a run's contract admits, cut at any length, are admitted too. -/
 theorem factsOK_take {stepFn : State → Event → State × List Effect} :
