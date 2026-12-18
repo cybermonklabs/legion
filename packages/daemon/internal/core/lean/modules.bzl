@@ -492,6 +492,7 @@ MODULES = {
         "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.EmptyFailedStays",
+        "Cores.Workflow.Faults.EndHoldOnMain",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
@@ -512,6 +513,7 @@ MODULES = {
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.NoPullRefused",
+        "Cores.Workflow.Faults.OnMainHeldForever",
         "Cores.Workflow.Faults.OnMainHolds",
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
@@ -748,6 +750,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.NoFailedInputs",
     ],
+    "Cores.Workflow.Faults.EndHoldOnMain": [
+        "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.MergedNeverBackStep",
+    ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -814,6 +820,9 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.NoPullRefused": [
+        "Cores.Workflow.HeldCompletion",
+    ],
+    "Cores.Workflow.Faults.OnMainHeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.OnMainHolds": [

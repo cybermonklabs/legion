@@ -430,6 +430,12 @@ theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = tru
     onMain T = true → stepsPassed T = false := by
   intro hm; simpa [hm] using h
 
+/-- The guard of a hold's end as a refusal (`pullRequestEvent`, LEGION 2026-12-18 20:12Z): the task is not on main. -/
+theorem onMain_false_of_guard {T : Task} {b : Bool} (h : ¬ (onMain T || b) = true) : onMain T = false := by
+  cases hm : onMain T
+  · rfl
+  · rw [hm] at h; exact absurd rfl h
+
 /-- What a move of the task an own pull request's event names reads: it stands in the list at its implementation step,
 so at a step of its line, and the reference does not hold it on main and passed. -/
 theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
@@ -451,7 +457,8 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
 
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
 stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
-00:51Z). -/
+00:51Z); it ends a hold as a refusal only of a task not on main, and a hold of a task on main as work on main (LEGION
+2026-12-18 20:12Z). -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
@@ -468,6 +475,7 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
+    | exact onMain_false_of_guard ‹_›
 
 /-- R7's refusal in the copy: a current report it judges, whose failure names only tasks on main, is refused (the fixed
 `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION 2026-12-17 22:48Z). -/

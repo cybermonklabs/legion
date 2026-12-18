@@ -5480,6 +5480,21 @@
       "test": "TestLean_HeldCompletion_Cases_closed_after_hold_ends_hold"
     },
     {
+      "name": "Workflow.HeldCompletion.Cases.merged_to_main_applies",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_merged_to_main_applies"
+    },
+    {
+      "name": "Workflow.HeldCompletion.Cases.closed_on_main_applies",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_Cases_closed_on_main_applies"
+    },
+    {
+      "name": "Workflow.HeldCompletion.onMainApplied_passedHead",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_onMainApplied_passedHead"
+    },
+    {
       "name": "Workflow.Faults.NoPullRefused.facts",
       "module": "Cores.Workflow.Faults.NoPullRefused",
       "test": "TestLean_Faults_NoPullRefused_facts"
@@ -5508,6 +5523,31 @@
       "name": "Workflow.Faults.HeldForever.controls",
       "module": "Cores.Workflow.Faults.HeldForever",
       "test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "name": "Workflow.Faults.OnMainHeldForever.facts",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "test": "TestLean_Faults_OnMainHeldForever_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainHeldForever.controls",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.facts",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_facts"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.controls",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_controls"
+    },
+    {
+      "name": "Workflow.Faults.EndHoldOnMain.excepting_admits",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "test": "TestLean_Faults_EndHoldOnMain_excepting_admits"
     },
     {
       "name": "Workflow.Faults.MergedReturns.facts",
@@ -7354,6 +7394,36 @@
       "test": "TestLean_Faults_HeldForever_refutes_next_move_closed",
       "valid": "Workflow.Faults.HeldForever.controls",
       "valid_test": "TestLean_Faults_HeldForever_controls"
+    },
+    {
+      "id": "on-main-held-forever-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "refutes": "Workflow.HeldCompletion.hold_ends_rule",
+      "witness": "Workflow.Faults.OnMainHeldForever.refutes_ends",
+      "test": "TestLean_Faults_OnMainHeldForever_refutes_ends",
+      "valid": "Workflow.Faults.OnMainHeldForever.controls",
+      "valid_test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "id": "on-main-held-forever-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHeldForever",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.OnMainHeldForever.refutes_rule",
+      "test": "TestLean_Faults_OnMainHeldForever_refutes_rule",
+      "valid": "Workflow.Faults.OnMainHeldForever.controls",
+      "valid_test": "TestLean_Faults_OnMainHeldForever_controls"
+    },
+    {
+      "id": "end-hold-on-main-sent-back",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EndHoldOnMain",
+      "refutes": "Workflow.step_merged_never_back",
+      "witness": "Workflow.Faults.EndHoldOnMain.refutes",
+      "test": "TestLean_Faults_EndHoldOnMain_refutes",
+      "valid": "Workflow.Faults.EndHoldOnMain.controls",
+      "valid_test": "TestLean_Faults_EndHoldOnMain_controls"
     },
     {
       "id": "merged-input-rejection-returns",

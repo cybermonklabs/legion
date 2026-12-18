@@ -718,6 +718,22 @@ theorem endHold_keeps (st : Stepping) (ti : Nat) (reason : String) (worked : Ste
   dsimp only [Id.run, pure, bind]
   exact keeps_emit _ (move_entry_inv st ti _ hti (by rfl) (h.but _) true default reason default)
 
+/-- A write of a task's passed head keeps the invariant: the task stays alike. -/
+theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (h : AgentInv M.s) :
+    AgentInv { M.s with tasks := putTask M.s.tasks ti { M.s.tasks.getD ti default with passedHead := head } } :=
+  keeps_alikeAll (X := M.s)
+    (Y := { M.s with tasks := putTask M.s.tasks ti { M.s.tasks.getD ti default with passedHead := head } })
+    rfl rfl rfl (fun _ ho => ho)
+    (alikeAll_set M.s.tasks ti (x := { M.s.tasks.getD ti default with passedHead := head })
+      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
+
+/-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
+(`applyOnMain`). -/
+theorem applyOnMain_keeps (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) (head : String) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (applyOnMain st at' ti carried ended worked head).s :=
+  keeps_passedHead _ ti head (moveOn_keeps { st with s.movedAt := at' } ti carried ended worked hti h)
+
 /-! ## The review round -/
 
 theorem fixed_evidence {st p : Stepping} (h : EvidenceOnly st p) : Fixed st.s p.s := by

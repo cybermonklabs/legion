@@ -518,14 +518,18 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
   rw [hget]
   exact ready_keeps hB hti ht hHt hHk h2id h2at h2line h2or hclaim hfree
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task, and a merge's end of its hold,
-keep it: it changes only the pull request and the time of the move, tells the owner, moves the task on (`moveOn`), or
-enters it again at its place (`endHold`). -/
+/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
+the end of a hold as work on main keep it: it changes only the pull request and the time of the move, tells the owner,
+moves the task on (`moveOn`), enters it again at its place (`endHold`), or moves it on as work on main
+(`applyOnMain`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
     (hend : ∀ (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (endHold st ti reason worked).s)
+    (hmain : ∀ (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+      (head : String), ti < st.s.tasks.length → AgentInv st.s →
+      AgentInv (applyOnMain st at' ti carried ended worked head).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 := by
   unfold pullRequestEvent
@@ -550,8 +554,10 @@ theorem pullRequest_keeps_of
   · exact hc _ rfl rfl rfl rfl rfl
   split
   · split
-    · -- `endHold`'s state does not read the run it ends, so any one stands for it.
-      exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl)
+    · split
+      · exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
+      · -- `endHold`'s state does not read the run it ends, so any one stands for it.
+        exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl)
     · exact hc _ rfl rfl rfl rfl rfl
   · split
     · split
@@ -629,10 +635,11 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
         release_pass
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
-owner, moves the implementing task on (`moveOn_keeps`), or enters it again at its place (`endHold_keeps`). -/
+owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on
+as work on main (`applyOnMain_keeps`). -/
 theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 :=
-  pullRequest_keeps_of moveOn_keeps endHold_keeps s at_ p h
+  pullRequest_keeps_of moveOn_keeps endHold_keeps applyOnMain_keeps s at_ p h
 
 /-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivered_keeps

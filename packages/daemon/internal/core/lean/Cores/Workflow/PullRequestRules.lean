@@ -131,6 +131,26 @@ def refused (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : T
     (settledPullRequestWords T.id row.commit p.pullRequest) (rowRun s T row)
   (st.s, st.effects)
 
+/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): T's work is on main at the event `p`: T is on main (`onMain`:
+its own pull request merged to main, or its passed head merged outside it), or p's pull request merged to main. -/
+def WorkOnMain (T : Task) (p : PullRequestEvent) : Prop :=
+  onMain T = true ∨ p.pullRequest.state = PullRequestMerged ∧ p.pullRequest.mergedIntoIssueBase = false
+
+instance (T : Task) (p : PullRequestEvent) : Decidable (WorkOnMain T p) := by unfold WorkOnMain; infer_instance
+
+/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570), which doc.go:667-674 does not hold yet: where the pull request
+is settled against row's Commit, the tree does not linger and T's work is on main (`WorkOnMain`), the hold ends by
+applying T's step as work on main (R7: no more work is asked of a merged task): from the state where PullRequest is
+p's and MovedAt is t, T moves on as a report's move does, carrying row's report at the head on main (`mainHead`),
+telling Owner phase-finished and ending row's run, and its passed head is that head (`applyOnMain`). Row, and its
+Commit, stay: the held commit, on no merged head, which the close's unmerged heads read. -/
+def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
+    State × List Effect :=
+  let st := applyOnMain { s := recorded s p, effects := [], «at» := t } t ti
+    { carried row with head := mainHead T p.pullRequest } (phaseFinished s T row) (rowRun s T row)
+    (mainHead T p.pullRequest)
+  (st.s, st.effects)
+
 /-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
 whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
 merged to main (`onMain`, a merge into another issue's branch is none) stands as on main, and its own
@@ -140,8 +160,8 @@ def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
 /-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
-of a task that stands as on main (`StandsOnMain`) and its rulings of 2026-12-18 15:40Z, 16:29Z and 17:48Z on a pull
-request that can change no more. -/
+of a task that stands as on main (`StandsOnMain`) and its rulings of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on
+a pull request that can change no more. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if p.own = false then (s, [])
@@ -154,9 +174,12 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
       if StandsOnMain T then (recorded s p, [])
       else if Judged T row then
-        -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold
+        -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
+        -- as work on main where T's work is on main
         if SettledAt p.pullRequest row.commit then
-          if s.lingers = false then refused s t p ti T row else (recorded s p, [])
+          if s.lingers = false then
+            if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
+          else (recorded s p, [])
         else if row.commit = p.pullRequest.head then
           -- "where the tree does not linger and PullRequest lets an implementation move", or is merged (LEGION 15:40Z)
           if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
@@ -242,6 +265,13 @@ theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w :
     moveOn st ti c e { w with result := ResultPassed } = moveOn st ti c e w := by
   unfold moveOn
   simp [hw, ResultPassed]
+
+/-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
+theorem applyOnMain_passed (st : Stepping) (at' : Core.Time) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
+    (head : String) (hw : w.result = "") :
+    applyOnMain st at' ti c e { w with result := ResultPassed } head = applyOnMain st at' ti c e w head := by
+  unfold applyOnMain
+  rw [moveOn_passed _ _ _ _ _ hw]
 
 /-- `endHold` ends the held run failed whatever result it was handed. -/
 theorem endHold_result (st : Stepping) (ti : Nat) (reason : String) (w : StepRecord) (x : String) :
@@ -347,6 +377,30 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
               · have hl' : (!s.lingers) = true := by rw [hl]; rfl
                 rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
                 simp only [hl', ↓reduceIte]
+                by_cases hW : WorkOnMain T p
+                · have hW' : (onMain T || mergedToMain p.pullRequest) = true := by
+                    rcases hW with h | ⟨h1, h2⟩
+                    · simp [h]
+                    · simp [mergedToMain, h1, h2]
+                  rw [ite_eq_left_of_eq_true _ _ (eq_true hW)]
+                  simp only [hW', ↓reduceIte]
+                  unfold onMainApplied
+                  rw [show rowRun s T w = { (endingOf s T Implementing w
+                      ((CaseRules.runThere s.runs T.id (CaseRules.rolePlaceOf T Implementer) Implementer).getD
+                        default)).2 with result := ResultPassed } from by
+                    rw [endingOf_implementing]; rfl,
+                    applyOnMain_passed _ _ _ _ _ _ _ (by rw [endingOf_implementing]; rfl), endingOf_implementing]
+                  rfl
+                have hW' : (onMain T || mergedToMain p.pullRequest) = false := by
+                  refine Bool.eq_false_iff.mpr fun h => hW ?_
+                  simp only [Bool.or_eq_true] at h
+                  rcases h with h | h
+                  · exact Or.inl h
+                  · unfold mergedToMain at h
+                    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
+                    exact Or.inr h
+                rw [ite_eq_right_of_eq_false _ _ (eq_false hW)]
+                simp only [hW', Bool.false_eq_true, ↓reduceIte]
                 unfold refused
                 rw [show rowRun s T w = { (endingOf s T Implementing w
                     ((CaseRules.runThere s.runs T.id (CaseRules.rolePlaceOf T Implementer) Implementer).getD
@@ -547,21 +601,27 @@ theorem covers_no_task :
     step held (prEvent "z" "h9" true true) = (recorded held (prEvent "z" "h9" true true).pullRequest, []) := by
   decide +kernel
 
-/-- Own, at another head, the pull request merged (LEGION 2026-12-18 16:29Z): the hold ends as the completion's refusal.
-Task `a` stays at implementing (2), its pass count raised; the implementer is owed again with the words that name the
-merged head `h7`, its start opened; the held run ends failed, returned to place 2; and the row no longer holds the
-completion. Merged into another issue's branch, the same. -/
+/-- Own, at another head, the pull request merged into another issue's branch (LEGION 2026-12-18 16:29Z): the hold ends
+as the completion's refusal. Task `a` stays at implementing (2), its pass count raised; the implementer is owed again
+with the words that name the merged head `h7`, its start opened; the held run ends failed, returned to place 2; and the
+row no longer holds the completion. Merged to main at `h7` (LEGION 20:12Z), the hold ends as work on main: `a` moves on
+to place 3, its pass count kept, its passed head `h7`, the implementer's row still holding the completion at `h9`, and
+no refusal. While the tree lingers, nothing more changes. -/
 theorem covers_merged_other_head :
-    step held (mergedEvent "h7" false) = refused held 300 (mergedEvent "h7" false).pullRequest 0 heldTask heldRow ∧
-    (step held (mergedEvent "h7" false)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    ((step held (mergedEvent "h7" false)).2.getD 0 default).owe.reason =
-      mergedAtAnotherHeadWords "a" "h9" (mergedEvent "h7" false).pullRequest.pullRequest ∧
-    ((step held (mergedEvent "h7" false)).2.getD 0 default).owe.role = Implementer ∧
-    ((step held (mergedEvent "h7" false)).2.getD 2 default).step.result = ResultFailed ∧
-    ((step held (mergedEvent "h7" false)).2.getD 2 default).step.returnedTo = 2 ∧
-    (step held (mergedEvent "h7" false)).1.tasks.map (fun u => (u.«at», u.pass)) = [(2, heldTask.pass + 1)] ∧
-    (implementerRow (step held (mergedEvent "h7" false)).1 heldTask).commit = "" ∧
+    step held (mergedEvent "h7" true) = refused held 300 (mergedEvent "h7" true).pullRequest 0 heldTask heldRow ∧
     (step held (mergedEvent "h7" true)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    ((step held (mergedEvent "h7" true)).2.getD 0 default).owe.reason =
+      mergedAtAnotherHeadWords "a" "h9" (mergedEvent "h7" true).pullRequest.pullRequest ∧
+    ((step held (mergedEvent "h7" true)).2.getD 0 default).owe.role = Implementer ∧
+    ((step held (mergedEvent "h7" true)).2.getD 2 default).step.result = ResultFailed ∧
+    ((step held (mergedEvent "h7" true)).2.getD 2 default).step.returnedTo = 2 ∧
+    (step held (mergedEvent "h7" true)).1.tasks.map (fun u => (u.«at», u.pass)) = [(2, heldTask.pass + 1)] ∧
+    (implementerRow (step held (mergedEvent "h7" true)).1 heldTask).commit = "" ∧
+    step held (mergedEvent "h7" false) = onMainApplied held 300 (mergedEvent "h7" false).pullRequest 0 heldTask heldRow ∧
+    (step held (mergedEvent "h7" false)).1.tasks.map (fun u => (u.«at», u.pass, u.passedHead)) =
+      [(3, heldTask.pass, "h7")] ∧
+    (implementerRow (step held (mergedEvent "h7" false)).1 heldTask).commit = "h9" ∧
+    ((step held (mergedEvent "h7" false)).2.all fun f => f.kind != EffectRefuse) = true ∧
     (step { held with lingers := true } (mergedEvent "h7" false)) =
       (recorded { held with lingers := true } (mergedEvent "h7" false).pullRequest, []) := by
   decide +kernel

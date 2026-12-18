@@ -830,6 +830,14 @@ theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : Ste
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl
 
+theorem KeepsDone.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsDone a x) (_hti : ti < x.s.tasks.length) :
+    KeepsDone a (applyOnMain x at' ti c n w head) := by
+  have hm : KeepsDone a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    KeepsDone.moveOn (KeepsDone.mk h rfl rfl rfl)
+  unfold Workflow.applyOnMain
+  exact KeepsDone.put hm rfl rfl rfl (DoneOnly.TaskOK.congr (hm.task ti) rfl rfl)
+
 theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' kd_step

@@ -523,6 +523,11 @@ theorem Rf.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord}
   ok_unfold [Workflow.endHold]
   repeat' rf_step
 
+theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Rf X G st) : Rf X G (applyOnMain st at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' rf_step
+
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -640,6 +645,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   all_goals first
     | (refine runsKept_of ?_
        first
+         | ((with_reducible apply Rf.applyOnMain); exact h0)
          | ((with_reducible apply Rf.endHold); exact h0)
          | ((with_reducible apply Rf.moveOn); exact h0)
          | ((with_reducible apply Rf.tellPullRequestAtAnotherHead); exact h0))

@@ -3037,6 +3037,16 @@ theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own
   rw [hid]
   exact Prod.ext rfl hf
 
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
+passed head written. -/
+theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Ok s e A st) (hmv : MovesOn s e st ti) : Ok s e A (applyOnMain st at' ti c n w head) := by
+  have h0 : Ok s e A { st with s.movedAt := at' } := ok_update h h.lines
+  have hm : Ok s e A (Workflow.moveOn { st with s.movedAt := at' } ti c n w) := Ok.moveOn h0 hmv
+  unfold Workflow.applyOnMain
+  exact ok_update hm
+    (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
+
 set_option maxHeartbeats 1000000 in
 theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     Good s e (pullRequestEvent s t e.pullRequest).2 := by
@@ -3049,6 +3059,9 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     | (with_reducible exact good_nil)
     | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
        exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
+       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
         (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
     | (with_reducible show Good _ _ (endHold _ _ _ _).effects
        exact (Ok.endHold (ok_initPull t he (by simp_all))
