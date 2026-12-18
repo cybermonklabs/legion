@@ -503,7 +503,8 @@ function pastFormats(reading: Reading, id: Y.ID | null, step: -1 | 1): ItemId | 
 /**
  * `target`'s characters and inline nodes after the transaction: the live ones, and those this
  * transaction inserted and deleted, which its writer copied and then removed: with their content
- * where the frame kept it, and as wildcards where they arrived as a collected tombstone.
+ * where the frame kept it, and as wildcards where they arrived as a collected tombstone. A token
+ * whose item `replacer` wrote in one copy run of `target` is `copyRun` (`copyRunProof`).
  */
 export function targetTokens(
   reading: Reading,
@@ -511,6 +512,8 @@ export function targetTokens(
   replacer: number | undefined
 ): TargetToken[] {
   const tokens: TargetToken[] = [];
+  const proven =
+    replacer === undefined ? NOTHING_PROVEN : copyRunProof(reading.transaction, target, replacer);
   let offset = 0;
   for (let child = target._start; child !== null; child = child.right) {
     carryWork.walked += 1;
@@ -518,8 +521,8 @@ export function targetTokens(
     if ((child.deleted && !fresh) || !(child.content instanceof Y.ContentType)) continue;
     const type = child.content.type;
     if (type instanceof Y.XmlText) {
-      const written = fresh ? textWritten(reading.transaction, child) : COPIED_TEXT;
-      offset = targetText(reading, type, offset, tokens, replacer, written);
+      const later = fresh && writtenLater(reading.transaction, child);
+      offset = targetText(reading, type, offset, tokens, replacer, later, proven);
     } else if (type instanceof Y.XmlElement) {
       const live = !child.deleted;
       tokens.push({
@@ -530,6 +533,7 @@ export function targetTokens(
         length: 1,
         live,
         offset,
+        ...(proven(child) ? { copyRun: true } : {}),
       });
       if (live) offset += 1;
     }
@@ -537,55 +541,121 @@ export function targetTokens(
   return tokens;
 }
 
-/** How a fresh text's own item was written, which its letters inherit (`textWritten`). */
-interface TextWritten {
-  readonly later: boolean;
-  readonly appended: boolean;
-}
-
-const COPIED_TEXT: TextWritten = { appended: false, later: false };
+const NOTHING_PROVEN = (_item: Y.Item): boolean => false;
 
 /**
- * How `item`, a fresh text child, was written: `later` as a letter is (`writtenLater`), and
- * `appended` where it has no right origin and the item its origin names, with its attributes and
- * content, does not end right before it. A copy writes each child straight after the one before,
- * its whole subtree included, so a text its writer added after a copy's last inline node, as
- * y-prosemirror writes one for a letter typed after a trailing break, is no part of the copy,
- * though its first letter has neither origin nor right origin.
+ * Which items under `twin`, the live element that holds a replaced element's block id, the page
+ * proves `replacer` wrote in the one copy run the replacing frame wrote of it
+ * (`TargetToken.copyRun`). Yjs and y-prosemirror write a new element's item, then its children in
+ * order, each with its whole subtree right after the one before, then its attributes, and every
+ * twin carries its block id. So the copy run is the clocks from `twin`'s item to the one before
+ * the lowest-clock attribute item of hers on `twin`, an overwritten one included, whose clock
+ * before lies in `twin`'s children or is `twin`'s item; a twin with no such attribute proves
+ * nothing. Her later writes, which come after that attribute, stand outside it, wherever they
+ * are, and leave the run proven. An item is proven where it is hers, fresh, inside the run, has
+ * no right origin, and follows the item written right before it, which is proven too: a letter or
+ * a format item has her item at the clock before its own as its origin, or no origin as its
+ * text's first item, when its text's own item is the one before it; a child of an element has her
+ * previous child as its origin, whose subtree's highest clock of hers inside the run is the clock
+ * before its own, or no origin as the first child, when its element's item is the one before it.
+ * `twin`'s own item, which the frame wrote and which may have a right origin, is the root.
+ * Anything else stops a chain unproven: another writer's item, a clock gap, a right origin, a
+ * reused element, a struct Yjs collected.
  */
-function textWritten(transaction: Y.Transaction, item: Y.Item): TextWritten {
-  const later = writtenLater(transaction, item);
-  const { id, origin, rightOrigin } = item;
-  if (rightOrigin !== null || origin === null) return { appended: false, later };
-  if (origin.client !== id.client) return { appended: true, later };
-  const before = Y.getItem(transaction.doc.store, origin);
-  const appended = !(before instanceof Y.Item) || lastClockBelow(before, id) !== id.clock - 1;
-  return { appended, later };
-}
-
-/**
- * The highest clock of `below`'s client lower than `below`'s own among `item` and, for a type, its
- * attributes and its content, at any depth; -1 where it holds none.
- */
-function lastClockBelow(item: Y.Item, below: Y.ID): number {
-  let last = -1;
-  const visit = (struct: Y.Item): void => {
-    carryWork.walked += 1;
-    const { client, clock } = struct.id;
-    if (client === below.client && clock < below.clock) {
-      last = Math.max(last, Math.min(clock + struct.length, below.clock) - 1);
+function copyRunProof(
+  transaction: Y.Transaction,
+  twin: Y.XmlElement,
+  replacer: number
+): (item: Y.Item) => boolean {
+  const root = twin._item;
+  if (root === null || root.id.client !== replacer || !addedBy(transaction, root)) {
+    return NOTHING_PROVEN;
+  }
+  const { store } = transaction.doc;
+  // Whether `item` is one of `twin`'s children or stands under one, at any depth.
+  const inChildren = (item: Y.Item): boolean => {
+    if (item.parent === twin) return item.parentSub === null;
+    for (
+      let type = item.parent;
+      type instanceof Y.AbstractType;
+      type = type._item?.parent ?? null
+    ) {
+      if (type === twin) return true;
     }
-    if (!(struct.content instanceof Y.ContentType)) return;
-    const type = struct.content.type;
-    for (let child = type._start; child !== null; child = child.right) visit(child);
-    for (const entry of type._map.values()) {
-      for (let attribute: Y.Item | null = entry; attribute !== null; attribute = attribute.left) {
-        visit(attribute);
+    return false;
+  };
+  let close: number | undefined;
+  for (const entry of twin._map.values()) {
+    for (let value: Y.Item | null = entry; value !== null; value = value.left) {
+      carryWork.walked += 1;
+      const { client, clock } = value.id;
+      if (client !== replacer || clock <= root.id.clock || (close !== undefined && clock > close)) {
+        continue;
+      }
+      const before = Y.getItem(store, Y.createID(replacer, clock - 1));
+      if (before === root || (before instanceof Y.Item && inChildren(before))) close = clock;
+    }
+  }
+  if (close === undefined) return NOTHING_PROVEN;
+  const end = close - 1;
+  const ends = new Map<Y.Item, number>();
+  // The highest clock of `replacer`'s inside the run among `item`, its attributes and its content.
+  const endOf = (item: Y.Item): number => {
+    const known = ends.get(item);
+    if (known !== undefined) return known;
+    let last = -1;
+    const pending = [item];
+    for (let struct = pending.pop(); struct !== undefined; struct = pending.pop()) {
+      carryWork.walked += 1;
+      const { client, clock } = struct.id;
+      if (client === replacer && clock <= end) {
+        last = Math.max(last, Math.min(clock + struct.length - 1, end));
+      }
+      if (!(struct.content instanceof Y.ContentType)) continue;
+      const type = struct.content.type;
+      for (let child = type._start; child !== null; child = child.right) pending.push(child);
+      for (const entry of type._map.values()) {
+        for (let value: Y.Item | null = entry; value !== null; value = value.left) {
+          pending.push(value);
+        }
       }
     }
+    ends.set(item, last);
+    return last;
   };
-  visit(item);
-  return last;
+  const proofs = new Map<Y.Item, boolean>([[root, true]]);
+  // The item `item`'s proof rests on, or its answer where the chain stops there.
+  const step = (item: Y.Item): Y.Item | boolean => {
+    const { id, origin, parent, rightOrigin } = item;
+    if (id.client !== replacer || rightOrigin !== null || !addedBy(transaction, item)) {
+      return false;
+    }
+    if (id.clock <= root.id.clock || id.clock + item.length - 1 > end) return false;
+    if (!(parent instanceof Y.AbstractType)) return false;
+    if (origin === null) return parent._item ?? false;
+    if (origin.client !== replacer) return false;
+    const before = Y.getItem(store, origin);
+    if (!(before instanceof Y.Item) || before.content instanceof Y.ContentDeleted) return false;
+    const last = parent instanceof Y.XmlText ? origin.clock : endOf(before);
+    return last === id.clock - 1 ? before : false;
+  };
+  return (item) => {
+    const chain: Y.Item[] = [];
+    let current = item;
+    let answer = proofs.get(current);
+    while (answer === undefined) {
+      carryWork.walked += 1;
+      chain.push(current);
+      const next = step(current);
+      if (typeof next === "boolean") answer = next;
+      else {
+        current = next;
+        answer = proofs.get(current);
+      }
+    }
+    for (const each of chain) proofs.set(each, answer);
+    return answer;
+  };
 }
 
 /**
@@ -599,7 +669,8 @@ function lastClockBelow(item: Y.Item, below: Y.ID): number {
  * live value of any other may be her later edit's, another writer's, or the absence of hers that
  * another writer deleted. A token whose live look a format item of another writer than
  * `replacer` sets, one this transaction added or one that stood before it, is `foreign`. Each
- * item of a fresh text is `later` or `appended` where the text's own item is (`written`).
+ * item of a fresh text the replacer wrote `textLater` (`writtenLater`) is `later` too, and a
+ * letter `proven` holds is `copyRun`.
  */
 function targetText(
   reading: Reading,
@@ -607,7 +678,8 @@ function targetText(
   from: number,
   tokens: TargetToken[],
   replacer: number | undefined,
-  written: TextWritten
+  textLater: boolean,
+  proven: (item: Y.Item) => boolean
 ): number {
   const { transaction } = reading;
   let offset = from;
@@ -637,7 +709,7 @@ function targetText(
     const live = !item.deleted;
     if (!live && !fresh) continue;
     const { client, clock } = item.id;
-    const later = written.later || writtenLater(transaction, item);
+    const later = textLater || writtenLater(transaction, item);
     const copied = !fresh || (client === replacer && !later);
     if (content instanceof Y.ContentFormat) {
       const value: unknown = content.value;
@@ -653,7 +725,7 @@ function targetText(
       else foreign.delete(content.key);
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
-      const appended = written.appended || writtenAtEnd(transaction, item);
+      const copyRun = proven(item);
       let at = 0;
       for (const character of content.str) {
         tokens.push({
@@ -668,7 +740,7 @@ function targetText(
           offset,
           ...(copied ? lookOfCopy() : {}),
           ...(foreign.size > 0 ? { foreign: true } : {}),
-          ...(appended ? { appended } : {}),
+          ...(copyRun ? { copyRun } : {}),
         });
         at += character.length;
         if (live) offset += character.length;
@@ -698,24 +770,6 @@ function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): 
   if (rightOrigin === null) return false;
   if (rightOrigin.client === id.client) return rightOrigin.clock < id.clock;
   return rightOrigin.clock >= (transaction.beforeState.get(rightOrigin.client) ?? 0);
-}
-
-/**
- * Whether its writer wrote `item` at a text's end after anything other than her own item right
- * before its clock: another writer's item, or one of hers she did not write just before it
- * (`TargetToken.appended`). Where that item is a format item of hers, the same holds of it: a
- * format item she wrote and removed at the text's end, as a bold and an unbold of its last letter
- * write, stands between her letter and the copy.
- */
-function writtenAtEnd(transaction: Y.Transaction, item: Y.Item): boolean {
-  let { id, origin, rightOrigin } = item;
-  for (;;) {
-    if (rightOrigin !== null || origin === null) return false;
-    if (origin.client !== id.client || origin.clock !== id.clock - 1) return true;
-    const before = Y.getItem(transaction.doc.store, origin);
-    if (!(before instanceof Y.Item) || !(before.content instanceof Y.ContentFormat)) return false;
-    ({ id, origin, rightOrigin } = before);
-  }
 }
 
 /**

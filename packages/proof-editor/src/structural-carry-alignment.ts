@@ -107,21 +107,22 @@ export interface TargetToken {
   readonly fresh: boolean;
   readonly marks?: string;
   /**
-   * Whether its writer wrote it before an item of its own already there, or before another
-   * client's that the transaction brought: after its copy, where the replacer typed into the copy
-   * it had written.
+   * Whether its writer wrote it, or its text, before an item of its own already there, or before
+   * another client's that the transaction brought: after its copy, where the replacer typed into
+   * the copy it had written. In an element y-prosemirror reuses, a text of the copy can stand
+   * before the tombstone of her own deleted text and read `later`, as on a header-row promotion
+   * that reuses the header paragraph: its letters leave the copy, so the logged deletes there come
+   * back, as at `main`, and no node reads absent that is not.
    */
   readonly later?: boolean;
   /**
-   * Whether its writer wrote it at a text's end after anything but her own item right before its
-   * clock, or wrote its text after anything but the whole child right before it: it, or its text,
-   * has no right origin, and its origin is another writer's item or hers at another clock. A copy
-   * written as new elements is one run of clocks, so such a letter is no part of it, though it
-   * stands before no item and `later` does not name it. In an element y-prosemirror reuses, a
-   * letter of the copy can follow another writer's item or a tombstone and be marked too; marking
-   * only frees a letter, which can withdraw an absence but never show one (`absentNodes`).
+   * Whether the page proves the replacing frame wrote it, its writer's, in one copy run of the
+   * element that holds it (`copyRunProof` in ./structural-carry-read.ts). Only such a token of
+   * the copy is held to the replaced element's members (`absentNodes`): one she typed after her
+   * copy, and one in an element y-prosemirror reuses, which may follow another writer's item or
+   * a tombstone, stand free, which can withdraw an absence but never show one.
    */
-  readonly appended?: boolean;
+  readonly copyRun?: boolean;
   /**
    * Its marks as the copy wrote them, as the planner reads them, where they can differ from
    * `marks`: a format item written later, or by another writer, sets marks on the copy by place.

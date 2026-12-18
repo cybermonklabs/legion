@@ -581,7 +581,9 @@ class Carry {
    * (`keepSurplus`).
    * A page's own inline node its copy cannot hold (`MatchedUnit.absent`) goes at the one place the
    * copy's ways into the replaced element leave it, where that place lies between the counterparts
-   * of the matched tokens around it; where it has no such place, it is not carried.
+   * of the matched tokens around it, whatever the boundary: the copy cannot hold it, so its writer
+   * never had it, and another of the page's tokens she paired says nothing of it. Where it has no
+   * such place, it is not carried.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
@@ -638,13 +640,13 @@ class Carry {
         lastMatched = at;
         return;
       }
-      if (!token.own || token.clock <= boundary(token.client)) return;
+      if (!token.own) return;
       const absent = unit.absent.get(at);
       if (absent !== undefined) {
         const offset = absentOffset(unit, at, absent, anchor);
         if (offset === undefined) return;
         anchor = offset;
-      }
+      } else if (token.clock <= boundary(token.client)) return;
       const { node } = token;
       const restored = node.kind === "text" && this.log.restored(token);
       const written = node.kind === "text" ? this.log.writtenLook(token) : undefined;

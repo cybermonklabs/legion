@@ -31,13 +31,13 @@ function nodeName(key: string): string {
  * a letter the page never had, may stand anywhere. Looks and attributes are not compared, and a
  * collected child holds anything, so that a member the copy may hold never reads as one it cannot.
  * Empty where the copy has no way into the members, or where its table would pass
- * `ALIGNMENT_BOUND`. A token the replacer wrote at a text's end after her copy
- * (`TargetToken.appended`), which copies nothing, may stand anywhere too, but only once the copy
- * has a way without that: freeing a token only adds ways, which may withdraw an absence the
- * other ways show, and must not show one where they find no way at all.
+ * `ALIGNMENT_BOUND`. A copy token the page cannot prove the replacing frame wrote in one copy
+ * run (`TargetToken.copyRun`) may stand anywhere too, as one she typed after her copy would, but
+ * only once the copy has a way with every token held: freeing a token only adds ways, which may
+ * withdraw an absence the other ways show, and must not show one where they find no way at all.
  *
- * Each other copy token copies an item of the replaced element, so this rests, as every reading
- * of the copy against the members does, on causal delivery and on the members holding every such
+ * A proven copy token copies an item of the replaced element, so this rests, as every reading of
+ * the copy against the members does, on causal delivery and on the members holding every such
  * item. A frame that brings structs its sender had collected breaks the latter: the copy may hold
  * what they held, anywhere, and the planner reads no members then.
  */
@@ -64,13 +64,13 @@ export function absentNodes(
   const anyCollected = members.some(({ key }) => key === COLLECTED);
   // held[i]: whether some member can hold copy token i.
   const held = new Uint8Array(n);
-  let appended = false;
+  let unproven = false;
   for (let i = 0; i < n; i++) {
     const token = target[copy[i]];
     let holder = token.key !== WILDCARD && anyCollected;
     for (let j = 0; j < m && !holder; j++) holder = holds(j, i);
     held[i] = holder ? 1 : 0;
-    appended ||= token.appended === true;
+    unproven ||= token.copyRun !== true;
   }
   // before[i * width + j]: whether the copy's first i tokens have a way into the first j members,
   // where a token stands free when `free` says so.
@@ -92,8 +92,8 @@ export function absentNodes(
   };
   const strict = waysBefore((i) => held[i] === 0);
   if (strict[n * width + m] === 0) return absent;
-  const isFree = (i: number): boolean => held[i] === 0 || target[copy[i]].appended === true;
-  const before = appended ? waysBefore(isFree) : strict;
+  const isFree = (i: number): boolean => held[i] === 0 || target[copy[i]].copyRun !== true;
+  const before = unproven ? waysBefore(isFree) : strict;
   // after[i * width + j]: whether the copy's tokens from i on have one into the members from j on.
   const after = new Uint8Array((n + 1) * width).fill(1, n * width);
   for (let i = n - 1; i >= 0; i--) {

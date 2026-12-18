@@ -41,6 +41,7 @@ import * as absent from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
 import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
+import * as carryRead from "../src/structural-carry-read";
 import { UnlikePool } from "../src/structural-carry-spare";
 import {
   type CarriedNode,
@@ -3678,7 +3679,11 @@ function appendToFirstText(writer: Writer, blockId: string, text: string): void 
 
 /** Runs `run` with `absentNodes` reading each target token as `reading` gives it. */
 function absentNodesReading(
-  reading: (token: alignment.TargetToken) => alignment.TargetToken,
+  reading: (
+    token: alignment.TargetToken,
+    at: number,
+    target: readonly alignment.TargetToken[]
+  ) => alignment.TargetToken,
   run: () => void
 ): void {
   const read = absent.absentNodes;
@@ -3692,8 +3697,81 @@ function absentNodesReading(
   }
 }
 
+/** How a seam over `targetTokens` reads a twin: `read` answers as the source does. */
+type TwinReading = (
+  twin: Y.XmlElement,
+  replacer: number | undefined,
+  read: () => alignment.TargetToken[]
+) => alignment.TargetToken[];
+
+const asItIs: TwinReading = (_twin, _replacer, read) => read();
+
+/**
+ * The guard of the twin's whole subtree, as first agreed: a twin whose highest clock of the
+ * replacer's is no attribute of its own proves nothing.
+ */
+const wholeSubtreeGuard: TwinReading = (twin, replacer, read) => {
+  const tokens = read();
+  let highest: Y.Item | undefined;
+  const pending = twin._item === null ? [] : [twin._item];
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    const end = item.id.clock + item.length;
+    if (
+      item.id.client === replacer &&
+      (highest === undefined || end > highest.id.clock + highest.length)
+    ) {
+      highest = item;
+    }
+    if (!(item.content instanceof Y.ContentType)) continue;
+    for (let child = item.content.type._start; child !== null; child = child.right)
+      pending.push(child);
+    for (const entry of item.content.type._map.values()) {
+      for (let value: Y.Item | null = entry; value !== null; value = value.left)
+        pending.push(value);
+    }
+  }
+  const proves = highest?.parent === twin && highest.parentSub !== null;
+  return proves ? tokens : tokens.map((token) => ({ ...token, copyRun: false }));
+};
+
+/** The twin read with only its live attribute items, its overwritten ones hidden. */
+const liveAttributesOnly: TwinReading = (twin, _replacer, read) => {
+  const lefts = [...twin._map.values()].map((entry) => [entry, entry.left] as const);
+  for (const [entry] of lefts) entry.left = null;
+  try {
+    return read();
+  } finally {
+    for (const [entry, left] of lefts) entry.left = left;
+  }
+};
+
+/** Runs `run` with `targetTokens` reading each twin as `reading` does, handing `seen` each answer. */
+function targetTokensReading(
+  reading: TwinReading,
+  run: () => void,
+  seen: (tokens: readonly alignment.TargetToken[]) => void = () => {}
+): void {
+  const read = carryRead.targetTokens;
+  const spy = spyOn(carryRead, "targetTokens").mockImplementation((source, twin, replacer) => {
+    const tokens = reading(twin, replacer, () => read(source, twin, replacer));
+    seen(tokens);
+    return tokens;
+  });
+  try {
+    run();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 describe("an inline node of the page's beside a letter the replacer appended to a text after her copy", () => {
-  type Appends = "nothing" | "a" | "a after Carol's c" | "a after a bold and an unbold";
+  type Appends =
+    | "nothing"
+    | "a"
+    | "a after Carol's c"
+    | "a after a bold and an unbold"
+    | "x, y and a in three writes"
+    | "a in a twin written attributes first";
   /**
    * Straight through Yjs, Bob types b after a as a text of its own, then his break between them,
    * so the copy's evidence of what Alice saw of his, her b's match, stays below his break; Alice
@@ -3702,13 +3780,18 @@ describe("an inline node of the page's beside a letter the replacer appended to 
    * b. Alice Tabs. With `appends` "a" she types a at the end of her copy's first text; with "a
    * after Carol's c", Carol, who has her copy, types c there first, and Alice, who has Carol's c,
    * types a after it; with "a after a bold and an unbold", she bolds and unbolds that text's last
-   * letter first, so her a follows her removed format item. Bob gets all of it in one frame, as
-   * the senders wrote it. Alice's a stands before no item, so it is not `later`; were it part of
-   * the copy, its only way into the members would pair it with Bob's deleted a, which the carry
-   * would then delete, and her break with his deleted one, so his break would read absent and
-   * come back beside hers.
+   * letter first, so her a follows her removed format item; with "x, y and a in three writes",
+   * Bob has also typed y after his a and deleted it, which his log holds, and Alice types x, y and
+   * a there one write each, so each letter reaches Bob as an item of its own, after the one
+   * before; with "a in a twin written attributes first", she replaces his item by hand instead of
+   * a Tab (`attributesFirst`), so her copy's subtree ends with a letter, and types a after it.
+   * Bob gets all of it in one frame, as the senders wrote it or, through the `relay` "room", as
+   * the room's catch-up batch of what it re-encoded. Alice's a stands before no item, so it is
+   * not `later`; were it part of the copy, its only way into the members would pair it with Bob's
+   * deleted a, which the carry would then delete, and her break with his deleted one, so his break
+   * would read absent and come back beside hers.
    */
-  function appendedBesideBreak(appends: Appends) {
+  function appendedBesideBreak(appends: Appends, relay: Relay = "sender") {
     const list = seed("- first\n- a\n");
     const unit = textblockId(list.doc, "a");
     const { page, watch } = bookedPage(list);
@@ -3722,6 +3805,19 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     const seen = page.flush();
     alice.receive(seen);
     carol.receive(seen);
+    const room = new Writer(SERVER, list).receive(seen);
+    if (appends === "x, y and a in three writes") {
+      writeRaw(page, (doc) => {
+        const first = elementById(doc, unit).get(0);
+        if (!(first instanceof Y.XmlText)) throw new Error("Bob's first child is no text");
+        first.insert(1, "y");
+      });
+      writeRaw(page, (doc) => {
+        const first = elementById(doc, unit).get(0);
+        if (!(first instanceof Y.XmlText)) throw new Error("Bob's first child is no text");
+        first.delete(1, 1);
+      });
+    }
     writeRaw(page, (doc) => {
       const paragraph = elementById(doc, unit);
       const own = paragraph.get(1);
@@ -3737,7 +3833,8 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     });
     expect(undo.undoStack.length).toBeGreaterThan(0);
     page.flush();
-    alice.write(tab(unit));
+    if (appends === "a in a twin written attributes first") attributesFirst(alice, unit);
+    else alice.write(tab(unit));
     const frames = alice.flush();
     if (appends === "a after Carol's c") {
       carol.receive(frames);
@@ -3755,13 +3852,50 @@ describe("an inline node of the page's beside a letter the replacer appended to 
         });
       }
     }
+    if (appends === "x, y and a in three writes") {
+      for (const letter of "xy") appendToFirstText(alice, unit, letter);
+    }
     if (appends !== "nothing") {
       appendToFirstText(alice, unit, "a");
       frames.push(...alice.flush());
     }
-    const deliver = () => page.receiveMerged(frames);
+    const deliver = () => page.receiveMerged(relayed(room, frames, relay));
     const texts = () => textsOf(resultDocs(page, watch, [alice, carol]), unit);
     return { deliver, texts, watch };
+  }
+
+  /**
+   * Straight through Yjs, replaces the list item that holds `writer`'s textblock `blockId` with a
+   * copy of it written attributes first: the item and the textblock with their attributes, then
+   * the textblock's children, an empty text, a break and b, then the empty text's a, which is
+   * the last item the copy writes.
+   */
+  function attributesFirst(writer: Writer, blockId: string): void {
+    writeRaw(writer, (doc) => {
+      const old = elementById(doc, blockId);
+      const item = old.parent;
+      const list = item instanceof Y.XmlElement ? item.parent : null;
+      if (!(item instanceof Y.XmlElement && list instanceof Y.XmlElement)) {
+        throw new Error("the textblock is in no list item");
+      }
+      const copyOf = (element: Y.XmlElement): Y.XmlElement => {
+        const copied = new Y.XmlElement(element.nodeName);
+        for (const [key, value] of Object.entries(element.getAttributes())) {
+          if (value !== undefined) copied.setAttribute(key, value);
+        }
+        return copied;
+      };
+      const twin = copyOf(old);
+      const copy = copyOf(item);
+      copy.insert(0, [twin]);
+      const at = list.toArray().indexOf(item);
+      list.delete(at, 1);
+      list.insert(at, [copy]);
+    });
+    writeRaw(writer, (doc) =>
+      elementById(doc, blockId).insert(0, [new Y.XmlText(), rawBreak(), new Y.XmlText("b")])
+    );
+    appendToFirstText(writer, blockId, "a");
   }
 
   for (const [appends, text] of [
@@ -3769,12 +3903,12 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     ["a after Carol's c", "aca<hardbreak>b"],
     ["a after a bold and an unbold", "aa<hardbreak>b"],
   ] as const) {
-    test(`Alice Tabs and appends ${appends} to her copy's first text: every page reads Bob's break once; with the mark that frees her a cleared, his break comes back beside hers`, () => {
+    test(`Alice Tabs and appends ${appends} to her copy's first text: every page reads Bob's break once; with every token of hers held, his break comes back beside hers`, () => {
       const row = appendedBesideBreak(appends);
       row.deliver();
       expect(row.texts()).toEqual([text, text, text]);
       const control = appendedBesideBreak(appends);
-      absentNodesReading((token) => ({ ...token, appended: false }), control.deliver);
+      absentNodesReading((token) => ({ ...token, copyRun: true }), control.deliver);
       expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([
         2, 2, 2,
       ]);
@@ -3786,6 +3920,155 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     row.deliver();
     expect(row.texts()).toEqual(["a<hardbreak>b", "a<hardbreak>b", "a<hardbreak>b"]);
     expect(row.watch.plans).toEqual([]);
+  });
+
+  for (const relay of RELAYS) {
+    test(`Alice Tabs and types x, y and a at the end of her copy's first text one write each, which reach Bob through the ${relay} relay in one frame: every page reads Bob's break once; with only her x free, as the walk back over format items alone left it, his break comes back beside hers`, () => {
+      const row = appendedBesideBreak("x, y and a in three writes", relay);
+      row.deliver();
+      const reads = row.texts();
+      expect(reads.map((text) => text.split("<hardbreak>").length - 1)).toEqual([1, 1, 1]);
+      const control = appendedBesideBreak("x, y and a in three writes", relay);
+      absentNodesReading(
+        (token) => (token.key === "x" ? token : { ...token, copyRun: true }),
+        control.deliver
+      );
+      const controlRead = control.texts();
+      expect(controlRead.map((text) => text.split("<hardbreak>").length - 1)).toEqual([2, 2, 2]);
+    });
+  }
+
+  test("a twin written attributes first, whose subtree ends with Alice's a, proves nothing, so her a after it stands free and every page reads Bob's break once; with the proof her chain of a's gives without that guard, his break comes back beside hers", () => {
+    const text = "aa<hardbreak>b";
+    const row = appendedBesideBreak("a in a twin written attributes first");
+    row.deliver();
+    expect(row.texts()).toEqual([text, text, text]);
+    const control = appendedBesideBreak("a in a twin written attributes first");
+    absentNodesReading(
+      (token) => (token.key === "a" ? { ...token, copyRun: true } : token),
+      control.deliver
+    );
+    expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([2, 2, 2]);
+  });
+
+  /**
+   * Bob types a break after abc, which Alice sees, and Alice Tabs. In the same frame, `editor`
+   * bolds her copy's b or types z after its a, which splits her copy's one item of abc. Answers
+   * what every page reads and whether each of Alice's copied tokens, her fresh ones not `later`,
+   * is proven, with `targetTokens` reading each twin as `reading` does.
+   */
+  function splitCopy(editor: "Carol" | "Alice", edit: "bold" | "insert", reading = asItIs) {
+    const list = seed("- first\n- abc\n");
+    const unit = textblockId(list.doc, "abc");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    writeRaw(page, (doc) => elementById(doc, unit).insert(1, [rawBreak()]));
+    const seen = page.flush();
+    alice.receive(seen);
+    carol.receive(seen);
+    alice.write(tab(unit));
+    const frames = alice.flush();
+    const writer = editor === "Carol" ? carol.receive(frames) : alice;
+    writeRaw(writer, (doc) => {
+      const first = elementById(doc, unit).get(0);
+      if (!(first instanceof Y.XmlText)) throw new Error("the copy's first child is no text");
+      if (edit === "bold") first.format(1, 1, { strong: true });
+      else first.insert(1, "z");
+    });
+    frames.push(...writer.flush());
+    const proven: boolean[] = [];
+    targetTokensReading(
+      reading,
+      () => page.receiveMerged(frames),
+      (tokens) => {
+        for (const { client, copyRun, fresh, later } of tokens) {
+          if (client === ALICE && fresh && !later) proven.push(copyRun === true);
+        }
+      }
+    );
+    return { proven, texts: textsOf(resultDocs(page, watch, [alice, carol]), unit) };
+  }
+
+  for (const edit of ["bold", "insert"] as const) {
+    test(`Carol or Alice herself ${edit === "bold" ? "bolds Alice's copied b" : "types z inside Alice's copied abc"} in the frame of her Tab: every copied token of Alice's stays proven, and every page reads Bob's break once; under the guard of the twin's whole subtree, Alice's own edit proves none of them`, () => {
+      const text = edit === "bold" ? "abc<hardbreak>" : "azbc<hardbreak>";
+      for (const editor of ["Carol", "Alice"] as const) {
+        const row = splitCopy(editor, edit);
+        expect(row.proven.length).toBeGreaterThan(0);
+        expect(row.proven.every(Boolean)).toBe(true);
+        expect(row.texts).toEqual([text, text, text]);
+      }
+      const carol = splitCopy("Carol", edit, wholeSubtreeGuard);
+      expect(carol.proven.every(Boolean)).toBe(true);
+      const control = splitCopy("Alice", edit, wholeSubtreeGuard);
+      expect(control.proven.length).toBeGreaterThan(0);
+      expect(control.proven.some(Boolean)).toBe(false);
+      expect(control.texts).toEqual([text, text, text]);
+    });
+  }
+
+  /**
+   * Straight through Yjs, Bob types b and then a break after a, which Alice sees. Unseen, he types
+   * a break and b between b and his break and deletes both: his log holds the b, and his Undo
+   * keeps the break's item, so his members read a, b, break, b, his break. Alice Tabs, then sets
+   * her copy of his break's attribute again, types b in a new text after it, and sets her copy's
+   * block id again, in the frame of her Tab. The block id she sets writes an attribute item after
+   * her new b and overwrites the one her copy wrote. Held, her new b's only way into the members
+   * would pair it with his deleted b and her break with his deleted one, so his break would read
+   * absent, with one place, after her new b, and come back.
+   */
+  function overwrittenBlockId() {
+    const list = seed("- first\n- a\n");
+    const unit = textblockId(list.doc, "a");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+      trackedOrigins: new Set([ySyncPluginKey]),
+    });
+    writeRaw(page, (doc) => elementById(doc, unit).insert(1, [new Y.XmlText("b"), rawBreak()]));
+    alice.receive(page.flush());
+    writeRaw(page, (doc) => elementById(doc, unit).insert(2, [rawBreak(), new Y.XmlText("b")]));
+    writeRaw(page, (doc) => {
+      const paragraph = elementById(doc, unit);
+      const typed = paragraph.get(3);
+      if (!(typed instanceof Y.XmlText)) throw new Error("Bob's second b is not fourth");
+      typed.delete(0, 1);
+      paragraph.delete(2, 1);
+    });
+    expect(undo.undoStack.length).toBeGreaterThan(0);
+    page.flush();
+    alice.write(tab(unit));
+    writeRaw(alice, (doc) => {
+      const copied = elementById(doc, unit).get(1);
+      if (!(copied instanceof Y.XmlElement)) throw new Error("the copy's break is not second");
+      // Yjs types attribute values by the element's type parameter; the binding writes this one.
+      copied.setAttribute("isInline", false as unknown as string);
+    });
+    writeRaw(alice, (doc) => {
+      const paragraph = elementById(doc, unit);
+      paragraph.insert(paragraph.length, [new Y.XmlText("b")]);
+    });
+    writeRaw(alice, (doc) => {
+      const paragraph = elementById(doc, unit);
+      const blockId = paragraph.getAttribute("blockId");
+      if (blockId === undefined) throw new Error("the copy has no block id");
+      paragraph.setAttribute("blockId", blockId);
+    });
+    const frames = alice.flush();
+    return {
+      deliver: () => page.receiveMerged(frames),
+      texts: () => textsOf(resultDocs(page, watch, [alice]), unit),
+    };
+  }
+
+  test("Alice's b after her copy, followed by her block id set again, which overwrites her copy's, stays free, and every page reads Bob's break once; with only the live attribute items read, the run stretches over her b, and his break comes back", () => {
+    const row = overwrittenBlockId();
+    row.deliver();
+    expect(row.texts()).toEqual(["ab<hardbreak>b", "ab<hardbreak>b"]);
+    const control = overwrittenBlockId();
+    targetTokensReading(liveAttributesOnly, control.deliver);
+    expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([2, 2]);
   });
 
   /**
@@ -3831,12 +4114,12 @@ describe("an inline node of the page's beside a letter the replacer appended to 
   }
 
   for (const before of [false, true]) {
-    test(`Alice Tabs and types a in a new text ${before ? "before" : "after"} her copy's break: every page reads Bob's break once; with the marks that keep her a out of the copy cleared, his break comes back`, () => {
+    test(`Alice Tabs and types a in a new text ${before ? "before" : "after"} her copy's break: every page reads Bob's break once; with every token of hers held and none later, his break comes back`, () => {
       const row = newTextBesideBreak(before);
       row.deliver();
       expect(row.texts()).toEqual(["a<hardbreak>a", "a<hardbreak>a"]);
       const control = newTextBesideBreak(before);
-      absentNodesReading((token) => ({ ...token, appended: false, later: false }), control.deliver);
+      absentNodesReading((token) => ({ ...token, copyRun: true, later: false }), control.deliver);
       expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([2, 2]);
     });
   }
@@ -3876,13 +4159,16 @@ describe("an inline node of the page's beside a letter the replacer appended to 
     return { deliver: () => page.receiveMerged(frames), watch };
   }
 
-  test("where the copy has no way into the members while the appended letter is held like the others, freeing it shows no node absent; with her a read as a wildcard, which stands free in every way, the page writes Bob's new break", () => {
+  test("where the copy has no way into the members while the appended letter is held like the others, freeing it shows no node absent; with only her a free and read as a wildcard, which stands free in every way, the page writes Bob's new break", () => {
     const row = noWayCopy();
     row.deliver();
     expect(row.watch.plans).toEqual([]);
     const control = noWayCopy();
     absentNodesReading(
-      (token) => (token.appended ? { ...token, key: alignment.WILDCARD } : token),
+      (token, at, target) =>
+        at === target.map(({ key }) => key).lastIndexOf("a")
+          ? { ...token, key: alignment.WILDCARD }
+          : { ...token, copyRun: true },
       control.deliver
     );
     const { plan } = onlyPlan(control.watch);
@@ -3894,5 +4180,104 @@ describe("an inline node of the page's beside a letter the replacer appended to 
         offset: 1,
       },
     ]);
+  });
+});
+
+describe("an inline node of the page's that the copy cannot hold, below the boundary another of its nodes raises", () => {
+  const hardbreak: CarriedNode = {
+    attributes: { isInline: false },
+    children: [],
+    kind: "element",
+    nodeName: "hardbreak",
+  };
+  const firstBreak = [{ content: [hardbreak], offset: 0 }];
+
+  /**
+   * In bc, a break and d, Bob deletes d and then the break, which his Undo keeps, puts a break at
+   * the start and another after c, and Alice, who saw none of it, Tabs; where `edits`, she then
+   * bolds her copy's c, types y after its b and x at its end, in the frame of her Tab. His members
+   * read his first break, b, c, his second break, the deleted break and d; her copy b, c, her break,
+   * d. No way of the copy holds his first break, and every way leaves it before b; the alignment
+   * pairs his second break with hers, which puts the boundary of what she saw of his past the
+   * first, which he wrote before it.
+   */
+  function breaksAroundStaleCopy(edits: boolean) {
+    const list = seed("- first\n- bc\\\n  d\n");
+    const unit = textblockId(list.doc, "bc\nd");
+    const { page, watch } = bookedPage(list);
+    const alice = new Writer(ALICE, list);
+    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+      trackedOrigins: new Set([ySyncPluginKey]),
+    });
+    writeRaw(page, (doc) => {
+      const last = elementById(doc, unit).get(2);
+      if (!(last instanceof Y.XmlText)) throw new Error("d is not in the third child");
+      last.delete(0, 1);
+    });
+    writeRaw(page, (doc) => elementById(doc, unit).delete(1, 1));
+    writeRaw(page, (doc) => elementById(doc, unit).insert(0, [rawBreak()]));
+    writeRaw(page, (doc) => elementById(doc, unit).insert(2, [rawBreak()]));
+    expect(undo.undoStack.length).toBeGreaterThan(0);
+    const breaks = elementById(page.doc, unit)
+      .toArray()
+      .flatMap((child) => (child instanceof Y.XmlElement && child._item ? [child._item.id] : []));
+    expect(breaks.map(({ client }) => client)).toEqual([PAGE, PAGE]);
+    expect(breaks[0].clock).toBeLessThan(breaks[1].clock);
+    page.flush();
+    alice.write(tab(unit));
+    if (edits) {
+      writeRaw(alice, (doc) => {
+        const paragraph = elementById(doc, unit);
+        const first = paragraph.get(0);
+        const last = paragraph.get(2);
+        if (!(first instanceof Y.XmlText && last instanceof Y.XmlText)) {
+          throw new Error("the copy's texts are not first and third");
+        }
+        first.format(1, 1, { strong: true });
+        first.insert(1, "y");
+        last.insert(last.length, "x");
+      });
+    }
+    const frames = alice.flush();
+    return {
+      breaks,
+      deliver: () => page.receiveMerged(frames),
+      texts: () => textsOf(resultDocs(page, watch, [alice]), unit),
+      watch,
+    };
+  }
+
+  test("Bob's first break, which no way of Alice's copy holds, is carried at its one place, the start, once, though the boundary her pairing of his second break raises lies past it", () => {
+    const row = breaksAroundStaleCopy(false);
+    const aligned = spyOn(alignment, "alignTokens");
+    try {
+      row.deliver();
+      // The control: the alignment pairs Bob's second break, so the boundary of what Alice saw of
+      // his reaches its clock, past his first break's.
+      const paired = aligned.mock.calls.flatMap(([tokens], call) =>
+        tokens.flatMap((token, at) =>
+          token.client === PAGE &&
+          token.clock === row.breaks[1].clock &&
+          (aligned.mock.results[call].value as Int32Array)[at] >= 0
+            ? [token.clock]
+            : []
+        )
+      );
+      expect(paired).toEqual([row.breaks[1].clock]);
+    } finally {
+      aligned.mockRestore();
+    }
+    expect(onlyPlan(row.watch).plan.units.flatMap(({ runs }) => runs)).toEqual(firstBreak);
+    expect(row.texts()).toEqual(["<hardbreak>bc<hardbreak>", "<hardbreak>bc<hardbreak>"]);
+  });
+
+  test("where Alice also bolds her copy and types in it in the frame of her Tab, Bob's first break is still carried once at the start; under the guard of the twin's whole subtree, her edits leave her copy unproven, and his first break is lost", () => {
+    const row = breaksAroundStaleCopy(true);
+    row.deliver();
+    expect(onlyPlan(row.watch).plan.units.flatMap(({ runs }) => runs)).toEqual(firstBreak);
+    expect(row.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([2, 2]);
+    const control = breaksAroundStaleCopy(true);
+    targetTokensReading(wholeSubtreeGuard, control.deliver);
+    expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([1, 1]);
   });
 });
