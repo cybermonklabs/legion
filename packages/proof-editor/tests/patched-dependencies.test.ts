@@ -30,7 +30,7 @@ const packageDir = join(import.meta.dir, "..");
 const repoRoot = join(packageDir, "..", "..");
 
 /** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome"];
+const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome", "vite"];
 
 function patchKeys(): string[] {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {

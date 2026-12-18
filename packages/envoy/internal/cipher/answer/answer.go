@@ -461,18 +461,19 @@ type RefusalLine struct {
 
 // refusalLineFields is the room Fields makes for a line's attributes, keys and values counted
 // alike, before it appends them: the line's own at most, 22 (its seven pairs, the names' three
-// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 10 (host,
-// reason and path before correlation_id, issue and slot after it), so no port's line grows its
-// list. A port that adds more is appended past it.
-const refusalLineFields = 32
+// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 22 (host,
+// reason, path and client_address before correlation_id; issue, ci_check_run_id, session,
+// runtime, slot, placeholder_grant and placeholder_sha256_prefix after it), so no port's line
+// grows its list. A port that adds more is appended past it.
+const refusalLineFields = 44
 
 // Fields is the line's attributes as slog takes them, in the one order every port writes:
 // answer_id, status, code, method, route, caller_class, caller, the names
 // (SecretNames.AppendFields), then extras, a port's own fields that come before correlation_id,
 // then correlation_id when the caller sent one, then trailing, a port's own fields that come
 // after it. The API port has none of either, the edge names port=edge as its one extra, and the
-// airlock's proxy port names its host, reason and path as extras, and its issue and slot as
-// trailing.
+// airlock's proxy port names its host, reason, path and client address as extras, and what it
+// knows of the grant and the placeholder the call presented as trailing.
 //
 // Every text field of the line, extras and trailing included, is cut by Clip here (ClipFields),
 // where it enters the line, rather than by each writer: the method, the host and the path are

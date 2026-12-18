@@ -1,0 +1,13 @@
+{
+  "body": {
+    "code": "PLAN_REFUSED",
+    "error": "Legion refused this plan and recorded nothing: task child binds workflow dispatch://ACME-2. This release of Legion does not carry it out yet.",
+    "reasons": [
+      {
+        "reason": "task child binds workflow dispatch://ACME-2. This release of Legion does not carry it out yet.",
+        "task": "child"
+      }
+    ]
+  },
+  "status": 409
+}
