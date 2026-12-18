@@ -133,8 +133,9 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 // a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
 //
 // The fault it catches is a first step whose entry is raised before the join of its needs ended
-// (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
-// and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
+// (its control: the workflow core's startOne owing d's step instead of asking its join, so d's step
+// starts at once and the assertion that it waits fails), and a step that waits for a join where it
+// joins nothing:
 // a move back (its control: Engine.moveTask writing the wait on every move into running), or the
 // start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
 // true). Under either control that step queues a task_branch row, starts nothing and waits, and
@@ -155,12 +156,8 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 
-		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			return engine.startReady(ctx, tx, issue, stored, "", "")
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.coreEvents.Settle(ctx, tx, root.Key, "settle:"+root.Key)
 		})
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1"}) {

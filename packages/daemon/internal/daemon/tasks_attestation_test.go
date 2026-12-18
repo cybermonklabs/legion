@@ -186,7 +186,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 func (r *tasksRig) assertAttestationReturn() {
 	r.t.Helper()
 	tasks := r.taskRows()
-	if tasks["a"].state != record.TaskRunning || tasks["b"].state != record.TaskPassed || tasks["c"].state != record.TaskRunning || tasks["c"].wait != record.StepWaitAttestation {
+	if tasks["a"].state != record.TaskRunning || tasks["b"].state != record.TaskPassed || tasks["c"].state != record.TaskRunning || tasks["c"].wait != record.StepWaitReturned {
 		r.t.Fatalf("the failure did not return only A and suspend C while retaining B: %v", tasks)
 	}
 	var pass, place int

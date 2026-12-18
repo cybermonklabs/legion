@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each join attempt has an identity. Task d needs a and c, and its first start queues join attempt
-// 1. The owner stops d, and a later version starts d again with the same needs, which queues attempt
-// 2 on the same branch. The end of attempt 1 arrives late: d's step still waits for its join and
-// its entry is not raised. The end of attempt 2 then starts it.
+// Each join attempt has an identity. Task d needs a and c, and its first start, the workflow core's
+// settle (its startReady), queues join attempt 1. The owner stops d, and a later version starts d
+// again with the same needs, which queues attempt 2 on the same branch. The end of attempt 1 arrives
+// late: d's step still waits for its join and its entry is not raised. The end of attempt 2 then
+// starts it.
 //
 // The fault it catches is the end of a join that a stop and a start again replaced, which ends the
 // wait of the join that came after it, since the branch, the needs and the wait are the same (its
@@ -38,12 +39,8 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	joinedAt := func(attempt int) intake.TaskJoined {
 		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: attempt}
 	}
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return engine.startReady(ctx, tx, issue, stored, "", "")
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.coreEvents.Settle(ctx, tx, root.Key, "settle:"+root.Key)
 	})
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 1 {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)
