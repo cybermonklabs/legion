@@ -247,6 +247,21 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		}, []string{"merges a day: 0.14", "0 in the week before, 1 in the window",
 			"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #9 into scratch/x (commit merged-1, #1's merge)"},
 			[]string{"UNKNOWN: #9", "UNKNOWN: #1's"}},
+		// A pull request whose base was not read may have merged into main: one whose commit
+		// GitHub gives to another is UNKNOWN, not a fast-forward listed outside the count.
+		{"a merge whose base was not read, whose commit GitHub gives to another", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(9, 9, goalAt(h), goalAt(4*h)).based(9, "").group("ready", goalAt(h), goalIn(1))
+			r := b.record()
+			r.PullRequests[1].MergeCommitSHA = "merged-1"
+			return r
+		}, []string{"UNKNOWN: #9 merged at 2026-12-09T09:00:00Z in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit merged-1 to #1"},
+			[]string{"outside the count: #9"}},
+		// An unread window search leaves every merge time unknown, so the waits are not judged.
+		{"a window whose merged search was not read", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.Merged = nil
+			return r
+		}, []string{"UNKNOWN: the window's merged pull requests were not read", "R10's population rules are not judged: the population is UNKNOWN"}, []string{"top-ranked 10%: "}},
 		// The commit's subject number is a hint: the commits/pulls answer says whose merge it is.
 		{"a squash commit whose subject ends with another number", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()

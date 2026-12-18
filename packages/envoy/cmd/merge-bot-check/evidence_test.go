@@ -61,6 +61,25 @@ func TestGoalEvidenceReadsTheRunsLatestAttempt(t *testing.T) {
 	}
 }
 
+// A run whose answer carries no run_attempt has no attempt goal can read: an error naming it, never
+// a read of some attempt.
+func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/runs/201" {
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":201,"status":"completed"}`)
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL}
+	if _, err := client.evidence(t.Context(), "acme/widgets", 201); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
+		t.Fatalf("evidence of a run with no run_attempt: %v; want an error naming it", err)
+	}
+}
+
 func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	r := readFixture[goalRecord](t, "goal", "known-failure")
 	r.Landed[0].Evidence.FailedTargets["31"].Targets[0].FailedInputKeys = []string{""}

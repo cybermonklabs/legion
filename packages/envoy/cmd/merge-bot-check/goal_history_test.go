@@ -93,6 +93,20 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			r.MergedBefore = []int{93}
 			return with(r, goalMergeAt(93, goalAt(-7*24*h-32*h), goalAt(-7*24*h+h)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #93", "UNKNOWN: commit"}},
+		// The boundary has a minute of slack: #96, merged 30 seconds before the week before's start,
+		// is no boundary, so #97 below it, merged 10 seconds after that start by GitHub's clock,
+		// still counts in the week before.
+		{"a merge within the boundary's minute of slack", func() *goalRecord {
+			r := merged().record()
+			r.MergedBefore = []int{97}
+			return with(r, goalMergeAt(96, goalAt(-7*24*h-30*time.Second), goalAt(-7*24*h-30*time.Second)),
+				goalMergeAt(97, goalAt(-7*24*h-40*time.Second), goalAt(-7*24*h+10*time.Second)))
+		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #97", "UNKNOWN: commit"}},
+		// A commit committed after the window's end merged after it: even with its answer unread, it
+		// is no merge of the two weeks.
+		{"a commit committed after the window's end with its answer unread", func() *goalRecord {
+			return with(merged().record(), goalCommit{SHA: strings.Repeat("c", 40), CommittedAt: goalAt(7*24*h + h)})
+		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: commit cccccccccccc"}},
 		{"a window merge the search lists whose facts are missing", func() *goalRecord {
 			r := merged().record()
 			r.Merged = append(r.Merged, 7)
