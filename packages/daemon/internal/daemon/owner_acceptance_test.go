@@ -221,10 +221,12 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 }
 
 // ownerRunner is the daemon's executor over pool and records on the clock now, with publisher
-// answering each publish and sup supervising the owner's claim.
+// answering each publish, sup supervising the owner's claim, and a Dispatch that takes the notice
+// core's writes into the project's outage item, where a notice no session and no controller took
+// ends.
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now}
+		dispatch: &noticeDispatch{}, project: "legion", now: now}
 }
 
 // architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.

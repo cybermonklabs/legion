@@ -15,10 +15,10 @@ import (
 // key recorded twice before the taker reaches it is one piece of work rather than two, which is
 // what makes a second handoff of the same task one read and a second fact one ladder.
 //
-// Three readers have one each: the architects whose waiting notices are released
-// (workflowRuntime.readied), the reads of a task's pull request a handoff asks for (handedOff),
-// and the pull requests GitHub's merge state is read for, each by its repository and number
-// (mergeStates). A take answers its keys in the order compare gives them.
+// Its readers have one each: the reads of a task's pull request a handoff asks for (handedOff),
+// the pull requests GitHub's merge state is read for, each by its repository and number
+// (mergeStates), and the bases whose pushes are read (baseWake). A take answers its keys in the
+// order compare gives them.
 type wakeSet[K comparable] struct {
 	mu      sync.Mutex
 	keys    map[K]bool

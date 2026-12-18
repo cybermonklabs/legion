@@ -225,8 +225,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
 
-## [message-refused-rig.sh](docs/message-refused-rig.md)
-
 ## [wake-pacing-plugin.sh](docs/wake-pacing-plugin.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)

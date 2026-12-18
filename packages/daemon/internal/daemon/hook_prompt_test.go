@@ -165,48 +165,6 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 	keptAfterAnOperatorsResume(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the prompt in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs. Past that hour
-// the row ends before it publishes, a failure no retry repairs, which finishes the row with a
-// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused).
-func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
-	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
-	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
-			err := runner.execute(ctx, row)
-			if err == nil || !errors.Is(err, tc.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
-				t.Fatalf("the hook prompt answered %v = %v, want the answer as a failure, retried", tc.err, err)
-			}
-			t.Logf("%s: %v", tc.name, err)
-		})
-	}
-	publisher.err = fmt.Errorf("publish to the implementer's topic: %w: no holder", notify.ErrNoHolder)
-	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) || permanentRefusal(row, err) {
-		t.Fatalf("the hook prompt no session holds, inside the hour = %v, want a wait on the no-holder answer", err)
-	}
-	row.CreatedAt = time.Now().Add(-time.Hour - time.Minute)
-	if err := runner.execute(ctx, row); !errors.Is(err, errKeptRoleMessagePastItsHour) || errors.Is(err, wait.ErrWaiting) || !permanentRefusal(row, err) {
-		t.Fatalf("the hook prompt past its hour = %v, want a failure no retry repairs, which ends the row", err)
-	}
-}
-
 // storingListener is the listener's publish route as a stream that stores a message once per
 // dedupe key meets it: the first key it stores is answered 503 maybe_stored with Retry-After, as
 // the route answers a forward whose acknowledgement it did not read, and any later new key is
@@ -255,9 +213,9 @@ type rekeyingPublisher struct {
 	attempts int
 }
 
-func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
 	p.attempts++
-	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
+	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts), keepFor)
 }
 
 // maybeStoredRow drives one hook-prompt row against a listener that stores its first publish and

@@ -326,6 +326,13 @@ const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
+// RoleMessageUndeliveredNotice is the controller's notice of a message to a role that no session of
+// the role took: the notice core sends it to the controller when the role cannot take it, or when
+// no session took it within Envoy's keep (internal/core/notice). It is published to the controller
+// and recorded for its read, never queued as an outbox row, so no release decodes it from the
+// outbox and validNoticeKinds does not hold it.
+const RoleMessageUndeliveredNotice NoticeKind = "role-message-undelivered"
+
 // BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
 // says every meaning it carries). No earlier release decodes it: block A of migration
 // 20261201223437's way back deletes its unsent rows in a rollback to a release that holds

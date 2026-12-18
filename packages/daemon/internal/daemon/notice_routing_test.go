@@ -28,13 +28,13 @@ import (
 // holder, and the publish is refused as the listener refuses it (notify.ErrNoHolder); any other
 // publish is delivered, and recorded in order with the holder it was stored for. holder names the
 // session that holds every role topic, the session the listener's 200 names
-// (notify.Publisher.Publish); nil names none, as a listener that does not say. keeps is whether
-// the listener keeps a kept publish (PublishKept) for a claim whose holder is not live, as the
-// listener of cybermonklabs/legion#4079 does: with it, a kept publish to a topic in absent is kept
-// for the role's next holder and recorded in kept, and without it that publish is refused as a
-// keep: false publish is, which is what a listener before #4079 answers a claim whose holder is
-// gone. Its role read is fakeRoleListener's: the holders of the roles a test names (holds), and
-// none of any other, whose publishes it answers by absent.
+// (notify.Publisher.Publish); nil names none, as a listener that does not say. A kept publish
+// (PublishKept) to a topic in absent is kept for the role's next holder and recorded in kept where
+// it asks for a keep time, as the listener keeps a daemon's publish that does (keep_for), or where
+// keeps is set, as the listener of cybermonklabs/legion#4079 keeps one for a claim whose holder is
+// not live; otherwise it is refused as a keep: false publish is. Its role read is
+// fakeRoleListener's: the holders of the roles a test names (holds), and none of any other, whose
+// publishes it answers by absent.
 type holderPublisher struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -48,12 +48,14 @@ type holderPublisher struct {
 
 func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)}
-	_, err := p.answer(&published)
+	_, err := p.answer(&published, 0)
 	return published.holder, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
+	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
+	kept, err := p.answer(&published, keepFor)
+	return notify.Delivery{Holder: published.holder, Kept: kept}, err
 }
 
 // unmarked is a fake listener's reading of a publish's payload: the notice where the outbox
@@ -70,12 +72,12 @@ func unmarked(payload any) any {
 
 // answer is the one body of both publishes: whether the listener kept the message, and its
 // refusal. A delivered publish carries the holder it was stored for.
-func (p *holderPublisher) answer(published *outboxPublish) (bool, error) {
+func (p *holderPublisher) answer(published *outboxPublish, keepFor time.Duration) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.attempts++
 	if p.absent[published.topic] {
-		if published.keep && p.keeps {
+		if published.keep && (p.keeps || keepFor > 0) {
 			p.kept = append(p.kept, *published)
 			return true, nil
 		}
@@ -399,72 +401,6 @@ func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != architectTopic(t, "LEGION-1") {
 		t.Fatalf("notice publishes = %+v, want one to the root's role topic, none to the sub-architect being suspended", delivered)
-	}
-}
-
-// A role publish with no live holder is the ordinary state while the owning architect relaunches:
-// its claim has not ended, so the notice is held and retried on the outbox's backoff, logged once
-// for the row rather than on every attempt. The notices behind it for the same architect wait too,
-// so once the architect holds its role again every held notice arrives, in the order it was
-// written.
-func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
-	first := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	second := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now())
-	third := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now())
-	for _, row := range []record.OutboxRow{first, second, third} {
-		enqueueOutbox(t, pool, records, row)
-	}
-	var logged bytes.Buffer
-	clock := time.Now()
-	publisher := &holderPublisher{}
-	publisher.setAbsent(architectTopic(t, "LEGION-1"))
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: func() time.Time { return clock }}
-
-	for tick := range 3 {
-		if err := runner.RunOnce(context.Background()); err != nil {
-			t.Fatalf("tick %d: %v", tick, err)
-		}
-		clock = clock.Add(2 * time.Minute)
-	}
-	attempts, delivered := publisher.snapshot()
-	if len(delivered) != 0 || attempts != 3 || outboxRows(t, pool) != 3 {
-		t.Fatalf("while nobody holds the architect's role: %d attempts, delivered %+v, %d rows; want the first notice tried each tick, none delivered, all three kept",
-			attempts, delivered, outboxRows(t, pool))
-	}
-	for _, row := range []int{1, 2, 3} {
-		if got := strings.Count(logged.String(), fmt.Sprintf("msg=\"outbox row waits\" row=%d kind=notice ", row)); got != 1 {
-			t.Fatalf("held notice row %d was logged %d times over 3 ticks, want once:\n%s", row, got, logged.String())
-		}
-	}
-	// The held row's error carries the listener's refusal, which is what the log line and the row's
-	// last_error show an operator.
-	var lastError string
-	if err := pool.QueryRow(context.Background(), "select id, last_error from outbox where "+notStateRows+" order by id limit 1").Scan(&first.ID, &lastError); err != nil {
-		t.Fatalf("read the first held row: %v", err)
-	}
-	first.LeaseToken = leaseOutboxRow(t, pool, first.ID)
-	if held := runner.execute(context.Background(), first); !errors.Is(held, errNoticeWaits) || !errors.Is(held, notify.ErrNoHolder) ||
-		!strings.Contains(lastError, `"reason":"unclaimed"`) {
-		t.Fatalf("held error %v, last_error %q: want a wait that carries the listener's no-holder refusal", held, lastError)
-	}
-
-	publisher.setAbsent()
-	for tick := range 3 {
-		if err := runner.RunOnce(context.Background()); err != nil {
-			t.Fatalf("tick %d after the architect returned: %v", tick, err)
-		}
-		clock = clock.Add(2 * time.Minute)
-	}
-	_, delivered = publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 pull-request-missing to LEGION-1 design-approved to LEGION-1]" || outboxRows(t, pool) != 0 {
-		t.Fatalf("after the architect returned: delivered %v with %d rows left, want the three notices in the order written and none left", got, outboxRows(t, pool))
 	}
 }
 
@@ -1156,43 +1092,6 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 		l.runDue(t)
 		l.toldOnce(t)
 	})
-}
-
-// A catch-up whose run outlives its lease and whose publish the architect's session never confirmed
-// (a listener's receipt timeout) is queued again as a copy that takes over the row's claims
-// (reholdNotice, MoveKeptClaims). A drop of the root's catch-ups inside that publish, past the
-// lapse, keeps the row while its claim stands, so the re-hold has the claims to move, the fresh
-// catch-up the drop's transaction writes names nothing of them, and the copy tells the decision
-// once. The fresh catch-up is of the launch the architect stands at, as CatchUpTheTreesOwed writes
-// one, so nothing supersedes the row and the re-hold queues its copy rather than hand the
-// decisions over (catchUpSuperseded). A drop that deleted the row would release its claims to the
-// fresh catch-up and leave the copy the text without them, and both would tell the decision.
-func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	l := newLapsingCatchUp(t)
-	l.publisher.answer = fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})
-	l.publisher.hook = func() error { return l.drop(1) }
-	if err := l.runner.runRow(ctx, l.row); err != nil {
-		t.Fatalf("run the catch-up on its lane: %v", err)
-	}
-	l.publisher.ranHook(t)
-	// The copy and the fresh catch-up are delivered; the clock moves past the copy's re-hold delay.
-	l.publisher.mu.Lock()
-	l.publisher.answer = nil
-	l.publisher.mu.Unlock()
-	l.clock.advance(noticeReholdDelays[0] + time.Second)
-	l.runDue(t)
-	l.toldOnce(t)
-	copied := false
-	for _, published := range l.publisher.published() {
-		copied = copied || published.key == record.OutboxKey(l.row.ID)
-	}
-	if !copied {
-		t.Fatalf("no catch-up was published under the key of row %d: the re-hold queued no copy of it", l.row.ID)
-	}
-	l.loggedTheRunPastItsLease(t)
 }
 
 func TestCoreObligationNoticeKeepsItsOriginalOwner(t *testing.T) {
