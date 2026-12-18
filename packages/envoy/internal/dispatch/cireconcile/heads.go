@@ -180,8 +180,10 @@ func listsPullOf(pulls []*github.PullRequest, owner, repo string, number int) bo
 	return false
 }
 
-// empty reports whether GitHub answered no check run, no check suite and no commit status. A
-// failed status listing is takeUpHead's own condition (statusesUnread), not empty's.
+// empty reports whether GitHub answered no check run, no check suite and no commit status, the
+// statuses counted only where the read asked for them: a token that holds no Commit statuses asks
+// none (readWhole). A failed status listing is takeUpHead's own condition (statusesUnread), not
+// empty's.
 func (a headAnswer) empty() bool {
 	return len(a.runs) == 0 && len(a.suites) == 0 && len(a.statuses) == 0
 }

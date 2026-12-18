@@ -23,14 +23,17 @@ import (
 //     records is both webhook-marked and itself waiting on an end. A read written into an unmarked
 //     record can leave that state. A read never marks a record. Beside a listener that marks
 //     records, a whole read whose answer names the head's pull request in the repository read, or
-//     holds nothing at all, stamps a head whose record then waits on no end and whose answer holds
-//     no pending status. So the heads whose record no webhook marks that stay unread after every
-//     read are: a fork's head, whose check runs' webhooks name no pull request, so the listener
-//     makes it no record, never holds it or asks for a read of it; a head named only by another
-//     repository's pull request, as a parent's pull request a fork's suites list; a head whose CI
-//     still runs, whose answer holds a pending status, or whose CI posts commit statuses alone, which
-//     no webhook carries; a head whose status listing failed; and a head whose record a listener
-//     that does not mark records wrote last, until a webhook of the head marks it.
+//     holds nothing at all, stamps a head whose record then waits on no end, whose answer holds no
+//     pending status and on which no verify stop was read. So the heads whose record no webhook
+//     marks that stay unread after every read are: a fork's head whose answer holds CI and no
+//     suite on refs/pull/<number>/head, since its check runs' webhooks name no pull request, so the
+//     listener makes it no record, never holds it or asks for a read of it; a head named only by
+//     another repository's pull request, as a parent's pull request a fork's suites list; a head
+//     whose CI still runs, whose answer holds a pending status, or whose CI posts commit statuses
+//     alone, which no webhook carries; a head whose status listing failed; and a head whose record
+//     a listener that does not mark records wrote last, until a webhook of the head marks it. A
+//     fork's head GitHub answered nothing for is stamped, so a run that starts on it later with no
+//     push reaches its record at the stamp's deadline.
 //   - a current named-pull read permitted a verify-stop clear, but the record no longer matched
 //     the revision or stop read before the whole read, or the bucket's stream changed. If the
 //     record still carries nothing, the pass forgets any wait for that head (headRetryNextPass).

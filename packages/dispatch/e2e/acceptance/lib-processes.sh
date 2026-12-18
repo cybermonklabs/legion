@@ -108,25 +108,24 @@ start_nats() {
 
 # start_ci_listener: starts the real GitHub webhook listener over the run's NATS ($nats_url, which
 # start_nats sets), as a deployment's envoy-listener takes GitHub's check deliveries: it builds
-# envoy-listener (./cmd/listener) and fixturebuckets (./internal/testnats/cmd/fixturebuckets) from
-# packages/envoy into $work/bin, makes a throwaway webhook secret ($listener_secret), and starts
-# e2e/run-github-listener.sh, which provisions every bucket the listener copies, envoy_ci_state
-# among them, before the listener starts, logging to $work/listener.log. Its pid joins the fakes'
-# (pids). It sets $listener_url from the address of the listener's line `envoy-listener
-# listening`, and then waits, polling GET /healthz every 0.5 s for at most 30 s, until the
-# listener answers `"status":"healthy"`, as e2e/github-events.ts's waitForListener does: the
-# listener logs its listening line before it connects to NATS, and its webhook route answers 503
-# until then. A listener not healthy by then fails setup with its log's last lines.
+# the listener (./cmd/listener) and fixturebuckets (./internal/testnats/cmd/fixturebuckets) from
+# packages/envoy into $work/bin in one go build, since e2e/run-github-listener.sh looks for
+# fixturebuckets beside the listener, makes a throwaway webhook secret ($listener_secret), and
+# starts e2e/run-github-listener.sh, which provisions every bucket the listener copies,
+# envoy_ci_state among them, before the listener starts, logging to $work/listener.log. Its pid
+# joins the fakes' (pids). It sets $listener_url from the address of the listener's line
+# `envoy-listener listening`, and then waits, polling GET /healthz every 0.5 s for at most 30 s,
+# until the listener answers `"status":"healthy"`, as e2e/github-events.ts's waitForListener does:
+# the listener logs its listening line before it connects to NATS, and its webhook route answers
+# 503 until then. A listener not healthy by then fails setup with its log's last lines.
 start_ci_listener() {
-  local pid tries=0
+  local pid healthy_by
   mkdir -p "$work/bin"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/envoy-listener" ./cmd/listener >"$work/listener-build.log" 2>&1 ||
-    fail setup "build packages/envoy's ./cmd/listener" "go build exited non-zero: $(tail -n 20 "$work/listener-build.log")"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$work/listener-build.log" 2>&1 ||
-    fail setup "build packages/envoy's ./internal/testnats/cmd/fixturebuckets" "go build exited non-zero: $(tail -n 20 "$work/listener-build.log")"
+  go -C "$e2e_dir/../../envoy" build -o "$work/bin/" ./cmd/listener ./internal/testnats/cmd/fixturebuckets >"$work/listener-build.log" 2>&1 ||
+    fail setup "build packages/envoy's ./cmd/listener and ./internal/testnats/cmd/fixturebuckets" "go build exited non-zero: $(tail -n 20 "$work/listener-build.log")"
   listener_secret="$(openssl rand -hex 32)"
   readonly listener_secret
-  DISPATCH_E2E_LISTENER_BIN="$work/bin/envoy-listener" DISPATCH_E2E_NATS_URLS="$nats_url" \
+  DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" DISPATCH_E2E_NATS_URLS="$nats_url" \
     DISPATCH_E2E_GITHUB_WEBHOOK_SECRET="$listener_secret" \
     bash "$e2e_dir/run-github-listener.sh" >"$work/listener.log" 2>&1 &
   pid="$!"
@@ -136,12 +135,13 @@ start_ci_listener() {
     fail_with_log setup "start the GitHub webhook listener" "its line names no address: $line" "$work/listener.log"
   listener_url="http://${BASH_REMATCH[1]}"
   readonly listener_url
-  until curl -sS --max-time 5 "$listener_url/healthz" 2>/dev/null | grep -q '"status":"healthy"'; do
+  # Each try is bounded by a second, and the tries end 30 s after the listening line.
+  healthy_by=$((SECONDS + 30))
+  until curl -sS --max-time 1 "$listener_url/healthz" 2>/dev/null | grep -q '"status":"healthy"'; do
     kill -0 "$pid" 2>/dev/null || fail_with_log setup "the GitHub webhook listener answers healthy" "the listener stopped" "$work/listener.log"
-    [[ "$tries" -lt 60 ]] ||
+    [[ "$SECONDS" -lt "$healthy_by" ]] ||
       fail_with_log setup "the GitHub webhook listener answers healthy" "GET $listener_url/healthz did not answer healthy in 30 s" "$work/listener.log"
     sleep 0.5
-    tries=$((tries + 1))
   done
   printf '%s: envoy-listener serves GitHub webhooks at %s/webhook/github, healthy (pid %s)\n' "$driver" "$listener_url" "$pid"
 }
@@ -149,13 +149,14 @@ start_ci_listener() {
 # post_github_webhook EVENT DELIVERY BODY: posts BODY to the listener's webhook route
 # ($listener_url/webhook/github, start_ci_listener) as GitHub delivers it, with X-GitHub-Event
 # EVENT, X-GitHub-Delivery DELIVERY and X-Hub-Signature-256, BODY's HMAC-SHA256 under
-# $listener_secret. It fails the section `webhook` unless the listener answers 200.
+# $listener_secret, which python3 reads from its environment, so the key is on no command line. It
+# fails the section `webhook` unless the listener answers 200.
 post_github_webhook() {
   local signature status
   printf '%s' "$3" >"$work/webhook-body"
-  signature="$(openssl dgst -sha256 -hmac "$listener_secret" -r <"$work/webhook-body")" ||
-    fail webhook "sign the $1 delivery $2" "openssl dgst exited non-zero"
-  signature="${signature%% *}"
+  signature="$(LISTENER_SECRET="$listener_secret" python3 -c 'import hashlib, hmac, os, sys
+print(hmac.new(os.environ["LISTENER_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())' <"$work/webhook-body")" ||
+    fail webhook "sign the $1 delivery $2" "python3 exited non-zero"
   status="$(curl -sS --max-time 30 -o "$work/webhook-answer" -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' -H "X-GitHub-Event: $1" -H "X-GitHub-Delivery: $2" \
     -H "X-Hub-Signature-256: sha256=$signature" --data-binary "@$work/webhook-body" \

@@ -24,9 +24,10 @@
 //     nothing at all. Its deadline is the record's expiry, or the database's now() plus the
 //     bucket's MaxAge where the bucket holds no record (stampAnswered), when the pass reads it
 //     again. Any other head whose record no webhook has marked (cistore's State.Webhook) -- a
-//     fork's head, whose webhooks name no pull request, a head named only by another repository's
-//     pull request, a head whose CI still runs or posts statuses, and a head whose record a
-//     listener that does not mark records wrote last, until a webhook of the head marks it -- is
+//     fork's head whose answer holds CI on no refs/pull/<number>/head suite, since its webhooks
+//     name no pull request, a head named only by another repository's pull request, a head whose
+//     CI still runs or posts statuses, and a head whose record a listener that does not mark
+//     records wrote last, until a webhook of the head marks it -- is
 //     read again while its pull request is open at that commit (waits.go), on a schedule set by the
 //     listener the pass runs beside, which it tells by the newest webhook mark the CI bucket's
 //     records hold, with no setting (besideMarks). Beside a listener that marks records, which

@@ -50,7 +50,10 @@
 #                            sum(heads_waiting) = 3 (counts); 3 lines `ci reconcile stamped a head
 #                            from its read`, 2 with answer=names_pull_request and 1 with
 #                            answer=empty (stamp-lines)
-#   no-read-within-process   after 2 more pass lines of process 1, H0-H6 reads unchanged (no-reads)
+#   no-read-within-process   after 2 more pass lines of process 1, H0-H6 reads unchanged (no-reads);
+#                            every pass line of process 1, those 2 among them, still reads
+#                            listener_marks=true (marks); and those 2 add nothing to pass-line's
+#                            sums and stamp lines (counted-nothing)
 #   restart-keeps-stamps     process 1 stopped and process 2 booted the same way; after 2 pass
 #                            lines of process 2, H0, H1, H2 and H5 reads unchanged
 #                            (no-reads-after-restart)
@@ -72,6 +75,15 @@
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
 set +x
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/ci_reconcile_reads?sslmode=disable \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] \
+         [CI_RECONCILE_READS_EVIDENCE_DIR=$TMPDIR/ci-reconcile-reads] ci-reconcile-reads.sh
+       (DATABASE_URL names an empty database on this machine, which the server migrates)
+USAGE
+}
 
 # shellcheck source-path=SCRIPTDIR source=lib-processes.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib-processes.sh"
@@ -95,12 +107,12 @@ readonly -A sha
 readonly max_age_seconds=$((7 * 24 * 3600))
 
 work_dir
+[[ -z "$evidence" ]] || mkdir -p "$evidence"
 
 cleanup() {
   local code=$?
   stop_processes
   if [[ -n "$evidence" ]]; then
-    mkdir -p "$evidence"
     for log in process-1.log process-2.log listener.log nats.log; do
       [[ ! -f "$work/$log" ]] || cp "$work/$log" "$evidence/$log"
     done
@@ -143,27 +155,39 @@ finish() {
   [[ -z "$evidence" ]] || cp "$work/requests.json" "$evidence/requests-$row.json"
 }
 
-# read_requests: the fake's GET /__fixture/requests, in $work/requests.json, or an empty object
-# where it does not answer, which reads every count as 0.
+# read_requests: the fake's GET /__fixture/requests, in $work/requests.json. Where the fake does
+# not answer 200 with its counts, the file holds no `check_runs`, so every read of it is `unread`,
+# never a count of 0.
 read_requests() {
-  curl -sS --max-time 10 -o "$work/requests.json" "http://127.0.0.1:$github_port/__fixture/requests" 2>"$work/curl" ||
-    printf '{}' >"$work/requests.json"
+  local status
+  status="$(curl -sS --max-time 10 -o "$work/requests.json" -w '%{http_code}' \
+    "http://127.0.0.1:$github_port/__fixture/requests" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  if [[ "$status" != 200 ]] || ! jq -e '.check_runs | type == "object"' "$work/requests.json" >/dev/null 2>&1; then
+    jq -n --arg status "$status" '{unreadable: $status}' >"$work/requests.json"
+  fi
+}
+
+# reads_in FILE N: the check-runs reads of head N's commit in FILE, a read_requests answer, or
+# `unread` where FILE holds no counts.
+reads_in() {
+  jq -r --arg repo "$repo" --arg sha "${sha[$2]}" \
+    'if (.check_runs | type) == "object" then (.check_runs[$repo][$sha] // 0 | tostring) else "unread" end' "$1"
 }
 
 # reads N: the check-runs reads of head N's commit in the last read_requests.
 reads() {
-  jq -r --arg repo "$repo" --arg sha "${sha[$1]}" '.check_runs[$repo][$sha] // 0' "$work/requests.json"
+  reads_in "$work/requests.json" "$1"
 }
 
 # stamp N: head N's row as `<ci_read_sha>|<seconds from now to ci_record_expires_at>`, the seconds
-# `infinity` for a deadline of infinity and empty for none.
+# `infinity` for a deadline of infinity and empty for none, and `absent` where no row is stored.
 stamp() {
-  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atqc "
-    select coalesce(ci_read_sha, '') || '|' || case
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql -X "$database_url" -Atqc "
+    select coalesce((select coalesce(ci_read_sha, '') || '|' || case
       when ci_record_expires_at is null then ''
       when ci_record_expires_at = 'infinity' then 'infinity'
       else extract(epoch from ci_record_expires_at - now())::bigint::text end
-    from pull_request_heads where repo = '$repo' and number = $1" 2>"$work/psql" ||
+    from pull_request_heads where repo = '$repo' and number = $1), 'absent')" 2>"$work/psql" ||
     printf 'psql failed: %s' "$(<"$work/psql")"
 }
 
@@ -200,12 +224,11 @@ wait_passes() {
 # write_heads WHEN: appends the seven rows as they stand, WHEN, to the evidence's heads.txt.
 write_heads() {
   [[ -n "$evidence" ]] || return 0
-  mkdir -p "$evidence"
   {
     printf '# %s\n' "$1"
-    env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atqc "
+    env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql -X "$database_url" -Atqc "
       select number, head_sha, coalesce(ci_read_sha, ''), coalesce(ci_record_expires_at::text, '')
-      from pull_request_heads where repo = '$repo' order by number" 2>&1
+      from pull_request_heads where repo = '$repo' order by number" 2>&1 || printf 'psql failed\n'
   } >>"$evidence/heads.txt"
 }
 
@@ -292,7 +315,8 @@ while [[ "$waited" -lt 180 ]]; do
   read_requests
   all_read=1
   for number in 91 92 93 94 95 96; do
-    [[ "$(reads "$number")" -ge 1 ]] || all_read=0
+    got="$(reads "$number")"
+    [[ "$got" =~ ^[0-9]+$ && "$got" -ge 1 ]] || all_read=0
   done
   counted=$(($(sum_field "$work/process-1.log" heads_answered) + $(sum_field "$work/process-1.log" heads_waiting)))
   [[ "$all_read" == 1 && "$counted" -ge 6 ]] && break
@@ -325,12 +349,29 @@ want_stamped() {
   fi
 }
 
-# want_unstamped N: head N has 1 read and its row has no ci_read_sha.
+# want_unstamped N: head N has 1 read and its row is stored with no ci_read_sha.
 want_unstamped() {
   local got
   got="$(stamp "$1")"
   [[ "$(reads "$1")" == 1 ]] || miss unstamped "H$(($1 - 90)) has $(reads "$1") reads, want 1"
-  [[ "${got%%|*}" == "" ]] || miss unstamped "H$(($1 - 90))'s row is $got, want no ci_read_sha"
+  [[ "$got" == "|"* ]] || miss unstamped "H$(($1 - 90))'s row is $got, want a stored row with no ci_read_sha"
+}
+
+# want_reads ASSERTION BEFORE MORE WHAT N...: each head N has MORE reads more, in the last
+# read_requests, than in BEFORE, an earlier read_requests answer; WHAT says when. Counts the fake
+# did not answer fail the assertion, never compare equal.
+want_reads() {
+  local assertion="$1" before="$2" more="$3" what="$4" number earlier now
+  shift 4
+  for number in "$@"; do
+    earlier="$(reads_in "$before" "$number")"
+    now="$(reads "$number")"
+    if [[ ! "$earlier" =~ ^[0-9]+$ || ! "$now" =~ ^[0-9]+$ ]]; then
+      miss "$assertion" "the fake's counts of H$((number - 90)) could not be read: $earlier before, $now $what"
+    elif [[ "$now" != $((earlier + more)) ]]; then
+      miss "$assertion" "H$((number - 90)) has $now reads $what, want $((earlier + more))"
+    fi
+  done
 }
 
 begin named-stamped
@@ -361,16 +402,23 @@ grep -F "msg=\"ci reconcile repaired a head's CI record\"" "$work/process-1.log"
   miss recorded "process 1's log holds no line ci reconcile repaired a head's CI record naming pr=94"
 finish
 
+# pass_totals: process 1's totals so far, `<sum(heads_answered)> <sum(heads_waiting)> <stamp
+# lines> <of them answer=names_pull_request> <of them answer=empty>`.
+pass_totals() {
+  printf '%s %s %s %s %s' "$(sum_field "$work/process-1.log" heads_answered)" \
+    "$(sum_field "$work/process-1.log" heads_waiting)" \
+    "$(count_lines "$work/process-1.log" 'msg="ci reconcile stamped a head from its read"')" \
+    "$(grep -F 'msg="ci reconcile stamped a head from its read"' "$work/process-1.log" 2>/dev/null | grep -cE '(^| )answer=names_pull_request( |$)' || true)" \
+    "$(grep -F 'msg="ci reconcile stamped a head from its read"' "$work/process-1.log" 2>/dev/null | grep -cE '(^| )answer=empty( |$)' || true)"
+}
+
 begin pass-line
-answered="$(sum_field "$work/process-1.log" heads_answered)"
-waiting="$(sum_field "$work/process-1.log" heads_waiting)"
+read -r answered waiting stamped named empty <<<"$(pass_totals)"
 [[ "$answered" == 3 && "$waiting" == 3 ]] ||
   miss counts "process 1's pass lines sum heads_answered=$answered and heads_waiting=$waiting, want 3 and 3"
-stamped_total="$(count_lines "$work/process-1.log" 'msg="ci reconcile stamped a head from its read"')"
-stamped_named="$(grep -F 'msg="ci reconcile stamped a head from its read"' "$work/process-1.log" 2>/dev/null | grep -cE '(^| )answer=names_pull_request( |$)' || true)"
-stamped_empty="$(grep -F 'msg="ci reconcile stamped a head from its read"' "$work/process-1.log" 2>/dev/null | grep -cE '(^| )answer=empty( |$)' || true)"
-[[ "$stamped_total" == 3 && "$stamped_named" == 2 && "$stamped_empty" == 1 ]] ||
-  miss stamp-lines "process 1 logged $stamped_total stamp lines, $stamped_named answer=names_pull_request and $stamped_empty answer=empty, want 3, 2 and 1"
+[[ "$stamped" == 3 && "$named" == 2 && "$empty" == 1 ]] ||
+  miss stamp-lines "process 1 logged $stamped stamp lines, $named answer=names_pull_request and $empty answer=empty, want 3, 2 and 1"
+totals_before="$(pass_totals)"
 finish
 
 begin no-read-within-process
@@ -378,13 +426,14 @@ cp "$work/requests.json" "$work/requests-before.json"
 before_passes="$(pass_lines "$work/process-1.log" | wc -l)"
 wait_passes "$work/process-1.log" $((before_passes + 2)) 120
 read_requests
-for number in 90 91 92 93 94 95 96; do
-  then_reads="$(jq -r --arg repo "$repo" --arg sha "${sha[$number]}" '.check_runs[$repo][$sha] // 0' "$work/requests-before.json")"
-  [[ "$(reads "$number")" == "$then_reads" ]] ||
-    miss no-reads "H$((number - 90)) has $(reads "$number") reads after 2 more passes, want $then_reads"
-done
+want_reads no-reads "$work/requests-before.json" 0 "after 2 more passes" 90 91 92 93 94 95 96
 [[ "$(pass_lines "$work/process-1.log" | wc -l)" -ge $((before_passes + 2)) ]] ||
   miss no-reads "process 1 logged no 2 more pass lines in 120 s"
+pass_count="$(pass_lines "$work/process-1.log" | wc -l)"
+unmarked="$(pass_lines "$work/process-1.log" | grep -cv -E '(^| )listener_marks=true( |$)' || true)"
+[[ "$unmarked" == 0 ]] || miss marks "$unmarked of process 1's $pass_count pass lines do not read listener_marks=true"
+[[ "$(pass_totals)" == "$totals_before" ]] ||
+  miss counted-nothing "process 1's totals (heads_answered heads_waiting stamp-lines named empty) moved from $totals_before to $(pass_totals) in the 2 more passes"
 finish
 write_heads "after process 1's rows"
 
@@ -399,21 +448,13 @@ wait_passes "$work/process-2.log" 2 180
 
 begin restart-keeps-stamps
 read_requests
-for number in 90 91 92 95; do
-  then_reads="$(jq -r --arg repo "$repo" --arg sha "${sha[$number]}" '.check_runs[$repo][$sha] // 0' "$work/requests-before-restart.json")"
-  [[ "$(reads "$number")" == "$then_reads" ]] ||
-    miss no-reads-after-restart "H$((number - 90)) has $(reads "$number") reads after the restart, want $then_reads"
-done
+want_reads no-reads-after-restart "$work/requests-before-restart.json" 0 "after the restart" 90 91 92 95
 [[ "$(pass_lines "$work/process-2.log" | wc -l)" -ge 2 ]] ||
   miss no-reads-after-restart "process 2 logged no 2 pass lines in 180 s"
 finish
 
 begin restart-forgets-waits
-for number in 93 94 96; do
-  then_reads="$(jq -r --arg repo "$repo" --arg sha "${sha[$number]}" '.check_runs[$repo][$sha] // 0' "$work/requests-before-restart.json")"
-  [[ "$(reads "$number")" == $((then_reads + 1)) ]] ||
-    miss read-again "H$((number - 90)) has $(reads "$number") reads after the restart, want $((then_reads + 1))"
-done
+want_reads read-again "$work/requests-before-restart.json" 1 "after the restart" 93 94 96
 finish
 write_heads "after process 2's rows"
 

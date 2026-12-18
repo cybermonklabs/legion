@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // stampedLine is the INFO line a pass writes for each head it stamps from what its read of GitHub
@@ -29,18 +31,30 @@ func listsPulls(item object, base string, numbers ...int64) object {
 
 // wantStampLines fails the test unless the passes logged exactly one stamp line (stampedLine) for
 // each pull request of the harness's repository that want names, with the answer want gives it,
-// and none for any other pull request. Each line names the head's repository and the deadline its
-// row now holds.
+// and none for any other pull request. Each line is at INFO and names the head's repository, its
+// commit as its row holds it, and the deadline its row now holds, in RFC 3339 or `infinity`.
 func wantStampLines(t *testing.T, h *harness, want map[int64]string) {
 	t.Helper()
 	lines := h.lines(stampedLine)
 	got := map[int64]string{}
 	for _, line := range lines {
 		pr, _ := line["pr"].(float64)
+		number := int64(pr)
 		answer, _ := line["answer"].(string)
-		got[int64(pr)] = answer
-		if expires, _ := line["expires"].(string); line["repository"] != gitHubRepository || expires == "" {
-			t.Errorf("the stamp line %v names no repository %s or no deadline", line, gitHubRepository)
+		got[number] = answer
+		var sha string
+		if err := h.pool.QueryRow(h.ctx, `select head_sha from pull_request_heads where repo = $1 and number = $2`,
+			gitHubRepository, number).Scan(&sha); err != nil {
+			t.Errorf("read the head of #%d the stamp line %v names: %v", number, line, err)
+			continue
+		}
+		row := h.ciRow(gitHubRepository, number)
+		expires := row.expires.Time.UTC().Format(time.RFC3339)
+		if row.expires.InfinityModifier == pgtype.Infinity {
+			expires = "infinity"
+		}
+		if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["sha"] != sha || line["expires"] != expires {
+			t.Errorf("the stamp line %v, want it at INFO naming repository %s, sha %s and expires %s", line, gitHubRepository, sha, expires)
 		}
 	}
 	if len(lines) != len(want) || !maps.Equal(got, want) {
