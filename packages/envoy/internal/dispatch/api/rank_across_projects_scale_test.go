@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -311,7 +312,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 		" template template0 strategy file_copy encoding 'UTF8' lc_collate 'en_US.UTF8' lc_ctype 'en_US.UTF8'"); err != nil {
 		t.Fatalf("make a database of production's collation en_US.UTF8 on %s: %v", server.Host, err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		dropCtx, cancel := testdb.DropContext(t)
 		defer cancel()
 		drop, err := pgx.Connect(dropCtx, adminURL)
@@ -331,7 +332,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the en_US database's pool to come back, so the pool closes", database.Pool.Close)
 	})
 	if err := database.Migrate(ctx); err != nil {

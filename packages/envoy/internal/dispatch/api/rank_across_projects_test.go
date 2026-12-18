@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -390,7 +391,7 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(r.t, func() { _ = tx.Rollback(context.Background()) })
 	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		r.t.Fatal(err)
 	}
@@ -404,7 +405,7 @@ func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(r.t, func() { _ = tx.Rollback(context.Background()) })
 	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
 		owners[i] = store.IssueOwner(key)
@@ -1312,7 +1313,7 @@ func testCrossRankContention(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = owners.Rollback(context.Background()) })
+			testcleanup.Add(t, func() { _ = owners.Rollback(context.Background()) })
 			if err := store.LockOwners(ctx, owners, store.IssueOwner(a), store.IssueOwner(b), store.IssueOwner(moved)); err != nil {
 				t.Fatalf("collision %d: the owners stay held during the rank wait: %v", collision, err)
 			}
@@ -1328,7 +1329,7 @@ func testCrossRankContention(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = next.Rollback(context.Background()) })
+			testcleanup.Add(t, func() { _ = next.Rollback(context.Background()) })
 			queued := make(chan error, 1)
 			go func() {
 				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")

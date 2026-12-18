@@ -18,5 +18,5 @@
 -- server_processes row and needs no change to serve beside this one.
 create table server_process_rank_lock_order (
   instance uuid primary key,
-  rank_lock_order integer not null
+  rank_lock_order bigint not null
 );
