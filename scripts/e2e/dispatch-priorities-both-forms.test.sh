@@ -51,7 +51,7 @@ machine=c4d-standard-16
 # the line's commit attribute, commit=<commit> unless given; given empty, the line carries none.
 request_line() {
   local agent=$1 elapsed=$2 commit_field=${3-commit=$commit}
-  printf 'time=2026-12-07T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=agent caller="" host=127.0.0.1:40123 address=127.0.0.1 peer=127.0.0.1 user_agent=%s status=200 elapsed_ms=%s bytes=48211 db_ms=%s db_calls=2 db_wait_ms=0 roster_wait_ms=0%s credential=shared-token\n' \
+  printf 'time=2026-12-07T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=agent caller="" host=127.0.0.1:40123 address=127.0.0.1 peer=127.0.0.1 user_agent=%s status=200 elapsed_ms=%s bytes=48211 db_ms=%s db_calls=2 db_wait_ms=0 roster_wait_ms=0 github_calls=0%s credential=shared-token\n' \
     "$agent" "$elapsed" "$((elapsed / 2))" "${commit_field:+ $commit_field}"
 }
 
@@ -63,7 +63,7 @@ write_log() {
   local file=$1 full=${2:-200} i
   {
     echo 'time=2026-12-07T09:59:58.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:40123'
-    printf 'time=2026-12-07T09:59:59.000Z level=INFO msg="dispatch: request" method=GET route=/healthz path=/healthz caller_kind=anonymous caller="" host=127.0.0.1:40123 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.5.0 status=200 elapsed_ms=0 bytes=120 db_ms=0 db_calls=1 db_wait_ms=0 roster_wait_ms=0 commit=%s\n' "$commit"
+    printf 'time=2026-12-07T09:59:59.000Z level=INFO msg="dispatch: request" method=GET route=/healthz path=/healthz caller_kind=anonymous caller="" host=127.0.0.1:40123 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.5.0 status=200 elapsed_ms=0 bytes=120 db_ms=0 db_calls=1 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit=%s\n' "$commit"
     for ((i = 0; i < 10; i++)); do request_line "c-both-forms/$run/warm" 9000; done
     for ((i = full; i >= 1; i--)); do request_line "c-both-forms/$run/full" $((2 * i)); done
     for ((i = 0; i < 10; i++)); do request_line "c-both-forms/$run/warm" 9000; done

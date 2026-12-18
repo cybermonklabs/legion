@@ -103,9 +103,10 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the commit and the fields a line may leave out, so status, elapsed_ms and
-// bytes stay next to each other. A request no Served handler served writes the commit as "".
+// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
+// every line, right after bytes and before the commit and the fields a line may leave out, so
+// status, elapsed_ms and bytes stay next to each other. A request no Served handler served writes
+// the commit as "".
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +118,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 commit="" credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit="" credential=shared-token`)
 }
 
 // TestEveryRequestLineNamesTheCommitItsProcessServes serves requests through Served, which
@@ -125,7 +126,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 // under, here with no Observer: a route that answers, one that answers 500, one whose handler
 // panics with http.ErrAbortHandler, and a request refused before any route read it (Refused).
 // Given a commit, each request's line writes commit=<commit> once, as a field of its own right
-// after roster_wait_ms, so a reader that filters the lines of one release finds every line of it;
+// after github_calls, so a reader that filters the lines of one release finds every line of it;
 // given "", as a build that carries none writes it, each writes commit="". The commit is the
 // request line's alone: a line the process writes through the default logger while it serves the
 // request, as its announcement that every process serves one build writes its own commit, carries
@@ -133,7 +134,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 //
 // Negative control: a request line that writes no commit fails every row with `access-log line
 // ... does not carry commit=0123456789abcdef0123456789abcdef01234567 once, right after
-// roster_wait_ms`.
+// github_calls`.
 func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 	const announcement = "dispatch: every live server process serves one build; announced it"
 	const announced = "fedcba9876543210fedcba9876543210fedcba98"
@@ -179,10 +180,10 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			if len(lines) != 4 {
 				t.Fatalf("want four access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
-			field := regexp.MustCompile(` roster_wait_ms=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
+			field := regexp.MustCompile(` github_calls=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
 			for _, line := range lines {
 				if !field.MatchString(line) || strings.Count(line, " commit=") != 1 {
-					t.Errorf("access-log line %q does not carry %s once, right after roster_wait_ms", line, row.field)
+					t.Errorf("access-log line %q does not carry %s once, right after github_calls", line, row.field)
 				}
 			}
 			carries(t, lines[0], `status=200`, `credential=shared-token`)
@@ -950,9 +951,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` roster_wait_ms=0 commit="" web_build=/assets/index-a.js`}},
+			want: []string{` github_calls=0 commit="" web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` roster_wait_ms=0 commit="" web_build=/assets/index-b.js`}},
+			want: []string{` github_calls=0 commit="" web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
