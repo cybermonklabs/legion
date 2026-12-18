@@ -567,6 +567,11 @@ func (s *Service) runTaskProgressTransaction(
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
 	record.pid = tx.Conn().PgConn().PID()
+	// SCRATCH PLANT (INFRA-6469), not part of the fix: a stall between the begin and the first
+	// statement, as a loaded runner makes one.
+	if test != nil && test.afterBegin != nil {
+		test.afterBegin(phase, page)
+	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()
@@ -596,6 +601,7 @@ type taskProgressTest struct {
 	inCount          func(ctx context.Context, keys []string)
 	inPublish        func(ctx context.Context, pid uint32)
 	afterTransaction func(taskProgressTransaction)
+	afterBegin       func(phase string, page int)
 }
 
 // roundBackoffInForce is the schedule of a round's retries: taskProgressRoundBackoff, from the

@@ -258,6 +258,81 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 	})
 }
 
+// SCRATCH CONTROL (INFRA-6469), not part of the fix: the statement-bound row under main's bounds
+// and under this head's, with a plant that stalls the worker 700 ms between the begin and the
+// statement of page 25's snapshot (taskProgressTest.afterBegin), as a loaded runner stalled it in
+// #10311's merge-group run 50305104428.
+func TestControlStatementBoundUnderAStallAfterBegin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name string
+		idle time.Duration
+	}{
+		{"main's bounds, the idle bound at 500 ms", taskProgressIdleTimeout},
+		{"this head's bounds, the idle bound off", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree, noneOfOne)
+			rig := newLifetimeRig(t, database)
+			bounds := taskProgressLimits
+			bounds.statement = time.Millisecond
+			bounds.idle = row.idle
+			rig.test.bounds = &bounds
+			var stalled atomic.Bool
+			rig.test.afterBegin = func(phase string, page int) {
+				if phase == "snapshot" && page == 25 && stalled.CompareAndSwap(false, true) {
+					time.Sleep(700 * time.Millisecond)
+				}
+			}
+			hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
+			lockstep.Begin(t, database, hold)
+			if _, err := hold.Tx.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
+				t.Fatalf("hold the stamps: %v", err)
+			}
+			if !reconcilePass(t, rig.service) {
+				t.Fatal("the pass found no drift left, under a statement bound of 1 ms")
+			}
+			hold.Release()
+			for _, key := range keys {
+				requireUncounted(t, database, key)
+			}
+			records := rig.requireEndedInTime(t, "a statement bound of 1 ms")
+			if !stalled.Load() {
+				t.Fatal("control: the plant never stalled page 25's snapshot")
+			}
+			var pages []int
+			for _, record := range records {
+				code := pgErrorCode(record.err)
+				if row.idle != 0 && record.page == 25 {
+					if code != "25P03" {
+						t.Errorf("control: under main's bounds the stalled snapshot of page 25 ended with %v (SQLSTATE %q), want CI's 25P03", record.err, code)
+					} else {
+						t.Logf("control: main's bounds fail as in CI: the %s of page %d ended with %v (SQLSTATE %q), want the statement timeout's 57014", record.phase, record.page, record.err, code)
+					}
+				} else if code != "57014" {
+					t.Errorf("the %s of page %d ended with %v (SQLSTATE %q), want the statement timeout's 57014", record.phase, record.page, record.err, code)
+				}
+				pages = append(pages, record.page)
+			}
+			if want := []int{50, 25, 12, 6, 3, 1}; !slices.Equal(pages, want) {
+				t.Errorf("the attempts read pages %v, want %v: each failure halves the page, down to one issue", pages, want)
+			}
+			if row.idle == 0 {
+				t.Logf("control: this head's bounds pass under the stall: every attempt ended with 57014, pages %v", pages)
+			}
+			rig.test.afterBegin = nil
+			*rig.test.bounds = taskProgressLimits
+			if reconcilePass(t, rig.service) {
+				t.Fatal("the pass under the server's bounds left drift")
+			}
+			requireCounted(t, database, keys[0], 1, 2, 1)
+		})
+	}
+}
+
 // requireNoLockWait fails if any transaction of the worker's that the sampler saw waited for a
 // lock; requireEndedInTime has stopped the sampler.
 func (r *lifetimeRig) requireNoLockWait(t *testing.T) {
