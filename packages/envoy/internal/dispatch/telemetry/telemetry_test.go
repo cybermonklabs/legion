@@ -280,7 +280,8 @@ func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
 // Once a run applies every migration, Run reads the boot snapshot and inserts each project's
 // visibility into events.project_visibility as a snapshot row (is_snapshot 1), in one insert after
 // the migrations, and logs SnapshotLine with the count. A snapshot read that fails, and an insert
-// ClickHouse refuses, are each a failed run: FailedLine, and the run again after retry, the
+// ClickHouse refuses, are each a failed run of the snapshot alone: SnapshotFailedLine, never
+// FailedLine, which says the migrations did not all apply, and the run again after retry, the
 // migrations and the read with it. Controls: the first read fails and the first insert is refused,
 // so a Run that stopped at either would log no SnapshotLine and insert no row.
 func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
@@ -328,8 +329,9 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 			})
 		}
 	}
-	if recorded[FailedLine] != 2 || recorded[SnapshotLine] != 1 || projects != 2 {
-		t.Errorf("Run logged %d FailedLine, %d SnapshotLine with projects=%d; want 2, 1 and 2", recorded[FailedLine], recorded[SnapshotLine], projects)
+	if recorded[SnapshotFailedLine] != 2 || recorded[FailedLine] != 0 || recorded[SnapshotLine] != 1 || projects != 2 {
+		t.Errorf("Run logged %d SnapshotFailedLine, %d FailedLine, %d SnapshotLine with projects=%d; want 2, 0, 1 and 2",
+			recorded[SnapshotFailedLine], recorded[FailedLine], recorded[SnapshotLine], projects)
 	}
 }
 

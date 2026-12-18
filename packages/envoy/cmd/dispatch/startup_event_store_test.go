@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,9 +18,9 @@ import (
 // as it reads outranks it once it lands. P and Q are public. A first transaction takes P's lock as
 // the API does and makes P private, which takes event id x and does not commit; a second makes Q
 // private and commits, at y > x. The snapshot then reads P public at an id below x, and Q private
-// at y; P's change, once it commits, carries x, above P's snapshot row. Control: the log's newest
-// id a read in the snapshot's moment sees is y or above, so a snapshot stamped with it would carry
-// an id above x for P and outrank P's change: the hazard is reached.
+// at y; P's change, once it commits, carries x, above P's snapshot row. Control: P's row stamped
+// with the log's newest id a read in the snapshot's moment sees, as a snapshot stamped with that
+// id would be, is refused by the same check, so the check can fail.
 func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,14 +77,22 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	for _, project := range snapshot {
 		read[project.Project] = project
 	}
-	if p := read["PP"]; p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
-		t.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
+	// keepsInFlight is the check of P's row: public, the visibility it had before the change in
+	// flight, at an id below that change's, so the change outranks it once it lands.
+	keepsInFlight := func(p telemetry.Visibility) error {
+		if p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
+			return fmt.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
+		}
+		return nil
+	}
+	if err := keepsInFlight(read["PP"]); err != nil {
+		t.Error(err)
 	}
 	if q := read["QQ"]; q.Visibility != model.ProjectPrivate || q.EventID != uint64(y.ID) {
 		t.Errorf("the snapshot reads Q %q at event %d, want private at its change's %d", q.Visibility, q.EventID, y.ID)
 	}
-	if newest < y.ID || newest <= x.ID {
-		t.Errorf("control: the log's newest id the snapshot's moment sees is %d, not at least Q's %d above P's in-flight %d, so a snapshot stamped with it would not outrank P's change", newest, y.ID, x.ID)
+	if err := keepsInFlight(telemetry.Visibility{Project: "PP", Visibility: read["PP"].Visibility, EventID: uint64(newest)}); err == nil {
+		t.Errorf("control: P's row stamped with the log's newest id %d passes the check, so the check cannot tell it from P's own id", newest)
 	}
 	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
 }

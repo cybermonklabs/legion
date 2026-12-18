@@ -37,6 +37,8 @@ const (
 	currentLine  = "dispatch: the ClickHouse event store is at its newest migration"
 	SnapshotLine = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
 	FailedLine   = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
+	// SnapshotFailedLine is a run whose migrations all applied and whose snapshot did not.
+	SnapshotFailedLine = "dispatch: the ClickHouse event store holds no snapshot of each project's visibility; Dispatch serves on and tries again"
 )
 
 // Visibility is one project's visibility as Dispatch's boot reads it: the project's key, public or

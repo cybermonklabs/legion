@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -244,22 +245,29 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 }
 
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
-// project's, and the tables Dispatch's rows reach it from only through the views that leave a
-// private project's rows out (dispatch_events_public, dispatch_records_public, bus_freshness).
-var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility"}
+// project's; the tables of the lanes whose rows name a project, which it reads only through the
+// views that leave a row of a project not marked public out (laneViews, dispatch_events_public,
+// dispatch_records_public, bus_freshness); each project's visibility; and the set of public
+// projects those views read.
+var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
+	"legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends"}
 
 // The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
-// migrations; legion_reader reads each but readerWithheld, the three views among them, and is
-// refused each of readerWithheld (ACCESS_DENIED), each refusal's control being
-// legion_dispatch_reader's answer to the same query. legion_dispatch_reader reads under
-// Dispatch's read limits, which a query can lower, cannot raise, and cannot take away by setting
-// one to 0, which ClickHouse reads as no limit; a read past a limit fails. Each limit's control is
-// the same query as legion_reader, which runs under no such limit and answers it.
+// migrations; legion_reader reads each but readerWithheld, the views among them, and is refused
+// each of readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's
+// answer to the same query. legion_dispatch_reader reads under Dispatch's read limits, which a
+// query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
+// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
+// limit's control is the same query as legion_reader, which runs under no such limit and answers
+// it.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
+	for _, lane := range laneViews {
+		made = append(made, lane.view)
+	}
 	for _, want := range made {
 		if !slices.Contains(tables, want) {
 			t.Fatalf("the migrations made %v, which lacks events.%s", tables, want)
@@ -292,6 +300,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		{"a query that turns off its memory limit", "SELECT 1 SETTINGS max_memory_usage = 0", constraintViolation},
 		{"a query that turns off its read limit", "SELECT sum(number) FROM numbers(40000000) SETTINGS max_bytes_to_read = 0", constraintViolation},
 		{"a query that turns off its row limit", "SELECT number FROM numbers(100001) SETTINGS max_result_rows = 0 FORMAT Null", constraintViolation},
+		{"a raised thread count", "SELECT 1 SETTINGS max_threads = 3", constraintViolation},
 	} {
 		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), row.query); !telemetry.IsCode(err, row.code) {
 			t.Errorf("legion_dispatch_reader: %s = %v, want exception %d", row.what, err, row.code)
@@ -303,6 +312,30 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT 1 SETTINGS max_result_rows = 10"); err != nil {
 		t.Errorf("legion_dispatch_reader lowering its row limit = %v, want an answer", err)
 	}
+	if threads := threadsOf(store.Query(t, telemetrytest.DispatchReader, "SELECT getSetting('max_threads') SETTINGS max_threads = 1")); threads != 1 {
+		t.Errorf("legion_dispatch_reader lowering its thread count to 1 runs on %d threads, want 1", threads)
+	}
+	// max_threads = 0 is ClickHouse's own count of the server's cores, which the maximum of 2
+	// refuses where the server has more than 2 and lets through where it has 2 or fewer: either
+	// way, no query of the role runs on more than 2 threads.
+	answer, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT getSetting('max_threads') SETTINGS max_threads = 0")
+	if err == nil {
+		if threads := threadsOf(answer); threads < 1 || threads > 2 {
+			t.Errorf("legion_dispatch_reader setting max_threads to 0 runs on %q threads, want 1 or 2", answer)
+		}
+	} else if !telemetry.IsCode(err, constraintViolation) {
+		t.Errorf("legion_dispatch_reader setting max_threads to 0 = %v, want exception %d or an answer of at most 2 threads", err, constraintViolation)
+	}
+}
+
+// threadsOf is the thread count getSetting('max_threads') answers, which ClickHouse writes as the
+// number or as auto(<number>); -1 for an answer that holds no number.
+func threadsOf(answer string) int {
+	threads, err := strconv.Atoi(strings.Trim(strings.TrimSpace(answer), "'autoAUTO()"))
+	if err != nil {
+		return -1
+	}
+	return threads
 }
 
 // ClickHouse's exception codes the limits answer with.
@@ -407,11 +440,17 @@ func referenceProblems(tables map[string]map[string]string, page string) []strin
 
 // dispatchEvent is a row of Dispatch's event log as the outbox's route publishes it
 // (telemetrytest.Publish's dispatch-outbox), of project on issue, or on the project where issue is
-// empty; a project of "" is an issue event of no project, on its legacy subject alone.
+// empty; a project of "" is an issue event of no project, on its legacy subject alone. A session
+// wrote it (dispatchEventBy names the writer).
 func dispatchEvent(t *testing.T, id int64, project, issue, kind string, payload any) telemetrytest.Publish {
 	t.Helper()
-	event := model.Event{ID: id, Project: project, Type: kind, Actor: model.Actor{Kind: "session", ID: "ses_private_rule"},
-		CreatedAt: time.Now().UTC(), Payload: payload}
+	return dispatchEventBy(t, id, project, issue, kind, payload, model.Actor{Kind: "session", ID: "ses_private_rule"})
+}
+
+// dispatchEventBy is dispatchEvent written by actor.
+func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payload any, actor model.Actor) telemetrytest.Publish {
+	t.Helper()
+	event := model.Event{ID: id, Project: project, Type: kind, Actor: actor, CreatedAt: time.Now().UTC(), Payload: payload}
 	if issue != "" {
 		event.IssueKey = &issue
 	}
@@ -423,11 +462,18 @@ func dispatchEvent(t *testing.T, id int64, project, issue, kind string, payload 
 }
 
 // dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record, the outbox's
-// envelope (outbox.Envelope) on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone.
+// envelope (outbox.Envelope) on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone,
+// written by the project's daemon (dispatchRecordBy names the writer).
 func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest.Publish {
 	t.Helper()
+	return dispatchRecordBy(t, id, project, issue, model.Actor{Kind: "session", ID: "legion-daemon:" + project})
+}
+
+// dispatchRecordBy is dispatchRecord written by actor.
+func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
+	t.Helper()
 	item, err := outbox.Envelope(model.Event{ID: id, IssueKey: &issue, Project: project, Type: "step.recorded",
-		Actor: model.Actor{Kind: "session", ID: "legion-daemon:" + project}, CreatedAt: time.Now().UTC(),
+		Actor: actor, CreatedAt: time.Now().UTC(),
 		Payload: map[string]any{"issue": issue, "role": "tester", "step": 1}}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -721,5 +767,266 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 	if err := writer.Exec(ctx, insert); !telemetry.IsCode(err, accessDenied) {
 		t.Errorf("control: legion_bus_writer's insert through events.bus_in's view with a definer that may not insert into events.bus = %v, want ACCESS_DENIED", err)
+	}
+}
+
+// tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
+// dispatch_events_public and dispatch_records_public, and the rows of bus_freshness's dispatch
+// lane, which holds PT's rows alone in the store of the test that reads it.
+func tiedRowsSeen(t *testing.T, store *telemetrytest.Store, threads int) int {
+	t.Helper()
+	answer := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT (SELECT count() FROM events.dispatch_events_public WHERE project_key = 'PT') + "+
+		"(SELECT count() FROM events.dispatch_records_public WHERE project_key = 'PT') + "+
+		"(SELECT count() FROM events.bus_freshness WHERE lane = 'dispatch') SETTINGS max_threads = %d", threads))
+	seen, err := strconv.Atoi(answer)
+	if err != nil {
+		t.Fatalf("legion_reader's count of PT's rows answered %q", answer)
+	}
+	return seen
+}
+
+// Two boots' snapshot rows of one project at one event id: a project made private between two
+// boots by a write that appends no event (access/store.go names the SQL statement it supports) is
+// stored public by the first boot's snapshot and private by the second's, both at the id of its
+// newest visibility event, beside the stream row of that event. With merges stopped, so the three
+// rows stand in three parts as they do until a merge, the project's newest row by (event_id,
+// is_snapshot, written_at) is the later snapshot's: legion_reader reads none of PT's rows on 1, 2
+// or 4 threads. Control: events.public_projects made to rank by (event_id, is_snapshot) alone, the
+// rule before the tie-break, shows legion_reader PT's rows.
+func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(ctx, "SYSTEM STOP MERGES events.project_visibility"); err != nil {
+		t.Fatalf("stop events.project_visibility's merges: %v", err)
+	}
+	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
+	for _, publish := range []telemetrytest.Publish{
+		dispatchEvent(t, 9601, "PT", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PT", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPublic}),
+		dispatchEvent(t, 9602, "PT", "PT-1", "issue.updated", issue),
+		dispatchRecord(t, 9603, "PT", "PT-1"),
+	} {
+		telemetrytest.Direct(t, store, publish)
+	}
+	store.Settle(t)
+	schema := store.Client(telemetrytest.Schema)
+	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
+		// Two boots' snapshots are minutes apart; 10 ms keeps the two rows' written_at, which
+		// counts milliseconds, apart here.
+		time.Sleep(10 * time.Millisecond)
+		if err := telemetry.StoreSnapshot(ctx, schema, []telemetry.Visibility{{Project: "PT", Visibility: visibility, EventID: 9601}}); err != nil {
+			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
+		}
+	}
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT * FROM events.project_visibility WHERE project_key = 'PT' ORDER BY written_at)"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
+		t.Fatalf("events.project_visibility holds PT's rows %s, want its stream row, then a public and a private snapshot row at 9601", rows)
+	}
+	if parts := count(t, store, "SELECT count() FROM system.parts WHERE database = 'events' AND table = 'project_visibility' AND active"); parts < 3 {
+		t.Fatalf("events.project_visibility's rows stand in %d parts, want 3: a merge ran, so the rows do not stand as they do until one", parts)
+	}
+	for _, threads := range []int{1, 2, 4} {
+		if seen := tiedRowsSeen(t, store, threads); seen != 0 {
+			t.Errorf("on %d threads legion_reader reads %d rows of PT, which the later boot's snapshot made private, want none", threads, seen)
+		}
+	}
+
+	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+
+		"SELECT project_key FROM events.project_visibility GROUP BY project_key HAVING argMax(visibility, (event_id, is_snapshot)) = 'public'"); err != nil {
+		t.Fatalf("control: rank by (event_id, is_snapshot) alone: %v", err)
+	}
+	shown := 0
+	for _, threads := range []int{1, 2, 4} {
+		shown += tiedRowsSeen(t, store, threads)
+	}
+	if shown == 0 {
+		t.Errorf("control: ranked by (event_id, is_snapshot) alone, the rule before the tie-break, legion_reader reads no row of PT on 1, 2 or 4 threads, so the check cannot fail")
+	}
+}
+
+// A Dispatch row of no project carries its owner and parties as Dispatch's own rows of no project
+// do (graphstore.AuthorOf, graph_nodes.parties): the writer the event records, a person by their
+// login as Dispatch folds it (person:<login>), a session by its id (session:<id>), and a personal
+// token with no session by the person it belongs to; its parties are that writer alone. A writer
+// that names nobody, the deployment's shared token ({}) or a system actor, leaves both empty, and
+// so does the writer of a row of a project, whose project_key says who may read it. The rows of a
+// project are the check's control: written by a person, they hold no owner, so the check tells a
+// filled column from an empty one.
+func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
+	store := migratedStore(t)
+	carol := "Carol@Example.com"
+	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
+	cases := []struct {
+		publish        telemetrytest.Publish
+		table, want    string
+		id             int
+		writer, reason string
+	}{
+		{dispatchEventBy(t, 9701, "", "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
+			"dispatch_events", "person:olga@example.com\t['person:olga@example.com']", 9701, "a person", "their login, folded"},
+		{dispatchEventBy(t, 9702, "", "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
+			"dispatch_events", "session:ses_no_project\t['session:ses_no_project']", 9702, "a session", "its id"},
+		{dispatchEventBy(t, 9703, "", "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
+			"dispatch_events", "person:carol@example.com\t['person:carol@example.com']", 9703, "a personal token", "the person it belongs to"},
+		{dispatchEventBy(t, 9704, "", "LEGACY-4", "issue.updated", issue, model.Actor{}),
+			"dispatch_events", "\t[]", 9704, "the shared token", "nobody"},
+		{dispatchEventBy(t, 9705, "", "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
+			"dispatch_events", "\t[]", 9705, "a system actor", "nobody"},
+		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
+			"dispatch_events", "\t[]", 9706, "a person, on a row of a project", "its project"},
+		{dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"}),
+			"dispatch_records", "session:ses_record\t['session:ses_record']", 9707, "a session's record", "its id"},
+		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
+			"dispatch_records", "\t[]", 9708, "a session's record of a project", "its project"},
+	}
+	for _, each := range cases {
+		telemetrytest.Direct(t, store, each.publish)
+	}
+	store.Settle(t)
+	for _, each := range cases {
+		got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT owner, toString(parties) FROM events.%s WHERE event_id = %d LIMIT 1", each.table, each.id))
+		if got != each.want {
+			t.Errorf("events.%s's row of event %d, written by %s, holds owner and parties %q, want %q (%s)", each.table, each.id, each.writer, got, each.want, each.reason)
+		}
+	}
+}
+
+// laneViews are the typed tables whose rows can name a project, each with the view legion_reader
+// reads it through and the lane of bus_freshness its rows count in.
+var laneViews = []struct{ table, view, lane string }{
+	{"legion_state_events", "legion_state_events_public", "legion"},
+	{"legion_worker_events", "legion_worker_events_public", "legion"},
+	{"github_deliveries", "github_deliveries_public", "github"},
+	{"envoy_delivery_ends", "envoy_delivery_ends_public", "envoy"},
+}
+
+// laneMessages are one message of each lane of laneViews naming project, a project of "" naming
+// none, as the rows of events.bus_in the reader inserts, in JSONEachRow.
+func laneMessages(t *testing.T, project string) string {
+	t.Helper()
+	tag := cmp.Or(project, "none")
+	encode := func(value any) string {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	at := "2026-12-18T00:00:00Z"
+	rows := []map[string]string{
+		{"subject": "notifications.legion.lane.state", "body": encode(map[string]any{
+			"event_id": "state-" + tag, "source": "legion", "dedupe_key": "legion-outbox:state-" + tag,
+			"payload": encode(map[string]any{"project": project, "stateId": "store-" + tag, "run": "run-1", "firstSeq": 1, "seq": 1, "at": at,
+				"more": false, "events": []any{map[string]any{"seq": 1, "kind": "change", "issue": "LANE-1"}}}),
+		})},
+		{"subject": "notifications.legion.lane.worker", "body": encode(map[string]any{
+			"event_id": "worker-" + tag, "source": "legion", "dedupe_key": "legion-outbox:worker-" + tag,
+			"payload": encode(map[string]any{"project": project, "run": "run-1", "at": at,
+				"events": []any{map[string]any{"kind": "launch", "issue": "LANE-1", "role": "builder", "session": "ses_lane_" + tag}}}),
+		})},
+		{"subject": "notifications.github.acme.widgets.pr", "body": encode(map[string]any{
+			"event_id": "github-" + tag, "source": "github", "source_event_id": "guid-" + tag, "dedupe_key": "github.guid-" + tag,
+			"issued_at": time.Now().UnixMilli(),
+			"payload":   encode(map[string]any{"repo": "acme/widgets", "kind": "pr", "action": "opened", "number": 7, "project": project}),
+		})},
+		{"subject": "notifications.envoy.refused_message_end.ses_lane", "body": encode(map[string]any{
+			"session_id": "ses_lane_" + tag, "stream_id": "ENVOY_NOTIFICATIONS", "stream_seq": 7, "end": "done", "classes": []string{},
+			"project": project,
+		})},
+	}
+	var lines strings.Builder
+	for _, row := range rows {
+		row["stream"] = "ENVOY_NOTIFICATIONS"
+		lines.WriteString(encode(row))
+		lines.WriteByte('\n')
+	}
+	return lines.String()
+}
+
+// projectsIn is the projects the rows of events.<table> name as login reads them, the empty
+// string standing for a row of no project.
+func projectsIn(t *testing.T, store *telemetrytest.Store, login telemetry.Login, table string) string {
+	t.Helper()
+	return store.Query(t, login, "SELECT arraySort(groupUniqArray(project_key)) FROM events."+table)
+}
+
+// freshRows is how many rows bus_freshness counts for lane, as legion_reader reads it.
+func freshRows(t *testing.T, store *telemetrytest.Store, lane string) int {
+	t.Helper()
+	answer := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = '"+lane+"'")
+	rows, err := strconv.Atoi(answer)
+	if err != nil {
+		t.Fatalf("legion_reader's count of lane %s in events.bus_freshness answered %q", lane, answer)
+	}
+	return rows
+}
+
+// laneRows is how many rows the tables of lane hold of projects.
+func laneRows(t *testing.T, store *telemetrytest.Store, lane, projects string) int {
+	t.Helper()
+	rows := 0
+	for _, each := range laneViews {
+		if each.lane == lane {
+			rows += count(t, store, "SELECT count() FROM events."+each.table+" WHERE project_key IN ("+projects+")")
+		}
+	}
+	return rows
+}
+
+// legion_reader reads each lane whose rows can name a project only through its view (laneViews),
+// which keeps a row of a project marked public (PB) and a row of no project, and no row of a
+// private project (PV) or of a project the store holds no visibility of (PU); it is refused the
+// table itself. bus_freshness counts each lane's rows by the same rule. Each table holds one row of
+// each of PB, PV, PU and no project, inserted as the reader inserts. Controls: each lane's view
+// made its table, with no filter, shows legion_reader PV's row; and events.public_projects made
+// every project a visibility row names makes bus_freshness count PV's rows.
+func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1}, {Project: "PV", Visibility: model.ProjectPrivate, EventID: 1},
+	}); err != nil {
+		t.Fatalf("mark PB public and PV private: %v", err)
+	}
+	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
+	for _, project := range []string{"PB", "PV", "PU", ""} {
+		insert += laneMessages(t, project)
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(ctx, insert); err != nil {
+		t.Fatalf("insert each lane's rows as the reader: %v", err)
+	}
+	reader := store.Client(telemetrytest.Reader)
+	for _, lane := range laneViews {
+		if stored := projectsIn(t, store, telemetrytest.Admin, lane.table); stored != "['','PB','PU','PV']" {
+			t.Fatalf("events.%s holds rows of %s, want a row of each of '', PB, PU and PV, so a view's want of a row is its filter's doing", lane.table, stored)
+		}
+		if _, err := reader.Query(ctx, "SELECT count() FROM events."+lane.table); !telemetry.IsCode(err, accessDenied) {
+			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", lane.table, err)
+		}
+		if seen := projectsIn(t, store, telemetrytest.Reader, lane.view); seen != "['','PB']" {
+			t.Errorf("legion_reader reads rows of %s in events.%s, want of '' and PB alone", seen, lane.view)
+		}
+	}
+	for _, lane := range []string{"legion", "github", "envoy"} {
+		if fresh, want := freshRows(t, store, lane), laneRows(t, store, lane, "'', 'PB'"); fresh != want || want == 0 {
+			t.Errorf("events.bus_freshness counts %d rows for lane %s, want %d, its rows of PB and of no project", fresh, lane, want)
+		}
+	}
+
+	admin := store.Client(telemetrytest.Admin)
+	for _, lane := range laneViews {
+		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events."+lane.view+" DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM events."+lane.table); err != nil {
+			t.Fatalf("control: events.%s without its filter: %v", lane.view, err)
+		}
+		if seen := projectsIn(t, store, telemetrytest.Reader, lane.view); !strings.Contains(seen, "'PV'") {
+			t.Errorf("control: events.%s without its filter shows legion_reader rows of %s, none of PV, so the check cannot fail", lane.view, seen)
+		}
+	}
+	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT DISTINCT project_key FROM events.project_visibility"); err != nil {
+		t.Fatalf("control: every project a visibility row names: %v", err)
+	}
+	for _, lane := range []string{"legion", "github", "envoy"} {
+		if fresh, want := freshRows(t, store, lane), laneRows(t, store, lane, "'', 'PB', 'PV'"); fresh != want {
+			t.Errorf("control: with every project public, events.bus_freshness counts %d rows for lane %s, not %d, its rows of PB, PV and no project, so the check cannot fail", fresh, lane, want)
+		}
 	}
 }
