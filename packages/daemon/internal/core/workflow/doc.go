@@ -750,10 +750,11 @@
 // The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
 // row (completed where it holds a Commit or a Record) for T's own pull request, with the row's
 // Decision, and, where T works the issue's links (its line holds the merge, or T is the one task
-// of a run with no plan rows), for each open pull request of Linked, with that one's Decision. A
-// request for changes on any rejects the round (its Body the reason); else a round stuck on any,
-// the own first, is stuck; else an open one keeps it open; else it is approved. One pull request's
-// round, with decision d:
+// of a run with no plan rows), for each open pull request of Linked that merges in the round, with
+// that one's Decision: a linked draft merges in no round, so it neither blocks nor decides it (the
+// engine's mergesInRound). A request for changes on any rejects the round (its Body the reason);
+// else a round stuck on any, the own first, is stuck; else an open one keeps it open; else it is
+// approved. One pull request's round, with decision d:
 //
 //   - d changes_requested: rejected. No pull request: open.
 //   - d approved and the approval stands (d's Head is the pull request's head and no push it holds
