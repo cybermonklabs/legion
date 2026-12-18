@@ -101,7 +101,7 @@ Migration `20261108015800_issues_search_fastupdate` turns `fastupdate` off and e
 The run they were read off passes them by construction.
 What makes them a check is the run after a change: a floor missed there is a regression, where without them the same regression prints as one more row of a table nobody diffed.
 
-- The floors are aggregate, so a change that broadened every query could still clear them; `TestSearchBroadensOnlyTheQueryNoItemAnswers`, in `packages/envoy/internal/dispatch/api/`, pins that behaviour directly.
+- The floors are aggregate, so a change to which items a query matches could still clear them; `TestSearchReadsAQueryAsPostgresReadsIt` and `TestSearchFindsWhatAQuerysOperatorsAdmit`, in `packages/envoy/internal/dispatch/api/`, pin directly how a query is read and what it matches.
 
 - A run that measured too few cases of a kind is void: `analyze.py` says so and exits non-zero instead of reading as a pass.
 The minimum is nine tenths of the committed descriptors of that kind — 250 of the 278 kind-1 cases, 391 of the 435 kind-3 ones.
@@ -203,6 +203,9 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
 It does not upload the baseline.
+With `--no-save` it uploads nothing at all: the grades it pays the judge for are kept in `<cache>/judgments/<set issue>/` under the judgments file's own name instead of a new version of that file on the set's issue.
+The next `--no-save` run with the same `--cache` reads them with the grades on the set's issue, so it asks the judge only for what is still ungraded; where both hold a grade for a pair, the issue's grade wins.
+A run that saves, `gate`, `production` and `outcome` never read the kept grades.
 When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
 Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.

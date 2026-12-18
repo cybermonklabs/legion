@@ -1,5 +1,13 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
@@ -8,9 +16,9 @@ import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
-import { forwardCell } from "./score";
+import { dispatchOperations, forwardCell } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
-import { subagentSessions } from "./transcript";
+import { SessionEntry, subagentSessions } from "./transcript";
 
 // This file runs in its own command. Its own hooks and rows use that command's guard; the
 // directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
@@ -414,6 +422,25 @@ test("a brainstorm run leaks when a tool's result carries the token, not only it
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
 });
 
+// Catches: score.ts reading `dispatch issue blocker add` as the command `issue`, as a one-word
+// DISPATCH_COMMAND does. It then names the call's tool `dispatch_issue`, and it can no longer
+// attribute the CLI's refusal for `issue blocker add` to the command that printed it. The `echo`
+// after the refusal keeps the call's failure from assigning the output to its last command.
+test.each([
+  ["add", "dispatch_issue_blocker_add"],
+  ["remove", "dispatch_issue_blocker_remove"],
+] as const)("issue blocker %s: the command, its ledger tool and its refusal", (verb, tool) => {
+  const command = `issue blocker ${verb}`;
+  const refusal = `dispatch ${command} was not called: 1 problem\n- --blocked-by needs a value`;
+  const entries = [
+    toolCall("call-1", "bash", {
+      command: `dispatch ${command} --issue ${worldIssueKey(7)} --blocked-by; echo checked`,
+    }),
+    result("call-1", `${refusal}\nchecked`),
+  ].map((entry) => SessionEntry.parse(entry));
+  expect(dispatchOperations(entries)).toEqual([{ command, tool, refusal }]);
+});
+
 const liveSkills = path.join(work, "live-skills");
 const liveLogs = path.join(work, "live-logs");
 const notesText = "# Notes\n\nOne line of notes.\n";
@@ -700,6 +727,32 @@ describe("pathCheck", () => {
     expect(await line(without(passing(), "handoff/complete"))).toBe(
       "PATH FAIL: the completion never reached the label daemon"
     );
+  });
+
+  // Catches: a scorer that reads the script from the run's own directory, which the agent under
+  // test can write, rather than from the run's service logs, where the rig writes it beside the
+  // stand-in's log (rig.sh forward_script). The rig's layout puts a run in `runs/<id>` and its
+  // service logs in `run-logs/<id>`; the agent's own copy in the run directory names another text.
+  test("pathCheck reads the script and the stand-in's log from the run's service logs in the rig's layout", async () => {
+    // Imported here for the reason `line` gives: a scorer without pathCheck fails these rows alone.
+    const { pathCheck } = await import("./score");
+    const run = passing();
+    const root = path.join(work, "path-check-layout", `rig-${++made}`);
+    const id = "0123456789abcdef";
+    const dir = path.join(root, "runs", id);
+    const logs = path.join(root, "run-logs", id);
+    mkdirSync(path.join(root, "runs"), { recursive: true });
+    renameSync(runDir(run), dir);
+    mkdirSync(logs, { recursive: true });
+    for (const file of ["standin-script.json", "model-standin.jsonl"])
+      renameSync(path.join(dir, file), path.join(logs, file));
+    const agents = passing().script;
+    agents.calls[0] = {
+      tool: "legion",
+      input: { op: "report_defect", defect: "the agent's own text" },
+    };
+    writeFileSync(path.join(dir, "standin-script.json"), JSON.stringify(agents));
+    expect(pathCheck(dir)).toBe("PATH OK d-7");
   });
 
   // Catches: a run whose pane pointed at the intercepting proxy passed as the label daemon's path.

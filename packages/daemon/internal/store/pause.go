@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -154,7 +155,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -376,7 +377,7 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
 		deleted, err := tx.Exec(ctx, `delete from outbox where `+pauseStopRowsOfPause+`
-			and split_part(issue, '-', 1) = $2 and (lease_until is null or lease_until <= $3)`,
+			and project = $2 and (lease_until is null or lease_until <= $3)`,
 			pause.ID, req.Project, req.At)
 		if err != nil {
 			return fmt.Errorf("delete the stop rows of pause %d: %w", pause.ID, err)

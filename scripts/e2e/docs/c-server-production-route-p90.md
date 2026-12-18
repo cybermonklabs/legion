@@ -35,12 +35,12 @@ the sixth reads the ask read for every caller.
 ## Its output
 
 The first line is `window <START> to <END> (end exclusive)`.
-Each route's line then begins with the label padded to 26 characters, the cohort padded to 11, the method, the route and a colon, and goes on in one of three ways:
+Each route's line then begins with the label padded to 26 characters, the cohort padded to 11, the method, the route and a colon, and goes on in one of four ways:
 
 - `n=<count> p50=<ms> p90=<ms> p99=<ms> | db_ms p90=<ms> db_wait_ms p90=<ms> db_calls p90=<calls> | over 100 ms: <count>`
 
   `n` counts the lines that carry a number in `elapsed_ms`, and the three percentiles of `elapsed_ms` and the count over 100 ms are of those lines.
-  A percentile is the value at index round(p × (n − 1)) of the sorted values, with a half rounded to the even index, as Python's `round` does.
+  A percentile p is the value at rank ⌈p × n⌉ of the n values in ascending order, counting from 1, as the tree's press record and `p90_rank` in `packages/dispatch/e2e/acceptance/lib.sh` define it: the 90th percentile of 26 values is the 24th.
 
 - `n=<count>, fewer than 20: pending`
 
@@ -50,18 +50,26 @@ Each route's line then begins with the label padded to 26 characters, the cohort
 
   `gcloud` printed 200000 entries, as many as `--limit` allows, so the read may have been cut short and the route gives no percentiles.
   The count is of every line `gcloud` printed, before the `elapsed_ms` filter.
-  The script still reads and prints every other route, and then exits 1.
+  The script still reads and prints every other route, and then exits 2.
+
+- `not read, gcloud exited <status>: <gcloud's error>`, or `not read, gcloud could not start: <the error>`
+
+  the `gcloud` read failed, or no `gcloud` could be started, so the route gives no figures.
+  `gcloud`'s error output is printed on the route's line, its whitespace folded to single spaces.
+  The script still reads and prints every other route, and then exits 2.
 
 A line that carries no number for `db_ms`, `db_wait_ms` or `db_calls` is left out of that column, and the column then names how many lines it left out, as in `db_ms p90=23 (5 left out)`;
 counted as 0, such a line can only lower the column's 90th percentile.
 A column that no line carries prints `n/a`, as in `db_wait_ms p90=n/a (25 left out)`.
 A route whose read is under the limit and whose lines all carry every key prints its line in the format earlier readings were printed in, byte for byte, so a reading compares with them.
 
-The script exits 0 when every route's read was under the limit, 1 when one reached it, and 2 when it refused a run without exactly two arguments or an unset or empty `LOGGING_PROJECT`.
-A `gcloud` that fails prints its own error on stderr, and the script then stops with Python's traceback, which names the command, and exit 1.
+The script exits 0 when it measured every route or found it pending, and 2 when it could not measure a route: a read that reached the limit, or a `gcloud` read that failed.
+It exits 2 too, before it reads anything, for a run without exactly two arguments or with an unset or empty `LOGGING_PROJECT`.
+It judges no bound: the check compares each route's 90th percentile with 100 ms.
+A `gcloud` read that succeeds passes its error output, such as a warning, through to stderr.
 
 ## Its test
 
 `scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the log lines a row gives each route's query and records the arguments it was given.
-Its rows hold the limit, the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`, and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
+Its rows hold the nearest rank, for each percentile and for a database column, at sizes where an index of round(p × (n − 1)) picks another value (one rank low for the 90th percentile of 26, 28 and 29 values and the 99th of 70, one rank high for the 50th of 28); the limit; a `gcloud` that fails and one that cannot start; the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`; and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
 `bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.

@@ -22,6 +22,7 @@ import "testing"
 // fresh agent. Which runtime it is does not change the requirement: whatever the deployment's
 // session store, the worker that comes back is the one that did the work.
 func TestAReopenedClosedClaimResumesTheSessionItKept(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	if before := h.claim(); before.Session != session {

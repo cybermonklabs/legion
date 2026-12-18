@@ -21,8 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -62,6 +63,12 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// Every process reads display trees, even when its fill is disabled. Record its build before
+	// it serves or starts retention; otherwise a peer could delete trees it still reads.
+	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: record the display tree build", "error", err)
+		os.Exit(1)
+	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
@@ -82,8 +89,8 @@ func (startup *startupState) openDatabase() {
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
-	// (store.WithTransactionTracking).
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	// (poolguard.WithTransactionTracking).
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -101,27 +108,13 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
-	// The rename pairs are read once, here, before any part that reads them is built: the API,
-	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile, the intakes and the merge window share the one
-	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
-	// pairs (api.NewDeps).
-	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
-	// pass's summary (renameRepositories, which main runs after prepareServices), and the process
-	// serves with no pairs, so an old name reads as a repository of its own until a later boot
-	// reads the pairs.
-	renamesCtx, cancelRenames := context.WithTimeout(ctx, repoRenamesReadTimeout)
-	renamePairs, renamesErr := store.ReadRepoRenames(renamesCtx, database.Pool)
-	cancelRenames()
-	if renamesErr != nil {
-		slog.Error("dispatch: read the renamed repositories' pairs; serving with none", "error", renamesErr)
-	}
-	renames := refs.NewRenames(renamePairs)
 	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
 	// the same list starts the window in startGitHubLoops). Both Attributors take this one list,
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
-	// the window the same reads, and a window that does not run is owed none. This process's also
+	// the window the same reads, and a window that does not run is owed none. The delivery
+	// reconcile, the intakes and the merge window share the one Attributor built here
+	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
 	// takes the window's approval check, none where the window does not run: its evaluator's
 	// snapshots read approval by it, and its intake asks the reconcile for reads of it.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
@@ -133,7 +126,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		os.Exit(1)
 	}
-	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
 		WithMergeableReadSince(mergeableReadSince)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
@@ -231,7 +224,7 @@ func (startup *startupState) openDatabase() {
 	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
 	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
 	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
+	dashboardBuild, err := publishDashboard(poolguard.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)
 		os.Exit(1)
@@ -247,9 +240,6 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
-	startup.renamePairs = renamePairs
-	startup.renamesErr = renamesErr
-	startup.renames = renames
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince

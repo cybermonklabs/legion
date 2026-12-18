@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -87,7 +88,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 		"acme":    ghconfig.Render(tokens["acme"], "implement", expires),
 		"sjawhar": ghconfig.Render(tokens["sjawhar"], "implement", expires),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -127,8 +128,10 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// fail its handshake with GitHub rather than reach it.
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
-	// This binary's deadline, which bounds what each `legion gh` here waits for (boundByTheDeadline).
-	base = append(base, testDeadlineEnviron()...)
+	// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what each
+	// `legion gh` here waits for (boundByTheDeadline), and an exit with no sleep of the race
+	// detector's.
+	base = append(base, legionCopyEnviron()...)
 	runIn := func(dir string, env []string, name string, args ...string) (int, string) {
 		cmd := exec.Command(name, args...)
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), env...), dir

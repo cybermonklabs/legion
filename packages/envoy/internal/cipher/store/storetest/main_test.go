@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // What TestMain finds and makes once for the test binary, from which ownServer starts each server
@@ -21,7 +24,7 @@ var (
 	// ownServerErr is why TestMain made no untouched data directory, which ownServer reports to each
 	// test that asks it for a server: a serverUnavailable, naming a missing program or a root
 	// process, skips the test (testdb.SkipOutsideCI), and any other error, such as initdb's with
-	// what it wrote, fails it.
+	// what it wrote, or a timing line of initdb's that could not be appended, fails it.
 	ownServerErr error
 )
 
@@ -30,7 +33,9 @@ var (
 // TMPDIR (storetest-pristine-<digits>), and it removes that directory once every test has run,
 // before the binary exits. The tests that call ownServer run in parallel from the binary's
 // start, so an initdb of each one's own, or a lazy one run by the first test to ask, would be
-// paid inside a test; here it is paid once for the binary, outside every test.
+// paid inside a test; here it is paid once for the binary, outside every test, and the timing
+// file holds it once, as the binary's process-prepare part (makePristineData), apart from each
+// server's start.
 //
 // The child TestABuilderBehindAHeldTemplateLockGivesUpNamingIt runs (testwait.RunChild, with
 // lockWaitChildURL set) runs that row's child half alone, which calls no ownServer, so there
@@ -58,7 +63,11 @@ func runWithAPristineDataDirectory(m *testing.M) int {
 // with the path of postgres. Where it made none it answers why: a serverUnavailable for a program
 // that is missing or a process that runs as root, which both programs refuse, and an error for any
 // other failure, initdb's with what it wrote. A directory initdb failed in is answered with the
-// error, so that TestMain removes it too.
+// error, so that TestMain removes it too. Once initdb has made it, the directory's making, from
+// its directory to initdb's exit, is appended to the timing file as process-prepare, with initdb's
+// pid (testservicetiming.Preparation): every server ownServer starts copies it, and no server's
+// own start holds it. An append that fails is answered as an error, so that each test that asks
+// ownServer for a server fails with it.
 func makePristineData() (dir, postgres string, err error) {
 	initdb, postgres, err := serverPrograms()
 	if err != nil {
@@ -67,12 +76,17 @@ func makePristineData() (dir, postgres string, err error) {
 	if os.Geteuid() == 0 {
 		return "", "", serverUnavailable("a Postgres server of the test's own cannot start: the test runs as root, and initdb and postgres refuse to run as root")
 	}
+	began := time.Now()
 	dir, err = os.MkdirTemp("", "storetest-pristine-")
 	if err != nil {
 		return "", "", fmt.Errorf("make the test binary's untouched data directory: %w", err)
 	}
-	if out, err := exec.Command(initdb, "-D", dir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions").CombinedOutput(); err != nil {
+	made := exec.Command(initdb, "-D", dir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions")
+	if out, err := made.CombinedOutput(); err != nil {
 		return dir, "", fmt.Errorf("%s: %v\n%s", initdb, err, out)
+	}
+	if err := testservicetiming.Preparation("postgres", made.Process.Pid, began, time.Now()); err != nil {
+		return dir, "", fmt.Errorf("time the test binary's untouched data directory: %w", err)
 	}
 	return dir, postgres, nil
 }
