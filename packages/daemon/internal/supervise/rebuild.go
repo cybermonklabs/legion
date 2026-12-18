@@ -281,16 +281,18 @@ func (m *Machine) rereadWait() error {
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
 // placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
 // mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
-// forgetOutstanding), and what the refused decision was to do outside the machine once its record
-// was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
-// send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
-// outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, as are one of that delivery after its result was recorded (Delivery.Ran) and a refusal
-// of a send that wrote no prompt because an answer reached it first (errSendAnswered). An outcome
-// whose send pointer differs from the machine's latest send is stale too (fence=send), even after
-// that send's outcome. Any other outcome of that delivery at its generation with no result
-// recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
-// an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
+// forgetOutstanding, which writes the hold-end line holdEndRebuild for a held prompt: the refused
+// decision may have added it before its write, refused), and what the refused decision was to do
+// outside the machine once its record was written (Machine.awaitingRecord): the refused write acts
+// on nothing. The outcomes of that send and of those prompts are then fenced as a daemon start
+// fences them (fenceOutcome): an outcome of another generation or of another delivery than the
+// rebuilt claim's pending one is stale, as are one of that delivery after its result was recorded
+// (Delivery.Ran) and a refusal of a send that wrote no prompt because an answer reached it first
+// (errSendAnswered). An outcome whose send pointer differs from the machine's latest send is stale
+// too (fence=send), even after that send's outcome. Any other outcome of that delivery at its
+// generation with no result recorded is taken and settles the confirmation the rebuild leaves in
+// doubt (restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
+// takes it back.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -302,7 +304,7 @@ func (m *Machine) giveBackHeld() {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
-	m.forgetOutstanding()
+	m.forgetOutstanding(holdEndRebuild)
 	m.awaitingRecord = afterRecord{}
 }
 

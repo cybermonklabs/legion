@@ -305,6 +305,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
 
+## [parked-prompt.sh](docs/parked-prompt.md)
+
 ## [c-server-production-route-p90.py](docs/c-server-production-route-p90.md)
 
 ## [owner-steps-client.sh](docs/owner-steps-client.md)

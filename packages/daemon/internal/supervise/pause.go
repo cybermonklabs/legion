@@ -382,7 +382,10 @@ func (m *Machine) owedStops() []PauseStop {
 // delivery records what this machine knows of the shim's record of its id here, as every other
 // write of a delivery does (putDelivery, putClaimAndDelivery): a row left with an earlier record,
 // or with none, would have a daemon built from it credit a turn with news the shim's record does
-// not carry (restoredShimCopy).
+// not carry (restoredShimCopy). It goes as a copy with the mark of a tentative confirmation memory
+// derives now (tentative), as putClaimAndDelivery writes it, and a stop that lands with one is the
+// mark the store holds (Machine.tentativeStored). Every stop of a delivery comes here
+// (persistStop, putStops), so neither caller marks the delivery itself.
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	if c.Pending != nil {
 		pending := *c.Pending
@@ -390,11 +393,19 @@ func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 		c.Pending = &pending
 	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
+	if c.Pending != nil {
+		pending := *c.Pending
+		pending.ConfirmedTentatively = m.tentative(pending)
+		c.Pending = &pending
+	}
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
+	if c.Pending != nil {
+		m.tentativeStored = c.Pending.ConfirmedTentatively
+	}
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil
 }

@@ -56,6 +56,12 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
+// Whether the delivery's confirmation rests on held prompts alone
+// (supervise.Delivery.ConfirmedTentatively) is read from tentative_confirmed_at
+// (20261204100329_tentative_confirmation) only where it equals confirmed_at: the column is the
+// confirmation it marks, and a daemon of the release before moves confirmed_at and never the
+// column, so a value it left beside another confirmation reads as no mark.
+//
 // Where a task of a next change written before the generation's start at the branch ran starts
 // the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
 // start_at, null for every other task: a restart between the queue and the send still starts the
@@ -104,7 +110,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
-	d.shim_record`
+	coalesce(d.tentative_confirmed_at = d.confirmed_at, false), d.shim_record`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1423,7 +1429,9 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // rest; either makes the credit final and folds it into the told rows (settleDesignNews), and on a
 // delivery with no copy folds nothing. Each rendering of its news takes the next mark of the order
 // of opening writes when it is first written, and the copy keeps the mark of the rendering it
-// copies (deliveryMarks).
+// copies (deliveryMarks). The mark of a tentative confirmation (Delivery.ConfirmedTentatively) is
+// written as the confirmation it marks, null for none (tentativeConfirmedAt), on the insert and on
+// the update alike, so every write of the row sets it.
 // All of it is in the caller's transaction, so no row is ever held by a delivery the store does
 // not hold, and no confirmation commits without telling what it confirmed.
 //
@@ -1486,10 +1494,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, tentative_confirmed_at, shim_record)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42::jsonb)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1507,14 +1515,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record`,
+		tentative_confirmed_at = excluded.tentative_confirmed_at, shim_record = excluded.shim_record`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, tentativeConfirmedAt(d), shimRecord,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1715,7 +1723,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		updateSignalled, updateTold                          *time.Time
 		repository, repositoryRound                          string
 		kept, news, carried                                  []byte
-		ran, newsOnly                                        bool
+		ran, newsOnly, tentative                             bool
 		retries                                              *int64
 		note                                                 *string
 		resume                                               []byte
@@ -1769,7 +1777,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision,
+		&tentative, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1954,6 +1963,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PlanTask: planTask,
 			Branch:   branch,
 			WaitID:   waitID,
+			// Read where tentative_confirmed_at equals confirmed_at (claimSelect).
+			ConfirmedTentatively: tentative,
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0
@@ -2119,6 +2130,17 @@ func instant(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// tentativeConfirmedAt is d's mark of a tentative confirmation (supervise.Delivery.ConfirmedTentatively)
+// as pending_task_deliveries.tentative_confirmed_at holds it (20261204100329_tentative_confirmation):
+// the confirmation it marks, and null for a delivery that is unmarked or unconfirmed. claimSelect
+// reads it back as a mark only where it equals confirmed_at.
+func tentativeConfirmedAt(d supervise.Delivery) *time.Time {
+	if !d.ConfirmedTentatively {
+		return nil
+	}
+	return instant(d.ConfirmedAt)
 }
 
 // keptDecisions is a delivery's kept-decision record as the column holds it and as the delivery
