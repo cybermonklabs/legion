@@ -71,19 +71,17 @@ func (s *server) refuseStatusChangeWithoutRight(ctx context.Context, tx pgx.Tx, 
 // that holds person, the child's project's proven controller and the project's Legion daemon
 // (writesAsIssueDaemon), which writes for the controller's and the operator's requests too, write
 // every status. Any other agent session writes no status there but todo, and that only as the
-// proven architect of an issue above the child (provenArchitectOver) and from triage: in backlog
-// or icebox a person or the controller parked it, since no one else moves a child there, in any
-// later status it started, and in done it is closed, which no such session reopens (R41). lock
-// holds the controller's binding and the architect's role row through the write that holds q.
+// proven architect of an issue above the child in its Legion tree (provenArchitectOver) and from
+// triage: in backlog or icebox a person or the controller parked it, since no one else moves a
+// child there, in any later status it started, and in done it is closed, which no such session
+// reopens (R41). lock holds the controller's binding and the architect's role row through the write
+// that holds q.
 func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, lock bool) error {
 	if !step.changesStatus() || !detachNeedsController(writer) {
 		return nil
 	}
 	status := *step.statusAfter
-	parent := step.parentBefore
-	if step.reparent && step.parentAfter != nil {
-		parent = step.parentAfter
-	}
+	parent := step.rightsParent()
 	if parent == nil {
 		return nil
 	}
@@ -103,18 +101,40 @@ func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, w
 	case status != "todo":
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session does not move a child to %s.", step.key, step.statusBefore, status))
 	}
-	manages, err := provenArchitectOver(ctx, q, writer, *parent, lock)
+	manages, err := provenArchitectOver(ctx, q, writer, step.project, *parent, lock)
 	switch {
 	case err != nil:
 		return err
 	case !manages:
-		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session sets a child to todo only as the architect of an issue above it, "+
-			"on a broker credential that proves its session.", step.key, step.statusBefore))
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session sets a child to todo only as the architect of an issue above it in its Legion tree, "+
+			"its ancestors of its own project up to the highest that carries the legion label, on a broker credential that proves its session.", step.key, step.statusBefore))
 	case step.statusBefore != model.IssueStatusTriage:
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: its architect sets a child to todo only from triage, "+
 			"before the child starts and while no person or controller has parked it.", step.key, step.statusBefore))
 	}
 	return nil
+}
+
+// rightsParent is the parent the status rights judge step under, the parent the step leaves the
+// issue under: the one it writes, or the one the issue had where it writes none or detaches it. nil
+// is no parent, a root's write.
+func (step issueWriteStep) rightsParent() *string {
+	if step.reparent && step.parentAfter != nil {
+		return step.parentAfter
+	}
+	return step.parentBefore
+}
+
+// childStatusRights reports whether step moves the status of a child the status rights hold for
+// (statusRightsHold), under the parent it leaves the child under (rightsParent). Dispatch judges
+// such a write's writer by the rights (refuseStatusWriteWithoutRight), so its issue event says so
+// (model.IssueEventPayload.StatusRights).
+func (s *server) childStatusRights(ctx context.Context, q queryer, step issueWriteStep) (bool, error) {
+	parent := step.rightsParent()
+	if !step.changesStatus() || parent == nil {
+		return false, nil
+	}
+	return s.statusRightsHold(ctx, q, step.key, step.project, *parent)
 }
 
 // refuseWriteWithoutRight judges a PATCH's writer rights on the issue before as the write leaves
@@ -246,7 +266,8 @@ const statusRightsText = "A status write on a child that Legion runs, an issue w
 	"credential that holds the person scope, the child's project's registered controller on its own broker credential " +
 	"and the project's Legion daemon write any status; the daemon's session named on a credential that proves no " +
 	"session is the daemon only while the project's proven-sessions setting is off. Any other agent session, an issue's architect and implementer among " +
-	"them, writes no status there but todo, and that only as the architect of an issue above the child, on a broker " +
+	"them, writes no status there but todo, and that only as the architect of an issue above the child in its Legion " +
+	"tree, the child's ancestors of its own project up to the highest that carries the legion label, on a broker " +
 	"credential that proves its session, while the child is in triage, neither started nor parked: a status of work " +
 	"(in_progress, testing, needs_review, retro), a held status, done, todo from any other status, and any reopen of " +
 	"a closed child are 403 STATUS_WRITE_NOT_PERMITTED under a WWW-Authenticate challenge for person, whatever " +

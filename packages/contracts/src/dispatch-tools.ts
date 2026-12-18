@@ -1617,7 +1617,7 @@ export const dispatchToolSpecs = [
       "DETACH_NOT_PERMITTED. " +
       "On a child Legion runs, in a project where Dispatch keeps the rule above, only a person, the " +
       "project's controller and the Legion daemon move the child to backlog, icebox, triage or " +
-      "done; the architect of an issue above it sets it to todo, on its own broker credential, " +
+      "done; the architect of an issue above it in its Legion tree sets it to todo, on its own broker credential, " +
       "only from triage. Dispatch refuses any other such status with 403 " +
       "STATUS_WRITE_NOT_PERMITTED, changing nothing, and refuses labels that leave out the legion " +
       "label from any agent session but the controller with 403 LEGION_LABEL_NOT_PERMITTED. To " +

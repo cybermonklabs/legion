@@ -424,7 +424,7 @@ func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, 
 	if err != nil || controller {
 		return err
 	}
-	takesIn, err := provenArchitectOver(ctx, q, writer, newParent, lock)
+	takesIn, err := provenArchitectOver(ctx, q, writer, childProject, newParent, lock)
 	if err != nil || takesIn {
 		return err
 	}
@@ -434,43 +434,71 @@ func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, 
 	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *oldParent))
 }
 
+// managingArchitectSQL answers whether the session $3 holds the architect role on an issue of the
+// Legion tree above a child of the project $2 under the parent $1: the child's ancestors of its own
+// project (issueChainSQL, which stops at the first ancestor of another project as at a root), from
+// the parent up to the highest that carries the legion label, the tree's Legion root. An ancestor
+// above that root, and every ancestor of another project, is no issue of the child's tree, and a
+// chain that carries no legion label holds no tree. managingArchitectShareSQL is the same read with
+// a share lock on the role rows it finds.
+var (
+	managingArchitectSQL      = managingArchitectRead(``)
+	managingArchitectShareSQL = managingArchitectRead(` for share`)
+)
+
+func managingArchitectRead(lock string) string {
+	return `with recursive ` + issueChainSQL(`select null::text as key, $1::text as parent_key, '{}'::text[] as labels, $2::text as project_key, 0 as depth`) + `,
+	tree as (
+		select c.key from chain c
+		where c.depth > 0 and c.depth <= (select max(l.depth) from chain l, unnest(l.labels) as label where ` + legion.LabelSQL + `)
+	)
+	select exists(select 1 from issue_role_session_holders where issue_key in (select key from tree) and session = $3 and role = 'architect'` + lock + `)`
+}
+
 // provenArchitectOver reports whether writer, a session its own broker credential proves, holds the
-// architect role on issue or on an issue above it. lock holds the published role row through the
-// write.
-func provenArchitectOver(ctx context.Context, q queryer, writer issueWriter, issue string, lock bool) (bool, error) {
+// architect role on parent or an issue above it in the Legion tree of a child of project under
+// parent (managingArchitectSQL): R35's managing architect, as the daemon walks its tree. lock holds
+// the published role row through the write.
+func provenArchitectOver(ctx context.Context, q queryer, writer issueWriter, project, parent string, lock bool) (bool, error) {
 	if !writer.actor.Proven || !credentialProvesSession(writer.actor) {
 		return false, nil
 	}
-	above, err := refs.IssueAncestors(ctx, q, issue)
-	if err != nil {
-		return false, err
-	}
-	chain := append([]string{issue}, above...)
-	query := `select exists(select 1 from issue_role_session_holders where issue_key = any($1) and session = $2 and role = 'architect'`
+	query := managingArchitectSQL
 	if lock {
-		query += ` for share`
+		query = managingArchitectShareSQL
 	}
 	var found bool
-	err = q.QueryRow(ctx, query+`)`, chain, writer.actor.ID).Scan(&found)
-	return found, err
+	if err := q.QueryRow(ctx, query, parent, project, writer.actor.ID).Scan(&found); err != nil {
+		return false, fmt.Errorf("read whether %s is the architect over %s: %w", writer.actor.ID, parent, err)
+	}
+	return found, nil
 }
 
-// refuseReparentBeforeSettlement prevents an already-refused close from settling its documents.
+// refuseReparentBeforeSettlement prevents an already-refused close from settling its documents. The
+// read runs in a read-only transaction of its own: the managing architect's walk
+// (managingArchitectSQL) is built, so the keyed-write guard cannot read it where it is sent;
+// Postgres refuses any write in this transaction instead, as refuseStatusWriteBeforeSettlement's
+// does.
 func (s *server) refuseReparentBeforeSettlement(ctx context.Context, writer issueWriter, key, newParent string) error {
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
 	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var project string
 	var oldParent *string
-	err = pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &oldParent)
+	err = tx.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &oldParent)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && oldParent != nil && *oldParent == newParent) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return refuseReparentGiveAway(ctx, pool, writer, project, key, oldParent, newParent, false)
+	return refuseReparentGiveAway(ctx, tx, writer, project, key, oldParent, newParent, false)
 }
 
 // refuseDetachBeforeSettlement is the detach rule of a close that names no parent, read on the

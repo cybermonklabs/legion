@@ -259,10 +259,14 @@ func TestDetachReportsCommittedStepsWhenControllerBindingChanges(t *testing.T) {
 	checker.requireIssue(t, parent, "in_progress", "")
 }
 
+// TestArchitectReparentTakesWorkInButCannotGiveItAway: the architect of a Legion tree, mine, takes
+// work in under an issue of its tree, and gives none away: an issue moved under a parent outside
+// its tree is refused 403 DETACH_NOT_PERMITTED, as from every agent session that is not the child's
+// project's controller.
 func TestArchitectReparentTakesWorkInButCannotGiveItAway(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true})
-	mine := rig.issue(t, nil, "", "in_progress")
+	mine := rig.issue(t, []string{"legion"}, "", "in_progress")
 	other := rig.issue(t, nil, "", "in_progress")
 	acquired := rig.issue(t, nil, other, "todo")
 	owned := rig.issue(t, nil, mine, "todo")
