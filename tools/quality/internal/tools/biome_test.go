@@ -927,6 +927,39 @@ func TestBiomeRealFixingOneEffectAndBreakingAnotherIsNewAndFixed(t *testing.T) {
 	}
 }
 
+// TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings: a change that edits only the long
+// callback's dependency array, beside a second clean callback of its name, leaves its function
+// where it was, so its findings are unchanged, whatever the edit does to the array. The array is
+// the detail that tells two callbacks of one name apart, and a head finding is another callback's
+// only where its detail is one of the base's callbacks of that name (diag's another), which is the
+// control here: the trade, where the long callback is fixed and the [second] one turns long.
+func TestBiomeRealEditingAnEffectsDependenciesKeepsItsFindings(t *testing.T) {
+	r := biomeInstalled(t)
+	long := func(arguments string) string {
+		return biomeHeavy("  ", "useEffect((): number =>", arguments+");", false)
+	}
+	const clean = "  useEffect(() => 0, [second]);\n"
+	for _, c := range []struct{ name, base, head string }{
+		{"a dependency added", ", [first]", ", [first, extra]"},
+		{"the first dependency added", ", []", ", [first]"},
+		{"a dependency renamed", ", [userId]", ", [accountId]"},
+		{"a dependency replaced", ", [a, b]", ", [c]"},
+		{"the dependencies added", "", ", [a]"},
+		{"the dependencies removed", ", [a]", ""},
+	} {
+		delta, before, after := biomeCompare(t, r, biomeEffects(long(c.base), clean), biomeEffects(long(c.head), clean))
+		if got := biomeCounts(delta); got != [3]int{0, 0, 3} {
+			t.Errorf("%s: new, fixed, unchanged = %v, want [0 0 3]; before %+v; after %+v", c.name, got, before, after)
+		}
+	}
+	// The control: the same callback fixed and its [second] sibling made long reads as new and fixed.
+	traded, _, _ := biomeCompare(t, r, biomeEffects(long(", [first]"), clean),
+		biomeEffects("  useEffect(() => 0, [first]);\n", long(", [second]")))
+	if got := biomeCounts(traded); got != [3]int{2, 2, 1} {
+		t.Fatalf("the trade reads %v, want [2 2 1]", got)
+	}
+}
+
 // TestBiomeRealIdentityCountsCharactersAsBiomeDoes: Biome counts a column in characters, and TypeScript
 // an offset in UTF-16 units, which differ after a character outside the Basic Multilingual Plane.
 // A function after two such characters on its line is still found, for both rules.

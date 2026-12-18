@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -92,7 +93,7 @@ func TestGolangciParseMarksTheMeasuredFindings(t *testing.T) {
 		t.Fatalf("findings = %+v, want %+v", findings, want)
 	}
 	for i := range want {
-		if findings[i] != want[i] {
+		if !reflect.DeepEqual(findings[i], want[i]) {
 			t.Errorf("finding %d = %+v, want %+v", i, findings[i], want[i])
 		}
 	}

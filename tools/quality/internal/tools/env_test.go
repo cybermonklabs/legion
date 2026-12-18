@@ -112,18 +112,17 @@ func prepareJSFileExists(p string) bool {
 	return err == nil
 }
 
-// prepareJSNew is the head's findings less the base's, matched as a multiset on every field but
-// Line, as the report matches them.
+// prepareJSNew is the head's findings less the base's, matched as a multiset on their identity,
+// which holds no line, as the report matches them.
 func prepareJSNew(base, head []diag.Finding) []diag.Finding {
-	key := func(f diag.Finding) diag.Finding { f.Line = 0; return f }
-	left := map[diag.Finding]int{}
+	left := map[string]int{}
 	for _, f := range base {
-		left[key(f)]++
+		left[f.Key()]++
 	}
 	var added []diag.Finding
 	for _, f := range head {
-		if left[key(f)] > 0 {
-			left[key(f)]--
+		if left[f.Key()] > 0 {
+			left[f.Key()]--
 			continue
 		}
 		added = append(added, f)

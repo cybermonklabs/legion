@@ -231,8 +231,11 @@ for (const file of Object.keys(places)) {
   };
   visit(source);
   const names = functions.map(identity);
-  const count = new Map();
-  for (const name of names) count.set(name, (count.get(name) || 0) + 1);
+  const details = functions.map(detail);
+  // The details of every function of a name, in file order: a finding of one of them names them
+  // all, so the comparison can see that a detail at the head is another function's.
+  const siblings = new Map();
+  names.forEach((name, i) => siblings.set(name, (siblings.get(name) || []).concat([details[i]])));
   const answer = {};
   for (const [line, column] of places[file]) {
     const offset = offsetOf(text, line, column);
@@ -248,8 +251,9 @@ for (const file of Object.keys(places)) {
         ? { name: "" }
         : {
             name: names[found],
-            detail: detail(functions[found]),
-            shared: count.get(names[found]) > 1,
+            detail: details[found],
+            shared: siblings.get(names[found]).length > 1,
+            siblings: siblings.get(names[found]),
             end: source.getLineAndCharacterOfPosition(functions[found].end).line + 1,
           };
   }
@@ -303,6 +307,7 @@ func biomeIdentities(ctx context.Context, env run.Env, side, root, typescript st
 	var answers map[string]map[string]struct {
 		Name, Detail string
 		Shared       bool
+		Siblings     []string
 		End          int
 	}
 	if err := json.Unmarshal(out.Stdout, &answers); err != nil {
@@ -315,6 +320,9 @@ func biomeIdentities(ctx context.Context, env run.Env, side, root, typescript st
 			return &run.Unreadable{Reason: fmt.Sprintf("biome: no function at %s:%d, column %d, where it placed a %s finding", f.Path, f.Line, s.Column, f.Rule)}
 		}
 		f.Anchor, f.Detail, f.Shared, f.End = p.Name, p.Detail, p.Shared, p.End
+		if p.Shared {
+			f.Siblings = p.Siblings
+		}
 	}
 	return nil
 }

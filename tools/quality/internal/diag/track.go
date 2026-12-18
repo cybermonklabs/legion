@@ -19,8 +19,10 @@ type LineMap func(path string, line int) (int, bool)
 //
 // The findings of a Key that a Shared finding holds, on either side, name one of several things
 // of one file by one anchor, so counting them would let a change that fixes one and breaks another
-// pass. Those are split by Detail, and each part is followed through the change (track): a base
-// finding is unchanged where lines moves its lines into a head finding of its part.
+// pass. Those are followed through the change instead (track): a base finding is unchanged where
+// lines moves its lines into a head finding of that key whose Detail can name the same thing
+// (alike). Detail splits no key, since a change may edit it while the function it names stays as
+// it was.
 func CompareLines(base, head []Finding, renames map[string]string, lines LineMap) Delta {
 	base, head = sorted(base), sorted(head)
 	mapped := make([]Finding, len(base))
@@ -36,25 +38,17 @@ func CompareLines(base, head []Finding, renames map[string]string, lines LineMap
 		headKeys[i] = f.Key()
 		tracked[headKeys[i]] = tracked[headKeys[i]] || f.Shared
 	}
-	part := func(key string, f Finding) string {
-		if tracked[key] {
-			return key + "\x00" + f.Detail
-		}
-		return key
-	}
 	baseOf, headOf := map[string][]int{}, map[string][]int{}
 	for i, k := range baseKeys {
-		p := part(k, mapped[i])
-		baseOf[p] = append(baseOf[p], i)
+		baseOf[k] = append(baseOf[k], i)
 	}
 	for i, k := range headKeys {
-		p := part(k, head[i])
-		headOf[p] = append(headOf[p], i)
+		headOf[k] = append(headOf[k], i)
 	}
 	matchedBase, matchedHead := make([]bool, len(base)), make([]bool, len(head))
-	for p, bs := range baseOf {
-		hs := headOf[p]
-		if tracked[baseKeys[bs[0]]] {
+	for key, bs := range baseOf {
+		hs := headOf[key]
+		if tracked[key] {
 			track(mapped, head, bs, hs, lines, matchedBase, matchedHead)
 			continue
 		}
@@ -86,14 +80,16 @@ func span(f Finding) (from, to int) {
 	return f.Line, f.Line
 }
 
-// track matches the base findings bs of one part with its head findings hs by line. Each line of
+// track matches the base findings bs of one key with its head findings hs by line. Each line of
 // a base finding's span that the change keeps (lines) votes for the head finding whose span holds
 // the line it moved to, and the pairs with the most votes match first: a finding that moved with
 // a sibling inserted above it, or whose first line the change edited, keeps its votes, and one
-// whose kept lines went to a sibling the change left clean has none, and is fixed. A base finding
-// none of whose lines the change kept, such as a function it reformatted whole, has no place at the
-// head: it, and the head findings no kept base line reaches, are matched by count in file order, as
-// an untracked key's are, so such a rewrite fails nothing.
+// whose kept lines went to a sibling the change left clean has none, and is fixed. Between head
+// findings that a base finding's lines reach alike, the one of its Detail matches, which tells two
+// callbacks of one name apart where the change moved neither. A base finding none of whose lines
+// the change kept, such as a function it reformatted whole, has no place at the head: it, and the
+// head findings no kept base line reaches, are matched by count in file order, as an untracked
+// key's are, so such a rewrite fails nothing.
 func track(base, head []Finding, bs, hs []int, lines LineMap, matchedBase, matchedHead []bool) {
 	at := func(path string, line int) (int, bool) {
 		if lines == nil {
@@ -101,7 +97,10 @@ func track(base, head []Finding, bs, hs []int, lines LineMap, matchedBase, match
 		}
 		return lines(path, line)
 	}
-	type pair struct{ x, y, votes int }
+	type pair struct {
+		x, y, votes int
+		same        bool // the two findings' Detail is the same text
+	}
 	var pairs []pair
 	placeless := make([]bool, len(bs))
 	reached := make([]bool, len(hs))
@@ -124,13 +123,20 @@ func track(base, head []Finding, bs, hs []int, lines LineMap, matchedBase, match
 		}
 		placeless[x] = kept == 0
 		for y, v := range votes {
-			if v > 0 {
-				pairs = append(pairs, pair{x, y, v})
+			if hf := head[hs[y]]; v > 0 && !another(base[bi], hf) {
+				pairs = append(pairs, pair{x: x, y: y, votes: v, same: base[bi].Detail == hf.Detail})
 			}
 		}
 	}
+	sameFirst := func(p pair) int {
+		if p.same {
+			return 0
+		}
+		return 1
+	}
 	slices.SortStableFunc(pairs, func(a, b pair) int {
-		return cmp.Or(cmp.Compare(b.votes, a.votes), cmp.Compare(a.x, b.x), cmp.Compare(a.y, b.y))
+		return cmp.Or(cmp.Compare(b.votes, a.votes), cmp.Compare(sameFirst(a), sameFirst(b)),
+			cmp.Compare(a.x, b.x), cmp.Compare(a.y, b.y))
 	})
 	for _, p := range pairs {
 		if bi, hi := bs[p.x], hs[p.y]; !matchedBase[bi] && !matchedHead[hi] {
@@ -147,9 +153,25 @@ func track(base, head []Finding, bs, hs []int, lines LineMap, matchedBase, match
 		if len(loose) == 0 {
 			break
 		}
-		if !matchedHead[hi] && !reached[y] {
+		if !matchedHead[hi] && !reached[y] && !another(base[loose[0]], head[hi]) {
 			matchedBase[loose[0]], matchedHead[hi] = true, true
 			loose = loose[1:]
 		}
 	}
+}
+
+// another reports whether a head finding is of another of the things its anchor names than the
+// base finding is. A Detail tells those things apart, and a change may edit it, so a difference
+// alone says nothing: a hook's dependency array goes from "[first]" to "[first, extra]" on the
+// callback that was there all along. What says the head finding is another's is its Detail being
+// one its side did not bring: where the base file holds a thing of that Detail, or the head file
+// holds one of the base finding's, the two findings are of two things, whatever their lines say.
+// So a change that fixes the "[first]" callback while the "[second]" one of its name turns too
+// long is a fixed finding and a new one, which the lines alone read as one callback moved, the
+// two bodies being the same text.
+func another(base, head Finding) bool {
+	if base.Detail == head.Detail {
+		return false
+	}
+	return slices.Contains(base.Siblings, head.Detail) || slices.Contains(head.Siblings, base.Detail)
 }

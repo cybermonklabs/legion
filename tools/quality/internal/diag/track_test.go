@@ -39,6 +39,13 @@ func swapped(_ string, line int) (int, bool) {
 	return line, true
 }
 
+// siblings is f with the details of every function its file names by its anchor, its own among
+// them, as a tool gives them.
+func siblings(f diag.Finding, details ...string) diag.Finding {
+	f.Siblings = details
+	return f
+}
+
 func TestCompareLinesFollowsSharedFindingsThroughTheChange(t *testing.T) {
 	rewritten := func(_ string, line int) (int, bool) { return 0, false }
 	for _, c := range []struct {
@@ -54,8 +61,18 @@ func TestCompareLinesFollowsSharedFindingsThroughTheChange(t *testing.T) {
 		// The first fixed and the second made long, of one detail: the first's kept lines land in a
 		// function with no finding, so it is fixed, and the second is new.
 		{"one fixed, another broken", []diag.Finding{fn(3, 80, "…")}, []diag.Finding{fn(6, 83, "…")}, swapped, [3]int{1, 1, 0}},
-		// The same with two details: the parts never meet.
-		{"two details", []diag.Finding{fn(3, 80, "…, [first]")}, []diag.Finding{fn(82, 159, "…, [second]")}, nil, [3]int{1, 1, 0}},
+		// An edit of the detail alone, with the function where it was: no other callback of its
+		// name has that detail, so it is the callback that was there, and its finding is unchanged.
+		{"the detail edited",
+			[]diag.Finding{siblings(fn(3, 80, "…, [first]"), "…, [first]", "…, [second]")},
+			[]diag.Finding{siblings(fn(3, 80, "…, [first, extra]"), "…, [first, extra]", "…, [second]")}, nil, [3]int{0, 0, 1}},
+		// The head finding's detail is another callback of its name in the base, so it is that
+		// other callback's, whatever the lines say: the base's is fixed and the head's is new.
+		{"another callback of its name",
+			[]diag.Finding{siblings(fn(3, 80, "…, [first]"), "…, [first]", "…, [second]")},
+			[]diag.Finding{siblings(fn(3, 80, "…, [second]"), "…, [first]", "…, [second]")}, nil, [3]int{1, 1, 0}},
+		// A base finding whose lines no head finding holds is fixed, whatever its detail.
+		{"its lines reach no finding", []diag.Finding{fn(3, 80, "…, [first]")}, []diag.Finding{fn(82, 159, "…, [second]")}, nil, [3]int{1, 1, 0}},
 		// A function the change rewrote whole has no place: it is matched by count with a head
 		// finding no kept line reaches, so such a rewrite fails nothing.
 		{"rewritten whole", []diag.Finding{fn(3, 80, "…")}, []diag.Finding{fn(3, 75, "…")}, rewritten, [3]int{0, 0, 1}},

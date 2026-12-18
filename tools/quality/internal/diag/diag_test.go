@@ -3,6 +3,7 @@ package diag_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestCompareDeletedFileCountsItsFindingsFixedAndTagsThem(t *testing.T) {
 	if got, want := counts(d), [3]int{0, 3, 0}; got != want {
 		t.Fatalf("new, fixed, unchanged = %v, want %v", got, want)
 	}
-	if d.Fixed[0] != gone1 || d.Fixed[1] != gone2 {
+	if !reflect.DeepEqual(d.Fixed[0], gone1) || !reflect.DeepEqual(d.Fixed[1], gone2) {
 		t.Fatalf("Fixed = %+v, want the base's findings on gone.sh first", d.Fixed)
 	}
 	// The row names the deleted path, and the summary tags each fixed finding on it.
@@ -160,7 +161,7 @@ func TestKeyKeepsTheDigitsOfAMessageThatIsNotMeasured(t *testing.T) {
 func TestCycleFindingStartsAtItsLeastMember(t *testing.T) {
 	a := diag.CycleFinding("dependency-cruiser", "no-circular", "cycle", []string{"p/c.ts", "p/a.ts", "p/b.ts"})
 	b := diag.CycleFinding("dependency-cruiser", "no-circular", "cycle", []string{"p/a.ts", "p/b.ts", "p/c.ts"})
-	if a != b || a.Path != "p/a.ts" || a.Anchor != "p/a.ts -> p/b.ts -> p/c.ts" || !a.Cycle {
+	if !reflect.DeepEqual(a, b) || a.Path != "p/a.ts" || a.Anchor != "p/a.ts -> p/b.ts -> p/c.ts" || !a.Cycle {
 		t.Fatalf("cycles %+v and %+v; want both at p/a.ts", a, b)
 	}
 }

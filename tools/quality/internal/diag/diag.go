@@ -27,13 +27,16 @@ type Finding struct {
 	// Cycle says Anchor is a cycle of paths (CycleFinding), which Compare maps through renames.
 	Cycle bool `json:",omitempty"`
 	// Shared says the anchor names more than one thing of the file on its side, such as two
-	// callbacks of useEffect in one component. CompareLines then tells the findings of that
-	// anchor apart by Detail, and follows each through the change's diff (track) rather than
-	// counting them.
+	// callbacks of useEffect in one component. CompareLines then follows each through the
+	// change's diff (track) rather than counting them.
 	Shared bool `json:",omitempty"`
 	// Detail is what tells apart the things one Shared anchor names, where the tool knows it: the
 	// other arguments of the call a callback is passed to, such as a hook's dependency array.
 	Detail string `json:",omitempty"`
+	// Siblings are the Details of every thing that side's file names by this anchor, this one
+	// among them, in file order. Where a head finding's Detail is another of the base's siblings,
+	// it is that other thing's finding, whatever the lines say (track).
+	Siblings []string `json:",omitempty"`
 	// End is the last line of what the finding is about, where the tool names it (a function's
 	// last line); CompareLines follows a Shared finding's lines Line to End.
 	End int `json:",omitempty"`
