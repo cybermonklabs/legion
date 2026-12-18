@@ -683,8 +683,8 @@ func (j *handoverJudge) openAtWrites() {
 	}
 }
 
-// workflows fails a run whose main holds other workflows than the mirrored ci.yaml at its start, or
-// whose workflows change between its start and its end.
+// workflows reads a run whose main's ci.yaml is not the mirror at its start as UNKNOWN, since it ran
+// with no producer the check knows, and fails one whose workflows change between its start and end.
 func (j *handoverJudge) workflows() {
 	var reads []int
 	for i := j.start; i < j.end; i++ {
@@ -705,8 +705,8 @@ func (j *handoverJudge) workflows() {
 	if len(first) == 0 {
 		return
 	}
-	if len(first) != 1 || first[handoverCIPath] != gitBlobSHA(handoverCI) {
-		j.fail("main's workflows at the start of the run are not the mirrored ci.yaml alone: %v", first)
+	if first[handoverCIPath] != gitBlobSHA(handoverCI) {
+		j.unread("main's %s at the start of the run is not the mirror of ci.yaml's merge_group trigger and its ci-ok and pr-title jobs (blob %s)", handoverCIPath, cmp.Or(first[handoverCIPath], "absent"))
 	}
 	blob := func(files map[string]string, path string) string { return cmp.Or(files[path], "absent") }
 	for _, i := range reads[1:] {

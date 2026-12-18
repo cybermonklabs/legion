@@ -550,10 +550,24 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 			s := &h.r.Steps[h.last(h.back(), kind("workflows"))]
 			s.Files = map[string]string{handoverCIPath: gitBlobSHA(handoverCI), ".github/workflows/extra.yaml": "extra-blob"}
 		}},
-		{name: "main's workflows are not the mirror", fault: "main's workflows at the start of the run are not the mirrored ci.yaml alone", plant: func(h plant) {
+		{name: "main's ci.yaml is not the mirror", unknown: true, fault: "main's .github/workflows/ci.yaml at the start of the run is not the mirror of ci.yaml's merge_group trigger", plant: func(h plant) {
 			for i := range h.r.Steps {
 				if h.r.Steps[i].Kind == "workflows" {
 					h.r.Steps[i].Files = map[string]string{handoverCIPath: "another-blob"}
+				}
+			}
+		}},
+		{name: "main without ci.yaml", unknown: true, fault: "main's .github/workflows/ci.yaml at the start of the run is not the mirror of ci.yaml's merge_group trigger", plant: func(h plant) {
+			for i := range h.r.Steps {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.r.Steps[i].Files = map[string]string{".github/workflows/gate.yaml": "gate-blob"}
+				}
+			}
+		}},
+		{name: "another workflow beside the mirror", plant: func(h plant) {
+			for i := range h.r.Steps {
+				if h.r.Steps[i].Kind == "workflows" {
+					h.r.Steps[i].Files = map[string]string{handoverCIPath: gitBlobSHA(handoverCI), ".github/workflows/staging.yaml": "staging-blob"}
 				}
 			}
 		}},

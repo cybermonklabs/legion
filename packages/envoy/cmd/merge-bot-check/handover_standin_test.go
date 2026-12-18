@@ -694,9 +694,11 @@ func TestHandoverStandIn(t *testing.T) {
 			if checks, _ := requiredChecks(s.rulesNow(t)); !sameChecks(checks, requiredBeforeCutover) {
 				t.Errorf("the run left the required checks %s, want %s", checksText(checks), checksText(requiredBeforeCutover))
 			}
+			// Setup makes ci.yaml the mirror and keeps the scratch repository's other workflow, which
+			// other drills of the repository run.
 			files := s.trees[s.commits[s.main]]
-			if workflows := slices.DeleteFunc(slices.Collect(maps.Keys(files)), func(p string) bool { return !strings.HasPrefix(p, ".github/workflows/") }); files[handoverCIPath] != handoverCI || len(workflows) != 1 {
-				t.Errorf("main's workflows after the run are not the mirrored ci.yaml alone: %v", workflows)
+			if files[handoverCIPath] != handoverCI || files[".github/workflows/gate.yaml"] == "" {
+				t.Errorf("main after the run holds ci.yaml %q and gate.yaml %q, want the mirror beside gate.yaml", files[handoverCIPath], files[".github/workflows/gate.yaml"])
 			}
 		})
 	}

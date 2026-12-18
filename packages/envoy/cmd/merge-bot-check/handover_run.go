@@ -206,8 +206,10 @@ func (h *handoverRunner) write(ctx context.Context, rules []rulesetRule) error {
 }
 
 // setup makes the scratch ruleset require ci-ok and pr-title from App 15368, as legion's does
-// before the cutover, leaving its merge_queue rule as found, and makes the mirrored ci.yaml main's
-// only workflow through a pull request the queue lands. Its steps come before the measure step.
+// before the cutover, leaving its merge_queue rule as found, and makes main's ci.yaml the mirror
+// through a pull request the queue lands. It keeps every other workflow, since other drills of the
+// repository run them; the check reads the mirror's own merge_group run, which a second producer
+// cannot stand for. Its steps come before the measure step.
 func (h *handoverRunner) setup(ctx context.Context) error {
 	rules, err := h.readRules(ctx)
 	if err != nil {
@@ -231,19 +233,10 @@ func (h *handoverRunner) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	change := map[string]*string{}
-	for path, blob := range files {
-		if path != handoverCIPath || blob != gitBlobSHA(handoverCI) {
-			change[path] = nil
-		}
-	}
-	if files[handoverCIPath] != gitBlobSHA(handoverCI) {
-		change[handoverCIPath] = new(handoverCI)
-	}
-	if len(change) == 0 {
+	if files[handoverCIPath] == gitBlobSHA(handoverCI) {
 		return nil
 	}
-	pr, err := h.openPull(ctx, "setup", "setup", nil, change)
+	pr, err := h.openPull(ctx, "setup", "setup", nil, map[string]*string{handoverCIPath: new(handoverCI)})
 	if err != nil {
 		return err
 	}

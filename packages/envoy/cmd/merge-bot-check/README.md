@@ -202,9 +202,10 @@ go run ./cmd/merge-bot-check handover --from-file handover.json
 
 Setup comes before the measured run, and no rule judges it. It makes the ruleset require `ci-ok`
 and `pr-title` from App 15368, as legion's does before the cutover, and leaves the `merge_queue`
-rule as it finds it. It makes a mirror of `ci.yaml` main's only workflow, through a pull request
-the queue lands. The mirror runs `ci-ok` and `pr-title` on pull requests and on merge groups, and
-each merge-group job holds its check for two minutes.
+rule as it finds it. It makes main's `.github/workflows/ci.yaml` a mirror of `ci.yaml`, through a
+pull request the queue lands, and keeps every other workflow, since other drills of the repository
+run them. The mirror runs `ci-ok` and `pr-title` on pull requests and on merge groups, and each
+merge-group job holds its check for two minutes. `GH_TOKEN` needs workflows write for this.
 
 The measured run, in order:
 
@@ -269,10 +270,11 @@ control:
   standing. The check fails as it does for `--entry-left`.
 
 An unreadable ruleset or workflow-run listing is UNKNOWN, and so is a record that does not show
-the measured run. On every exit the run removes what it left queued and writes the captured rules
-back, after its `end` step. The fixtures under `testdata/handover` are the GitHub stand-in's
-recordings of the run and each order: `HANDOVER_RECORD_FIXTURES=1 go test -run
-TestHandoverStandIn ./cmd/merge-bot-check/` writes them again, and Biome formats them.
+the measured run, or whose main's `ci.yaml` at the start is not the mirror. On every exit the run
+removes what it left queued and writes the captured rules back, after its `end` step. The fixtures
+under `testdata/handover` are the GitHub stand-in's recordings of the run and each order:
+`HANDOVER_RECORD_FIXTURES=1 go test -run TestHandoverStandIn ./cmd/merge-bot-check/` writes them
+again, and Biome formats them.
 
 ## Local tests
 
