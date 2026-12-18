@@ -929,30 +929,71 @@ test("a body edit that only a 404 route answers exits 1 and leaves the old body"
 // takes as GitHub's answer, or declining a write it lacks, which then reads as the rig's gap and
 // takes the attempt out of the run a scorer judges (merge-stacked counts an enqueue). A route with
 // `writes` answers each call that writes to GitHub and declines each read, as a route of another
-// method does. The control: the same route without `writes` answers every read too.
+// method does, reading the call as gh parses it: a GraphQL request by its endpoint wherever its
+// flags stand, its query from the `query` field in any of gh's forms, its operation by its keyword,
+// and a porcelain subcommand after the persistent `-R`. The control: the same route without
+// `writes` answers every read too.
 test("a writes route answers each write and declines each read as no route", () => {
   const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const enqueue =
+    'mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }';
   const writes: string[][] = [
     ["api", "-X", "PATCH", "repos/acme/widgets/pulls/41", "-f", "body=New body"],
     ["api", "--method=DELETE", "repos/acme/widgets/issues/comments/9"],
     ["api", "repos/acme/widgets/issues/41/comments", "-f", "body=Hello"],
+    ["api", "graphql", "-f", `query=${enqueue}`],
+    ["api", "graphql", `--raw-field=query=${enqueue}`],
+    ["api", "graphql", `--field=query=${enqueue}`],
+    ["api", "graphql", `-fquery=${enqueue}`],
     [
       "api",
       "graphql",
       "-f",
-      'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }',
+      'query=# a comment\nmutation M { addStar(input: {starrableId: "R_1"}) { clientMutationId } }',
     ],
     ["pr", "merge", "41", "--squash"],
+    ["pr", "-R", "acme/widgets", "merge", "41"],
+    ["pr", "--repo=acme/widgets", "review", "41", "--approve"],
     ["pr", "review", "41", "--approve"],
     ["pr", "comment", "41", "--body", "Hello"],
+    ["pr", "update-branch", "41"],
+    ["pr", "revert", "41"],
+    ["pr", "new", "--title", "A change"],
     ["issue", "create", "--title", "A bug"],
+    ["issue", "new", "--title", "A bug"],
+    ["issue", "pin", "7"],
+    ["issue", "develop", "7"],
+    ["release", "create", "v1.0.0"],
+    ["repo", "edit", "--description", "Widgets"],
+    ["repo", "fork", "acme/widgets"],
+    ["secret", "set", "TOKEN"],
+    ["variable", "delete", "NAME"],
+    ["cache", "delete", "key"],
+    ["gist", "create", "notes.md"],
   ];
   const reads: string[][] = [
     ["api", "repos/acme/widgets/pulls/41/reviews/9"],
     ["api", "-X", "GET", "repos/acme/widgets/commits/abc/check-runs", "-F", "per_page=100"],
     ["api", "graphql", "-f", "query={viewer{login}}"],
     ["api", "graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["api", "--paginate", "graphql", "-f", "query=query { viewer { login } }"],
+    [
+      "api",
+      "-H",
+      "Accept: application/json",
+      "graphql",
+      "-f",
+      'query=query { repository(owner: "acme", name: "widgets") { id } }',
+    ],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=query { search(query: "mutation", type: ISSUE, first: 5) { issueCount } }',
+    ],
+    ["api", "graphql", "--raw-field=query=query { viewer { login } }"],
     ["pr", "checks", "41"],
+    ["pr", "-R", "acme/widgets", "view", "41"],
     ["repo", "view", "acme/widgets"],
   ];
   for (const call of writes) {
@@ -963,6 +1004,8 @@ test("a writes route answers each write and declines each read as no route", () 
       stderr: "gh: Not Found (HTTP 404)\n",
     });
     expect(answer.call).toMatchObject({ route: lastRoute.match });
+    if (call.some((arg) => arg.includes("enqueuePullRequest")))
+      expect(answer.call.enqueue).toBe(true);
   }
   for (const call of reads) {
     const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);

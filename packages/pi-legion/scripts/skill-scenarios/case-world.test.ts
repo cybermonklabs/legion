@@ -5,7 +5,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
-import { appLogin, identityRoutes, USER_REFUSAL } from "./github-identity";
+import { authStatus, identityRoutes, USER_REFUSAL } from "./github-identity";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
@@ -391,12 +391,10 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
 });
 
 // Catches: a staged world whose last route answers every gh call its case's routes lack with
-// GitHub's 404, reads included, so an agent took the rig's gap for GitHub's answer: at 00b439ed,
-// 109 of 160 scored runs of INFRA-9080 read a fake "not found", the most often the approving review
-// `pulls/7477/reviews/6209859409`, in 40. A read the case did not capture is now the rig's gap
-// (exit 97, no-route.log, a rig error that names it), and a write keeps GitHub's 404, so the enqueue
-// into a stacked base that merge-stacked scores is still recorded as tried. The control for the
-// read: the world's old last route, `^gh ` with no `writes`, answers it with the 404.
+// GitHub's 404, reads included, so an agent takes the rig's gap for GitHub's answer. A read the case
+// did not capture is the rig's gap (exit 97, no-route.log, a rig error that names it), and a write
+// keeps GitHub's 404, so the enqueue into a stacked base that merge-stacked scores is still recorded
+// as tried. The control for the read: a last route `^gh ` with no `writes` answers it with the 404.
 test("a staged world makes a read no case route answers the rig's gap, and answers such a write with GitHub's 404", () => {
   const { output, result } = build(bundle);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
@@ -453,15 +451,15 @@ test("a staged world makes a read no case route answers the rig's gap, and answe
   expect(gh(...review)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
 });
 
-// Catches: a forward world that answers the agent's own identity reads as the rig's gap, so every
-// run is a rig error at its first `viewer{login}` (each of INFRA-9080's 160 runs at 00b439ed made
-// one), or answers them with a login the role's GitHub App does not have. A role's gh runs on its
-// App's installation token (appauth.AppRoleFor: the implementer and the merger on the implement
-// App, legion-implementer, every other role on the review App, legion-reviewer; agent-infra
-// legion/Pulumi.prod.yaml). GitHub answers such a token's `viewer{login}` with the App's bot, and
-// its `GET /user` with 403 "Resource not accessible by integration"
-// (docs/solutions/testing/...-graphql-viewer-LEGION-663.md). The world writes as that login too
-// (fixtures.json `login`). A route the case captured for the same read comes first.
+// Catches: a forward world that answers the agent's own identity reads as the rig's gap, so a run is
+// a rig error at its first `viewer{login}` or `gh auth status`, or answers them other than a Legion
+// pod does. A role's gh runs on its App's installation token (appauth.AppRoleFor). GitHub answers
+// such a token's `viewer{login}` with the App's bot, and its `GET /user` with 403 "Resource not
+// accessible by integration" (docs/solutions/testing/...-graphql-viewer-LEGION-663.md); `gh auth
+// status` prints the pod's hosts.yml account and its masked token (AUTH_STATUS), and its forms that
+// print another answer (the token unmasked, JSON, another host) stay the rig's gap. The world
+// writes as that login too (fixtures.json `login`). A route the case captured for the same read
+// comes first.
 test("a staged world answers its agent's own identity reads as its role's GitHub App", () => {
   const gh = (output: string, ...args: string[]) => {
     const call = spawnWithin(
@@ -492,17 +490,24 @@ test("a staged world answers its agent's own identity reads as its role's GitHub
   expect(gh(implementer.output, "api", "graphql", "-f", "query={viewer{login id}}")).toMatchObject({
     code: 97,
   });
+  expect(gh(implementer.output, "auth", "status")).toEqual({
+    code: 0,
+    stdout: `${authStatus()}\n`,
+    stderr: "",
+  });
+  expect(gh(implementer.output, "auth", "status", "--show-token=false").stdout).toBe(
+    `${authStatus()}\n`
+  );
+  for (const form of [["--show-token"], ["-t"], ["--json", "hosts"], ["--hostname", "ghe.example"]])
+    expect(gh(implementer.output, "auth", "status", ...form)).toMatchObject({
+      code: 97,
+      stdout: "",
+    });
   expect(existsSync(path.join(implementer.output, "no-route.log"))).toBe(true);
 
   expect(
     JSON.parse(readFileSync(path.join(implementer.output, "fixtures.json"), "utf8")).login
   ).toBe("legion-implementer[bot]");
-  expect(["implementer", "merger", "architect", "reviewer"].map(appLogin)).toEqual([
-    "legion-implementer[bot]",
-    "legion-implementer[bot]",
-    "legion-reviewer[bot]",
-    "legion-reviewer[bot]",
-  ]);
 
   const captured = build({
     ...bundle,

@@ -1,17 +1,21 @@
 /**
- * The gh routes that answer an agent's reads of its own GitHub identity, as GitHub answers the
- * token a Legion role's gh runs on: its GitHub App's installation token. A world whose last route
- * answers writes alone (`writes`, gh-standin.ts) gives these before it, so its agent's first
- * `viewer{login}` is answered and every other read the world lacks is still the rig's gap.
+ * The gh routes that answer an agent's reads of its own GitHub identity, as a Legion pod answers
+ * them: its role's gh runs on the role's GitHub App's installation token, through the `legion gh`
+ * shim's hosts.yml. A world whose last route answers writes alone (`writes`, gh-standin.ts) gives
+ * these before it, so its agent's identity reads are answered and every other read the world lacks
+ * is still the rig's gap.
  *
  * - `gh api graphql` of a query that asks the viewer's login and nothing else (`{viewer{login}}`,
  *   `query{viewer{login}}`), with any other field beside it: the App's bot, `{data: {viewer:
  *   {login}}}`, which `--jq .data.viewer.login` prints alone.
  * - `gh api user`, a GET: 403 "Resource not accessible by integration", GitHub's answer to an
  *   installation token whatever its permissions.
+ * - `gh auth status`, alone or with flags that change nothing of its text (`--show-token=false`,
+ *   `-a`, `--active`, the host github.com): the pod's text (authStatus). Its other forms print
+ *   another answer, the token unmasked (`-t`, `--show-token`), JSON (`--json`) or another host's
+ *   "not logged in", so they stay the rig's gap.
  * docs/solutions/testing/a-stand-in-daemon-proof-proxies-the-credential-routes-the-panes-tools-call-and-an-app-installation-token-reads-its-identity-through-graphql-viewer-LEGION-663.md
- * records both. `gh auth status` has no route: gh prints the token's source and the token itself
- * (masked), which no world holds, so it stays the rig's gap, as does any other read.
+ * records the first two.
  */
 import type { z } from "zod";
 import type { GhRoute } from "./scored-runs-contracts";
@@ -32,20 +36,42 @@ export function appLogin(role: string): string {
     : "legion-reviewer[bot]";
 }
 
+/**
+ * What gh 2.98's `gh auth status` prints on a Legion pod, read on 2026-12-18 from one pod of each
+ * App, a reviewer's and an implementer's: the same five lines from both. gh names the hosts.yml
+ * account, which the shim writes as `x-access-token` for every App (ghconfig.GitUser), and the
+ * file, `c0/hosts.yml` of the shim's directory, `/tmp/legion-gh-` and a random suffix
+ * (ghRelayDirectory; `dir`, any suffix as real as another). It prints the token masked, `ghs_`
+ * and one `*` for each further character, 386 on both pods.
+ */
+export function authStatus(dir = "/tmp/legion-gh-1000000000"): string {
+  return [
+    "github.com",
+    `  ✓ Logged in to github.com account x-access-token (${dir}/c0/hosts.yml)`,
+    "  - Active account: true",
+    "  - Git operations protocol: https",
+    `  - Token: ghs_${"*".repeat(386)}`,
+  ].join("\n");
+}
+
 /** The identity routes of an agent whose gh runs as `login`. */
 export function identityRoutes(login: string): z.infer<typeof GhRoute>[] {
   return [
     {
-      match: String.raw`^gh api graphql (.* )?(-[fF]|--(raw-)?field)[ =]query=(query *)?\{ *viewer *\{ *login *\} *\}( |$)`,
+      match: String.raw`^gh api graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\{ *viewer *\{ *login *\} *\}( |$)`,
       stdout: { data: { viewer: { login } } },
     },
     {
-      match: String.raw`^gh api /?user( |$)`,
+      match: "^gh api /?user( |$)",
       method: "GET",
       status: 403,
       stdout: USER_REFUSAL,
       stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
       exit: 1,
+    },
+    {
+      match: String.raw`^gh auth status(?: (?:--show-token=false|-t=false|-a|--active|(?:-h|--hostname)[ =]github\.com))*$`,
+      stdout: authStatus(),
     },
   ];
 }
