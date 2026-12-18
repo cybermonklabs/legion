@@ -44,7 +44,7 @@ export const paintInlineMarkdown: PaintMarkdown = (
     first = false;
     if (node.type.name === "math_block") {
       putThePlainWordsIn();
-      element.appendChild(inlineDisplayFormula(node, serializer));
+      line.appendChild(inlineDisplayFormula(node, serializer));
       return false;
     }
     const isCode = node.type.spec.code === true;
