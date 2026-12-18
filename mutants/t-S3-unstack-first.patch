@@ -1,0 +1,35 @@
+# fault: an unstack call
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsWithNoUnstackCall$
+diff --git a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+index b897ef48aa7a5..f30fd371e54f7 100644
+--- a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
++++ b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+@@ -191,6 +191,12 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
+ 	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
+ }
+ 
++// Unstack takes apart GitHub stack number of owner/repo (`POST /repos/{owner}/{repo}/stacks/{number}/unstack`).
++func (c *Client) Unstack(ctx context.Context, token, owner, repo string, number int) error {
++	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/stacks/"+strconv.Itoa(number)+"/unstack", http.StatusNoContent, nil)
++	return err
++}
++
+ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
+ 	var encoded []byte
+ 	if payload != nil {
+diff --git a/packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go b/packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go
+index a0c1d5480bd51..49e200db285e6 100644
+--- a/packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go
++++ b/packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go
+@@ -63,6 +63,9 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
+ 	if err != nil {
+ 		return "", err
+ 	}
++	if err := w.client.Unstack(ctx, token, owner, name, top); err != nil {
++		return "", mergeRefusal(err)
++	}
+ 	request, err := w.client.MergePullRequestAsync(ctx, token, owner, name, top, head)
+ 	return request, mergeRefusal(err)
+ }

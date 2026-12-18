@@ -1,0 +1,17 @@
+# fault: a missing merge-bot success on a lower layer's head at the call
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsAfterASuccessOnEveryLayer$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..0ecb42f0c759c 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -283,7 +283,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 	if err != nil {
+ 		return false, "", err
+ 	}
+-	for _, m := range unit {
++	for _, m := range unit[len(unit)-1:] {
+ 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
+ 			return false, "", l.revokeAfter(ctx, id, err)
+ 		}

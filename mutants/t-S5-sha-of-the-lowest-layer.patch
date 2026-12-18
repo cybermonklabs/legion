@@ -1,0 +1,17 @@
+# fault: a call whose sha is not the top layer's tested head
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsPinnedToTheTopLayersTestedHead$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..cf391566ed903 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -326,7 +326,7 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
+ // reads the request once. The next step settles it (settle) and confirms the unit (landed).
+ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string) (bool, string, error) {
+ 	top := unit[len(unit)-1]
+-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
++	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, unit[0].Head)
+ 	if err != nil {
+ 		return l.mergeFailed(ctx, unit, id, mainAt, err)
+ 	}

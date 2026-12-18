@@ -1,0 +1,22 @@
+# fault: a merge the print path makes and does not journal
+# check: c-no-early-writes
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotPrintWritesNothing$/^a_merge_it_does_not_journal_of_a_staging_land_would_merge$
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot.go b/packages/envoy/internal/dispatch/mergebot/bot.go
+index dadcf6f773589..7b43d9f2847d7 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot.go
+@@ -374,6 +374,13 @@ func (b *Bot) Step(ctx context.Context) {
+ 		if claimed {
+ 			b.recordOutcomes(ctx, repo, now)
+ 		}
++		if mode == ModePrint && b.Stagings != nil && b.Writes != nil {
++			if s, _, inFlight, err := b.Stagings.InFlightStaging(ctx, repo); err == nil && inFlight && s.Verdict == StagingPassed {
++				for _, m := range s.Members {
++					_, _ = b.Writes.SquashMerge(ctx, repo, m.Number, m.Head)
++				}
++			}
++		}
+ 		// A stage, drain or land bot built without its staging or tree store stays dormant, as
+ 		// stageStep and treeStep do, rather than calling a method of a nil interface.
+ 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {

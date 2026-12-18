@@ -1,0 +1,37 @@
+# fault: a success posted on a head that the group did not test
+# check: c-foreign-entry
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..a600e89867a8d 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -239,6 +239,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 	for _, pr := range seen.snapshot.PullRequests {
+ 		prs[pr.Number] = pr
+ 	}
++	heads := make([]string, len(unit))
+ 	for i, m := range unit {
+ 		base := seen.snapshot.DefaultBranch
+ 		if i > 0 {
+@@ -248,7 +249,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 		if err != nil {
+ 			return false, "", err
+ 		}
+-		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
++		heads[i] = pull.Head
++		if pull.Closed || pull.Merged || (pull.Base != "" && pull.Base != base) {
+ 			return false, "", l.failFor(ctx, m, "member head, state or base changed")
+ 		}
+ 	}
+@@ -283,8 +285,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 	if err != nil {
+ 		return false, "", err
+ 	}
+-	for _, m := range unit {
+-		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
++	for i := range unit {
++		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, heads[i], true, "")); err != nil {
+ 			return false, "", l.revokeAfter(ctx, id, err)
+ 		}
+ 	}

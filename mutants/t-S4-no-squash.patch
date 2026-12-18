@@ -1,0 +1,20 @@
+# fault: a call with no merge_method squash
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsSquashed$
+diff --git a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+index b897ef48aa7a5..20a5cea6b3e28 100644
+--- a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
++++ b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+@@ -153,9 +153,8 @@ func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo s
+ 	}
+ 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async", http.StatusAccepted,
+ 		struct {
+-			MergeMethod string `json:"merge_method"`
+-			SHA         string `json:"sha"`
+-		}{"squash", sha})
++			SHA string `json:"sha"`
++		}{sha})
+ 	if err != nil {
+ 		return "", err
+ 	}

@@ -1,0 +1,30 @@
+# fault: it counts a run of a stack's layers that does not start at the lowest layer
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..5146230c8ef2c 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -191,7 +191,10 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
+ // commit the bot read before its post. reason says what is not so.
+ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Member, pulls []PullRequestState, mainAt string) (bool, string, error) {
+ 	for i, m := range unit {
+-		if !pulls[i].Merged || pulls[i].Head != m.Head || pulls[i].MergeCommit == "" {
++		if !pulls[i].Merged {
++			continue
++		}
++		if pulls[i].Head != m.Head || pulls[i].MergeCommit == "" {
+ 			return false, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), nil
+ 		}
+ 	}
+@@ -203,6 +206,9 @@ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Mem
+ 		}
+ 	}
+ 	for i, m := range unit {
++		if !pulls[i].Merged {
++			continue
++		}
+ 		commit, err := l.reads.Commit(ctx, l.s.Repo, pulls[i].MergeCommit)
+ 		if err != nil {
+ 			return false, "", err

@@ -1,0 +1,29 @@
+# fault: it counts a stack unit as its own when a layer merged out of stack order
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..f1d167d83d3dd 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -202,15 +202,18 @@ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Mem
+ 			break
+ 		}
+ 	}
++	parents := map[string]bool{parent: true}
++	for i := range unit {
++		parents[pulls[i].MergeCommit] = true
++	}
+ 	for i, m := range unit {
+ 		commit, err := l.reads.Commit(ctx, l.s.Repo, pulls[i].MergeCommit)
+ 		if err != nil {
+ 			return false, "", err
+ 		}
+-		if len(commit.Parents) != 1 || commit.Parents[0] != parent {
++		if len(commit.Parents) != 1 || !parents[commit.Parents[0]] {
+ 			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", m.Number, pulls[i].MergeCommit, parent), nil
+ 		}
+-		parent = pulls[i].MergeCommit
+ 	}
+ 	return true, "", nil
+ }

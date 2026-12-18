@@ -1,0 +1,59 @@
+# fault: the bot starts or cancels a run through GitHub's API
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub$
+diff --git a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+index b897ef48aa7a5..22feef64be172 100644
+--- a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
++++ b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+@@ -191,6 +191,13 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
+ 	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
+ }
+ 
++// RerunWorkflowRun asks GitHub to run workflow run id of owner/repo again
++// (`POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun`).
++func (c *Client) RerunWorkflowRun(ctx context.Context, token, owner, repo string, id int64) error {
++	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(id, 10)+"/rerun", http.StatusCreated, nil)
++	return err
++}
++
+ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
+ 	var encoded []byte
+ 	if payload != nil {
+diff --git a/packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go b/packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go
+index 6a81870984569..64d54e785cc0a 100644
+--- a/packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go
++++ b/packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go
+@@ -514,3 +514,16 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
+ 	}
+ 	return out, nil
+ }
++
++// RerunRun runs run of repo again on GitHub.
++func (r Reads) RerunRun(ctx context.Context, repo string, run int64) error {
++	ctx, owner, name, err := botRepo(ctx, repo)
++	if err != nil {
++		return err
++	}
++	token, _, err := r.client.RepositoryContentsWriteToken(ctx, owner, name)
++	if err != nil {
++		return err
++	}
++	return r.client.RerunWorkflowRun(ctx, token, owner, name, run)
++}
+diff --git a/packages/envoy/internal/dispatch/mergebot/staging.go b/packages/envoy/internal/dispatch/mergebot/staging.go
+index e26d42f807c97..f5b326dc046e7 100644
+--- a/packages/envoy/internal/dispatch/mergebot/staging.go
++++ b/packages/envoy/internal/dispatch/mergebot/staging.go
+@@ -632,6 +632,11 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
+ 		}
+ 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
+ 	}
++	if rerun, can := b.StagingGitHub.(interface {
++		RerunRun(context.Context, string, int64) error
++	}); can && rerun.RerunRun(ctx, s.Repo, push.Run) == nil {
++		return true, nil
++	}
+ 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
+ }
+ func splitStaging(members []Member) [][]int {

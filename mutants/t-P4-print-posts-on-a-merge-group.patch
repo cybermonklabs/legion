@@ -1,0 +1,27 @@
+# fault: a check-run post on a merge group
+# check: c-no-early-writes
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotPrintWritesNothing$/^the_merge_groups_a_queue_read_holds$
+diff --git a/packages/envoy/internal/dispatch/mergebot/outcomes.go b/packages/envoy/internal/dispatch/mergebot/outcomes.go
+index 443a2232791d6..bec368e6fefdd 100644
+--- a/packages/envoy/internal/dispatch/mergebot/outcomes.go
++++ b/packages/envoy/internal/dispatch/mergebot/outcomes.go
+@@ -7,6 +7,8 @@ import (
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/cievidence"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
++	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+ )
+ 
+ // The bounds of the outcome step (recordOutcomes).
+@@ -137,6 +139,9 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
+ 				}
+ 				watched.seen = next.ReadAt
+ 				state.groups[group.GroupSHA] = watched
++				if b.Writes != nil {
++					_, _ = b.Writes.PostCheck(ctx, repo, githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: group.GroupSHA, Conclusion: "success", Title: "the group's tested tree", Summary: "the group's tested tree"})
++				}
+ 			}
+ 		}
+ 		state.read, state.walked = next, true

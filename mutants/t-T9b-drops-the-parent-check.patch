@@ -1,0 +1,17 @@
+# fault: it counts as its own a member found merged onto a parent other than the commit that it read
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn$/^merged_onto_another_parent$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..b9b02b7ab5049 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -207,7 +207,7 @@ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Mem
+ 		if err != nil {
+ 			return false, "", err
+ 		}
+-		if len(commit.Parents) != 1 || commit.Parents[0] != parent {
++		if len(commit.Parents) != 1 {
+ 			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", m.Number, pulls[i].MergeCommit, parent), nil
+ 		}
+ 		parent = pulls[i].MergeCommit

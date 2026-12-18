@@ -1,0 +1,18 @@
+# fault: a merge call with the merge_queue action
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsWithNoMergeQueueAction$
+diff --git a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+index b897ef48aa7a5..c62d66e76bc7a 100644
+--- a/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
++++ b/packages/envoy/internal/dispatch/githubapp/pull_request_writes.go
+@@ -155,7 +155,8 @@ func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo s
+ 		struct {
+ 			MergeMethod string `json:"merge_method"`
+ 			SHA         string `json:"sha"`
+-		}{"squash", sha})
++			MergeAction string `json:"merge_action"`
++		}{"squash", sha, "merge_queue"})
+ 	if err != nil {
+ 		return "", err
+ 	}

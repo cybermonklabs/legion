@@ -1,0 +1,30 @@
+# fault: a merge-bot success the print path posts
+# check: c-no-early-writes
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotPrintWritesNothing$/^a_merge-bot_success_on_a_head_land_would_merge$
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot.go b/packages/envoy/internal/dispatch/mergebot/bot.go
+index dadcf6f773589..ef9520ae932d3 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/google/uuid"
+ 	"github.com/sjawhar/envoy/internal/clock"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+ 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+ 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+ )
+@@ -374,6 +375,13 @@ func (b *Bot) Step(ctx context.Context) {
+ 		if claimed {
+ 			b.recordOutcomes(ctx, repo, now)
+ 		}
++		if mode == ModePrint && b.Stagings != nil && b.Writes != nil {
++			if s, _, inFlight, err := b.Stagings.InFlightStaging(ctx, repo); err == nil && inFlight && s.Verdict == StagingPassed {
++				for _, m := range s.Members {
++					_, _ = b.Writes.PostCheck(ctx, repo, githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: m.Head, Conclusion: "success", Title: "tested in its group", Summary: "tested in its group"})
++				}
++			}
++		}
+ 		// A stage, drain or land bot built without its staging or tree store stays dormant, as
+ 		// stageStep and treeStep do, rather than calling a method of a nil interface.
+ 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {

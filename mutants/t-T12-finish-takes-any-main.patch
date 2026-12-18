@@ -1,0 +1,18 @@
+# fault: it counts the group's last member found done and then accepts a main that moved past that merge's commit without stopping and discarding the groups chained behind it
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..3d915c2fa7771 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -533,9 +533,6 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if head != mainAt {
+-		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, mainAt))
+-	}
+ 	commit, err := l.reads.Commit(ctx, l.s.Repo, head)
+ 	if err != nil {
+ 		return err

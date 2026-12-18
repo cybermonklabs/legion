@@ -1,0 +1,20 @@
+# fault: after a stop it records a merged member as unmerged
+# check: c-tree
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..837c181594a91 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -461,11 +461,6 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
+ 			return settlement{}, err
+ 		}
+ 		if len(unmerged) == 0 {
+-			if !judge && !slices.Contains(commits, "") {
+-				if err := store.ConfirmMerge(ctx, a.ID, commits, !found.merged[a.Request]); err != nil {
+-					return settlement{}, err
+-				}
+-			}
+ 			continue
+ 		}
+ 		if failed != "" {

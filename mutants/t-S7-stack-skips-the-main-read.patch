@@ -1,0 +1,17 @@
+# fault: a call made while main is not where the bot's last merge left it
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..7bf98cb6b049c 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -269,7 +269,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 	if err != nil {
+ 		return false, "", err
+ 	}
+-	if head != mainAt {
++	if head != mainAt && len(unit) == 1 {
+ 		same, err := l.sameTree(ctx, head, mainAt, first)
+ 		if err != nil {
+ 			return false, "", err

@@ -1,0 +1,20 @@
+# fault: a journal that holds a unit as more than one entry
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsAsOneJournalEntry$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..0803c2a0a0ddd 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -279,6 +279,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
+ 		}
+ 		mainAt = head
+ 	}
++	for _, m := range unit[1:] {
++		if _, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, []Member{m}, mainAt); err != nil {
++			return false, "", err
++		}
++	}
+ 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
+ 	if err != nil {
+ 		return false, "", err

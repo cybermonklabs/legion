@@ -1,0 +1,17 @@
+# fault: a merge call for a layer below the top one
+# check: c-stack
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotStackLandsThroughItsTopLayerAlone$
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing.go b/packages/envoy/internal/dispatch/mergebot/landing.go
+index e021652be3362..0bac274bffb46 100644
+--- a/packages/envoy/internal/dispatch/mergebot/landing.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing.go
+@@ -325,7 +325,7 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
+ // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
+ // reads the request once. The next step settles it (settle) and confirms the unit (landed).
+ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string) (bool, string, error) {
+-	top := unit[len(unit)-1]
++	top := unit[0]
+ 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
+ 	if err != nil {
+ 		return l.mergeFailed(ctx, unit, id, mainAt, err)

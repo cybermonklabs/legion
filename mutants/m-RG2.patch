@@ -1,0 +1,18 @@
+# fault: the landing of a passed staging runs before the rules are cut over (advanceStaging does not ask landingAllowed; rulesetguard m2-landing-ungated)
+# check: ruleset-guard
+# pkg: ./internal/dispatch/mergebot/
+# run: ^TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot$
+# planted: mergebot/staging.go:advanceStaging
+diff --git a/packages/envoy/internal/dispatch/mergebot/staging.go b/packages/envoy/internal/dispatch/mergebot/staging.go
+index e26d42f807c97..82af6ca003cc2 100644
+--- a/packages/envoy/internal/dispatch/mergebot/staging.go
++++ b/packages/envoy/internal/dispatch/mergebot/staging.go
+@@ -262,7 +262,7 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
+ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
+ 	mode := b.Modes.Of(s.Repo)
+ 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+-		if mode == ModeLand && !b.landingAllowed(s.Repo) {
++		if false && mode == ModeLand && !b.landingAllowed(s.Repo) {
+ 			return false, nil
+ 		}
+ 		return b.landStaging(ctx, s)
