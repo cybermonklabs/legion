@@ -194,6 +194,10 @@ type stepModelsStandin struct {
 	asking             int
 	answered           time.Time
 	subagents, notices int
+	// plantAsked and plantHold are a control plant, on a scratch branch only: a Claude Code pane's
+	// first turn of no step tells plantAsked and waits for plantHold before its answer's delay.
+	plantAsked, plantHold chan struct{}
+	plantUsed             bool
 }
 
 // newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
@@ -308,6 +312,16 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	// The same wait before every answer, a model's own latency. So a read made before a prompt is
 	// more than the comparator's two seconds from the response that prompt earns.
+	if s.plantHold != nil && s.harness == runtime.BackendClaude && !served.Subagent && !served.Side && step < 0 {
+		s.mu.Lock()
+		first := !s.plantUsed
+		s.plantUsed = true
+		s.mu.Unlock()
+		if first {
+			s.plantAsked <- struct{}{}
+			<-s.plantHold
+		}
+	}
 	time.Sleep(stepModelsAnswerDelay)
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
@@ -1136,6 +1150,7 @@ func (r *stepModelsLive) serveStandins() {
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
 		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+		r.panes[issue.tester].plantAsked, r.panes[issue.tester].plantHold = make(chan struct{}, 1), make(chan struct{})
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	// Registered after every stand-in's own close, so it runs first. An answer held for a record
@@ -1637,6 +1652,17 @@ func (r *stepModelsLive) driveTurns() {
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
 			if event.written != nil {
+				// Plant, scratch only: the implementer's second completion goes the moment the
+				// tester's first notice turn has asked, and that turn's answer goes with it.
+				if tester := r.panes[issue.tester]; event.token == issue.implementer && event.step == 1 {
+					select {
+					case <-tester.plantAsked:
+					case <-time.After(stepModelsWait):
+						r.fails("the plant", "%s's first notice turn never asked", issue.tester)
+					}
+					close(tester.plantHold)
+					r.note("plant: %s's first notice turn asked; it and %s's second completion go now", issue.tester, event.token)
+				}
 				r.settleIssue(issue, event.token)
 				r.writeStepRecord(issue, event)
 				close(event.written)
