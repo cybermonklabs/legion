@@ -144,3 +144,28 @@ test("a query typed faster than the pause embeds once however many letters it ha
     await context.close();
   }
 });
+
+// Scratch (INFRA-8856 c-declared): the outside network, from inside the target's run.
+test("scratch probe: the outside network is out of reach", async () => {
+  const { connect } = await import("node:net");
+  const { lookup } = await import("node:dns/promises");
+  const connected = await new Promise<string>((resolve) => {
+    const socket = connect({ host: "1.1.1.1", port: 443 });
+    socket.setTimeout(5000, () => {
+      socket.destroy();
+      resolve("timed out");
+    });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve("connected");
+    });
+    socket.once("error", (error) => resolve(`error ${error.message}`));
+  });
+  const resolved = await lookup("example.com").then(
+    (answer) => `resolved ${answer.address}`,
+    (error: NodeJS.ErrnoException) => `failed ${error.code}`
+  );
+  console.log(`SCRATCH-PROBE inside: connect 1.1.1.1:443 ${connected}; lookup example.com ${resolved}`);
+  expect(connected).not.toBe("connected");
+  expect(resolved).toMatch(/^failed/);
+});
