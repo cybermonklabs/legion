@@ -65,3 +65,35 @@ func TestAnOptionChangeThatMissesItsLockIsTriedAgain(t *testing.T) {
 		t.Errorf("once the lock was free the option lines are %q and the option reads %q, want a second reset, done, and unset", changed, h.option("locked"))
 	}
 }
+
+// TestATableAnotherProcessNamesKeepsItsOptionAndRecord (cf-rebuild q): during a roll that adds a
+// table to the setting, a process of the old setting passes beside one of the new. The new one
+// records the table, whose option was already off, under the pause, so it starts nothing. The old
+// one's next pass leaves the option off, writes no option line for the table and keeps the record's
+// first sight of it, option off. Once the record dates the table's last naming an hour back, as when
+// no process has named it since, the old one's next pass resets the option and forgets the table.
+func TestATableAnotherProcessNamesKeepsItsOptionAndRecord(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	h.graphTable("rolled", true, "a")
+	h.exec(`update index_upkeep_state set paused = true`)
+	h.passOf(h.buildWith(Config{Tables: named(t, "public.rolled")}))
+	old := h.buildWith(Config{})
+	h.passOf(old)
+	var firstSeenOff bool
+	if err := h.db.Pool.QueryRow(h.ctx, `select first_seen_option_off from index_upkeep_tables where table_name = 'public.rolled'`).Scan(&firstSeenOff); err != nil {
+		t.Fatalf("after the old process's pass the record holds no row of the table another process names: %v", err)
+	}
+	if option, changed := h.option("rolled"), h.linesWhere(LineOption, "table", "public.rolled"); option != "off" || len(changed) != 0 || !firstSeenOff {
+		t.Fatalf("after the old process's pass the option reads %q, the option lines are %q and first_seen_option_off is %t, want off, none and true",
+			option, changed, firstSeenOff)
+	}
+	h.exec(`update index_upkeep_tables set named_at = now() - interval '1 hour' where table_name = 'public.rolled'`)
+	h.passOf(old)
+	if option := h.option("rolled"); option != "" {
+		t.Errorf("once no process had named the table for an hour the option reads %q, want it reset", option)
+	}
+	if tables, indexes := h.recorded("rolled"); tables != 0 || indexes != 0 {
+		t.Errorf("once no process had named the table for an hour the record holds %d and %d row(s), want none", tables, indexes)
+	}
+}

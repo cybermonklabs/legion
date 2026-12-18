@@ -3,14 +3,19 @@ package indexupkeep
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -283,5 +288,94 @@ func TestATableRemovedAfterACancelledRebuildLeavesNoLeftover(t *testing.T) {
 				t.Errorf("after the passes the record holds %d and %d row(s), want none", tables, indexes)
 			}
 		})
+	}
+}
+
+// readerUpkeep is an Upkeep with config over h's database that signs in as a login of the test's
+// own: no superuser, no member of pg_read_all_stats or of the login h signs in as, so PostgreSQL
+// shows it the table of no index build h's login runs (pg_stat_progress_create_index's relid is
+// null). It may read and write the upkeep's record and read and maintain each of tables. It logs to
+// h's log.
+func (h *harness) readerUpkeep(config Config, tables ...string) *Upkeep {
+	h.t.Helper()
+	parsed, err := url.Parse(h.db.Pool.Config().ConnString())
+	if err != nil || !strings.HasPrefix(parsed.Scheme, "postgres") {
+		h.t.Fatalf("the test database's connection string is no URL: %v", err)
+	}
+	// A role is the whole server's, so its name carries the test's own database's.
+	role := strings.TrimPrefix(parsed.Path, "/") + "_reader"
+	if _, err := h.db.Pool.Exec(h.ctx, `create role `+pgx.Identifier{role}.Sanitize()+` login password 'reader'`); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			testdb.SkipOutsideCI(h.t, "the test server's login may not create the login the test reads as: %v", err)
+		}
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() {
+		ident := pgx.Identifier{role}.Sanitize()
+		if _, err := h.db.Pool.Exec(context.Background(), `drop owned by `+ident+`; drop role `+ident); err != nil {
+			h.t.Errorf("drop the test's login %s: %v", role, err)
+		}
+	})
+	ident := pgx.Identifier{role}.Sanitize()
+	h.exec(`grant usage on schema public to ` + ident)
+	h.exec(`grant select, insert, update, delete on index_upkeep, index_upkeep_tables, index_upkeep_wants, index_upkeep_state to ` + ident)
+	for _, table := range tables {
+		h.exec(`grant select, maintain on ` + pgx.Identifier{table}.Sanitize() + ` to ` + ident)
+	}
+	parsed.User = url.UserPassword(role, "reader")
+	reader, err := store.Open(h.ctx, parsed.String())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() {
+		testwait.Returns(h.t, "every connection of the reader's pool to come back, so the pool closes", reader.Pool.Close)
+	})
+	upkeep, err := New(Options{Store: reader, Gauge: dbgauge.Fixed{Path: h.gauge}, GaugeConfig: "fixed:" + h.gauge, Config: config,
+		Logger: slog.New(slog.NewTextHandler(h.logs, nil))})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return upkeep
+}
+
+// TestABuildOnATableTheLoginCannotSeeRefusesARebuildAndKeepsEveryLeftover (cf-rebuild d, f): an
+// upkeep whose login PostgreSQL shows no table of another login's index build (relid null) counts
+// that build as one on an unknown table. A named table, due at once, holds the leftover of an
+// operator's cancelled REINDEX INDEX CONCURRENTLY, and another login builds an index of another
+// table. The upkeep's pass drops no leftover of any table, logs no drop, and refuses the table's
+// rebuild on the other-builds guard, which it logs with that build counted.
+func TestABuildOnATableTheLoginCannotSeeRefusesARebuildAndKeepsEveryLeftover(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	config := Config{Tables: named(t, "public.hidden")}
+	h.upkeep = h.buildWith(config)
+	h.graphTable("hidden", true, "a")
+	h.exec(`update index_upkeep_state set paused = true`)
+	h.pass()
+	h.exec(`update index_upkeep_state set paused = false`)
+	release := h.writer("hidden")
+	operator, cancelled := h.operatorReindex("hidden_a")
+	h.signal(operator, false)
+	var pgErr *pgconn.PgError
+	if err := testwait.Receive(t, "the operator's cancelled rebuild", cancelled); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("the operator's rebuild ended with %v, want SQLSTATE 57014", err)
+	}
+	release()
+	if left := h.invalidLeftovers("hidden"); !slices.Equal(left, []string{"hidden_a_ccnew"}) {
+		t.Fatalf("control: the cancelled rebuild left the invalid leftovers %q, want hidden_a_ccnew", left)
+	}
+	defer h.otherBuild("hidden_elsewhere")()
+	h.passOf(h.readerUpkeep(config, "hidden"))
+	refused := h.linesWhere(LineRefused, "table", "public.hidden")
+	if len(refused) != 1 || h.field(refused[0], "guard") != string(GuardOtherBuilds) || h.field(refused[0], "other_builds") != "1" {
+		t.Errorf("the pass logged the refusals %q of public.hidden and the pass errors %q, want one on the other-builds guard counting one build",
+			refused, h.lines(LinePass))
+	}
+	if dropped := h.linesWhere(LineLeftoverDropped, "table", "public.hidden"); len(dropped) != 0 {
+		t.Errorf("the pass logged the drops %q while a build of an unknown table ran, want none", dropped)
+	}
+	if left := h.invalidLeftovers("hidden"); !slices.Equal(left, []string{"hidden_a_ccnew"}) {
+		t.Errorf("after the pass the invalid leftovers are %q, want hidden_a_ccnew kept", left)
 	}
 }

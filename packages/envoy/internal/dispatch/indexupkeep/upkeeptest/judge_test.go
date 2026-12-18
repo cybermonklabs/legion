@@ -83,6 +83,19 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 				return judgeOptionLockBounded(31*time.Second, "off", []Line{line(indexupkeep.LineOption, "outcome", "lock_not_taken")}, "")
 			},
 			func() error { return judgeOptionLockBounded(3*time.Minute, "off", nil, "") }},
+		{"named_elsewhere_kept", // takes a recorded table it does not name as unnamed at once (q)
+			func() error {
+				return judgeNamedElsewhereKept("off", &TableRecord{Table: "s.q", FirstSeenOptionOff: true}, nil)
+			},
+			func() error {
+				return judgeNamedElsewhereKept("", &TableRecord{Table: "s.q"},
+					[]Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})
+			}},
+		{"settled_reset", // never takes a table no server names as unnamed (q)
+			func() error {
+				return judgeSettledReset("", 0, 0, []Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})
+			},
+			func() error { return judgeSettledReset("off", 1, 2, nil) }},
 		{"size_by_predicate", // scales by the table's rows, not the predicate's (b)
 			func() error { return judgeRebuiltBySize(before, after, "h1", line(rebuild, "size_before", 300), 100) },
 			func() error { return judgeRebuiltBySize(before, before, "h1", "", 100) }},

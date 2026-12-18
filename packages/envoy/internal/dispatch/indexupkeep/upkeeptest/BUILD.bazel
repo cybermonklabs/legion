@@ -7,6 +7,7 @@ go_library(
         "cases_cycle.go",
         "cases_guards.go",
         "cases_release.go",
+        "cases_roll.go",
         "cases_stops.go",
         "cases_tools.go",
         "copy.go",

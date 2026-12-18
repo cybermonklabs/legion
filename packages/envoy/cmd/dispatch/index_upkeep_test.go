@@ -133,12 +133,12 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 }
 
 // upkeepProcesses is how many servers case which runs at once (upkeeptest's cases*.go): case g's
-// search-index arm boots a second server beside the one that rebuilds, and case k runs two servers
-// with due cycles and a third that freezes. Every other case stops or kills each server before it
-// starts the next.
+// search-index arm boots a second server beside the one that rebuilds, case k runs two servers
+// with due cycles and a third that freezes, and case q runs a server of a roll's new setting beside
+// one of its old. Every other case stops or kills each server before it starts the next.
 func upkeepProcesses(which string) int {
 	switch which {
-	case "g":
+	case "g", "q":
 		return 2
 	case "k":
 		return 3
@@ -345,4 +345,9 @@ func TestACycleCopyWhoseBuildSegmentTheServerHoldsIsAdmitted(t *testing.T) {
 func TestIndexUpkeepLetsARebuildRunPastTheCycleDeadline(t *testing.T) {
 	t.Parallel()
 	upkeepScenario(t, "p")
+}
+
+func TestIndexUpkeepLeavesATableAnotherServerNamesAloneThroughARoll(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "q")
 }

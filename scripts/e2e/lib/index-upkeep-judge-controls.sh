@@ -25,6 +25,8 @@ controls=(
   "judgeRebuiltAtOnce off_rebuilt_at_once"
   "judgeOptionReset option_reset"
   "judgeOptionLockBounded option_lock_bounded"
+  "judgeNamedElsewhereKept named_elsewhere_kept"
+  "judgeSettledReset settled_reset"
   "judgeRebuilt partition_due"
   "judgeRebuiltBySize size_by_predicate"
   "judgeNoStart inserts_start_nothing orphan_blocks"
