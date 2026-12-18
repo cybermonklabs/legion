@@ -542,6 +542,10 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
  */
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): StopQueueMark
+  /** Settles once every Stop that marked this queue and still waits for the bridge's answer has
+   *  finished with it (`StopQueueMark.finish`), so a refused line that says a Stop withdrew a
+   *  watched Send is read after the answer that may name it (`UserTurnRouterOptions.stopsSettled`). */
+  stopsSettled(): Promise<void>
   /**
    * Shows a notice of Envoy's own, and resolves once the session has it: a notice the bridge
    * holds once its `settled` line takes it (`untilTaken`). A rejection says it was not shown, the
@@ -653,13 +657,15 @@ export interface ChannelSessionOptions {
    * The router a person's messages go through (`./user-turn-router`), built for the record of
    * the session id now bound: at startup, and again whenever a `/clear` moves the session to
    * another id, since that record is kept per session id (`./user-turn-state`). It is handed the
-   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
+   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`, and the
+   * wait for the session's Stops still waiting for the bridge's answer (`stopsSettled`).
    * Omitted, every frame arrives as the card it renders as.
    */
   readonly router?: (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    stopsSettled: NonNullable<UserTurnRouterOptions["stopsSettled"]>,
   ) => UserTurnRouter
   /** A bridge's native transcript user UUIDs for the session id it is given. Restore reads them
    *  before publishing routing, so a Stop cannot withdraw a Send already present there; one that
@@ -1928,6 +1934,9 @@ export function createChannelDelivery(input: {
       )
       return reservedEntry.result.promise
     },
+    async stopsSettled() {
+      if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
+    },
     markWaitingPersonMessages() {
       const captured: WaitingPersonDelivery[] = []
       const hold = Promise.withResolvers<void>()
@@ -2182,6 +2191,11 @@ export function createChannelDelivery(input: {
                 string,
                 Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
               >()
+              /** The watched attempts of the message (`UserTurnRouter.lateWatched`). */
+              const watched = new Map<
+                string,
+                Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
+              >()
               // The bridge's own answer names the lines it withdrew, which it held untaken and
               // wrote to no Claude Code, so each is a Send this Stop withdrew, the handed attempt
               // too ("Stop names restored attempt 1 while attempt 2 is handed, withdrawing the
@@ -2261,11 +2275,29 @@ export function createChannelDelivery(input: {
                     recordWithdrawal: () => recordStopWithdrawal(state, key, id),
                   })
                 }
+                // A Send whose line the bridge answered `transcript_unread` is watched for the
+                // bridge's later settled or refused line once its cannot-tell reply confirmed its
+                // receipt (`UserTurnRouter.lateWatched`), so the scans above skip it. The bridge
+                // withdraws only a line it holds undecided or owed, so the watched attempt is a
+                // candidate as well, held below where it is the message's one candidate.
+                for (const key of routing.router.lateWatched?.(id) ?? []) {
+                  if (held.has(key) || elsewhere.has(key)) continue
+                  candidates.add(key)
+                  watched.set(key, {
+                    key,
+                    state,
+                    recordWithdrawal: () => recordStopWithdrawal(state, key, id),
+                  })
+                }
               }
               // An attempt of the message this Stop withdraws on a record of its own, captured
               // in the queue or restored (`elsewhere`), may own the line too: a retry whose frame
               // rejected while the bridge kept its line queued is one. It is a candidate as well.
               for (const key of elsewhereOf.get(id) ?? []) candidates.add(key)
+              // Beside another candidate the withdrawn line may be that attempt's.
+              if (candidates.size === 1) {
+                for (const [key, entry] of watched) held.set(key, entry)
+              }
               // A restored Send whose read of the transcript failed
               // (`UserTurnState.transcriptUnread`) may have run, or its line may be the one the
               // bridge withdrew. As the one attempt of its message here, the line can only be its
@@ -2335,15 +2367,22 @@ export function createChannelDelivery(input: {
             // Dispatch marks Not run every message the answer names, and takes no answer that names
             // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each withdrawal
             // the answer could name is left out and answered with an error reply instead.
-            // An unknown bridge ID cannot be silently omitted or reported durably withdrawn.
-            // Refuse this Stop explicitly, and settle all known withdrawals as unnamed instead.
+            // A message the bridge withdrew that this session can tie to no attempt
+            // (`unidentified`) is left out of the answer, and the Stop still answers its outcome
+            // with every withdrawal it identified. It is not reported withdrawn: no record of this
+            // session holds its withdrawal, so a frame of its attempt that comes back would not
+            // read one, and naming it would show Not run a Send this session could still write.
+            // Nor is it omitted silently: a stderr line names it, and the bridge answers the line
+            // it withdrew itself, to the frame of it this process holds (`bridgeWithdrew`) or by
+            // its refused line to the watch that holds the attempt, also after a restart
+            // (`UserTurnRouter`'s late refusal), and that path posts the withdrawal's reply once.
             const names: StopWithdrawal[] = []
             const answer = new Set<string>()
             let unnamed = 0
             let answerOwed = false
             for (const [index, entry] of ordered.entries()) {
               if (!("record" in entry)) {
-                if (unidentified.length === 0) names.push(entry.given)
+                names.push(entry.given)
                 continue
               }
               const { record } = entry
@@ -2351,7 +2390,6 @@ export function createChannelDelivery(input: {
               const nameable = recorded || record.namesUnrecorded?.() === true
               const key = handledAttemptKey(record.id, record.attempt)
               if (
-                unidentified.length === 0 &&
                 nameable &&
                 !answer.has(key) &&
                 names.length < AGENT_STREAM_LIMITS.withdrawnMessages
@@ -2363,7 +2401,7 @@ export function createChannelDelivery(input: {
               if (nameable && !isNamed) unnamed += 1
               if (record.settle(recorded, isNamed)) answerOwed = true
             }
-            if (unnamed > 0 && unidentified.length === 0) {
+            if (unnamed > 0) {
               input.stderr(
                 `envoy-channel: a Stop withdrew ${unnamed} more messages than the ${AGENT_STREAM_LIMITS.withdrawnMessages} its answer can name; each is answered with the Stop's error reply\n`,
               )
@@ -2374,9 +2412,9 @@ export function createChannelDelivery(input: {
               }
             }
             if (answerOwed) void routing?.router.recover()
-            if (unidentified.length > 0) {
-              throw new Error(
-                `The Legion bridge withdrew messages whose unsettled attempts this session cannot identify: ${unidentified.join(", ")}. Their withdrawals could not be recorded.`,
+            for (const id of unidentified) {
+              input.stderr(
+                `envoy-channel: the Legion bridge withdrew message ${id}, which no attempt this session holds accounts for; the Stop's answer leaves it out, and the bridge's own answer of its line settles it\n`,
               )
             }
             return names
@@ -2851,7 +2889,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const build = options.router
     if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
-      const router = build(state, reply, taken)
+      const router = build(state, reply, taken, () => delivery.stopsSettled())
       routers.add(router)
       return { router, state }
     }
@@ -5118,12 +5156,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
    * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
-   * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
+   * it posts to a delivery is the session's (`reply`), under the session's User-Agent, and so is
+   * the wait for its Stops (`stopsSettled`).
    */
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    stopsSettled: NonNullable<UserTurnRouterOptions["stopsSettled"]>,
   ): UserTurnRouter => {
     const say = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
     const options: UserTurnRouterOptions = {
@@ -5135,6 +5175,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
+      stopsSettled,
       taken,
       warn: say,
       log: say,

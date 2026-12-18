@@ -667,6 +667,11 @@ export interface UserTurnRouterOptions {
    *  another action on its attempt, and that step's end (`recoveryQueuedLine`), and an answer it
    *  does not post because a Stop withdrew its attempt (`post`). */
   readonly log?: (text: string) => void
+  /** Settles once every Stop of this session still waiting for the bridge's answer has finished
+   *  with it (`ChannelDeliveryPath.stopsSettled`): a refused line that says a Stop withdrew a
+   *  watched Send waits for it, so that Stop's answer, which may name the Send, comes first
+   *  (`lateRefusal`). Omitted, nothing is waited for. */
+  readonly stopsSettled?: () => Promise<void>
   readonly commandWaitingMs?: number
   /** The person's words Claude Code's transcript of this session holds (`readClaudeNativeSendTexts`
    *  in `./claude-transcript`), which decide what becomes of a Send an earlier release accepted
@@ -744,6 +749,13 @@ export interface UserTurnRouter {
    *  unwritten attempt can qualify again after restart or deferral; a saved outcome or live
    *  host hold cannot. Dispatch still decides whether to accept. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
+  /** The attempts of message `messageId` whose line the bridge answered `transcript_unread`, whose
+   *  cannot-tell reply may have confirmed them, and which this router watches for the bridge's
+   *  later settled or refused line (`LateWatch`) with neither their row nor that settled line come.
+   *  A Stop whose bridge answer withdrew a line of the message may take one of them as its own
+   *  (`ChannelDeliveryPath.markWaitingPersonMessages`'s `finish`). A host whose Sends never reach a
+   *  bridge has none. */
+  lateWatched?(messageId: string): readonly string[]
   /** Posts the error reply of the person's Send `delivery` names (`GIVEN_UP_REPLIES`), whose frame
    *  the relay or the Legion bridge gave up after the bridge's last answer of its line named Claude
    *  Code's lasting drop `drop` of it, and records that Dispatch holds the attempt's outcome. It posts
@@ -1270,12 +1282,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  Dispatch's thread, where a reply posted before the restart shows as the attempt's failure
    *  (`deliverySettled`: an error reply with no reason fails the attempt, which the
    *  cannot-tell reply's reason did not), so a reply that landed and was not recorded is posted
-   *  no second time. */
+   *  no second time. A line that says a Stop withdrew the Send first waits out each Stop still
+   *  waiting for the bridge's answer (`stopsSettled`), since the bridge answers that Stop before it
+   *  sends this line and the Stop's answer may name the watched attempt. Where a Stop has recorded
+   *  its withdrawal of the attempt (`UserTurnState.withdrawal`), that Stop's answer is the
+   *  attempt's outcome, named or answered by its own error reply once owed, so the line posts
+   *  nothing and only ends the watch. */
   const lateRefusal = async (
     hold: InboxHold,
     reason: string,
     withdrawn: boolean,
   ): Promise<void> => {
+    if (withdrawn) await options.stopsSettled?.()
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
     if (late === undefined || attempt === undefined) return
@@ -1291,14 +1309,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
     await actOnAttempt(late.key, async () => {
       if (lateWrites.get(hold[1]) !== late) return
-      if (await posted()) await recordReply(late.key)
-      else await errorReplyRecorded(target, text, recordReply)
+      const stopped = withdrawn && state.withdrawal(late.key) !== undefined
+      if (!stopped) {
+        if (await posted()) await recordReply(late.key)
+        else await errorReplyRecorded(target, text, recordReply)
+      }
       lateWrites.delete(hold[1])
       await persistLateWrites()
       options.log?.(
-        withdrawn
-          ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
-          : `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
+        stopped
+          ? `the Legion bridge withdrew attempt ${late.key}, which a Stop's answer settles: ${reason}`
+          : withdrawn
+            ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
+            : `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
       )
     })
   }
@@ -2893,6 +2916,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
         return undefined
       return delivery
+    },
+    lateWatched(messageId) {
+      return [...lateWrites.values()]
+        .filter((late) => late.messageId === messageId && !late.row && !late.take)
+        .map((late) => late.key)
     },
     answerGivenUp(delivery, drop) {
       const key = handledAttemptKey(delivery.id, delivery.attempt)

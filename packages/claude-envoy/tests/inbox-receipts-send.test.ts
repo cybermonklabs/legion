@@ -91,11 +91,12 @@ interface Line {
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
  *  take, undefined for a refusal that carries no code), once `answered` settles where it is given,
  *  and keeping each receipts connection. `answerWith` changes the answer of the lines after it, and
- *  when they are answered. A stop line is answered stopped, and names the Send only while the
- *  bridge answers its line `withdrawn`. A card of an attempt, a line that names its rows and no
- *  message, is taken, or refused with `cardCode` where that is given. `dropEach` has Claude Code
- *  drop every prompt for good, as a hook that blocks each one does: a refusal with no code names
- *  that lasting drop (`drop`), and a card and the failure notice are refused so too. */
+ *  when they are answered. A stop line is answered stopped, once the gate `holdStops` sets settles
+ *  where one is set, and names the Send only while the bridge answers its line `withdrawn`. A card
+ *  of an attempt, a line that names its rows and no message, is taken, or refused with `cardCode`
+ *  where that is given. `dropEach` has Claude Code drop every prompt for good, as a hook that blocks
+ *  each one does: a refusal with no code names that lasting drop (`drop`), and a card and the
+ *  failure notice are refused so too. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -104,6 +105,7 @@ async function bridge(
 ) {
   let answering = code
   let gate = answered
+  let stopGate: Promise<void> | undefined
   let dropping: string | undefined
   let takes = 0
   const lines: Line[] = []
@@ -136,9 +138,9 @@ async function bridge(
         }
         if (line.kind === "stop") {
           const withdrawn = answering === "withdrawn" ? [MESSAGE] : []
-          socket.write(
-            `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`,
-          )
+          const text = `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`
+          if (stopGate === undefined) socket.write(text)
+          else void stopGate.then(() => socket.write(text))
         }
         if (line.kind !== undefined) continue
         const cardRefused =
@@ -198,6 +200,9 @@ async function bridge(
     answerWith: (next: string | undefined, after?: Promise<void>) => {
       answering = next
       gate = after
+    },
+    holdStops: (held: Promise<void> | undefined) => {
+      stopGate = held
     },
     dropEach: (drop: string | undefined) => {
       dropping = drop
@@ -406,6 +411,8 @@ async function pane(
   const warnings: string[] = []
   let router: UserTurnRouter | undefined
   let turnState: UserTurnState | undefined
+  /** How many times the router waited for the session's Stops (`stopsSettled`). */
+  let stopWaits = 0
   const client = recordingClient([], {
     subscribe: async () => ({
       ...noInterest(),
@@ -425,7 +432,7 @@ async function pane(
           }),
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       ...(rowSync === undefined ? {} : { nativeRowSync: rowSync }),
-      router: (state, channelReply, taken) => {
+      router: (state, channelReply, taken, stopsSettled) => {
         turnState = state
         router = createUserTurnRouter({
           state:
@@ -481,6 +488,10 @@ async function pane(
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
           warn: (line) => warnings.push(line),
+          stopsSettled: () => {
+            stopWaits += 1
+            return stopsSettled()
+          },
         })
         return router
       },
@@ -494,6 +505,7 @@ async function pane(
     takes,
     warnings,
     acceptOptions,
+    stopWaits: () => stopWaits,
     refuseHandoffs: (count: number) => {
       handoffRefusals = count
     },
@@ -1364,6 +1376,130 @@ test("a server restarted after the cannot-tell reply posts the bridge's withdraw
     await attemptQuiet(inbox, 1)
     await second.router().recover()
     expect(second.replies).toEqual([WITHDREW])
+    expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    expect(await second.savedLateWrites()).toBeUndefined()
+  } finally {
+    await second.close()
+  }
+})
+
+// A Stop whose bridge answer withdrew a Send the bridge had answered transcript_unread names that
+// Send's attempt. The cannot-tell reply confirmed the attempt's receipt, so the plugin holds it
+// only as a watch for the bridge's later line (`UserTurnRouter.lateWatched`): the Stop records its
+// withdrawal of that attempt before it names it, and the bridge's refused line that says a Stop
+// withdrew the Send then posts nothing more, since the Stop's answer is its outcome, and ends the
+// watch. Without the watch among a Stop's candidates the Stop names no Send, and the refused line
+// posts the bridge's withdrawal in place of the Stop's.
+test("a Stop whose bridge answer withdrew a Send answered transcript_unread names its watched attempt, and the bridge's later refused line posts nothing more", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory, undefined, { stops: true })
+  try {
+    await answeredUnread(session, inbox)
+    inbox.answerWith("withdrawn")
+    expect(await session.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [MESSAGE],
+      withdrawn_attempts: [1],
+    })
+    expect(
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).withdrawn?.map(
+        ([key]) => key,
+      ),
+    ).toEqual([KEY])
+    await inbox.withdraw(1, STOP_WORDS)
+    await attemptQuiet(inbox, 1)
+    await until(
+      "the watch's end saved",
+      async () => (await session.savedLateWrites()) === undefined,
+    )
+    await session.router().recover()
+    expect(session.replies).toEqual([CANNOT_TELL])
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The bridge answers its Stop before it sends the refused line of the Send that Stop withdrew,
+// but the two lines come on different connections, so the refused line can be read first. It
+// waits for the Stop still waiting for its answer (`UserTurnRouterOptions.stopsSettled`): the
+// Stop's answer then names the watched attempt, and the refused line posts nothing more. A refused
+// line that does not wait posts the bridge's withdrawal and ends the watch first, and the Stop then
+// names no Send.
+test("a refused line that says a Stop withdrew a watched Send waits for that Stop's answer, which names the Send", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory, undefined, { stops: true })
+  try {
+    await answeredUnread(session, inbox)
+    const answered = Promise.withResolvers<void>()
+    inbox.holdStops(answered.promise)
+    inbox.answerWith("withdrawn")
+    const stopped = session.turnStop().stopTurn("bridge-turn")
+    await until("the Stop on the bridge", () => inbox.lines.some((line) => line.kind === "stop"))
+    await inbox.withdraw(1, STOP_WORDS)
+    // The refused line reaches the plugin before the Stop's answer: it waits for the Stop, or,
+    // where it does not, posts its reply at once.
+    await until(
+      "the refused line read",
+      () => session.stopWaits() > 0 || session.replies.length > 1,
+    )
+    expect(session.replies).toEqual([CANNOT_TELL])
+    answered.resolve()
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [MESSAGE],
+      withdrawn_attempts: [1],
+    })
+    await attemptQuiet(inbox, 1)
+    await until(
+      "the watch's end saved",
+      async () => (await session.savedLateWrites()) === undefined,
+    )
+    await session.router().recover()
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+// A message the bridge withdrew that a Stop's answer could not take is settled by the bridge's own
+// refused line, once, also where only that line reaches a plugin restarted after the Stop. The
+// watched Send's own row came before the Stop, so its Send may have run, and the Stop takes no
+// attempt of it: it leaves the message out of its answer. The restarted plugin restores the watch,
+// and the bridge's refused line that says a Stop withdrew the Send posts the bridge's withdrawal
+// once; a later recovery pass posts nothing more. Refused for that message, the Stop would answer
+// cannot_stop.
+test("a message a Stop could not take gets the bridge's withdrawal reply once, from the bridge's refused line after the plugin restarts", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const first = await pane(directory, undefined, { stops: true })
+  try {
+    const sent = await answeredUnread(first, inbox)
+    first.router().observe(liveRow(sent.uuid))
+    await until("the row's arrival saved", async () =>
+      (await first.savedLateWrites())?.some(({ row }) => row),
+    )
+    inbox.answerWith("withdrawn")
+    expect(await first.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [],
+      withdrawn_attempts: [],
+    })
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const opened = inbox.receipts.length
+  const second = await pane(directory, undefined, { stops: true })
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await inbox.withdraw(1, STOP_WORDS)
+    await until("the withdrawal reply", () => second.replies.length === 1)
+    await attemptQuiet(inbox, 1)
+    await second.router().recover()
+    expect([...first.replies, ...second.replies]).toEqual([CANNOT_TELL, WITHDREW])
     expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
     expect(await second.savedLateWrites()).toBeUndefined()
   } finally {
