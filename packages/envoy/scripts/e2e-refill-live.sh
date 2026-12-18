@@ -335,17 +335,30 @@ live_wait_server() {
   return 1
 }
 
+# live_restore_restart's legacy producer is the pinned NATS 2.14.10 release that the nats_servers
+# tool declares (TESTNATS_SERVER_2_14_10, set under Bazel). Without it, a run with --binaries,
+# which needs no go, has no producer, and its setup fails; any other run installs one with the
+# host go under the output's bin/legacy/.
 live_restore_restart() {
-  local tools="${bin_dir}/legacy" legacy_port=${E2E_REFILL_LEGACY_PORT:-$((nats_port + 200))}
+  local tools="${out_dir}/bin/legacy" producer legacy_port=${E2E_REFILL_LEGACY_PORT:-$((nats_port + 200))}
   local monitor=$((nats_port + 250)) second_port=$((listener_port + 1)) capture_start capture_end seeded kind count old_last
-  mkdir -p "${tools}/bin" || return
   capture_start=$(date +%s%N)
-  live_command env GOWORK=off GOTOOLCHAIN=local GOFLAGS=-modcacherw GOBIN="${tools}/bin" \
-    GOPATH="${tools}/go" GOMODCACHE="${tools}/modules" GOCACHE="${tools}/cache" \
-    go install github.com/nats-io/nats-server/v2@v2.14.10 || return
-  "${tools}/bin/nats-server" -v >"${run_dir}/producer-version.txt" 2>&1 || return
-  sha256sum "${tools}/bin/nats-server" "$listener_binary" "$natsd_binary" >"${run_dir}/binaries.sha256" || return
-  live_spawn legacy "${run_dir}/legacy.log" "${tools}/bin/nats-server" -js -a "$nats_host" \
+  if [[ -n "${TESTNATS_SERVER_2_14_10:-}" ]]; then
+    producer=$TESTNATS_SERVER_2_14_10
+  elif [[ -n "$binaries" ]]; then
+    say "ERR: --binaries runs no go, and TESTNATS_SERVER_2_14_10 names no legacy producer"
+    return 1
+  else
+    mkdir -p "${tools}/bin" || return
+    live_command env GOWORK=off GOTOOLCHAIN=local GOFLAGS=-modcacherw GOBIN="${tools}/bin" \
+      GOPATH="${tools}/go" GOMODCACHE="${tools}/modules" GOCACHE="${tools}/cache" \
+      go install github.com/nats-io/nats-server/v2@v2.14.10 || return
+    producer="${tools}/bin/nats-server"
+  fi
+  "$producer" -v >"${run_dir}/producer-version.txt" 2>&1 || return
+  grep -q 'v2\.14\.10' "${run_dir}/producer-version.txt" || return
+  sha256sum "$producer" "$listener_binary" "$natsd_binary" >"${run_dir}/binaries.sha256" || return
+  live_spawn legacy "${run_dir}/legacy.log" "$producer" -js -a "$nats_host" \
     -p "$legacy_port" -sd "${run_dir}/stores/legacy" || return
   live_wait_server legacy "${nats_host}:${legacy_port}" "${run_dir}/legacy.log" || return
   live_command "$fixturebuckets" -url "nats://${nats_host}:${legacy_port}" -replicas 1 || return

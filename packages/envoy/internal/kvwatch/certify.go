@@ -57,7 +57,7 @@ type attempt struct {
 func (a attempt) certified() bool { return a.certificate.Valid() }
 
 // tracedWatch creates one invocation under its own trace; budget never owns its subscription.
-func tracedWatch(ctx, budget context.Context, kv bus.KeyValue, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, *bus.SnapshotTrace, error) {
+func tracedWatch(ctx, budget context.Context, kv bus.KeyValue, keys string, opts ...jetstream.WatchOpt) (*bus.KeyWatcher, *bus.SnapshotTrace, error) {
 	if budget == nil {
 		watcher, err := kv.WatchKeys(ctx, keys, opts...)
 		return watcher, nil, err
@@ -72,7 +72,7 @@ func tracedWatch(ctx, budget context.Context, kv bus.KeyValue, keys string, opts
 
 // attemptOf is watcher, which a traced create made under trace in the context cancel ends, as an
 // attempt no reads around its create have decided on yet.
-func attemptOf(watcher jetstream.KeyWatcher, cancel context.CancelFunc, trace *bus.SnapshotTrace) attempt {
+func attemptOf(watcher *bus.KeyWatcher, cancel context.CancelFunc, trace *bus.SnapshotTrace) attempt {
 	return attempt{sub: &subscription{watcher: watcher, cancel: cancel}, trace: trace, refusal: bus.NoTracedCreate}
 }
 

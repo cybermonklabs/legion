@@ -36,7 +36,9 @@ import (
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a
 // clock the test moves (store.WithClock), whose role claim watcher measures on that clock too
 // (kvwatch.WithNow) and keeps its long waits for the test (kvwatchtest.Waits), the session
-// registry the route reads its live window from, and the routes' shared log.
+// registry the route reads its live window from, on the same clock (session.WithSessionClock), as
+// the listener runs both on the wall clock, since a registration's renewal and a claim are stamped
+// with the registration time the session registry stamps, and the routes' shared log.
 type grantGuardRig struct {
 	client    *bus.Client
 	clock     *listenerClock
@@ -77,7 +79,8 @@ func newGrantGuardRigOn(t *testing.T, client *bus.Client, options ...store.OpenO
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

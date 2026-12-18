@@ -295,7 +295,7 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			racing := raceReleaseWith(t, reg, role, 1, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 					t.Errorf("the holder's renewal that wins the race: %v", err)
 				}
 			})
@@ -434,7 +434,7 @@ func TestAReleaseFreesTheClaimACopyBehindTheLeaderAnswers(t *testing.T) {
 			copyBehind := &roleCopyBehindKV{KeyValue: raw, key: role, older: older}
 			if tc.renews {
 				copyBehind.beforeFirstDelete = func() {
-					if renewed, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil || !renewed {
+					if renewed, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil || !renewed {
 						t.Errorf("the holder's renewal that lands under the release's first delete = %t, %v; want it written", renewed, err)
 					}
 				}
@@ -725,7 +725,7 @@ func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
 	)
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	racing := raceReleaseWith(t, reg, role, roleClaimReleaseAttempts, func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 			t.Errorf("the holder's renewal that wins the race: %v", err)
 		}
 	})
@@ -826,7 +826,7 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 	var renewal RoleClaim
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		renewed, renewalErr = reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance)
+		renewed, renewalErr = reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0)
 		if renewalErr == nil && renewed {
 			renewal = storedRoleClaim(t, reg, role)
 		}
@@ -984,7 +984,7 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 		KeyValue:     reg.roleKV.Legacy(),
 		racedUpdates: roleClaimReleaseAttempts,
 		beforeUpdate: func() {
-			if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+			if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 				t.Errorf("the holder's renewal that wins the race: %v", err)
 			}
 		},
@@ -1029,7 +1029,7 @@ func TestAForcedReleaseThatRacesTheAdoptionOfAClaimNamingNoProcessFreesIt(t *tes
 	)
 	reg := releasableRoleClaim(t, role, holder, "")
 	racing := raceReleaseWith(t, reg, role, 1, func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 			t.Errorf("the registration that adopts the claim under the release: %v", err)
 		}
 	})

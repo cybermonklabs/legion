@@ -159,6 +159,13 @@ packages/dispatch/.tsbuild/
 .cache
 .parcel-cache
 
+# Files a build writes beside its output and deletes moments later. While one exists, git status
+# lists it, and a Go build in the same checkout stamps its binary vcs.modified=true. Vite 5 loads an
+# ESM config, this repository's TypeScript one included, through vite.config.<ext>.timestamp-<ms>-
+# <hex>.mjs beside it; `go build -o <out>` learns the umask from a dummy <out>-go-tmp-umask.
+vite.config.*.timestamp-*
+*-go-tmp-umask
+
 # Next.js build output
 .next
 out
@@ -317,8 +324,7 @@ packages/pi-envoy/extensions/.smoke-base-*.ts
 # Python bytecode (scripts/e2e/lib/as-role.py and any other script run or imported locally).
 __pycache__/
 
-# The quality report's command, which the lint job's step "Build the quality report" writes with
-# `go -C tools/quality/cmd/quality build .`.
+# The quality report's command, which `go -C tools/quality/cmd/quality build .` writes.
 /tools/quality/cmd/quality/quality
 
 # Linked worktrees some setups keep at the repository root. Untracked, they made `git add -A`

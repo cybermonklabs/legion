@@ -402,7 +402,9 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 // delete. If ctx carries a ScanStops owner, the loop registers Stop before it returns and
 // releases the registration after Stop returns and cancel runs, not after the drain's tail. An
 // early close needs only the cancel, and registers nothing. A failed stop after ctx ends is not
-// logged: no caller waits for the scan then.
+// logged: no caller waits for the scan then. The watcher's stop ends at its connection's loss
+// (bus.KeyWatcher.Stop), so a stop the loss cut off returns at the loss, with its WARN naming it,
+// rather than at the delete's own wait, and a ScanStops owner waits no longer than that.
 func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visit func(Entry) error, beforeCount func(Entry), markers bool) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()

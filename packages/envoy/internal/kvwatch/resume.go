@@ -752,7 +752,7 @@ var (
 // too. A failed create is no evidence of a rollback, and leaves what the stream is known to hold.
 // Each create is made under a trace of its own (tracedWatch), and the trace of the create whose
 // watcher it returns comes with it.
-func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setup) (jetstream.KeyWatcher, *bus.SnapshotTrace, error) {
+func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setup) (*bus.KeyWatcher, *bus.SnapshotTrace, error) {
 	if !s.resume {
 		return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
 	}

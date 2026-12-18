@@ -30,12 +30,14 @@ go_test(
     name = "kvwatch_test",
     srcs = [
         "abandoned_watch_test.go",
+        "callers_loss_recovery_test.go",
         "caught_up_test.go",
         "certification_availability_test.go",
         "certification_prefix_test.go",
         "certification_test.go",
         "copy_test.go",
         "create_request_wait_test.go",
+        "end_close_test.go",
         "end_test.go",
         "export_test.go",
         "install_family_test.go",
@@ -63,7 +65,9 @@ go_test(
         "writes_since_test.go",
         "written_before_read_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":kvwatch"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

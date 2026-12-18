@@ -32,13 +32,13 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
 // pass names what holds it.
 func stuck(st State, now int64) bool {
-	return !st.SettledEmitted && !settlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
+	return !st.SettledEmitted && !SettlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
@@ -835,7 +835,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
-	held, next, queued := z.pass(pub, logger, now)
+	held, next, queued := z.pass(t.Context(), pub, logger, now)
 	if held != 2 {
 		t.Fatalf("the pass over the old bucket held back %d records, want 2", held)
 	}
@@ -868,7 +868,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
 
-	held, next, queued = z.pass(pub, logger, now)
+	held, next, queued = z.pass(t.Context(), pub, logger, now)
 	if held != 1 {
 		t.Fatalf("the pass over the recreated bucket held back %d records, want 1, the new bucket's", held)
 	}
@@ -904,7 +904,7 @@ func TestASameIdentityRollbackResetsTheSummaryLoopsOldWork(t *testing.T) {
 	lost := head{"example-org", "example-repo", "82", "9e0e82000000000000000000000000000000beef"}
 	putHeadGatedRecord(t, store, lost, now, stamped)
 
-	held, next, queued := z.pass(pub, logger, now)
+	held, next, queued := z.pass(t.Context(), pub, logger, now)
 	if held != 2 || !queued || next != now+debounce.Milliseconds() {
 		t.Fatalf("the pass before the rollback held back %d records and left next %d queued %v, want 2 held and the waiting record queued at %d",
 			held, next, queued, now+debounce.Milliseconds())
@@ -952,7 +952,7 @@ func TestASameIdentityRollbackResetsTheSummaryLoopsOldWork(t *testing.T) {
 		t.Fatalf("the cache after the rollback holds %d records, want the 2 the restore kept", len(cached))
 	}
 
-	held, next, queued = z.pass(pub, logger, now)
+	held, next, queued = z.pass(t.Context(), pub, logger, now)
 	if held != 2 {
 		t.Fatalf("the pass after the rollback held back %d records, want 2, the restored records once each", held)
 	}
@@ -960,7 +960,7 @@ func TestASameIdentityRollbackResetsTheSummaryLoopsOldWork(t *testing.T) {
 		t.Fatalf("the pass after the rollback left a deadline queued at %d, want none for the lost waiting record", next)
 	}
 	// Pass the deadline the old waiting record had queued, without changing the restored heads.
-	z.pass(pub, logger, now+debounce.Milliseconds()+1)
+	z.pass(t.Context(), pub, logger, now+debounce.Milliseconds()+1)
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the passes around the rollback published %d settlements, want none", got)
 	}
@@ -1022,7 +1022,7 @@ func TestANewEpochWriteKeepsItsSummaryWorkAcrossBeginRead(t *testing.T) {
 				now-(debounce+handoverGrace+time.Minute).Milliseconds(), nil)
 			putHeadGatedRecord(t, store, head{"example-org", "example-repo", "91", "01d091000000000000000000000000000000beef"},
 				now+debounce.Milliseconds(), stamped)
-			if held, next, queued := z.pass(pub, logger, now); held != 1 || !queued || next != oldDue || pub.count() != 0 {
+			if held, next, queued := z.pass(t.Context(), pub, logger, now); held != 1 || !queued || next != oldDue || pub.count() != 0 {
 				t.Fatalf("before recreation: held=%d next=%d queued=%v publications=%d, want one old held row and old deadline %d without publications",
 					held, next, queued, pub.count(), oldDue)
 			}
@@ -1062,19 +1062,19 @@ func TestANewEpochWriteKeepsItsSummaryWorkAcrossBeginRead(t *testing.T) {
 			}
 			newDue := now + debounce.Milliseconds()
 			if consumed {
-				if held, next, queued := z.pass(pub, logger, now); held != 1 || !queued || next != newDue || pub.count() != 0 {
+				if held, next, queued := z.pass(t.Context(), pub, logger, now); held != 1 || !queued || next != newDue || pub.count() != 0 {
 					t.Fatalf("the pass before BeginRead: held=%d next=%d queued=%v publications=%d, want the new head queued at %d beside old work",
 						held, next, queued, pub.count(), newDue)
 				}
 			}
 			letBegin()
 			testwait.Receive(t, "the CI adapter to reset old summary work", gate.reset)
-			if held, next, queued := z.pass(pub, logger, now); held != 0 || !queued || next != newDue || pub.count() != 0 {
+			if held, next, queued := z.pass(t.Context(), pub, logger, now); held != 0 || !queued || next != newDue || pub.count() != 0 {
 				t.Fatalf("the pass after reset: held=%d next=%d queued=%v publications=%d, want only the new head queued at %d and no old held rows",
 					held, next, queued, pub.count(), newDue)
 			}
 			fake.Set(time.UnixMilli(newDue))
-			z.pass(pub, logger, newDue)
+			z.pass(t.Context(), pub, logger, newDue)
 			if got := pub.count(); got != 1 {
 				t.Fatalf("the new head's due pass published %d settlements with watcher delivery still paused, want 1", got)
 			}
@@ -1095,7 +1095,7 @@ func TestANewEpochWriteKeepsItsSummaryWorkAcrossBeginRead(t *testing.T) {
 				return following, following
 			})
 			fake.Set(time.UnixMilli(oldDue + 1))
-			if held, next, queued := z.pass(pub, logger, oldDue+1); held != 0 || queued || pub.count() != 1 {
+			if held, next, queued := z.pass(t.Context(), pub, logger, oldDue+1); held != 0 || queued || pub.count() != 1 {
 				t.Fatalf("past the old deadline: held=%d next=%d queued=%v publications=%d, want no old work and exactly the new head's one publication",
 					held, next, queued, pub.count())
 			}
