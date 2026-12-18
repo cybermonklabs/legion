@@ -998,6 +998,47 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 	}
 }
 
+// publishAsTheReleaseBefore stores holders as issue's set with the statements of the release before
+// this one, the release of the by-session set, which knows no revision: with
+// legion.role_holders_by_session on for its transaction, it clears both tables of the issue in one
+// statement, then inserts the set, unclaimed, into both in another.
+func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
+	t.Helper()
+	ctx := context.Background()
+	roles, sessions := make([]string, len(holders)), make([]string, len(holders))
+	for index, holder := range holders {
+		roles[index], sessions[index] = holder.Role, holder.Session
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the release before's publication on %s: %v", issue, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`set local legion.role_holders_by_session = 'on'`, nil},
+		{`with cleared_sessions as (
+			delete from issue_role_session_holders where issue_key = $1
+		)
+		delete from issue_role_holders where issue_key = $1`, []any{issue}},
+		{`with published as (
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+			select $1::text, u.role, u.session, clock_timestamp() from unnest($2::text[], $3::text[]) as u(role, session)
+		)
+		insert into issue_role_holders (issue_key, role, session, recorded_at)
+		select $1::text, f.role, f.session, clock_timestamp() from unnest($2::text[], $3::text[]) as f(role, session)`, []any{issue, roles, sessions}},
+	} {
+		if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("the release before's publication on %s: %s: %v", issue, strings.TrimSpace(statement.sql), err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the release before's publication on %s: %v", issue, err)
+	}
+}
+
 // seedRoleHoldersBeforeTheTriggers writes holders as issue's set the way a set stood when the
 // migration of issue_role_holder_revisions applied, as the later migrations carried it: rows of
 // issue_role_holders that no revision trigger saw, and their copy in issue_role_session_holders,
@@ -1039,13 +1080,15 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // every change of the set's pairs and nothing else (issue_role_holder_revisions, which the
 // triggers on issue_role_holders keep). A set that no write changed reads 0, a set stored before
 // the migration among them. Each transaction that inserts or deletes a pair, or changes a pair's
-// role or session, raises it by one, a statement of the build before this one, which knows no
-// revision, included. A republication of the stored pairs, a change of daemon_proven and an update
-// that writes each pair as it was leave it. A cleared set keeps its row, and an issue's delete
+// role or session, raises it by one, a statement no build writes included: each publication of the
+// release before this one, which knows no revision, deletes and inserts the whole set, so it raises
+// the revision by one, also with the stored pairs, and the read answers the pairs it stored. A
+// republication of the stored pairs by this release, a change of daemon_proven and an update that
+// writes each pair as it was leave it. A cleared set keeps its row, and an issue's delete
 // takes the row with it and fails nothing. A PUT that names expected_revision stores only at the
 // stored revision: at another it answers 409 ROLE_HOLDERS_CHANGED and stores nothing, also with the
-// stored pairs, and of two PUTs at once that name one revision, one stores and the other is
-// refused.
+// stored pairs, and of two PUTs at once that name one revision and each change the pairs, one stores
+// and the other is refused.
 func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -1172,19 +1215,37 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}
 			})
 
-			t.Run("a change of a pair by a statement that names no revision, as the build before this one writes, moves it by one", func(t *testing.T) {
+			t.Run("each publication of the release before this one, which names no revision, moves it by one and is read back", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
-				// The publication of the build before this one: the delete of the pair its body
-				// leaves out, then the insert of the new pair, in one transaction.
-				execInOneTransaction(t, rig.database, issue,
-					`delete from issue_role_holders where issue_key = $1 and role = 'tester'`,
-					`insert into issue_role_holders (issue_key, role, session) values ($1, 'tester', 'ses-earlier-build')`)
-				requireRevision(t, issue, revision+1, "the earlier build's publication of another tester")
-				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set session = 'ses-raw' where issue_key = $1 and role = 'tester'`)
-				requireRevision(t, issue, revision+2, "an update of the tester's session")
-				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set role = 'reviewer' where issue_key = $1 and role = 'tester'`)
-				requireRevision(t, issue, revision+3, "an update of a pair's role")
+				for step, publication := range []struct {
+					what    string
+					holders []issueRoleHolder
+				}{
+					{"a change of the implementer's session", second},
+					{"a republication of the same pairs, which it deletes and inserts again", second},
+				} {
+					publishAsTheReleaseBefore(t, rig.database, issue, publication.holders)
+					want := revision + int64(step) + 1
+					if got, pairs := read(t, issue); got != want || !slices.Equal(pairs, inRoleOrder(publication.holders)) {
+						t.Errorf("after the release before's %s, %s reads revision %d with %v, want %d with %v",
+							publication.what, issue, got, pairs, want, inRoleOrder(publication.holders))
+					}
+				}
+			})
+
+			t.Run("an update in place of a pair's session or role, which no build writes, raises the stored revision by one", func(t *testing.T) {
+				issue := rig.issue(t, nil, "", "")
+				revision := stores(t, shared, issue, first)
+				for step, statement := range []string{
+					`update issue_role_holders set session = 'ses-raw' where issue_key = $1 and role = 'tester'`,
+					`update issue_role_holders set role = 'reviewer' where issue_key = $1 and role = 'tester'`,
+				} {
+					execInOneTransaction(t, rig.database, issue, statement)
+					if row, held := storedRevisionRow(t, rig.database, issue); !held || row != revision+int64(step)+1 {
+						t.Errorf("after %s, %s's revision row reads %d (held %t), want %d", statement, issue, row, held, revision+int64(step)+1)
+					}
+				}
 			})
 
 			t.Run("a clear and a repopulation of a surviving issue move it twice, and the issue keeps its row", func(t *testing.T) {

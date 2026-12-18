@@ -1306,7 +1306,8 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 // browser, a token of the owner that lists another project, and another project's daemon are each
 // answered 404 PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project
 // check answers a private project's object as one that does not exist (project_scope.go) and the
-// going POST answers such a project (createGoingRequestFrom).
+// going POST answers such a project (createGoingRequestFrom), and with the code each of those
+// callers gets from another read of the project, GET /projects/{key}/artifacts.
 func TestTheFenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1364,15 +1365,27 @@ func TestTheFenceRead(t *testing.T) {
 		} {
 			requireFenceAnswer(t, version+": "+name+" reading the private project's fence", response, fencePrivateProject, 0)
 		}
-		for name, response := range map[string]*httptest.ResponseRecorder{
-			"another person at a browser": rig.serve(withPerson(brokerRequest(t, http.MethodGet,
-				"/api/"+version+"/projects/"+fencePrivateProject+"/legion/fence", nil, "", ""), "bob")),
-			"a token of its owner listing another project": read(version, fencePrivateProject, listsAnother),
-			"FENCEB's daemon": read(version, fencePrivateProject, fenceDaemonTokenOf(fenceOtherProject)),
+		documents := "/api/" + version + "/projects/" + fencePrivateProject + "/artifacts"
+		for name, as := range map[string]func(path string) *httptest.ResponseRecorder{
+			"another person at a browser": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), "bob"))
+			},
+			"a token of its owner listing another project": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(rig.caller.presenting(t, http.MethodGet, path, listsAnother, nil))
+			},
+			"FENCEB's daemon": func(path string) *httptest.ResponseRecorder {
+				return rig.serve(rig.caller.presenting(t, http.MethodGet, path, fenceDaemonTokenOf(fenceOtherProject), nil))
+			},
 		} {
-			hidden := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's fence", response, http.StatusNotFound))
+			hidden := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's fence",
+				as("/api/"+version+"/projects/"+fencePrivateProject+"/legion/fence"), http.StatusNotFound))
 			if hidden != missing {
 				t.Errorf("%s: %s reading the private project's fence answered %+v, want the answer of a project no row holds, %+v", version, name, hidden, missing)
+			}
+			other := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's documents", as(documents), http.StatusNotFound))
+			if other.Code != hidden.Code {
+				t.Errorf("%s: %s reading the private project's fence answered %s, and its documents (GET %s) %s, want the code of the project's other reads",
+					version, name, hidden.Code, documents, other.Code)
 			}
 		}
 	}

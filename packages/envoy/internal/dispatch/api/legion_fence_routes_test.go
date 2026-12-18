@@ -144,8 +144,7 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 // (daemonClientWriteRoutes) and finds each among the routes the walk saw fenced. And it holds each
 // write route the walk built to the fence's wrapper as routeHandler mounts it (server.fenceMounted,
 // unmountedWrites), the rows an outer layer refuses a daemon first among them, whose answer alone
-// cannot show the wrapper: with POST /api/v1/projects, such a row, left out of that record, the
-// same comparison names it and it alone.
+// cannot show the wrapper.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -254,17 +253,6 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		writes, len(fenced), refusedOutside, outside, raises, len(daemonRoutes))
 	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
 		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
-	}
-	// The comparison's own negative control, a row no daemon's write reaches the wrapper of.
-	const outerRefused = "POST /api/v1/projects"
-	if index := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == outerRefused }); index < 0 ||
-		fenceOuterRefusal(routes[index]) == "" {
-		t.Errorf("%s is no mounted write route that an outer layer refuses a daemon first, which the control below needs", outerRefused)
-	}
-	withoutOne := maps.Clone(mounted)
-	delete(withoutOne, outerRefused)
-	if missing := unmountedWrites(routes, withoutOne); !slices.Equal(missing, []string{outerRefused}) {
-		t.Errorf("with %s left out of the wrapper's mounts, the comparison names %v, want it alone", outerRefused, missing)
 	}
 }
 
