@@ -1,20 +1,15 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// askPlainRewriteInput is the optional body of POST /asks/{id}/rewrites, which takes no member.
-// `instructions` stays declared, though a Rewrite's instructions go to POST
-// /asks/{id}/instructed-rewrites, so that a body still carrying them is refused by name rather
-// than rewritten without them: a person who asked for a shorter text would get a Rewrite that
-// ignored it, applied, with nothing to say so.
-type askPlainRewriteInput struct {
-	Instructions json.RawMessage `json:"instructions"`
-}
+// plainRewriteBodyRefusal is POST /asks/{id}/rewrites's refusal of a body that holds anything: the
+// route takes none, and a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites
+// (plainRewriteBody).
+var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -34,16 +29,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +
-			"ask.edited and ask.rewrite_failed reach no session as a card. The body is optional and takes no member: one " +
-			"that carries instructions is 400 INVALID_JSON, naming POST /asks/{id}/instructed-rewrites, before the ask is " +
-			"read, and starts no run. Each request for an ask is recorded rewrite_requested. A " +
+			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
+			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
+			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
+			"starts no run. Each request for an ask is recorded rewrite_requested. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
-			"404 NOT_FOUND. An ask held in, anchored to or owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
+			"404 NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or " +
+			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,
-		Body:     requestBody{Kind: bodyJSON, Type: askPlainRewriteInput{}, Optional: true},
 		Resource: "rewrites", Kind: kindCollection,
 		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
 		OAuthScopes: v2PersonScope,
@@ -51,7 +47,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, plainRewriteBodyRefusal,
 		},
 	}
 })

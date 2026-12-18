@@ -272,14 +272,6 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
-	// rewriteAsk refuses `instructions` whenever the body carries one (ask_rewrite_request.go): a
-	// Rewrite's instructions go to POST /asks/{id}/instructed-rewrites. The field is described so
-	// a client reading the document knows where they go, never because one may send them here.
-	{reflect.TypeOf(askPlainRewriteInput{}), "instructions"}: rawField{Fragment: map[string]any{
-		"type": "string",
-		"description": "refused whenever present (400 INVALID_JSON): a Rewrite's instructions go to " +
-			"POST /asks/{id}/instructed-rewrites",
-	}},
 	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
 	// of the wrong shape or type is refused naming its position rather than failing the whole body
 	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
