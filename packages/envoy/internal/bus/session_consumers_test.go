@@ -2989,6 +2989,7 @@ func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var asked []int
+			// No shared wait: a scripted page reader; the context reaches no server.
 			listed, change, err := readConsumerList(t.Context(), func(_ context.Context, offset int) (consumerListPage, error) {
 				asked = append(asked, offset)
 				p, ok := tc.pages[offset]

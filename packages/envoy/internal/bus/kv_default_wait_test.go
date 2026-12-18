@@ -39,6 +39,7 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 	began := time.Now()
 	time.AfterFunc(7*time.Second, func() { close(release) })
 	go func() {
+		// No shared wait: a write with no deadline is the row's subject.
 		_, err := sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
 		answered <- err
 	}()
@@ -64,7 +65,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	t.Parallel()
 	const sessionID = "ses_write_never_answered"
 	sessions, client, relay := sessionRegistryThroughRelay(t, sessionID)
-	kv, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.SessionBucket)
+	kv, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket on the client: %v", err)
 	}
@@ -73,6 +74,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	}
 	relay.Arm(1)
 	began := time.Now()
+	// No shared wait: a write with no deadline is the row's subject.
 	_, err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
 	took := time.Since(began)
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
@@ -89,12 +91,13 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 func sessionRegistryThroughRelay(t *testing.T, sessionID string) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
+	// No shared wait: a client on its production defaults is the row's subject.
 	client, err := bus.Connect([]string{relay.URL()})
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
