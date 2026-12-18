@@ -18,6 +18,7 @@ import {
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -2034,6 +2035,8 @@ describe("owner_cases_publish_notice", () => {
   const TOPIC = "notifications.role.legion-infra-infra-5535-architect";
   const MESSAGE = "catch-up on INFRA-5535";
   const KEY = "legion-outbox:4";
+  /** The rig's Envoy token, random as every fixture secret is (fixture-secrets.test.ts). */
+  const ENVOY_TOKEN = fixtureSecret("envoy");
 
   /** owner_cases_publish_notice with curl stubbed to answer `misses` publishes 404 (no live holder
    *  yet) before 200, or every one 404 when `misses` is Infinity, with BOUND seconds. No HTTP server
@@ -2058,7 +2061,7 @@ describe("owner_cases_publish_notice", () => {
       })
     );
     const tokenFile = path.join(R, "envoy-token");
-    writeFileSync(tokenFile, "rig-envoy-token\n");
+    writeFileSync(tokenFile, `${ENVOY_TOKEN}\n`);
     const services = path.join(R, "services-env");
     writeFileSync(services, `ENVOY_URL=http://127.0.0.1:1\nENVOY_TOKEN_FILE=${tokenFile}\n`);
     const curlDir = path.join(R, "curl");
@@ -2111,8 +2114,8 @@ describe("owner_cases_publish_notice", () => {
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(bodies.length).toBe(2); // one 404 while the owner has no role yet, then the 200
     expect(auths).toEqual([
-      "Authorization: Bearer rig-envoy-token",
-      "Authorization: Bearer rig-envoy-token",
+      `Authorization: Bearer ${ENVOY_TOKEN}`,
+      `Authorization: Bearer ${ENVOY_TOKEN}`,
     ]);
     for (const body of bodies) {
       expect(body).not.toHaveProperty("source");
