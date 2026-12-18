@@ -28,10 +28,6 @@ import (
 // processes.Live lists none and the fleet reads as one build.
 const catchUpCommit = "1150115011501150115011501150115011501150"
 
-// catchUpFixCommit is another commit of this release, as a fix rolled forward after a rollback
-// serves; the release before serves previousReleaseCommit (graph_previous_release_version_test.go).
-const catchUpFixCommit = "5570557055705570557055705570557055705570"
-
 // catchUpAlice is the person who answers, resolves and follows in these tests.
 var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
 
@@ -451,15 +447,6 @@ func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 		t.Fatalf("register a live process of the release before: %v", err)
 	}
 	return instance
-}
-
-// leaveTheFleet deletes the process instance from server_processes, as a process deregisters once
-// its drain has ended.
-func leaveTheFleet(t *testing.T, database *store.Store, instance string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance); err != nil {
-		t.Fatalf("take process %s out of the fleet: %v", instance, err)
-	}
 }
 
 // joiningBuild is a log handler of the decisions step that registers a live process of the release

@@ -504,16 +504,6 @@ func relayStartup(client io.Writer, server io.Reader) (int32, error) {
 	}
 }
 
-// backendPIDs is the process id of the backend of every connection the relay holds open.
-func (r *connectionRelay) backendPIDs() []int32 {
-	var pids []int32
-	r.backends.Range(func(pid, _ any) bool {
-		pids = append(pids, pid.(int32))
-		return true
-	})
-	return pids
-}
-
 // sampleConnections reads, every budgetSampleEvery until the returned stop is called, how many
 // connections each relay holds open to Postgres and how many client backends pg_stat_activity
 // lists on conn's database, conn's own left out; stop answers the highest count each relay's

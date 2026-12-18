@@ -174,7 +174,9 @@ func TestCausePathsWritesBothReportsWithEachGapOnce(t *testing.T) {
 		t.Errorf("the text report prints the missing-process gap %d times, want once:\n%s", count, body)
 	}
 	var expected bytes.Buffer
-	writeReport(&expected, report)
+	if err := writeText(&expected, func(w reportWriter) { writeReport(w, report) }); err != nil {
+		t.Fatal(err)
+	}
 	if string(body) != expected.String() {
 		t.Errorf("the saved text differs from the JSON report's text:\nsaved:\n%s\nJSON text:\n%s", body, &expected)
 	}

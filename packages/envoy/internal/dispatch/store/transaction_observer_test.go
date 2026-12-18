@@ -35,18 +35,6 @@ func kindsOf(lines []longtx.Line) []longtx.Kind {
 	return kinds
 }
 
-// awaitLines waits until log holds want records, read as the reading program reads them, and
-// answers them.
-func awaitLines(t *testing.T, log *watchedLog, want int) []longtx.Line {
-	t.Helper()
-	var lines []longtx.Line
-	testwait.Until(t, "the transaction log's records", func() (string, bool) {
-		lines = readLines(t, log.text.String(), time.Time{}, endOfTime)
-		return log.text.String(), len(lines) >= want
-	})
-	return lines
-}
-
 // One simple-protocol message that runs two transactions gives both the message's xact_start, so
 // that xact_start is no transaction's identity and bounds the second one's start from below only.
 // The two keep the virtual transaction ids they ran under: the first, 5.3 s long, has no record
