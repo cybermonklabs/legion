@@ -1327,7 +1327,7 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 		floor = info.AckFloor.Stream
 		return info.NumPending == 0 && info.NumAckPending == 0 && m.intakeIdle()
 	}
-	if len(m.rig.delayed()) > 0 {
+	if len(m.rig.onHold()) > 0 {
 		return
 	}
 	if !idle() {
