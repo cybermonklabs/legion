@@ -51,10 +51,9 @@
  *  and it governs the default context alone. A row that opens its own context signs that one in
  *  itself, as it always has.
  *
- *  **A Firefox launch makes its profile in memory.** Firefox keeps each context's storage in its
- *  profile and flushes it on a page's first use, so a runner's disk that stalls stops the page
- *  there. The worker's `playwright` fixture makes every Firefox launch put its profile and its
- *  temporary files on tmpfs, and nothing else (e2e/browser-profiles.ts).
+ *  **A Firefox launch makes its profile in memory.** The worker's `playwright` fixture makes
+ *  each Firefox launch put its profile on `/dev/shm`, for the reason e2e/browser-profiles.ts
+ *  gives.
  *
  *  The stubbed layer takes no part in any of this: it reaches no server, no database and no
  *  sign-in, and declares a `test` of its own (e2e/stub/stub-test.ts). So does the containerised

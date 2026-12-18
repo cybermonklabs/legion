@@ -1,13 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import type { Browser, BrowserType, LaunchOptions } from "@playwright/test";
 
 import { launchFirefoxInMemory } from "../browser-profiles";
 
-const before = process.env.TMPDIR;
-afterEach(() => {
-  if (before === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = before;
-});
+restoreEnvironment(["TMPDIR"]);
+
+const warn = spyOn(console, "warn").mockImplementation(() => {});
+afterEach(() => warn.mockClear());
+afterAll(() => warn.mockRestore());
 
 /** A browser type whose launch records the `TMPDIR` it ran under and then does what `settle`
  *  says, which is all `launchFirefoxInMemory` reads of a real one. */
@@ -30,10 +31,11 @@ test("a Firefox launch runs under the memory root and puts TMPDIR back after it"
   const { passed, seen, type } = recordingType();
   launchFirefoxInMemory(type, () => "/dev/shm");
   await type.launch({ headless: true });
-  expect({ passed, seen, after: process.env.TMPDIR }).toEqual({
+  expect({ passed, seen, after: process.env.TMPDIR, warnings: warn.mock.calls.length }).toEqual({
     passed: [{ headless: true }],
     seen: ["/dev/shm"],
     after: "/disk/tmp",
+    warnings: 0,
   });
 });
 
@@ -53,6 +55,20 @@ test("a launch that fails puts TMPDIR back too", async () => {
   launchFirefoxInMemory(type, () => "/dev/shm");
   await expect(type.launch()).rejects.toThrow("the browser did not start");
   expect(process.env.TMPDIR).toBe("/disk/tmp");
+});
+
+test("with no memory root the profile stays in TMPDIR, and the first launch says so once", async () => {
+  process.env.TMPDIR = "/disk/tmp";
+  const { seen, type } = recordingType();
+  launchFirefoxInMemory(type, () => "/disk/tmp");
+  await type.launch();
+  await type.launch();
+  expect({ seen, warnings: warn.mock.calls.map(([line]) => String(line)) }).toEqual({
+    seen: ["/disk/tmp", "/disk/tmp"],
+    warnings: [
+      "e2e/browser-profiles.ts: /dev/shm is no writable tmpfs with 256 MiB free here, so Firefox's profile stays in /disk/tmp, where a stalled disk can hold its pages",
+    ],
+  });
 });
 
 test("the undo gives the browser type its own launch back", async () => {
