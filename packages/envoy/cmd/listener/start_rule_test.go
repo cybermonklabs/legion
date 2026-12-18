@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -11,11 +9,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 )
 
 // The start rule asks its classes in one order for every step (startStep.classify). Each row is a
-// step as main builds it and one failure of it. Two rows pin where two copies of the rule once
-// disagreed:
+// step built by the constructor main's start calls (connectListenerStep, startStoreStep,
+// spentProofStep, deliveryLeaseStep, startConnectionStep) and one failure of it, so a step that
+// drops one of its readers or its copies fails a row. Two rows pin where two copies of the rule
+// once disagreed:
 //   - a store open the server answered from its cluster's state while the connection's last error
 //     changed to a refusal of one of the store's buckets is the cluster's state: a request the
 //     grant refuses gets no answer, so the answer says the server took the open, and the refusal
@@ -29,43 +30,15 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	t.Parallel()
 	buckets := []string{bus.InterestBucket, bus.RoleClaimBucket}
 	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
+	start := newNATSStart(time.Minute)
 	// store is openStartStore's step whose open left after as the connection's last error.
 	store := func(after error) startStep {
-		return startStep{
-			replicas: 1,
-			grantRefusal: func(err error) (error, []slog.Attr) {
-				_, violation := bucketRefusal(buckets, err, nil, after)
-				return violation, nil
-			},
-			grantLine:    storeBucketRefusedLine,
-			unreachable:  startLine{msg: "interest registry open failed; retrying"},
-			accountState: bus.BucketAccountStateAnswer,
-			accountLine:  storeBucketAccountStateLine,
-		}
+		return startStoreStep(nil, listenerGrant, "interest registry", buckets, 1, &storeTry{after: after})
 	}
-	// connection is openStartConnection's step.
-	connection := startStep{
-		credentialRefused: bus.FinalTryRefused,
-		grantRefusal: func(err error) (error, []slog.Attr) {
-			return refusedBy(err, natsgo.ErrPermissionViolation), nil
-		},
-		grantLine:   roleLaneRefusedLine,
-		unreachable: startLine{msg: "role lane connection failed; retrying"},
-		other:       startLine{msg: "role lane connection failed; retrying"},
-	}
-	// connect is connectListener's step.
-	connect := startStep{
-		replicas:          3,
-		credentialRefused: startCredentialRefused,
-		grantRefusal: func(err error) (error, []slog.Attr) {
-			return refusedBy(bus.LastTryError(err), bus.ErrPublishDenied), nil
-		},
-		grantLine:    streamRefusedLine,
-		limit:        startLine{msg: connectionLimitLine},
-		unreachable:  startLine{msg: "NATS connect failed; retrying"},
-		accountState: bus.AccountStateAnswer,
-		accountLine:  streamAccountStateLine,
-	}
+	connection := startConnectionStep(nil, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine)
+	connect := connectListenerStep(config.Service{NATSReplicas: 3}, nil, nil, start)
+	spentProof := spentProofStep(nil, listenerGrant, 3, &stepConn{})
+	deliveryLease := deliveryLeaseStep(3, nil, start, &stepConn{})
 	noPeers := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10005, Description: "no suitable peers for placement"}
 	maxStreams := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10027, Description: "maximum number of streams reached"}
 	for _, row := range []struct {
@@ -88,6 +61,14 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the main connect's stream refused by the grant", step: connect, err: fmt.Errorf("ensure stream: %w", bus.ErrPublishDenied), want: classGrantRefused},
 		{name: "the main connect's stream answered from the cluster's state", step: connect, err: noPeers, want: classClusterState},
 		{name: "the main connect refused at its last try", step: connect, err: natsgo.ErrAuthorization, want: classCredentialRefused},
+		{name: "the spent-proof bucket answered from the cluster's state", step: spentProof, err: noPeers, want: classClusterState},
+		{name: "the spent-proof bucket refused by the grant", step: spentProof, err: fmt.Errorf("ensure bucket: %w", bus.ErrPublishDenied), want: classGrantRefused},
+		{name: "the spent-proof bucket the account's limit refused", step: spentProof, err: maxStreams, want: classAccountState},
+		{name: "the spent-proof bucket nothing answered", step: spentProof, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "the listener state bucket answered from the cluster's state", step: deliveryLease, err: noPeers, want: classClusterState},
+		{name: "the listener state bucket's connection a connection limit refused", step: deliveryLease, err: natsgo.ErrMaxAccountConnectionsExceeded, want: classConnectionLimit},
+		{name: "the listener state bucket the account's limit refused", step: deliveryLease, err: maxStreams, want: classAccountState},
+		{name: "the listener state bucket nothing answered", step: deliveryLease, err: natsgo.ErrTimeout, want: classUnreachable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.step.classify(row.err).class; got != row.want {
@@ -95,14 +76,6 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 			}
 		})
 	}
-}
-
-// refusedBy is err when it is target's, else nil.
-func refusedBy(err, target error) error {
-	if errors.Is(err, target) {
-		return err
-	}
-	return nil
 }
 
 // Each class of a step's failures doubles a wait of its own from refusedRetryFirst up to

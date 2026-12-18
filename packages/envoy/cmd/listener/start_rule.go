@@ -459,6 +459,15 @@ var errServerConnectionLimit = errors.New("nats: maximum connections exceeded")
 // place of the reconcile, and a stream the server does not hold is tried again until a shared
 // listener, whose grant may, creates it (errEdgeStreamMissing).
 func connectListener(cfg config.Service, edge *edgeGrant, instance string, logger *logging.Logger, start *natsStart) *bus.Client {
+	return runStartStep(connectListenerStep(cfg, edge, logger, start), func() (*bus.Client, error) {
+		return connectListenerBus(cfg, edge, instance, start)
+	})
+}
+
+// connectListenerStep is connectListener's step: the stream at the deployment's copies, the
+// main connect's credential (startCredentialRefused), a grant's refusal of the stream read along
+// the connect's last try, and an edge listener's missing stream, which a hook waits out.
+func connectListenerStep(cfg config.Service, edge *edgeGrant, logger *logging.Logger, start *natsStart) startStep {
 	stream := slog.String("stream", bus.Stream)
 	edgeStreamMissing := func(backoff *startBackoff, err error) hookAnswer {
 		if !errors.Is(bus.LastTryError(err), errEdgeStreamMissing) {
@@ -468,7 +477,7 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 		backoff.sleep(logger, classEdgeStreamMissing, slog.LevelError, edgeStreamMissingLine, err, stream)
 		return hookWaited
 	}
-	return runStartStep(startStep{
+	return startStep{
 		logger:            logger,
 		what:              []slog.Attr{stream},
 		replicas:          cfg.NATSReplicas,
@@ -488,9 +497,25 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 		answered:     start.admitted,
 		ends:         func(err error) { endStartOnNATS(err, start) },
 		hooks:        []startHook{edgeStreamMissing},
-	}, func() (*bus.Client, error) {
-		return connectListenerBus(cfg, edge, instance, start)
-	})
+	}
+}
+
+// stepConn is the NATS connection a step's try last opened on, which the step's end closes; nil
+// until a try has opened one.
+type stepConn struct{ conn *nats.Conn }
+
+// close closes the connection, if a try opened one.
+func (c *stepConn) close() {
+	if c.conn != nil {
+		c.conn.Close()
+	}
+}
+
+// storeTry is what a try of openStartStore leaves for its step: the connection it opened on, and
+// that connection's last error before and after the open (bucketRefusal).
+type storeTry struct {
+	stepConn
+	before, after error
 }
 
 // startCredentialRefused reports whether err, the error a try of the main connect ended with
@@ -537,15 +562,27 @@ func endStartOnNATS(err error, start *natsStart) {
 // (nats.JSStreamInvalidConfig, which an ENVOY_SESSION_MAX_AGE below the session bucket's two-minute
 // duplicate window draws, at bus.SetKeyValueMaxAge), and an error the open makes before it asks.
 func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, what string, buckets []string, replicas int, open func(*nats.Conn) (T, error)) T {
+	try := &storeTry{}
+	return runStartStep(startStoreStep(logger, grant, what, buckets, replicas, try), func() (T, error) {
+		try.conn = client.Conn
+		try.before = try.conn.LastError()
+		store, err := open(try.conn)
+		try.after = try.conn.LastError()
+		return store, err
+	})
+}
+
+// startStoreStep is openStartStore's step for the store what names, whose buckets open at
+// replicas copies: a refusal of one of buckets' subjects, read from the try's error or the
+// connection's last error (try, bucketRefusal), is the grant's.
+func startStoreStep(logger *logging.Logger, grant, what string, buckets []string, replicas int, try *storeTry) startStep {
 	named := slog.String("buckets", strings.Join(buckets, ","))
-	var conn *nats.Conn
-	var before, after error
-	return runStartStep(startStep{
+	return startStep{
 		logger:   logger,
 		what:     []slog.Attr{named},
 		replicas: replicas,
 		grantRefusal: func(err error) (error, []slog.Attr) {
-			bucket, violation := bucketRefusal(buckets, err, before, after)
+			bucket, violation := bucketRefusal(buckets, err, try.before, try.after)
 			if violation == nil {
 				return nil, nil
 			}
@@ -557,16 +594,10 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, wh
 		accountLine:  storeBucketAccountStateLine,
 		ends: func(err error) {
 			logger.Error(what+" open failed", named, slog.String("error", err.Error()))
-			conn.Close()
+			try.close()
 			os.Exit(1)
 		},
-	}, func() (T, error) {
-		conn = client.Conn
-		before = conn.LastError()
-		store, err := open(conn)
-		after = conn.LastError()
-		return store, err
-	})
+	}
 }
 
 // openSpentProofBucket opens the spent-proof bucket on client's connection at replicas copies, and
@@ -583,9 +614,18 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, wh
 // an origin ciphertoken.New refuses or a JetStream answer to the request itself among them, ends
 // the process after one ERROR naming it.
 func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *logging.Logger, grant string, tokens *brokerTokens, replicas int, givesBack bool) {
+	opened := &stepConn{}
+	runStartStep(spentProofStep(logger, grant, replicas, opened), func() (struct{}, error) {
+		opened.conn = client.Conn
+		return struct{}{}, tokens.open(ctx, opened.conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
+	})
+}
+
+// spentProofStep is openSpentProofBucket's step: the bucket at replicas copies, whose open the
+// grant refuses as bus.ErrPublishDenied.
+func spentProofStep(logger *logging.Logger, grant string, replicas int, opened *stepConn) startStep {
 	bucket := slog.String("bucket", bus.DPoPProofBucket)
-	var conn *nats.Conn
-	runStartStep(startStep{
+	return startStep{
 		logger:   logger,
 		what:     []slog.Attr{bucket},
 		replicas: replicas,
@@ -601,13 +641,10 @@ func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *loggi
 		accountLine:  spentProofBucketAccountStateLine,
 		ends: func(err error) {
 			logger.Error("spent-proof bucket open failed", bucket, slog.String("error", err.Error()))
-			conn.Close()
+			opened.close()
 			os.Exit(1)
 		},
-	}, func() (struct{}, error) {
-		conn = client.Conn
-		return struct{}{}, tokens.open(ctx, conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
-	})
+	}
 }
 
 // openDeliveryLease opens the listener state bucket and makes machineID's delivery lease over it
@@ -627,15 +664,52 @@ func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *loggi
 // start's wait (natsStart.waitLeft), and one that outlasts it ends the start naming the
 // credential (natsStart.stepFailed). ctx is the start's (openListenerState, dialLease).
 func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) *lease {
+	opened := &stepConn{}
+	return runStartStep(deliveryLeaseStep(replicas, logger, start, opened), func() (*lease, error) {
+		if opened.conn != nil && opened.conn.IsClosed() {
+			opened.conn = nil
+		}
+		if opened.conn == nil {
+			dialled, err := dialLease(ctx, urls, instance)
+			if err != nil {
+				return nil, err
+			}
+			opened.conn = dialled
+			start.admitted()
+		}
+		kv, err := openListenerState(ctx, opened.conn, replicas, listenerStateRequestWait)
+		if err != nil {
+			return nil, err
+		}
+		// One reopen runs at a time (lease.reopenBucket), each after the last has returned, so
+		// the connection needs no lock of its own.
+		reopen := func(ctx context.Context) (bus.KeyValue, error) {
+			if opened.conn.IsClosed() {
+				redialled, err := dialLease(ctx, urls, instance)
+				if err != nil {
+					return bus.KeyValue{}, err
+				}
+				opened.conn = redialled
+			}
+			return openListenerState(ctx, opened.conn, replicas, listenerStateRequestWait)
+		}
+		return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen), nil
+	})
+}
+
+// deliveryLeaseStep is openDeliveryLease's step: the listener state bucket at replicas copies,
+// with two hooks asked before the rule's classes, a grant that refuses the bucket, after which the
+// listener delivers without a lease, and a refused credential, waited out under what is left of
+// the start's wait.
+func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, opened *stepConn) startStep {
 	bucket := slog.String("bucket", bus.ListenerStateBucket)
-	var conn *nats.Conn
 	withoutLease := func(_ *startBackoff, err error) hookAnswer {
 		if !errors.Is(err, errListenerStateRefused) {
 			return hookPass
 		}
 		logger.Error("listener lease unavailable: the NATS user lacks the grant for KV bucket "+bus.ListenerStateBucket+"; delivering without a lease",
 			bucket, slog.String("grant", listenerGrant), slog.String("error", err.Error()))
-		conn.Close()
+		opened.close()
 		return hookStop
 	}
 	credentialWait := func(backoff *startBackoff, err error) hookAnswer {
@@ -654,7 +728,7 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		return hookWaited
 	}
 	failed := startLine{msg: listenerStateOpenFailedLine, attrs: []slog.Attr{bucket}}
-	return runStartStep(startStep{
+	return startStep{
 		logger:       logger,
 		what:         []slog.Attr{bucket},
 		replicas:     replicas,
@@ -664,42 +738,11 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		accountLine:  listenerStateAccountStateLine,
 		ends: func(err error) {
 			logger.Error("listener state bucket open failed", bucket, slog.String("error", err.Error()))
-			if conn != nil {
-				conn.Close()
-			}
+			opened.close()
 			os.Exit(1)
 		},
 		hooks: []startHook{withoutLease, credentialWait},
-	}, func() (*lease, error) {
-		if conn != nil && conn.IsClosed() {
-			conn = nil
-		}
-		if conn == nil {
-			dialled, err := dialLease(ctx, urls, instance)
-			if err != nil {
-				return nil, err
-			}
-			conn = dialled
-			start.admitted()
-		}
-		kv, err := openListenerState(ctx, conn, replicas, listenerStateRequestWait)
-		if err != nil {
-			return nil, err
-		}
-		// One reopen runs at a time (lease.reopenBucket), each after the last has returned, so
-		// conn needs no lock of its own.
-		reopen := func(ctx context.Context) (bus.KeyValue, error) {
-			if conn.IsClosed() {
-				redialled, err := dialLease(ctx, urls, instance)
-				if err != nil {
-					return bus.KeyValue{}, err
-				}
-				conn = redialled
-			}
-			return openListenerState(ctx, conn, replicas, listenerStateRequestWait)
-		}
-		return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen), nil
-	})
+	}
 }
 
 // dialLease dials the delivery lease's own NATS connection for instance (openDeliveryLease), as
@@ -727,6 +770,14 @@ func dialLease(ctx context.Context, urls []string, instance string) (*nats.Conn,
 // nats-server release floor (natsversion.RefusedRelease) is waited out with
 // natsReleaseRefusedLine.
 func openStartConnection[T any](logger *logging.Logger, start *natsStart, failedLine, endedLine, refusedLine string, open func() (T, error)) T {
+	return runStartStep(startConnectionStep(logger, start, failedLine, endedLine, refusedLine), open)
+}
+
+// startConnectionStep is openStartConnection's step: a connection with no copies to ask for, its
+// last try's refused credential (bus.FinalTryRefused), a refused subscription
+// (nats.ErrPermissionViolation), and a server below the release floor, which a hook waits out.
+// Every other failure is tried again with failedLine.
+func startConnectionStep(logger *logging.Logger, start *natsStart, failedLine, endedLine, refusedLine string) startStep {
 	release := func(backoff *startBackoff, err error) hookAnswer {
 		var refused *natsversion.RefusedRelease
 		if !errors.As(err, &refused) {
@@ -737,7 +788,7 @@ func openStartConnection[T any](logger *logging.Logger, start *natsStart, failed
 		return hookWaited
 	}
 	failed := startLine{msg: failedLine}
-	return runStartStep(startStep{
+	return startStep{
 		logger:            logger,
 		credentialRefused: bus.FinalTryRefused,
 		grantRefusal: func(err error) (error, []slog.Attr) {
@@ -757,7 +808,7 @@ func openStartConnection[T any](logger *logging.Logger, start *natsStart, failed
 			os.Exit(1)
 		},
 		hooks: []startHook{release},
-	}, open)
+	}
 }
 
 // grantViolation captures the kind and the subject of the server's refusal of a publish or of a
