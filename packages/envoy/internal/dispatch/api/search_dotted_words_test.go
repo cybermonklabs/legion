@@ -55,9 +55,11 @@ func (f dottedWordsFixture) search(t *testing.T, q, kind, mode string) displaymo
 // A part of an identifier joined by dots and colons is found as Postgres reads that part written
 // alone: `"slub-flushwq-fallible.1"` finds the issue titled with R:DS-wq-queue.slub-flushwq-fallible.1,
 // whose own tokens hold no slub, and `"49755476314"` finds the comment whose URL holds the run's
-// id inside its path token. Each was a zero-result search of a real caller on 2026-12-17.
+// id inside its path token.
 //
-// Negative control: a part no item writes, `"slub-flushwq-fallible.2"` and `"49755476315"`, finds
+// Negative controls, each seen failing: with the trigger's words dropped, as the release before
+// answers, neither search finds its item. A part no item writes,
+// `"slub-flushwq-fallible.2"` and `"49755476315"`, finds
 // nothing, so the rows above are found by their own words and not by a match of any query.
 func TestAPartOfADottedIdentifierIsFoundByItsWords(t *testing.T) {
 	t.Parallel()

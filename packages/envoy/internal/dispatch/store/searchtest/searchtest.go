@@ -34,9 +34,10 @@ func DistinctWords(n int, paragraph string) string {
 // for a document the search column of its latest version with markdown, which document_search
 // holds a copy of. Each text and each vector then hold the words of the text's slash-joined
 // tokens, URLs and dotted runs, after the text on lines of their own and after the vector's
-// lexemes, as search_items' trigger adds them, unless the text already ends with them, and a
-// document's vector holds its name's and its slug's lexemes after those, as the first line of its
-// text writes them. The rows are written apart from the store's own read
+// lexemes, as search_items' trigger adds them, unless the text already ends with them. A
+// document's vector holds its name's and its slug's lexemes, as the first line of its text writes
+// them, added before the words in a call of their own, so a vector the words would take past the
+// 1 MB limit of a tsvector keeps them. The rows are written apart from the store's own read
 // (store.searchItemSources) so that the two do not share a mistake: an issue's spec by its own
 // join of the primary document's latest version, a document's latest version with markdown by a
 // lateral over artifact_versions rather than through document_search, a project by scalar reads
@@ -47,9 +48,13 @@ func DistinctWords(n int, paragraph string) string {
 const ExpectedItemsQuery = `
 	select e.kind, e.id, e.project_key, e.issue_key, e.author, e.written_at, e.node_kind, e.node_id, e.first, e.second,
 	       e.text || case when w.adds then E'\n' || w.words else '' end as text,
-	       case when w.adds or e.kind = 'document'
-	            then search_vector_with_words(e.search::tsvector, concat_ws(E'\n', case when w.adds then w.words end,
-	              case when e.kind = 'document' then split_part(e.text, E'\n', 1) end))
+	       case when w.adds
+	            then search_vector_with_words(
+	                   case when e.kind = 'document'
+	                        then search_vector_with_words(e.search::tsvector, split_part(e.text, E'\n', 1))
+	                        else e.search::tsvector end, w.words)
+	            when e.kind = 'document'
+	            then search_vector_with_words(e.search::tsvector, split_part(e.text, E'\n', 1))
 	            else e.search::tsvector end::text as search
 	  from (
 	select 'issue' as kind, i.key as id, i.project_key as project_key, i.key as issue_key, i.created_by::text as author,

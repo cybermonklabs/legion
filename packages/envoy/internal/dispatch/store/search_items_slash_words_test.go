@@ -52,10 +52,9 @@ func TestSearchSlashWordsAreTheWordsOfTheParsersFileTokens(t *testing.T) {
 		"/usr/bin":                 "usr bin",
 		"theorem-labs/agent-infra": "agent-infra",
 		"https://github.com/cybermonklabs/legion/pull/42": "https github com cybermonklabs legion pull 42",
-		"a well-known node.js note":                       "node js",
-		"half is 1/2":                                     "",
-		"a / b":                                           "",
-		"no slash at all":                                 "",
+		"half is 1/2":     "",
+		"a / b":           "",
+		"no slash at all": "",
 		"see [the PR](https://github.com/x/y/pull/42).":   "github.com/x/y/pull/42\nPR https github com x y pull 42",
 		"done: https://example.com/a/b; then (Spec/Plan)": "example.com/a/b\nSpec Plan\nhttps example com a b",
 	} {

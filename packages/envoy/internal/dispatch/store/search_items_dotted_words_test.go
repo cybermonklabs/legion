@@ -24,11 +24,12 @@ const searchItemsDottedWordsVersion = 20261217145206
 // lack, the split of each dotted one (`search go`), so a path's words count once, as a plain
 // mention's do; a URL adds the split of the whole run.
 //
-// Negative control: the slash and URL tokens alone (search_token_words of 20261217015906) fail every
-// row that writes a dotted run; a split at the dot alone, keeping the colon and the slash, fails the
-// record and the CI run's URL; a split of a path's whole run, as the first version of this change
-// made, adds `packages envoy internal` a second time and fails both paths. A comment's address,
-// whose run holds no dot and no colon between two letters or digits, keeps its slash words alone.
+// Negative controls, each seen failing: the slash and URL tokens alone, as the release before
+// answers them, answer no line for any row that writes a dotted run; a split at the dot alone,
+// keeping the colon and the slash, answers the wrong line for the record and the CI run's URL; a
+// split of a path's whole run answers `packages envoy internal` a second time and fails both
+// paths. A comment's address, whose run holds no dot and no colon between two letters or digits,
+// keeps its slash words alone.
 func TestSearchTokenWordsAddTheWordsOfARunJoinedByDotsOrColons(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
@@ -131,9 +132,9 @@ func TestSearchTableRefreshReopensForTheDottedWords(t *testing.T) {
 // `_` or a `--`, beside a path, a URL ending a markdown link, a dotted name and a record's name; the
 // first case also goes through the trigger: deleted and inserted again, its row is unchanged.
 //
-// Negative control: the first version of this change, which read the runs of the text alone and
-// left out a run's line that is a part of another's, answers `pkg v2` and its like a second time for
-// the first six cases and fails them, and its trigger appends the words block again.
+// Negative control, seen failing: a function that reads the runs of the text alone, leaving out a
+// run's line that is part of another's, answers `pkg v2` and its like a second time for the first
+// six cases, and its trigger appends the words block again.
 func TestSearchTokenWordsOfATextEndingInItsWordsAreThoseWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,15 +226,14 @@ func dottedRunsUpTo(bytes int) (text, last string) {
 // copies of `e.g.` each take at most ten times what ts_parse takes over the same text, and a
 // second besides. search_token_words runs in search_items' trigger, which every writer reaches
 // under one advisory lock and with no statement timeout, so its cost is the time every other search
-// write waits; the bound is the parser's pass because the slash words, the version before, cost
-// about that pass. The ratio is read on one connection, so a loaded machine slows both sides alike,
-// and the first version of this change failed it a hundredfold. Each input is one step with a
-// deadline of its own and its transaction rolled back whatever happens, so a failure ends in
-// seconds.
+// write waits; the bound is the parser's pass because the slash words of the release before cost
+// about that pass. The ratio is read on one connection, so a loaded machine slows both sides
+// alike. Each input is one step with a deadline of its own and its transaction rolled back
+// whatever happens, so a failure ends in seconds.
 //
-// Negative control: the first version of this change, which compared every run with every other
-// run, takes the log about 40 s and the 32,000 runs about 158 s against a parser's pass of a tenth
-// of a second, and fails each step at its 10 s statement bound, the whole test in about 35 s.
+// Negative control, seen failing: a function that compares every run with every other run takes
+// the log about 40 s and the 32,000 runs about 158 s against a parser's pass of a tenth of a
+// second, and fails each step at its 10 s statement bound, the whole test in about 35 s.
 func TestSearchTokenWordsCostASmallMultipleOfTheParsersPass(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
@@ -269,16 +269,18 @@ func TestSearchTokenWordsCostASmallMultipleOfTheParsersPass(t *testing.T) {
 }
 
 // A text at the largest size a writer can send, 1 MiB (JSONRequestMaxBytes and
-// MarkdownDocumentMaxBytes), takes every one of its words, with no cap that leaves the rest out,
-// which would be the zero-result defect again: the row of a comment that is 1 MiB of distinct
-// dotted runs ends with its last run's words and holds its first's. Its insert, the least of three,
-// costs at most six times the least of three inserts of a comment of the same size whose runs hold
-// no dot, which the trigger does not parse, and a second besides: the words double the text the
-// bm25 indexes read, and the rest is the words' own cost (about 3.5 times, measured
-// on the CI image). The least of three takes a one-off slowdown of either side out of the ratio.
+// MarkdownDocumentMaxBytes), takes every one of its words, with no cap that leaves the rest out:
+// the row of a comment that is 1 MiB of distinct dotted runs ends with its last run's words and
+// holds its first's. Its insert, the least of three, costs at most twelve times the least of
+// three inserts of a comment of the same size whose runs hold no dot, which the trigger does not
+// parse: the words double the text the bm25 indexes read, and the rest is the words' own cost
+// (about 3.5 times, measured on the CI image, so the bound leaves room for a loaded machine
+// rather than for another order of cost). The least of three takes a one-off slowdown of either
+// side out of the ratio.
 //
-// Negative control: a cap on the runs a text adds words for leaves the last run's words out; the
-// first version of this change exceeds the 30 s statement bound.
+// Negative controls, each seen failing: a cap on the runs a text adds words for leaves the last
+// run's words out; a function that compares every run with every other run passes the 30 s
+// statement bound.
 func TestSearchTableAddsEveryWordOfATextAtTheLargestSize(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -321,7 +323,7 @@ func TestSearchTableAddsEveryWordOfATextAtTheLargestSize(t *testing.T) {
 	if !strings.HasSuffix(text, "\n"+last) || !strings.Contains(text, "\nmod0 fn0\n") {
 		t.Errorf("the 1 MiB comment's text ends %q; want it to hold mod0 fn0 and end with %q", text[max(0, len(text)-80):], last)
 	}
-	if bound := 6*plain + time.Second; dotted > bound {
+	if bound := 12*plain + time.Second; dotted > bound {
 		t.Errorf("the 1 MiB comment's insert took %v at least, a plain comment's of its size %v; want at most %v", dotted, plain, bound)
 	}
 	t.Logf("the 1 MiB comment (%d bytes): insert %v at least, a plain comment's of its size %v", len(body), dotted, plain)

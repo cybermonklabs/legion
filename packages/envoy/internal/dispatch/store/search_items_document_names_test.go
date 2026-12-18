@@ -2,12 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 )
-
-// The migration that adds a document's name and slug to its row's vector, which reopens the
-// refresh's record.
-const searchItemsDocumentNameLexemesVersion = 20261217152137
 
 // A document's row holds its name's and its slug's lexemes in its vector, read from the first line
 // of its text, which its source writes from its artifacts row, so a query of a document's file name
@@ -19,9 +17,10 @@ const searchItemsDocumentNameLexemesVersion = 20261217152137
 // empty name field, its source's text and its source's vector still holds them. Every row is the
 // one the design's expression gives.
 //
-// Negative control: the trigger without the name and slug (search_items_add_words of
-// 20261217145206) fails both matches and the expectation; one that reads the row's name field
-// fails the row written with an empty name.
+// Negative controls, each seen failing: a trigger that adds the words alone, as the release before
+// does, answers no match for the name or the slug and fails the expectation; one that reads the
+// row's name field in place of the text's first line answers no match for the row written with an
+// empty name field.
 func TestSearchTableVectorHoldsADocumentsNameAndSlug(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,24 +58,69 @@ func TestSearchTableVectorHoldsADocumentsNameAndSlug(t *testing.T) {
 	}
 }
 
-// The migration that adds a document's name and slug to its vector reopens the refresh, so the
-// document rows written before it take them: a database whose search table holds a row and whose
-// refresh had finished reads not done after it, with no cursor.
+// A document whose markdown's own vector stands near the 1 MB limit of a tsvector, and whose
+// markdown writes thousands of dotted runs, keeps its name and its slug in its row's vector: the
+// trigger adds them in a call of their own, before the words', so the words' call answering the
+// vector unchanged (search_vector_with_words past the limit) costs the words alone. The row is
+// then stored as it is: inserted again, as a data-only restore inserts it, it is unchanged.
 //
-// Negative control: the migration without its update of search_items_refresh leaves the record
-// done.
-func TestSearchTableRefreshReopensForTheDocumentNames(t *testing.T) {
+// Negative control, seen failing: a trigger that adds the name and the words in one call, as the
+// first form of this change did, answers the vector unchanged for this document, so its vector
+// holds neither the name nor the slug, and a restore of the stored row, whose words are already
+// its text's, adds the name alone and changes the row.
+func TestSearchTableKeepsADocumentsNameInANearLimitVector(t *testing.T) {
 	t.Parallel()
-	before := migrationBefore(t, searchItemsDocumentNameLexemesVersion)
-	store := openMigratedTestStore(t, before)
-	seedSearchItemsExec(t, store, "a row and a finished refresh", `
-		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, name, text, search)
-		values ('issue', 'SRCH-1', 'SRCH', 'SRCH-1', now(), 'issue', 'SRCH-1', 'srch 1 notes', 'SRCH-1 Notes',
-		        to_tsvector('english', 'SRCH-1 Notes'));
-		update search_items_refresh set kind = 'message', id = 'zzz', done = true, completed_at = now()`)
-	migrateAbove(t, store, before, searchItemsDocumentNameLexemesVersion)
-	if kind, id, done, completed := searchItemsRefreshRecord(t, store); done || completed || kind != "" || id != "" {
-		t.Fatalf("the refresh's record = (%q, %q, done %v, completed_at set %v), want open with no cursor",
-			kind, id, done, completed)
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	f := seedSearchItems(t, store)
+	// A markdown of distinct dotted runs, long enough that its vector and its words together pass
+	// the limit: each run adds its own lexemes, and the words add as many again.
+	var markdown strings.Builder
+	for index := range 60000 {
+		fmt.Fprintf(&markdown, "the module mod%d.fn%d ran\n", index, index)
+	}
+	seedSearchItemsVersion(t, store, f.projectDocument, 3, markdown.String())
+	drainSearchItems(t, store)
+
+	var byName, bySlug, wordsFit bool
+	if err := store.Pool.QueryRow(ctx, `
+		select search @@ plainto_tsquery('english', 'infra-controller.md'),
+		       search @@ plainto_tsquery('english', 'infra-controller-md'),
+		       search @@ plainto_tsquery('english', 'mod0 fn0')
+		  from search_items where kind = 'document' and id = $1`, f.projectDocument).Scan(&byName, &bySlug, &wordsFit); err != nil {
+		t.Fatalf("read the project document's row: %v", err)
+	}
+	if !byName || !bySlug {
+		t.Errorf("the near-limit document's vector matches its name %v and its slug %v; want both", byName, bySlug)
+	}
+	if wordsFit {
+		t.Errorf("the near-limit document's vector holds the added words, so this fixture no longer passes the limit and proves nothing")
+	}
+	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	const columns = `kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search`
+	if _, err := tx.Exec(ctx, `create temporary table stored on commit drop as
+		select `+columns+` from search_items where kind = 'document' and id = $1`, f.projectDocument); err != nil {
+		t.Fatalf("keep the stored row: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `delete from search_items where kind = 'document' and id = $1`, f.projectDocument); err != nil {
+		t.Fatalf("delete the row: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into search_items (`+columns+`) select `+columns+` from stored`); err != nil {
+		t.Fatalf("insert the stored row again: %v", err)
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, `
+		select (a.text, a.search, a.name) = (s.text, s.search, s.name)
+		  from stored s join search_items a using (kind, id)`).Scan(&same); err != nil {
+		t.Fatalf("compare the rows: %v", err)
+	}
+	if !same {
+		t.Error("the near-limit document's row changed when it was inserted again")
 	}
 }

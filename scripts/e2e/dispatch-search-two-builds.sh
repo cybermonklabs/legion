@@ -60,8 +60,10 @@
 #                    slash-joined token, a URL or a run joined by a dot or a colon), so its vector
 #                    holds no word of the query and only the meaning leg reaches it: the dev
 #                    embedder splits a text at every character that is neither a letter nor a
-#                    digit. A file name such as quasar.go no longer serves: the search table adds
-#                    its words (`quasar go`), and the keyword leg finds it. Measured against these
+#                    digit. A file name does not serve as that third issue: the search table adds
+#                    the words of a dotted run (`quasar go`), so the keyword leg finds one, and
+#                    the case then reads no difference between the two legs.
+#                    Measured against these
 #                    binaries, the full search answers all three issues and keywords_only=true the
 #                    first two alone. This is the signal because it is the one thing the answer
 #                    exposes that the member changes: the member leaves the answer's own filters
