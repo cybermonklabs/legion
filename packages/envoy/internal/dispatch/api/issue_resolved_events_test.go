@@ -14,9 +14,13 @@
 // read the event log as the store holds it, as events_test.go does.
 //
 // The plan's decision 20 builds E1's conditional row, a reader who cannot see a project reading
-// an event of it with no inherited priority, only where an issue read calls access.Resolve or
-// access.VisibleProjectsSQL, INFRA-3862's read rule. No issue read calls either, so this file
-// holds no such row, as issue_resolved_priority_test.go holds none of R2's, R4's and R5's.
+// an event of it with no inherited priority, only where an issue read holds what it answers to the
+// projects its reader sees, INFRA-3862's read rule. Issue reads call access.Resolve, and so send
+// access.VisibleProjectsSQL, only to hold what they answer of the reference graph - their backlink
+// counts and an issue's references - to the projects the caller reads (readerViewing,
+// issueClosure). None holds the issue, its events or the priority it resolves to those projects,
+// so this file holds no such row, as issue_resolved_priority_test.go holds none of R2's, R4's and
+// R5's.
 //
 // The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api

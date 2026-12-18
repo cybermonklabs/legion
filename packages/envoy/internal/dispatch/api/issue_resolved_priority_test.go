@@ -15,8 +15,11 @@
 //
 // The plan's decision 20 builds J1's clause that a reader who cannot see the project of the issue
 // a priority comes from gets none, and with it the conditional rows of R2, R4 and R5, only where
-// an issue read calls access.Resolve or access.VisibleProjectsSQL, INFRA-3862's read rule. No issue
-// read calls either, so this file holds none of those rows.
+// an issue read holds what it answers to the projects its reader sees, INFRA-3862's read rule.
+// Issue reads call access.Resolve, and so send access.VisibleProjectsSQL, only to hold what they
+// answer of the reference graph - their backlink counts and an issue's references - to the
+// projects the caller reads (readerViewing, issueClosure). None holds the issue, its parent chain
+// or the priority it resolves to those projects, so this file holds none of those rows.
 //
 // The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
