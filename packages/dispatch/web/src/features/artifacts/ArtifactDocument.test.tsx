@@ -1,5 +1,6 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS, itemFromSearch } from "@legion/contracts";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -24,7 +25,14 @@ import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDocument } from "./ArtifactDocument";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 answerTextReadsWithTheSeededText();
 
@@ -200,6 +208,7 @@ function documentClient(document: Artifact): QueryClient {
   queryClient.setQueryData(["artifact", document.id, "text"], {
     markdown: "The live document",
     version: null,
+    unsettled: true,
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["user-state"], {});
@@ -249,7 +258,9 @@ test("a `?comment=` that writes its id whole selects the comment with nothing re
   const { view } = renderDocument({ path: `/issues/CORE-1/spec?comment=${WHOLE_COMMENT}` });
 
   try {
-    await waitFor(() => expect(listComments).toHaveBeenCalledWith("CORE-1", specArtifact.id));
+    await waitFor(() =>
+      expect(listComments.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", specArtifact.id])
+    );
     await screen.findByLabelText("Document editor");
     // The one read the whole id makes is the document's own comment list: nothing is resolved
     // for it and the address is left as the reader wrote it.
@@ -274,7 +285,7 @@ test("a `?ask=` that writes its id whole reads the ask under it with nothing res
   });
 
   try {
-    await waitFor(() => expect(getAsk.mock.calls).toEqual([[WHOLE_ASK]]));
+    await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toEqual([WHOLE_ASK]));
     expect(getReferences).not.toHaveBeenCalled();
     expect(route()).toBe(`/projects/CORE/documents/plan-md?ask=${WHOLE_ASK}`);
   } finally {
@@ -346,7 +357,7 @@ test("a project document's `?ask=` written short reads the ask under its whole i
     await waitFor(() => expect(route()).toBe(`/projects/CORE/documents/plan-md?ask=${WHOLE_ASK}`));
     expect(getReferences).toHaveBeenCalledWith(reference);
     // The ask is read under the whole id alone: a prefix is no key anything is cached under.
-    await waitFor(() => expect(getAsk.mock.calls).toEqual([[WHOLE_ASK]]));
+    await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toEqual([WHOLE_ASK]));
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -401,25 +412,28 @@ test("an ambiguous `?comment=` lists the matches instead of the document", async
 test.each([
   ["written short", SHORT_COMMENT, true],
   ["written whole", UNKNOWN_COMMENT, false],
-])("a `?comment=` %s that names nothing leaves the document as an unknown id does", async (_name, id, resolves) => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
-    new ApiError(404, { code: "NOT_FOUND", error: `no comment at ${id}` })
-  );
-  const listComments = spyOn(api, "listComments").mockResolvedValue([
-    anchoredComment(OTHER_COMMENT),
-  ]);
-  const { view } = renderDocument({ path: `/issues/CORE-1/spec?comment=${id}` });
+])(
+  "a `?comment=` %s that names nothing leaves the document as an unknown id does",
+  async (_name, id, resolves) => {
+    const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+      new ApiError(404, { code: "NOT_FOUND", error: `no comment at ${id}` })
+    );
+    const listComments = spyOn(api, "listComments").mockResolvedValue([
+      anchoredComment(OTHER_COMMENT),
+    ]);
+    const { view } = renderDocument({ path: `/issues/CORE-1/spec?comment=${id}` });
 
-  try {
-    await screen.findByLabelText("Document editor");
-    await waitFor(() => expect(listComments).toHaveBeenCalled());
-    expect(screen.queryByText("Several items match that link")).not.toBeInTheDocument();
-    // The address is left as written: there is no whole id to replace it with.
-    expect(route()).toBe(`/issues/CORE-1/spec?comment=${id}`);
-    expect(getReferences.mock.calls.length > 0).toBe(resolves);
-  } finally {
-    view.unmount();
-    listComments.mockRestore();
-    getReferences.mockRestore();
+    try {
+      await screen.findByLabelText("Document editor");
+      await waitFor(() => expect(listComments).toHaveBeenCalled());
+      expect(screen.queryByText("Several items match that link")).not.toBeInTheDocument();
+      // The address is left as written: there is no whole id to replace it with.
+      expect(route()).toBe(`/issues/CORE-1/spec?comment=${id}`);
+      expect(getReferences.mock.calls.length > 0).toBe(resolves);
+    } finally {
+      view.unmount();
+      listComments.mockRestore();
+      getReferences.mockRestore();
+    }
   }
-});
+);

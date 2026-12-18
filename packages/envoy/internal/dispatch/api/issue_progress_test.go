@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // progressOf reads an issue's progress object off GET /api/v1/issues/{key}.
@@ -41,10 +42,24 @@ func wantNull(t *testing.T, what string, got *model.ProgressCount) {
 	}
 }
 
+// reconcileTaskProgress runs one task progress reconciliation pass of service and answers what it
+// returned. The pass runs on a goroutine of its own, on a context the test's cleanup cancels, and
+// the wait for its return has one bound, the test binary's deadline less testwait's margin, so a
+// pass that never returns fails the test by name and is then stopped.
+func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	testcleanup.Add(t, cancel)
+	returned := make(chan bool, 1)
+	go func() { returned <- service.ReconcileTaskProgress(ctx) }()
+	return testwait.Receive(t, "the task progress reconciliation pass to return", returned)
+}
+
 // The issue read carries the task counts of the spec seeded at creation, nested items included,
 // and null for a spec with no task list; a spec with no task item at all counts the same as one
 // never counted.
 func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	withTasks := createInteractionIssue(t, handler, "TEST", "With tasks",
 		"Plan\n\n- [x] one\n- [ ] two\n  - [x] nested\n- plain item\n")
@@ -62,6 +77,7 @@ func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
 // box instead of writing `[x]` as text, and the settlement that versions the edit recounts the
 // issue; a `[x] ` written over a plain list item or a paragraph stays literal text.
 func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ticking", "- [ ] write it\n- [ ] test it\n\nA paragraph.\n\n- plain\n")
 	wantCount(t, "tasks before", progressOf(t, handler, issue.Key).Tasks, 0, 2)
@@ -116,11 +132,13 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 
 // An upload that replaces the spec recounts the issue in the upload's own transaction.
 func TestIssueProgressFollowsSpecUpload(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Uploaded", "- [ ] one\n")
 	wantCount(t, "tasks before", progressOf(t, handler, issue.Key).Tasks, 0, 1)
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [ ] three\n",
+		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
 		t.Fatalf("upload spec: status=%d body=%s", uploaded.Code, uploaded.Body.String())
@@ -129,6 +147,7 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 
 	cleared := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": "No more tasks.\n",
+		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	if cleared.Code != http.StatusCreated && cleared.Code != http.StatusOK {
 		t.Fatalf("upload spec: status=%d body=%s", cleared.Code, cleared.Body.String())
@@ -140,6 +159,7 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 // and follows a child's status at once; a grandchild counts toward its parent alone. The list,
 // the page and the pinned list carry the same object.
 func TestIssueProgressCountsDirectChildren(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	root := createInteractionIssue(t, handler, "TEST", "Root", "- [ ] root task\n")
 	createChild := func(title, parent string) string {
@@ -209,6 +229,7 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 // wrote no count (the task a deploy replaces); it leaves current rows alone and finds nothing on
 // a second pass.
 func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	counted := createInteractionIssue(t, handler, "TEST", "Counted", "- [x] a\n- [ ] b\n")
 	uncounted := createInteractionIssue(t, handler, "SECOND", "Uncounted", "- [x] c\n- [x] d\n- [ ] e\n")
@@ -234,32 +255,27 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	wantNull(t, "uncounted tasks before the pass", progressOf(t, handler, uncounted.Key).Tasks)
 	wantCount(t, "stale tasks before the pass", progressOf(t, handler, stale.Key).Tasks, 0, 1)
 
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	deps.Docs.(*docs.Service).ReconcileTaskProgress(runCtx)
+	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	wantCount(t, "counted", progressOf(t, handler, counted.Key).Tasks, 1, 2)
 	wantCount(t, "uncounted", progressOf(t, handler, uncounted.Key).Tasks, 2, 3)
 	wantNull(t, "empty", progressOf(t, handler, empty.Key).Tasks)
 	wantCount(t, "stale, recounted from version 2", progressOf(t, handler, stale.Key).Tasks, 2, 3)
 	var remaining int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from issues i where i.tasks_version is distinct from (
-			select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
-			where a.issue_key = i.key and a.is_primary)
-	`).Scan(&remaining); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues i where `+docs.TaskProgressDrift).Scan(&remaining); err != nil {
 		t.Fatalf("count drift: %v", err)
 	}
 	if remaining != 0 {
 		t.Fatalf("drifted issues after the pass = %d, want 0", remaining)
 	}
-	deps.Docs.(*docs.Service).ReconcileTaskProgress(runCtx)
+	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
 	wantCount(t, "uncounted after a second pass", progressOf(t, handler, uncounted.Key).Tasks, 2, 3)
 }
 
 // A pass drains a backlog wider than one batch: the first start after the deploy finds every
 // issue uncounted, and more than taskProgressBatch of them must not wait five minutes per fifty.
 func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	// 60 issues with a one-item task list; a batch is 50, so one pass needs two batches. Created
@@ -296,9 +312,7 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 		t.Fatalf("cleared rows = %d, want %d", drifted, issues)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	deps.Docs.(*docs.Service).ReconcileTaskProgress(runCtx)
+	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	var remaining int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = 'MANY' and tasks_version is null`).Scan(&remaining); err != nil {
@@ -309,4 +323,86 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	}
 	wantCount(t, "first issue", progressOf(t, handler, keys[0]).Tasks, 1, 2)
 	wantCount(t, "last issue", progressOf(t, handler, keys[issues-1]).Tasks, 1, 2)
+}
+
+// A read at a cut counts the spec's version at the cut again whenever the stored count names a
+// later version, whatever the stamp of that later version says: the stamp table is read as it
+// stands now (asof.MachineryTables), and a stamp vouches for the count of the version it names
+// alone. The present read and list give the count the upload stored and stamped of the spec's
+// version after the cut; the read and list at the cut give the count of the version at the cut,
+// which is not zero and differs from it.
+func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	ctx := context.Background()
+	settle := func() {
+		t.Helper()
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+	}
+	const project = "CUTP"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
+	issue := asOfIssue(t, handler, map[string]any{
+		"project": project, "title": "Counted at the cut", "spec": "- [x] one\n- [ ] two\n",
+	})
+	settle()
+	var versionAtCut int
+	if err := database.Pool.QueryRow(ctx, `select tasks_version from issues where key = $1`, issue.Key).Scan(&versionAtCut); err != nil {
+		t.Fatalf("read the count's version before the cut: %v", err)
+	}
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n",
+		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
+	}, "alice")
+	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
+		t.Fatalf("upload spec: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	settle()
+
+	// The upload counted its version and stamped the count with that version and this build's
+	// rule, so the present count is current: the stamp is one that would vouch for a count.
+	var counted, stamped int
+	var rule string
+	var drifted bool
+	if err := database.Pool.QueryRow(ctx, `
+		select i.tasks_version, r.counted_version, r.rule, `+docs.TaskProgressDrift+`
+		from issues i join issue_task_progress_rules r on r.issue_key = i.key
+		where i.key = $1
+	`, issue.Key).Scan(&counted, &stamped, &rule, &drifted); err != nil {
+		t.Fatalf("read the stored count's stamp: %v", err)
+	}
+	if counted <= versionAtCut || stamped != counted || rule != docs.TaskProgressRule || drifted {
+		t.Fatalf("the stored count names version %d, stamped %d by rule %q (drift %t); want a version past the cut's %d, stamped with it by %q and current",
+			counted, stamped, rule, drifted, versionAtCut, docs.TaskProgressRule)
+	}
+
+	wantCount(t, "the present read", progressOf(t, handler, issue.Key).Tasks, 3, 4)
+	wantCount(t, "the present list", listedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
+	atCut := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
+	if atCut.Code != http.StatusOK {
+		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
+	}
+	wantCount(t, "the read at the cut", decodeBody[struct {
+		Progress model.IssueProgress `json:"progress"`
+	}](t, atCut).Progress.Tasks, 1, 2)
+	wantCount(t, "the list at the cut", listedTasks(t, handler, withAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
+}
+
+// listedTasks is progress.tasks of the issue key in the unpaged listing target answers.
+func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.ProgressCount {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	for _, listed := range decodeBody[[]model.IssueSummary](t, response) {
+		if listed.Key == key {
+			return listed.Progress.Tasks
+		}
+	}
+	t.Fatalf("GET %s lists no %s", target, key)
+	return nil
 }

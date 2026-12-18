@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"regexp"
@@ -50,17 +51,22 @@ const searchTermStatsLease = "search-term-stats"
 
 // relatedQOpener is the related-item check's q in place of search's (searchQOpener): the chosen
 // lexemes as a tsquery already built (relatedTerms.TSQuery), never re-stemmed through
-// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, and none of
-// search's three filters, which this check never narrows by. It names search's own columns so the
-// two bodies it shares with search read one q whichever opener wrote it.
+// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, none of
+// search's three filters, which this check never narrows by. The caller's viewer is at $seen+1,
+// following the acting credential at $seen; every arm holds its rows' projects to that viewer
+// (searchReadable). It names search's own columns so the two bodies it shares with search read
+// one q whichever opener wrote it.
 // The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
-const relatedQOpener = `
+func relatedQOpener(seen int) string {
+	return fmt.Sprintf(`
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
-                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
-`
+                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
+                  $%d::jsonb as viewer),
+`, seen+1)
+}
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
-// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegsSQL scopes
+// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
 // it: an issue, each doc artifact's row in document_search (the vector of the version search
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.
@@ -489,11 +495,9 @@ type relatedTerms struct {
 // relatedTermsSQL reads, for every lexeme of the text, its frequency there (tf), its df from the
 // project's statistics, and its surface word in the title, in one statement.
 //
-// The text is tokenized as a document version's vector is built (0087_search_vector_bound):
-// search_text, then ask blocks stripped, then search_vector, in that order, so its lexemes are the
-// ones stored vectors hold: stripping a block first can join the underscore runs either side of it
-// into one search_text breaks, which the stored vector holds unbroken. Each lexeme's tf is its
-// position count.
+// The text is tokenized as a document version's vector is built (20261121060636): the ask blocks
+// removed and then search_text, both through search_document_text, and then search_vector, so its
+// lexemes are the ones stored vectors hold. Each lexeme's tf is its position count.
 //
 // df is null for a lexeme the statistics do not hold, and for every lexeme when the project has
 // no totals row; the caller probes those. Otherwise it is ndoc less the excluded owner's items
@@ -516,7 +520,7 @@ type relatedTerms struct {
 // artifact id (null for none), $5 the title.
 const relatedTermsSQL = `
 with body as (
-  select regexp_replace(search_text($2::text), '(?s):::ask\{.*?:::', '', 'g') as text
+  select search_document_text($2::text) as text
 ),
 text_lexemes as (
   select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
@@ -596,7 +600,8 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out
-// every such item.
+// every such item. A document its delete marked is no item the check can offer (search's
+// document arms leave it out), so it answers no lexeme.
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
@@ -610,6 +615,7 @@ select p.lexeme from probe p
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id
                 where a.kind = 'doc' and a.project_key = $1
+                  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
     or exists (select 1 from comments c
                  left join issues i on i.key = c.issue_key

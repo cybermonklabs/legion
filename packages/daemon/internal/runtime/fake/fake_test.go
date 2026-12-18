@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func spec(token claim.Token) runtime.SpawnSpec {
@@ -56,7 +58,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := fake.AdoptWorkingCopy(ctx, locator, identity); err != nil {
+	if err := fake.AdoptWorkingCopy(ctx, locator, identity, "legion/LEGION-208.d"); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 
@@ -93,8 +95,8 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		calls[6].Known[1].Claim != suspended || calls[6].Known[1].Locator != nil {
 		t.Errorf("reconcile recorded known %+v", calls[6].Known)
 	}
-	if calls[7].Identity != identity {
-		t.Errorf("adopt recorded identity %+v, want %+v", calls[7].Identity, identity)
+	if calls[7].Identity != identity || calls[7].Branch != "legion/LEGION-208.d" {
+		t.Errorf("adopt recorded identity %+v and branch %q, want %+v and legion/LEGION-208.d", calls[7].Identity, calls[7].Branch, identity)
 	}
 	if of := fake.CallsOf("Release"); len(of) != 2 || of[1].Released.Claim != suspended {
 		t.Errorf("CallsOf(Release): %+v", of)
@@ -258,6 +260,32 @@ func TestProbeAnswersTheScriptedVerdictOrTheScriptedFailure(t *testing.T) {
 	}
 }
 
+// A probe scripted for one claim answers a probe of that claim alone, before the shared script. So
+// a test that ends one claim's process hands its answer to no other claim's probe.
+func TestAProbeScriptedForOneClaimAnswersThatClaimAlone(t *testing.T) {
+	ctx := context.Background()
+	fake := NewRuntime()
+	ended, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-tester"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	other, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-reviewer"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	fake.ScriptProbeOf(ended.Claim, ProbeResult{Kind: runtime.Gone})
+	fake.ScriptProbe(ProbeResult{Kind: runtime.Uncertain})
+	if got, err := fake.Probe(ctx, other); err != nil || got.Kind != runtime.Uncertain {
+		t.Fatalf("the probe of %s = %+v, %v; want the shared script's %s, never the answer scripted for %s", other.Claim, got, err, runtime.Uncertain, ended.Claim)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Gone {
+		t.Fatalf("the probe of %s = %+v, %v; want %s, its own script's answer", ended.Claim, got, err, runtime.Gone)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Alive {
+		t.Fatalf("the probe of %s once both scripts are spent = %+v, %v; want %s", ended.Claim, got, err, runtime.Alive)
+	}
+}
+
 func TestAScriptedFailureReachesTheMethodItWasSetOn(t *testing.T) {
 	ctx := context.Background()
 	fake := NewRuntime()
@@ -292,7 +320,7 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := []string{"image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
@@ -334,6 +362,75 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	}
 }
 
+// A round's own replacement takes the pod, not the claim or issue it was made through: every claim
+// recorded in that pod reads drifted from nothing from then on, as the Sandbox runtime reads the
+// drift of every claim of a pod off its one Sandbox, which the round's replacement suspended under
+// its own mark. That holds for a ReplacePod that replaced the pod, for one whose suspension landed
+// before its error, for a ReplaceIssuePod, and for a launch whose RoundPodEnds answered yes. A claim
+// in another pod still reads its script.
+// Before this, a claim the call did not name kept reading the replaced pod's drift, and a sweep
+// after the round's end opened the round again over the pod its replacement took
+// (TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound, in internal/daemon).
+func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing.T) {
+	inPod := func(token claim.Token, pod string) runtime.Locator {
+		return runtime.Locator{
+			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+			Sandbox: &runtime.SandboxLocator{
+				Namespace: "legion", Name: "legion-omp-legion-208", PodUID: pod, Container: "roles", Generation: 1,
+			},
+		}
+	}
+	landed := errors.New("the pod outlived the replacement's wait")
+	for _, tc := range []struct {
+		name    string
+		replace func(*Runtime, runtime.Locator) error
+		want    error
+	}{
+		{"a_ReplacePod_that_replaced_it", func(fake *Runtime, l runtime.Locator) error {
+			return fake.ReplacePod(context.Background(), runtime.Known{Claim: l.Claim, Locator: &l}, stillDue)
+		}, nil},
+		{"a_ReplacePod_whose_suspension_landed", func(fake *Runtime, l runtime.Locator) error {
+			fake.FailReplacePodAfterItsSuspension(landed)
+			return fake.ReplacePod(context.Background(), runtime.Known{Claim: l.Claim, Locator: &l}, stillDue)
+		}, landed},
+		{"a_ReplaceIssuePod", func(fake *Runtime, l runtime.Locator) error {
+			return fake.ReplaceIssuePod(context.Background(), "LEGION-208", l.Sandbox.PodUID, stillDue)
+		}, nil},
+		{"a_launch_whose_round_is_over", func(fake *Runtime, l runtime.Locator) error {
+			fake.RoundPodEnds = func(context.Context, claim.Token, string) (bool, error) { return true, nil }
+			fake.ScriptSpawn(SpawnResult{Locator: l})
+			moved, err := fake.Spawn(context.Background(), spec(l.Claim))
+			if err == nil && moved.Sandbox.PodUID == l.Sandbox.PodUID {
+				return fmt.Errorf("the launch came up in %s, the pod its round replaced", moved.Sandbox.PodUID)
+			}
+			return err
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fake := NewRuntime()
+			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
+			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
+			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
+			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
+			for _, l := range []runtime.Locator{through, beside, elsewhere} {
+				fake.ScriptPodDrift(l.Claim, reasons...)
+			}
+			if err := tc.replace(fake, through); !errors.Is(err, tc.want) {
+				t.Fatalf("replace the pod: %v, want %v", err, tc.want)
+			}
+			for _, l := range []runtime.Locator{through, beside} {
+				if got, err := fake.PodDrift(ctx, runtime.Known{Claim: l.Claim, Locator: &l}); err != nil || len(got) > 0 {
+					t.Fatalf("%s, a claim of the pod the round's replacement took, still reads %q, %v; want drifted from nothing", l.Claim, got, err)
+				}
+			}
+			if got, err := fake.PodDrift(ctx, runtime.Known{Claim: elsewhere.Claim, Locator: &elsewhere}); err != nil || !slices.Equal(got, reasons) {
+				t.Fatalf("%s, a claim of another pod, reads %q, %v; want its script %q", elsewhere.Claim, got, err, reasons)
+			}
+		})
+	}
+}
+
 // A ReplacePod over a pod the runtime finds no longer there answers nil as the Sandbox runtime
 // does, without asking due: the last word is asked only of a pod there is to replace. It records
 // a ReplacePodNoPod call and no ReplacePod one, and leaves the claim's drift as it was. Cleared,
@@ -345,7 +442,8 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fake.ScriptPodDrift(drifted.Claim, "image")
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
 	due := func(context.Context) error { asked++; return nil }
@@ -363,7 +461,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if calls := fake.CallsOf("ReplacePodNoPod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim {
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
-	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, []string{"image"}) {
+	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
 		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
 	}
 
@@ -407,7 +505,7 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := conn.AdoptWorkingCopy(ctx, identity, 30*time.Second); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, identity, "", 30*time.Second); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	adoptions := conn.Adoptions()
@@ -507,3 +605,56 @@ func TestReleaseResumeAndTheSweepRefuseALocatorOfAnotherClaim(t *testing.T) {
 // replacement is due, so the runtime goes on. The parameter is required, since a replacement is
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
+
+// Conn.StartAtBranch holds the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start — an empty merged head or one that is no
+// commit id — is a bug the fake names rather than a start it records.
+func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	conn := NewConn()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	conn.SetStartAtBranch(answer)
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := conn.StartAtBranch(context.Background(), good, runtime.StartAtBranchTimeout); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != good {
+		t.Fatalf("starts recorded %+v, want only the valid one", asked)
+	}
+}
+
+// Runtime.StartAtBranch holds the start to the same rule (shimwire.StartAtBranch.Validate): a
+// malformed start — an empty merged head or one that is no commit id — answers ErrMalformedFrame and
+// is not recorded, as the wire would answer it.
+func TestRuntimeStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	rt := NewRuntime()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	rt.ScriptStartAtBranch(answer)
+	loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: "legion-omp-LEGION-208-tester", Incarnation: "pod/1"}
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := rt.StartAtBranch(context.Background(), loc, good); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := rt.StartAtBranch(context.Background(), loc, bad); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if methods := rt.Methods(); !slices.Equal(methods, []string{"StartAtBranch"}) {
+		t.Fatalf("methods recorded %v, want only the valid start", methods)
+	}
+}

@@ -42,7 +42,7 @@ agent machine, `agent-secrets-helper` for `alice@example.com` under the hostname
 machine. It prints the addresses, then waits; Ctrl-C stops everything it started and drops the
 broker's database.
 
-It needs `go`, `bun`, `python3`, `psql`, `curl`, `openssl`, `setsid`, and passwordless `sudo` with
+It needs `go`, `bun`, `python3`, `psql`, `curl`, `openssl`, and passwordless `sudo` with
 `unshare` and `setpriv`. Its one input, `DATABASE_URL`, names a Postgres database on this machine
 that it may empty, as the e2e harness requires: a `postgres://` URL whose host is a loopback name
 or address or a unix socket directory. The rig refuses any other before it runs a single `psql`,
@@ -108,9 +108,10 @@ request's command ran with the secret.
 
 The current `inbox-credential-request.png`, `credential-request.png` and
 `credential-request-approved.png` were taken instead from Dispatch's browser harness, which runs
-the real broker page (`packages/dispatch/e2e/run-broker.sh`), at this config's viewport and scale,
-on a machine without the `sudo` the rig's agent machine needs; their request is a pod's request
-for the harness's `ALICE_DEPLOY_KEY`. A rig run replaces them with the `DEMO_API_KEY` request.
+the real broker page (`packages/dispatch/e2e/run-broker.sh`), at the viewport and scale
+`screenshots.spec.ts` sets (1280 by 800 at device scale factor 2), on a machine without the `sudo`
+the rig's agent machine needs; their request is a pod's request for the harness's
+`ALICE_DEPLOY_KEY`. A rig run replaces them with the `DEMO_API_KEY` request.
 
 ## The walkthrough
 

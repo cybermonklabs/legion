@@ -29,12 +29,12 @@ import (
 // pushing its own commits; pull_requests:write is the pull request, its comments and its reviews;
 // actions:write is `gh run rerun`, a re-run being a write even though the role only reads what it
 // produces; metadata:read is every read of the repository itself, which GitHub requires of any
-// token. checks and statuses are the check runs and commit statuses of a head, and differ by App:
-// the review App's set asks for checks:write, its reviewer creating the check runs, and
-// statuses:read, because its roles read the commit statuses of a head, where the implement App's
-// asks for checks:read, what its roles read of those check runs, and statuses:write, which is what
-// the implement App declares. No role of either App posts a commit status: a tester's verdict is a
-// check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
+// token. Both Apps' roles read checks and statuses; Dispatch alone writes the verification check.
+//
+// workflows:write is in both sets because a role of either App may push a commit that touches
+// `.github/workflows`, and the review App's architect queues pull requests (GraphQL
+// `enqueuePullRequest`), which GitHub refuses from an App token without it when the pull
+// request's diff changes a file there, whichever App pushed that file.
 //
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release
@@ -59,42 +59,45 @@ import (
 // Repository projects and packages are in neither set, though both Apps' installations hold
 // them: Legion writes no project and no package.
 //
-// security_events is the code-scanning alerts of the repository, and it differs by App as checks
-// does: the review App's set asks for write and the implement App's for read, its roles reading
+// security_events is the code-scanning alerts of the repository: the review App's set asks for
+// write and the implement App's for read, its roles reading
 // which alerts stand on a head. The write is what a dismissal of an alert whose code is right
 // needs, and the set is keyed by App rather than by workflow role, so the token serves every role
-// the review App mints for — architect, planner, tester and reviewer (AppRoleFor, identity.go) —
-// and each of them can dismiss an alert, upload SARIF or delete an analysis. A dismissal names
-// the App in its dismissed_by, whichever of those roles made it, so which role acted is readable
-// only where the comment the dismissal carries says so; an upload or a deletion leaves neither.
+// the review App mints for — architect, planner, tester, reviewer, acceptance, each role the
+// deployment defines whose github_app is review (its default) and each role of an issue's plan of
+// any type but implementation (AppRoleFor, identity.go) — and each of them can dismiss an alert,
+// upload SARIF or delete an analysis. A dismissal names the App in its dismissed_by, whichever of
+// those roles made it, so which role acted is readable only where the comment the dismissal
+// carries says so; an upload or a deletion leaves neither.
 //
 // It is here because, in key mode, a token minted without it is refused those reads whatever the
 // installation holds: measured on 2026-11-10, every code-scanning read of both role Apps answered
 // 403 with `X-Accepted-Github-Permissions: security_events=read` while the accounts' grants of
 // 2026-11-08 stood, because this file named the permission in neither set and GitHub mints a
 // token carrying what the request names. A deployment in token mode asks its command for no
-// permissions at all (tokencommand.go), so this set decides nothing there (dispatch://INFRA-1639).
+// permissions at all (tokencommand.go): its profiles file decides them, and the profiles
+// docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
 var writePermissions = map[AppRole]map[string]string{
-	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"},
-	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"},
+	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"},
+	Review:    {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
 }
 
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It
-// is what a controller needs of every repository its App is installed on, which it works none of
+// is what a controller needs of each repository of its project, which it works none of
 // (ControllerCredential), and what the provisioning token takes of the issue's own repository,
 // which a clone, a fetch and a repository cache only read (implementTokens,
 // internal/daemon). A mint asks for what the installation is granted of this set, at read
 // (exchangeGranted), and GitHub mints a token with the permissions the request names, so an
 // installation granted less gets a lease that holds less. This package alone declares the set.
-// The secrets broker's read-only release, which a daemon on token_command gets in its place
-// (tokencommand.go), holds the broker's own set, contents, metadata, pull requests and Actions,
-// which differs from this one.
+// A daemon on token_command gets the release of the role's read profile in its place
+// (tokencommand.go), which the deployment's profiles file decides; the read profile
+// docs/deployment.md gives names this set (deployment_doc_test.go holds it to it).
 //
 // The set is the most a read lease holds, and the only thing that holds it: the lease reaches
-// every repository its installation holds, as every token this package mints does, so what
-// keeps a reading lease from writing is that each permission of the set is a read, and that the
-// set names nothing beside them. A permission the installation is granted none of is left out
-// of the request rather than minted. Each permission is here for a reason of its own:
+// the repositories it names, as every token this package mints does, so what keeps a reading
+// lease from writing is that each permission of the set is a read, and that the set names nothing
+// beside them. A permission the installation is granted none of is left out of the request rather
+// than minted. Each permission is here for a reason of its own:
 //
 // contents:read is a clone, a fetch and a read of a file: a pod's repository is cloned and
 // fetched with it, and a controller reads the code of each repository of its project through it.
@@ -256,9 +259,9 @@ func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string,
 	m.sayShortfalls(request.role, request.owner, short)
 	if len(permissions) == 0 {
 		return Lease{}, fmt.Errorf("the %s App's installation on %s is granted none of the permissions its token asks for (%s), and a token request naming no permission holds every permission the installation has: %w",
-			request.role, request.owner, askedFor(request.permissions), errGrantedNone)
+			request.role, request.owner, askedFor(request.permissions, request.repositories), errGrantedNone)
 	}
-	return m.exchange(ctx, jwt, installation, permissions)
+	return m.exchange(ctx, jwt, installation, permissions, request.repositories)
 }
 
 // errGrantedNone is the refusal exchangeGranted makes of an installation granted none of what the
@@ -307,9 +310,9 @@ func (m *Manager) grantedPermissions(ctx context.Context, jwt, installation stri
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App installation permissions read failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
 		if response.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("%w: %w", errInstallationGone, failed)
+			return nil, fmt.Errorf("%w: %w", errInstallationGone, m.answered(response, body, failed))
 		}
-		return nil, transient(response, body, failed)
+		return nil, m.transient(response, body, failed)
 	}
 	body, err := readBody(response, "GitHub App installation permissions read", responseBound)
 	if err != nil {

@@ -3,6 +3,7 @@ package kvwatch_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -32,10 +34,13 @@ const (
 )
 
 // pending stands in for time.AfterFunc: it keeps every wait the watcher arms, with its delay, so a
-// test fires a probe or a re-read itself, and records which waits the watcher stopped.
+// test fires a probe or a re-read itself, and records which waits the watcher stopped. A test that
+// fires a read's scan idle wait takes it through its own hook (idleFunc,
+// kvwatch.WithScanIdleAfterFunc), which keeps it apart (idles); without that hook it is among waits.
 type pending struct {
 	mu    sync.Mutex
 	waits []*pendingWait
+	idles []*pendingWait
 }
 
 // pendingWait is one wait a pending armed.
@@ -61,6 +66,34 @@ func (p *pending) afterFunc() kvwatch.AfterFunc {
 	}
 }
 
+// idleFunc is the AfterFunc WithScanIdleAfterFunc takes.
+func (p *pending) idleFunc() kvwatch.AfterFunc {
+	return func(d time.Duration, f func()) kvwatch.Timer {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		armed := &pendingWait{delay: d, fire: f}
+		p.idles = append(p.idles, armed)
+		return armed
+	}
+}
+
+// idleWaits is every scan idle wait the watcher armed through idleFunc, in the order it armed them.
+func (p *pending) idleWaits() []*pendingWait {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.idles)
+}
+
+// lastIdle is the scan idle wait the watcher armed last, failing the test when it armed none.
+func (p *pending) lastIdle(t *testing.T) *pendingWait {
+	t.Helper()
+	idles := p.idleWaits()
+	if len(idles) == 0 {
+		t.Fatal("the watcher armed no scan idle wait")
+	}
+	return idles[len(idles)-1]
+}
+
 // armed is every wait of delay d, in the order the watcher armed them.
 func (p *pending) armed(d time.Duration) []*pendingWait {
 	p.mu.Lock()
@@ -82,6 +115,21 @@ func (p *pending) last(t *testing.T, d time.Duration) *pendingWait {
 		t.Fatalf("the watcher armed no wait of %v", d)
 	}
 	return armed[len(armed)-1]
+}
+
+// lastBut is the last wait p armed whose delay is not in skip. It fails the test if there is none.
+func (p *pending) lastBut(t *testing.T, skip ...time.Duration) *pendingWait {
+	t.Helper()
+	p.mu.Lock()
+	waits := slices.Clone(p.waits)
+	p.mu.Unlock()
+	for i := len(waits) - 1; i >= 0; i-- {
+		if !slices.Contains(skip, waits[i].delay) {
+			return waits[i]
+		}
+	}
+	t.Fatalf("the watcher armed no wait but of %v", skip)
+	return nil
 }
 
 // countingKV counts the reads of its bucket's stream (Stream, the STREAM.INFO a watcher reads).
@@ -124,6 +172,25 @@ func injecting(records <-chan jetstream.KeyValueEntry) watchStep {
 	}
 }
 
+// offerRecord waits for the injecting watch to accept an entry without leaving a sender blocked.
+func offerRecord(t *testing.T, records chan<- jetstream.KeyValueEntry, entry jetstream.KeyValueEntry) {
+	t.Helper()
+	offer(t, "the injecting watch to accept "+entry.Key(), records, entry)
+}
+
+// offer waits for ch to accept entry without blocking on a send.
+func offer(t *testing.T, what string, ch chan<- jetstream.KeyValueEntry, entry jetstream.KeyValueEntry) {
+	t.Helper()
+	eventually(t, what, func() bool {
+		select {
+		case ch <- entry:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
 // recreate deletes the test bucket and creates it again holding keys, and returns the new bucket.
 func recreate(t *testing.T, conn *natsgo.Conn, keys ...string) natsgo.KeyValue {
 	t.Helper()
@@ -157,6 +224,7 @@ func readWholeInEpochOne(t *testing.T, w *kvwatch.Watcher, into *seen, kept, swe
 // confirmation and changes nothing else: the copy still follows, no read begins, and the next probe
 // is armed. A record delivered on that fresh confirmation is applied without another read.
 func TestAProbeOfTheSameStreamOnlyConfirmsIt(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	counted := &countingKV{JetStream: kv.Streams()}
@@ -196,6 +264,7 @@ func TestAProbeOfTheSameStreamOnlyConfirmsIt(t *testing.T) {
 // of the bucket's stream, and waits for one read of the stream on one older than 4 s; that read
 // confirms the stream again, so the next record is applied at once.
 func TestARecordOnAnOldConfirmationWaitsForAReadOfTheStream(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	counted := &countingKV{JetStream: kv.Streams()}
@@ -246,6 +315,7 @@ func TestARecordOnAnOldConfirmationWaitsForAReadOfTheStream(t *testing.T) {
 // follows on an old confirmation, is applied only after the read of the stream it waits for has
 // found the new bucket and stopped the copy following; the watcher then reads the new bucket whole.
 func TestARecordFromARecreatedBucketIsAppliedOnlyOnceTheCopyStoppedFollowing(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	if _, err := kv.Put("ghost", []byte("old")); err != nil {
@@ -275,7 +345,7 @@ func TestARecordFromARecreatedBucketIsAppliedOnlyOnceTheCopyStoppedFollowing(t *
 	recreated := recreate(t, conn, "fresh")
 	entry := jetStreamEntry(t, wrap(t, conn, recreated), "fresh")
 	now.advance(staleConfirmation)
-	records <- entry
+	offerRecord(t, records, entry)
 	eventually(t, "the new bucket's record to be applied", func() bool { return into.has("fresh") })
 	mu.Lock()
 	whileFollowing := followingAt["fresh"]
@@ -296,6 +366,7 @@ func TestARecordFromARecreatedBucketIsAppliedOnlyOnceTheCopyStoppedFollowing(t *
 // probes find it before that read installs. The re-read is a new epoch, and its completion sweeps
 // the keys only the old bucket held. The finding is logged once, at INFO.
 func TestAProbeThatFindsANewStreamReadsTheNewBucketInANewEpoch(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	if _, err := kv.Put("ghost", []byte("old")); err != nil {
@@ -331,6 +402,7 @@ func TestAProbeThatFindsANewStreamReadsTheNewBucketInANewEpoch(t *testing.T) {
 // missing bucket, and reads nothing; probing goes on, and the probe that finds the bucket created
 // again starts the re-read, which reads it whole in a new epoch.
 func TestAProbeReadsABucketDeletedThenCreatedAgainOnceItIsBack(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	if _, err := kv.Put("ghost", []byte("old")); err != nil {
@@ -372,6 +444,7 @@ func TestAProbeReadsABucketDeletedThenCreatedAgainOnceItIsBack(t *testing.T) {
 // generation's probe and arms its own, and Stop stops the current one; a probe callback that runs
 // anyway, as a time.AfterFunc one already started can, reads nothing and arms nothing.
 func TestStopAndANewerWatchDisarmTheProbe(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	counted := &countingKV{JetStream: kv.Streams()}
@@ -411,6 +484,7 @@ func TestStopAndANewerWatchDisarmTheProbe(t *testing.T) {
 // nothing on a read that may mix two streams, the copy does not follow, and the watcher reads the
 // new bucket, whose completion sweeps what only the old bucket and the copy held.
 func TestACompletionWhoseStreamChangedUnderTheScanSweepsNothing(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	if _, err := kv.Put("ghost", []byte("old")); err != nil {
@@ -510,15 +584,11 @@ func (k *heldStreams) handle(kv bus.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), k)
 }
 
-// waitingInTheGate reports whether a record is held in the gate on a read of the stream already in
-// flight: a goroutine parked on a channel receive in applyCurrent itself.
-func waitingInTheGate() bool {
-	for _, goroutine := range goroutinetest.Traces() {
-		if strings.Contains(goroutine, "[chan receive") && strings.Contains(goroutine, "kvwatch.(*Watcher).applyCurrent(") {
-			return true
-		}
-	}
-	return false
+// waitingInTheGate reports whether this consume is waiting in applyCurrent for an in-flight read.
+func waitingInTheGate(id uint64) bool {
+	header, stack, _ := strings.Cut(traceOf(id), "\n")
+	return strings.Contains(header, "[chan receive") &&
+		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).applyCurrent(")
 }
 
 // A record on an old confirmation sends a read of the stream; while that read stalls, every
@@ -527,6 +597,7 @@ func waitingInTheGate() bool {
 // the probe interval after it every record is applied with no read, and only past that interval
 // does a record send the next one.
 func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	streams := &heldStreams{JetStream: kv.Streams()}
@@ -544,21 +615,26 @@ func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}
-	applied := func(keys ...string) func() bool {
-		return func() bool {
+	waitApplied := func(what string, keys ...string) {
+		t.Helper()
+		testwait.Until(t, what, func() ([]string, bool) {
+			var missing []string
 			for _, key := range keys {
 				if !into.has(key) {
-					return false
+					missing = append(missing, key)
 				}
 			}
-			return true
-		}
+			return missing, len(missing) == 0
+		})
 	}
 
 	let := streams.hold(t)
 	now.advance(staleConfirmation)
 	put("first")
-	eventually(t, "the first record's read of the stream", func() bool { return streams.reads() == base+1 })
+	testwait.Until(t, "the first record's read of the stream", func() (int, bool) {
+		reads := streams.reads()
+		return reads, reads == base+1
+	})
 	put("second")
 	put("third")
 	if into.has("first") || into.has("second") || into.has("third") {
@@ -566,19 +642,19 @@ func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {
 	}
 	now.advance(10 * time.Second)
 	let()
-	eventually(t, "the records held behind the read", applied("first", "second", "third"))
+	waitApplied("the records held behind the read", "first", "second", "third")
 	if got := streams.reads() - base; got != 1 || !w.Following() {
 		t.Fatalf("three records were applied after %d reads of the stream, Following %v; want the one read they shared, still following", got, w.Following())
 	}
 
 	put("fourth")
-	eventually(t, "a record within the probe interval of the read", applied("fourth"))
+	waitApplied("a record within the probe interval of the read", "fourth")
 	if got := streams.reads() - base; got != 1 {
 		t.Fatalf("a record within the probe interval of the last read sent another: %d reads in all, want 1", got)
 	}
 	now.advance(probeEvery + time.Second)
 	put("fifth")
-	eventually(t, "a record past the probe interval", applied("fifth"))
+	waitApplied("a record past the probe interval", "fifth")
 	if got := streams.reads() - base; got != 2 {
 		t.Fatalf("a record past the probe interval of the last read was applied after %d reads in all, want 2", got)
 	}
@@ -588,6 +664,7 @@ func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {
 // applied, and so is every record after it within the probe interval, with no read and the copy
 // still following. Past the interval a record sends one more.
 func TestAFailedReadOfTheStreamIsNotRetriedPerRecord(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	streams := &heldStreams{JetStream: kv.Streams()}
@@ -627,6 +704,7 @@ func TestAFailedReadOfTheStreamIsNotRetriedPerRecord(t *testing.T) {
 // consumer nats.go moved onto the new bucket delivered, is applied only once the copy stopped
 // following.
 func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
 	if _, err := kv.Put("ghost", []byte("old")); err != nil {
@@ -639,7 +717,10 @@ func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
 		followingAt = map[string]bool{}
 	)
 	into := newSeen()
+	reading := make(chan uint64, 1)
+	var firstApply sync.Once
 	cache := withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
+		firstApply.Do(func() { reading <- goroutinetest.ID() })
 		following := w.Following()
 		mu.Lock()
 		defer mu.Unlock()
@@ -654,6 +735,7 @@ func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
 		kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(timers.afterFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
+	consumeID := testwait.Receive(t, "the first watcher's first apply", reading)
 	eventually(t, "the first read's completion", w.Following)
 
 	recreated := recreate(t, conn, "fresh")
@@ -667,9 +749,12 @@ func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
 		defer close(probed)
 		probe.fire()
 	}()
-	eventually(t, "the probe's read of the stream", func() bool { return streams.reads() == base+1 })
-	records <- entry
-	eventually(t, "the record to wait in the gate", waitingInTheGate)
+	testwait.Until(t, "the probe's read of the stream", func() (int, bool) {
+		n := streams.reads()
+		return n, n == base+1
+	})
+	offerRecord(t, records, entry)
+	eventually(t, "the record to wait in the gate", func() bool { return waitingInTheGate(consumeID) })
 	if into.has("fresh") {
 		t.Fatal("the record was applied while the probe's read was in flight")
 	}
@@ -695,6 +780,7 @@ func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
 // stops following, which starts its stale episode, and the watcher reads its bucket again once the
 // stream answers. The end is logged once, at WARN.
 func TestReadsOfTheStreamThatKeepFailingEndFollowingPastTheStaleBound(t *testing.T) {
+	t.Parallel()
 	const (
 		bound       = time.Minute
 		rereadAfter = 5 * time.Second

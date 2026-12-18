@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,14 +14,16 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
 // classifierArgsBytes is the most bytes of a process's `cmdline` the scan reads (readProcess): a
-// classifier reads a process's first arguments, and nothing else of the guard reads them, since no
-// line and no report prints an argument (processName). It is a bound, so the scan of a process
-// with a linker's mebibyte of arguments, which the guard's loop runs before its next reading after
-// a kill, costs no more than the scan of any other.
+// classifier reads a process's first arguments, and the fork discount compares a process's with
+// its parent's (Guard.sameProgram), which reads both cmdline files whole only where both heads are
+// equal and one of them was cut here; no line and no report prints an argument (processName). It is
+// a bound, so the scan of a process with a linker's mebibyte of arguments, which the guard's loop
+// runs before its next reading after a kill, costs no more than the scan of any other.
 const classifierArgsBytes = 4096
 
 // Process is one process as the guard's scan read it: its parent, start time and resident pages
@@ -48,8 +49,12 @@ type Process struct {
 	Exe string
 	// Args are the NUL-separated arguments of `cmdline`, nil for a process that shows none: of its
 	// first classifierArgsBytes bytes alone, the last of them perhaps part of an argument, since a
-	// classifier reads a process's first arguments and nothing else reads them.
+	// classifier reads a process's first arguments, and the fork discount reads more only where
+	// these are equal to its parent's and cut (Guard.sameProgram).
 	Args []string
+	// argsWhole is whether Args are the whole of `cmdline`, which the scan read in fewer than
+	// classifierArgsBytes bytes; where they are not, the fork discount reads cmdline whole.
+	argsWhole bool
 	// PIDNamespace is the target of the `ns/pid` link (`pid:[4026531836]`), empty when the scan
 	// could not read it.
 	PIDNamespace string
@@ -93,17 +98,34 @@ func (t *Table) Processes() []*Process {
 	return out
 }
 
+// unlistedUnread is how many pids of t.unread are not in t.byPID: the pids whose stat the scan
+// could not read, which no smaps or status read of t's listed processes reaches (Guard.sizeEvery,
+// Guest.sizeAll).
+func (t *Table) unlistedUnread() int {
+	n := 0
+	for pid := range t.unread {
+		if _, listed := t.byPID[pid]; !listed {
+			n++
+		}
+	}
+	return n
+}
+
 // Cwd is the working directory of pid, read when asked rather than by the scan: one rule of one
 // classifier needs it (the test database's), and the scan reads every process of the pod.
 func (t *Table) Cwd(pid int) (string, error) {
 	return os.Readlink(filepath.Join(t.proc, strconv.Itoa(pid), "cwd"))
 }
 
-// scan reads every process under proc. A process that ends while the scan reads it is left out:
-// it holds nothing any longer, and a missing file is how the kernel says so. A zombie and a dead
+// Scan reads every process under proc. A process that ends while the scan reads it is left out:
+// it holds nothing any longer, and a missing stat is how the kernel says so. A zombie and a dead
 // process are left out the same way (errExited), and so is a process that a read after its stat's
-// finds ended (endedSince). Any other failure to read its stat, exe or ns/pid counts it in unread.
-func scan(proc string) (*Table, error) {
+// finds ended (endedSince). Any other failure to read its stat, exe or ns/pid counts it in unread,
+// a missing exe or ns/pid of a process that has not ended among them: readProcess answers no
+// process for one to leave out, and the process with the error for one that counts unread.
+// The guard, the guest watch and the launcher's session peer check all read their table through
+// it, so each knows a process by the same reads.
+func Scan(proc string) (*Table, error) {
 	entries, err := os.ReadDir(proc)
 	if err != nil {
 		return nil, err
@@ -117,7 +139,7 @@ func scan(proc string) (*Table, error) {
 		}
 		p, err := readProcess(proc, pid, cmdline)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited) {
+			if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 				continue
 			}
 			t.unread[pid] = err
@@ -126,6 +148,12 @@ func scan(proc string) (*Table, error) {
 			t.byPID[pid] = p
 		}
 	}
+	t.linkChildren()
+	return t, nil
+}
+
+// linkChildren indexes each process of t under its parent, oldest first by start time.
+func (t *Table) linkChildren() {
 	for _, p := range t.byPID {
 		t.children[p.PPID] = append(t.children[p.PPID], p)
 	}
@@ -134,7 +162,6 @@ func scan(proc string) (*Table, error) {
 			return cmp.Or(cmp.Compare(a.StartTime, b.StartTime), cmp.Compare(a.PID, b.PID))
 		})
 	}
-	return t, nil
 }
 
 // errExited is a process whose stat reads it exited (exited), at the scan's first read of it or
@@ -142,14 +169,11 @@ func scan(proc string) (*Table, error) {
 var errExited = errors.New("the process has exited")
 
 // readProcess reads one process's stat, exe, ns/pid and cmdline, the last into the start of buf
-// and no further. A process whose stat reads it exited (exited) answers errExited, and
-// nothing more of it is read: what its other files answer differs by kernel, and a zombie's exe
-// link answers ENOENT on Linux and EACCES under gVisor, measured in a gVisor pod on 2026-11-14,
-// where the scan counted unread a pool worker the guard had just ended and its parent had not
-// reaped. Otherwise it answers the process with an error when stat was read and exe or ns/pid was
-// not (unreadOrEnded), so the caller keeps the process in the tree and counts it unread, unless
-// the process has ended since its stat was read. The arguments are best read: a process that
-// shows none is still a process.
+// and no further. It returns errExited without reading further when stat shows the process
+// has exited. If a later exe or ns/pid read fails, unreadOrEnded checks whether the process
+// exited in the meantime. A caller omits a PID when no process and a Gone error or errExited
+// come back, and counts every other error as unread. The arguments are best read:
+// a process that shows none is still a process.
 func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	dir := filepath.Join(proc, strconv.Itoa(pid))
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
@@ -166,6 +190,7 @@ func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	p.PID = pid
 	if cmdline, err := readHead(filepath.Join(dir, "cmdline"), buf); err == nil {
 		p.Args = splitCmdline(cmdline)
+		p.argsWhole = len(cmdline) < len(buf)
 	}
 	exe, err := os.Readlink(filepath.Join(dir, "exe"))
 	if err != nil {
@@ -180,15 +205,15 @@ func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	return p, nil
 }
 
-// unreadOrEnded is what readProcess answers for p, at dir, whose file what could not be read
-// after its stat was, with err: fs.ErrNotExist, or errExited where the process has ended since
-// its stat was read (endedSince), either of which leaves it out of the scan, and otherwise p with
-// the error that counts it unread.
+// unreadOrEnded checks whether p has ended since its stat was read. If so, it keeps the
+// original error when ProcScan classifies it as Gone, or returns errExited otherwise.
+// If the process has not ended, it keeps p in the tree and counts the failed read as unread.
+// The guard never ends a process it counts unread, and its stopped line names it.
 func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, error) {
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, err
-	case endedSince(dir, p.StartTime):
+	if endedSince(dir, p.StartTime) {
+		if fault.ProcScanClass(err) == fault.Gone {
+			return nil, err
+		}
 		return nil, errExited
 	}
 	return p, fmt.Errorf("read the %s: %w", what, err)
@@ -196,15 +221,12 @@ func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, er
 
 // endedSince is whether the process at dir, whose stat read the start time start, has ended
 // since: its stat is gone, reads another start time (a process that took its pid), or reads it
-// exited (exited). A read of a process's exe, ns/pid or smaps that fails with anything but
-// fs.ErrNotExist asks it before the process counts unread, since a process can exit between the
-// read of its stat and that later read, and under gVisor a zombie answers that read with EACCES
-// (readProcess), which would count unread a process that has simply ended. A stat that cannot be
-// read for another reason, or does not parse, shows nothing ended, and the process counts unread.
+// exited (exited), state Z or X with no thread left. An unreadable stat that ProcScan does
+// not classify as Gone, or a stat that does not parse, is not evidence of exit.
 func endedSince(dir string, start uint64) bool {
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return fault.ProcScanClass(err) == fault.Gone
 	}
 	p, err := parseStat(stat)
 	if err != nil {
@@ -273,8 +295,10 @@ func parseStat(stat []byte) (*Process, error) {
 	return p, nil
 }
 
-// readStartTime is pid's start time as its stat reads now.
-func readStartTime(proc string, pid int) (uint64, error) {
+// ReadStartTime is pid's start time as its stat under proc reads now. A caller that read a
+// process before compares it with the start time it read then: a different one is a process that
+// took the pid after the first one ended.
+func ReadStartTime(proc string, pid int) (uint64, error) {
 	stat, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "stat"))
 	if err != nil {
 		return 0, err

@@ -7,21 +7,22 @@ import {
   test,
 } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
 import {
   CONTROL_LABELS,
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
 /**
  * How a browser row opens the new issue page and reads its frame: the
  * page's root, the view row, the icon rail, Details and the Contents pane and sheet.
  *
- * This is part D's file, and no later part changes it (decision 2 of the parts): each later part
- * adds the helpers its own rows read in a file of its own, `e2e/issue-page-<part>.ts`.
+ * A browser row adds the helpers only its own rows read in a file of its own,
+ * `e2e/issue-page-<part>.ts`; a helper the rows of more than one file read is kept here, once.
  *
  * - **The page's root** `[data-issue-page]`, which everything the new page draws is inside, a
  *   refused address included (`IssueOutlinePage.tsx`). `gotoIssue` waits for it.
@@ -29,8 +30,10 @@ import { asUser } from "./users";
  *   `[data-testid="issue-presets"]`. From 1280 px they are a `toolbar` named
  *   `CONTROL_LABELS.presets` of five toggle `button`s carrying `aria-pressed`, each named by its
  *   view's word and described by its signal, whose count is `[data-preset-count="<view>"]`.
- *   Below 1280 px they are one `button` with `aria-haspopup="menu"`, opening a `menu` of five
- *   `menuitemradio`s (`IssuePresets.tsx`).
+ *   Below 1280 px they are one `button`, the shared display menu's trigger
+ *   (`[data-control="display-menu"]`, `PRESET_CHOOSER`), opening its panel, a `dialog` named
+ *   `CONTROL_LABELS.presets` that holds one `radio` per view (`IssuePresets.tsx`,
+ *   `DisplayMenu.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
  * - **Details**, the shell's margin as a drawer over the right of the page,
@@ -44,6 +47,11 @@ import { asUser } from "./users";
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
  *  row that asserts another width sets it itself. */
 const DESKTOP = { height: 900, width: 1440 } as const;
+
+/** A viewport of `width`: the desktop height from 768 px up, a phone's below. */
+export function viewportAt(width: number): { height: number; width: number } {
+  return { height: width >= 768 ? 900 : 844, width };
+}
 
 /** The rows that have run a `phase`. The automatic `freshDatabase` fixture (`e2e/test.ts`)
  *  empties the database before each row, so a row's first `phase` seeds it as that fixture left
@@ -135,20 +143,31 @@ export function presetCount(page: Page, preset: Preset): Locator {
   return presetRow(page).locator(`[data-preset-count="${preset}"]`);
 }
 
+/** The one control the row is below 1280 px, inside the row: the shared display menu's trigger
+ *  (`DisplayMenu`). */
+export const PRESET_CHOOSER = `button[data-control="${CONTROL.displayMenu}"]`;
+
 /** The one control the row is below 1280 px, named by the view that is on and its signal. */
 export function presetChooser(page: Page): Locator {
-  return presetRow(page).locator('button[aria-haspopup="menu"]');
+  return presetRow(page).locator(PRESET_CHOOSER);
 }
 
-/** The one menu the page has open: the page opens at most one at a time. */
+/** The one control's menu while it is open: the shared display menu's panel, a `dialog` named
+ *  `CONTROL_LABELS.presets`, which the page draws in the document's body. */
+export function presetMenu(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.presets });
+}
+
+/** The one menu the page has open: the page opens at most one at a time. It is the one control's
+ *  (`presetMenu`) or the Add menu, a `menu` (`IssueAddMenu.tsx`). */
 export function openMenu(page: Page): Locator {
-  return page.getByRole("menu");
+  return page.getByRole("menu").or(presetMenu(page));
 }
 
-/** One item of the one control's menu: a `menuitemradio`, checked where it is the view on,
- *  named by its view's word and then its signal. */
+/** One choice of the one control's menu: a `radio`, checked where it is the view on, named by
+ *  its view's word and then its signal. */
 export function presetMenuItem(page: Page, preset: Preset): Locator {
-  return openMenu(page).getByRole("menuitemradio", {
+  return presetMenu(page).getByRole("radio", {
     name: new RegExp(`^${PRESET_NAMES[preset]}( |$)`),
   });
 }

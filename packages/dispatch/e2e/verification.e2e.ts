@@ -1,10 +1,14 @@
+/** @stack real opens the document's live room; where a result's commit stands is the server's
+ *  comparison with the PR head */
 import {
   createIssue,
   createIssueArtifact,
   createProject,
   editArtifact,
   getArtifactText,
-  putRepoProject,
+  patchIssue,
+  putIssueRoleHolders,
+  putProjectDefaultRepository,
   recordCheckResult,
   retractCheckResult,
 } from "./api";
@@ -36,13 +40,23 @@ A check says whether a pass of it stands.
 :::
 `;
 
-/** Seeds the project and its default repository, the issue and its spec, and the pull request
- *  the results are measured against, whose head is `head` and whose title attributes it to the
- *  issue. */
+/** The session of each role a result below is recorded as, one session for each role. Dispatch
+ *  stores the role the recording session holds on the issue, as the project's Legion daemon
+ *  published it, so `seedIssue` gives each session its role before any result is recorded. */
+const tester = { actor: { id: "e2e-tester", kind: "session" as const }, as: "agent" as const };
+const reviewer = { actor: { id: "e2e-reviewer", kind: "session" as const }, as: "agent" as const };
+
+/** Seeds the project and its default repository, the issue and its spec, the sessions that hold
+ *  its tester and reviewer roles, and the pull request the results are measured against, whose
+ *  head is `head` and whose title attributes it to the issue. */
 async function seedIssue(title: string, head: string) {
   await createProject({ key: "VER", name: "Verification" });
-  await putRepoProject(repository, { default: true, project: "VER" });
+  await putProjectDefaultRepository("VER", repository);
   const issue = await createIssue({ project: "VER", spec, title });
+  await putIssueRoleHolders(issue.key, [
+    { role: "tester", session: tester.actor.id },
+    { role: "reviewer", session: reviewer.actor.id },
+  ]);
   await seedFakeGithub({
     [repository]: {
       commit_pulls: { [head]: [7] },
@@ -81,27 +95,35 @@ A check nobody has run yet reads no result.
 `,
     name: "verification.md",
   });
-  await recordCheckResult(issue.key, {
-    check: "c-passed",
-    commit: secondHead,
-    negative_control: "Removed the list and the run failed.",
-    observed: "3 checks listed",
-    role: "tester",
-    run: "bun run e2e -- e2e/verification.e2e.ts",
-    surface: "browser",
-    verdict: "pass",
-  });
-  await recordCheckResult(issue.key, {
-    check: "c-failed",
-    commit: secondHead,
-    failed: 2,
-    negative_control: "Fixed the panel and the run passed.",
-    observed: "2 failed",
-    role: "tester",
-    run: "bun test web/src",
-    surface: "cli",
-    verdict: "fail",
-  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-passed",
+      commit: secondHead,
+      negative_control: "Removed the list and the run failed.",
+      observed: "3 checks listed",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-failed",
+      commit: secondHead,
+      failed: 2,
+      negative_control: "Fixed the panel and the run passed.",
+      observed: "2 failed",
+      role: "tester",
+      run: "bun test web/src",
+      surface: "cli",
+      verdict: "fail",
+    },
+    tester
+  );
 
   const alice = await asUser(browser, "alice");
   try {
@@ -165,6 +187,116 @@ A check nobody has run yet reads no result.
   }
 });
 
+// SLOW(>=2s): 8.3 s, 6.2 s and 5.0 s over three one-worker runs on this pod. The 8.3 s run,
+// measured step by step, spends 7.9 s in the row's body. Seeding through the API is 1.5 s, of
+// which the issue's create is 0.77 s (0.76 s of it the server's handler, by its log) and no other
+// step is over 0.3 s; the two records are 0.37 s, the first asking the fake GitHub about the
+// issue's own repository, the linked pull request and the linked repository's commit before
+// reading through to it. Then the browser: a fresh context (0.18 s), its first page (0.67 s), the
+// load of the tab (1.29 s), the first assertion's wait while the dashboard makes its boot reads
+// and reads the document, its results and the linked head's check runs before the check draws
+// (2.98 s), the assertion on the other result's commit (0.37 s), the two other assertions
+// (0.18 s) and closing the context (0.32 s). The server's log shows every request answered once,
+// with no retry, sleep or timeout behind any step.
+test("a result at a linked pull request's head stands at it, and one at another commit of that repository names it", async ({
+  browser,
+}) => {
+  // A second repository the issue does not resolve to, which the issue links a pull request in,
+  // and two commits of it: that pull request's head, and one no pull request heads.
+  const linkedRepository = "acme/widget-tools";
+  const linkedHead = "3".repeat(40);
+  const linkedOther = "4".repeat(40);
+  const issue = await seedIssue("Verification linked repository", secondHead);
+  await patchIssue(issue.key, {
+    external_links: [{ kind: "github_pr", url: `https://github.com/${linkedRepository}/pull/9` }],
+  });
+  await seedFakeGithub({
+    [repository]: {
+      commit_pulls: { [secondHead]: [7] },
+      contents: "read",
+      installation_id: 256,
+      pull_requests: "read",
+      pulls: { "7": { head_sha: secondHead, state: "open", title: `${issue.key} the tab` } },
+    },
+    [linkedRepository]: {
+      commit_pulls: { [linkedHead]: [9] },
+      commits: [linkedOther],
+      contents: "read",
+      installation_id: 257,
+      pull_requests: "read",
+      pulls: { "9": { head_sha: linkedHead, state: "open", title: "The second half of the work" } },
+    },
+  });
+  await createIssueArtifact(issue.key, {
+    content: `How ${issue.key} is proved.
+
+:::check{#c-linked-head serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Move the linked pull request's head and this one is left behind."}
+A result at the linked pull request's head stands at it.
+:::
+
+:::check{#c-linked-other serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Open a pull request at this commit and it stands at its head."}
+A result at another commit of the linked repository names that repository.
+:::
+`,
+    name: "verification.md",
+  });
+  // Neither commit is the issue's own repository's, so each is taken as the linked repository's,
+  // whose open pull request the issue links, and the first record's read-through teaches the
+  // server that pull request's head. Each check is before_merge, so each pass states its
+  // negative control (400 NEGATIVE_CONTROL_REQUIRED without one).
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-linked-head",
+      commit: linkedHead,
+      negative_control: "Moved the linked pull request's head and this result was left behind.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-linked-other",
+      commit: linkedOther,
+      negative_control: "Opened a pull request at this commit and the result stood at its head.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/verification`);
+    const checks = page.getByTestId("verification-check");
+
+    // The head of a pull request in another repository reads by GitHub's own name for it, so it
+    // reads apart from pull request 9 of the issue's own repository.
+    const head = checks.filter({ hasText: "A result at the linked pull request's head" });
+    await expect(head.getByTestId("verification-check-compared-with")).toContainText(
+      `the head of ${linkedRepository}#9 ${linkedHead}`
+    );
+    await expect(head.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the head of ${linkedRepository}#9 ${linkedHead}`
+    );
+
+    // A commit of that repository no compared head is, is another commit of that repository,
+    // which the page names rather than leaving a reader to take it for the issue's own.
+    const other = checks.filter({ hasText: "A result at another commit of the linked repository" });
+    await expect(other.getByTestId("verification-result-commit-stands")).toHaveText(
+      `At another commit of ${linkedRepository}`
+    );
+    await expect(other.getByTestId("verification-result-commit")).toHaveText(linkedOther);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): 1.9 s here, over the bar on the four-worker report this rule is read against, and
 // this pod puts it over in a third of runs. Two results recorded against the document's two
 // checks, each one's record route reading through to the fake GitHub for the pull request's
@@ -193,13 +325,18 @@ A result at the head is a pass that stands.
   });
   // Recorded at the head as it stands, so the read-through stores that head and the result is
   // at what the check compares with the moment it is written.
-  await recordCheckResult(issue.key, {
-    check: "c-past",
-    commit: firstHead,
-    observed: "41 passed",
-    role: "tester",
-    verdict: "pass",
-  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-past",
+      commit: firstHead,
+      negative_control: "Kept the head where it was and the result stood at it.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
 
   // The work moves on: the pull request's head is now a later commit, and the next result's
   // read-through teaches the server that head.
@@ -212,13 +349,18 @@ A result at the head is a pass that stands.
       pulls: { "7": { head_sha: secondHead, state: "open", title: `${issue.key} the tab` } },
     },
   });
-  await recordCheckResult(issue.key, {
-    check: "c-head",
-    commit: secondHead,
-    observed: "41 passed",
-    role: "tester",
-    verdict: "pass",
-  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-head",
+      commit: secondHead,
+      negative_control: "Moved the head again and this result was left behind too.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
 
   const alice = await asUser(browser, "alice");
   try {
@@ -254,15 +396,15 @@ A result at the head is a pass that stands.
 // Verification document of two checks, three recorded results and one retraction, each record
 // route reading through to that fake for the pull request's head, before one load of the tab.
 // The floor the row above measures is most of it.
-test("a check is read over every result of it, never over its newest result alone", async ({
+test("a conflict at a required head stays visible until retraction leaves its pass", async ({
   browser,
 }) => {
   const issue = await seedIssue("Every result", secondHead);
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
 
-:::check{#c-both serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Record the fail alone and no pass stands."}
-A pass at the head stands under a later fail at the same head.
+:::check{#c-both serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Retract the fail and the remaining pass stands."}
+A pass and a fail at one required head read not known until one is retracted.
 :::
 
 :::check{#c-retracted serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Leave the pass alone and it stands."}
@@ -271,33 +413,50 @@ A retracted pass stands for nothing.
 `,
     name: "verification.md",
   });
-  // The tester's pass, then the reviewer's fail at the same commit. The fail is the newest
-  // result of the check, and the tester's pass stands at the head all the same.
-  await recordCheckResult(issue.key, {
-    check: "c-both",
-    commit: secondHead,
-    observed: "41 passed, 0 failed",
-    role: "tester",
-    verdict: "pass",
-  });
-  await recordCheckResult(issue.key, {
-    check: "c-both",
-    commit: secondHead,
-    failed: 1,
-    observed: "40 passed, 1 failed",
-    role: "reviewer",
-    verdict: "fail",
-  });
-  const retract = await recordCheckResult(issue.key, {
-    check: "c-retracted",
-    commit: secondHead,
-    observed: "41 passed",
-    role: "tester",
-    verdict: "pass",
-  });
-  await retractCheckResult(retract.result.id, {
-    reason: "The run was against the wrong branch.",
-  });
+  // Both observations stay visible, but their conflicting verdicts leave the required head
+  // unknown. Retracting the fail below restores the original positive pass control. A result is
+  // retracted by the session that recorded it.
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-both",
+      commit: secondHead,
+      negative_control: "Recorded the fail alone and no pass stood.",
+      observed: "41 passed, 0 failed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
+  const conflictingFail = await recordCheckResult(
+    issue.key,
+    {
+      check: "c-both",
+      commit: secondHead,
+      failed: 1,
+      observed: "40 passed, 1 failed",
+      role: "reviewer",
+      verdict: "fail",
+    },
+    reviewer
+  );
+  const retract = await recordCheckResult(
+    issue.key,
+    {
+      check: "c-retracted",
+      commit: secondHead,
+      negative_control: "Left the pass unretracted and it stood.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
+  await retractCheckResult(
+    retract.result.id,
+    { reason: "The run was against the wrong branch." },
+    tester
+  );
 
   const alice = await asUser(browser, "alice");
   try {
@@ -305,10 +464,8 @@ A retracted pass stands for nothing.
     await page.goto(`/issues/${issue.key}/verification`);
     const checks = page.getByTestId("verification-check");
 
-    // Both results are drawn, newest first, each with the reading its role recorded. The
-    // check's own answer is read over both of them: the tester's pass stands at the head, and
-    // the reviewer's later fail takes nothing away from it.
-    const both = checks.filter({ hasText: "A pass at the head stands under a later fail" });
+    // The newer fail does not hide the earlier pass, and neither verdict erases the other.
+    const both = checks.filter({ hasText: "A pass and a fail at one required head" });
     await expect(both.getByTestId("verification-result")).toHaveCount(2);
     await expect(both.getByTestId("verification-result-verdict")).toHaveText(["Fail", "Pass"]);
     await expect(both.getByTestId("verification-result-role")).toHaveText(["reviewer", "tester"]);
@@ -316,9 +473,23 @@ A retracted pass stands for nothing.
       "40 passed, 1 failed",
       "41 passed, 0 failed",
     ]);
+    await expect(both).toHaveAttribute("data-pass-stands", "unknown");
+    await expect(both.getByTestId("verification-check-pass-stands")).toHaveText(
+      "Dispatch cannot say whether a pass stands"
+    );
+    await expect(both.getByTestId("verification-check-roles")).toHaveCount(0);
+
+    await retractCheckResult(
+      conflictingFail.result.id,
+      { reason: "Control: remove the conflicting fail." },
+      reviewer
+    );
+    await page.reload();
+    await expect(both.getByTestId("verification-result")).toHaveCount(2);
     await expect(both).toHaveAttribute("data-pass-stands", "yes");
     await expect(both.getByTestId("verification-check-pass-stands")).toHaveText("A pass stands");
     await expect(both.getByTestId("verification-check-roles")).toHaveText("from tester");
+    await expect(both.getByTestId("verification-result-retracted")).toHaveText("Retracted");
 
     // The one pass of the other check is retracted, so no pass of it stands. The result is
     // neither changed nor hidden: it shows as retracted, with the reason it is wrong.
@@ -350,7 +521,7 @@ async function seedCICheck(
   run: { conclusion: string; output: { title: string; summary: string } }
 ) {
   await createProject({ key: "VER", name: "Verification" });
-  await putRepoProject(repository, { default: true, project: "VER" });
+  await putProjectDefaultRepository("VER", repository);
   const issue = await createIssue({ project: "VER", spec, title });
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
@@ -523,13 +694,18 @@ End.
     name: "verification.md",
   });
   const artifactId = created.artifact.id;
-  await recordCheckResult(issue.key, {
-    check: "c-old",
-    commit: secondHead,
-    observed: "41 passed",
-    role: "tester",
-    verdict: "pass",
-  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-old",
+      commit: secondHead,
+      negative_control: "Broke the list and the run failed.",
+      observed: "41 passed",
+      role: "tester",
+      verdict: "pass",
+    },
+    tester
+  );
   await editArtifact(artifactId, { ops: [{ block: "c-old", op: "delete" }] });
 
   const alice = await asUser(browser, "alice");
@@ -577,6 +753,105 @@ End.
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }
     await expect(rows.filter({ hasText: "refused check c-fresh" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
+// request and an open pull request in the fake GitHub, and two recorded results whose record routes
+// read through to that fake, before one load of the Verification tab.
+test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
+  browser,
+}) => {
+  await createProject({ key: "VER", name: "Verification" });
+  await putProjectDefaultRepository("VER", repository);
+  const issue = await createIssue({ project: "VER", spec, title: "Merged pull request head" });
+  await putIssueRoleHolders(issue.key, [{ role: "tester", session: tester.actor.id }]);
+  await seedFakeGithub({
+    [repository]: {
+      commit_pulls: { [firstHead]: [7], [secondHead]: [8] },
+      contents: "read",
+      installation_id: 256,
+      pull_requests: "read",
+      pulls: {
+        "7": {
+          head_sha: firstHead,
+          merge_commit_sha: "3".repeat(40),
+          merged: true,
+          merged_at: "2026-11-20T12:00:00Z",
+          state: "closed",
+          title: `${issue.key} merged head`,
+        },
+        "8": {
+          head_sha: secondHead,
+          state: "open",
+          title: `${issue.key} open head`,
+        },
+      },
+    },
+  });
+  await createIssueArtifact(issue.key, {
+    content: `How ${issue.key} is proved.
+
+:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the tab calls it a plain head."}
+The tab names a merged pull request's head as its final head.
+:::
+`,
+    name: "verification.md",
+  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: firstHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on merged PR #7 final head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: secondHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on open PR #8 head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/verification`);
+    const check = page.getByTestId("verification-check");
+    await expect(check).toHaveCount(1);
+
+    const comparedWith = check.getByTestId("verification-check-compared-with");
+    await expect(comparedWith).toContainText(
+      `the final head of merged pull request 7 ${firstHead}`
+    );
+    await expect(comparedWith).toContainText(`the head of pull request 8 ${secondHead}`);
+
+    const results = check.getByTestId("verification-result");
+    await expect(results).toHaveCount(2);
+    const atMerged = results.filter({ hasText: "Recorded on merged PR #7 final head." });
+    await expect(atMerged.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the final head of merged pull request 7 ${firstHead}`
+    );
+    const atOpen = results.filter({ hasText: "Recorded on open PR #8 head." });
+    await expect(atOpen.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the head of pull request 8 ${secondHead}`
+    );
   } finally {
     await alice.close();
   }

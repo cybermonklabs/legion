@@ -24,6 +24,7 @@ import (
 // ships, no file of the .venv is an inode the cache holds. The same install with
 // UV_LINK_MODE=hardlink shares them, so the check sees the failure it guards.
 func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
+	t.Parallel()
 	uv := testbin.UV(t)
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -106,7 +107,17 @@ func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 		}
 		return found
 	}
-	packages, err := filepath.Glob(filepath.Join(venv, "lib", "python*", "site-packages", "demo"))
+	lib := filepath.Join(venv, "lib")
+	entries, err := os.ReadDir(lib)
+	var packages []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "python") {
+			candidate := filepath.Join(lib, entry.Name(), "site-packages", "demo")
+			if _, err := os.Stat(candidate); err == nil {
+				packages = append(packages, candidate)
+			}
+		}
+	}
 	if err != nil || len(packages) != 1 {
 		t.Fatalf("the .venv holds no installed demo package (%v, %v)", packages, err)
 	}

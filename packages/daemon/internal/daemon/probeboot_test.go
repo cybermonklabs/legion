@@ -90,9 +90,10 @@ func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe)
 
 // probe-boot runs the Kubernetes runtime's boot probe and refuses any other runtime by name.
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime = config.Runtime{Name: "tmux"}
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), `runtime "tmux"`) {
 		t.Fatalf("ProbeBoot = %v, want a refusal naming runtime \"tmux\"", err)
 	}
@@ -100,9 +101,10 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 
 // probe-boot reads the configuration's files as boot does, so a file boot refuses refuses it too.
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.OperatorTokenFile = filepath.Join(t.TempDir(), "absent")
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), "operator_token_file") {
 		t.Fatalf("ProbeBoot = %v, want boot's refusal of operator_token_file", err)
 	}
@@ -111,6 +113,7 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 // A cluster without Agent Sandbox is refused by name, as boot refuses it, before any probe; the
 // cluster is only read, and Dispatch is asked nothing.
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
 	var requested []string
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +127,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	defer apiServer.Close()
 	cfg, dispatched := probeBootConfig(t, apiServer.URL)
 
-	_, err := probeBoot(context.Background(), cfg, lookup(nil), quietLogger(),
+	_, err := probeBoot(context.Background(), cfg, nil, quietLogger(),
 		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
 			t.Error("the probe ran on a cluster without Agent Sandbox")
 			return &recordedProber{}, nil
@@ -153,6 +156,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 // prober is built only once the check's last read, the census's Sandbox list, has been made. It
 // opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
 	var requested []string
 	server := agentSandboxCluster(t, &requested, &mu)
@@ -164,7 +168,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	report, err := probeBoot(ctx, cfg, lookup(nil), quietLogger(),
+	report, err := probeBoot(ctx, cfg, nil, quietLogger(),
 		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (imageProber, error) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
@@ -191,10 +195,10 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	}
 	opts := built[0]
 	k := cfg.Runtime.Kubernetes
-	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.DispatchToken != "dispatch-test-token" {
+	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Bearer: "dispatch-test-token"}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
-	if opts.Tokens != nil || opts.GitHubCredential != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
+	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)
 	}
 	if n := dispatched.Load(); n != 0 {

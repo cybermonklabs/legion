@@ -1,3 +1,6 @@
+/** @stack real the server computes each download's Content-Disposition, the name the browser saves,
+ *  and its Cache-Control; the rows write a version and then download again, since an older
+ *  version's name changes only once a newer one is written */
 import { readFile } from "node:fs/promises";
 
 import type { ArtifactUploadResponse } from "../web/src/api/types";
@@ -11,7 +14,7 @@ import {
   getArtifactVersion,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { ONE_PIXEL_PNG } from "./sends";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 

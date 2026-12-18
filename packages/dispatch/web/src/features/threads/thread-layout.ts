@@ -13,7 +13,8 @@
  * the fold control under the root, then the replies oldest first, then the reply box; **Newest
  * first** draws the reply box under the root, then the replies newest first, then the fold
  * control. Either way the reply box - and an ask's options and answer box - sits at the end of
- * the chosen order, next to the newest message.
+ * the chosen order, next to the newest message, and the root comes first: an ask's root is its
+ * question, which its card draws above its thread and its answer box in both orders.
  *
  * Which replies are unread is the other half of that rule, and `unreadWrites` below is the one
  * place it is written: both are pure, so neither reads anything of its own - a surface hands in
@@ -21,7 +22,7 @@
  * already watches (`useMarkThreadRead.ts`).
  */
 
-import { inboxThreadRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";

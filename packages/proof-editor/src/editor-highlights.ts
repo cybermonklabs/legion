@@ -3,13 +3,20 @@ import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown
 import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import {
+  ACTIVE_BLOCK_CLASS,
+  ACTIVE_MARK_CLASS,
+  type BlockMark,
+  blockMarkDrawings,
+} from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
-  mark: "dispatch-mark-active",
-  block: "dispatch-block-active",
+  mark: ACTIVE_MARK_CLASS,
+  block: ACTIVE_BLOCK_CLASS,
 };
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
@@ -20,15 +27,7 @@ interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
 }
-/** A class, and optionally a title, a host draws on one block by its stable `blockId` for as long
- *  as it keeps the mark in the set it last handed `setBlockMarks`. */
-export interface BlockMark {
-  readonly blockId: string;
-  readonly className: string;
-  readonly title?: string;
-}
 
-/** One block's marks, merged: every class, and every title, in the order the host named them. */
 interface BlockMarkDrawing {
   readonly classes: readonly string[];
   readonly titles: readonly string[];
@@ -37,9 +36,7 @@ interface BlockMarkDrawing {
 interface EditorHighlights {
   mark: TargetHighlights;
   block: TargetHighlights;
-  /** The host's block marks by block id (`setBlockMarks`). */
   blockMarks: ReadonlyMap<string, BlockMarkDrawing>;
-  /** The token of this editor's latest pulse; each pulse takes the next one. */
   lastPulse: number;
   decorations: DecorationSet;
 }
@@ -109,8 +106,6 @@ function hasHighlights(value: EditorHighlights): boolean {
   );
 }
 
-/** The classes a node carrying `ids` of `target` draws: active when one of them is selected, and
- *  pulsing when one of them is pulsing. */
 function targetClasses(
   value: EditorHighlights,
   target: HighlightTarget,
@@ -131,8 +126,6 @@ function markClasses(node: ProseMirrorNode, value: EditorHighlights): string[] {
   return targetClasses(value, "mark", ids);
 }
 
-/** The classes a block draws - active, pulsing, and the host's marks - and the titles of its
- *  marks. */
 function blockDrawing(node: ProseMirrorNode, value: EditorHighlights): BlockMarkDrawing {
   const id = blockIdOf(node);
   if (id === null) return { classes: [], titles: [] };
@@ -163,7 +156,6 @@ function highlightDecorations(doc: ProseMirrorNode, value: EditorHighlights): De
   return DecorationSet.create(doc, decorations);
 }
 
-/** Whether any node in `content` carries a highlighted block or mark id. */
 function holdsHighlightedTarget(content: Fragment, value: EditorHighlights): boolean {
   let found = false;
   content.descendants((node) => {
@@ -194,10 +186,19 @@ function mapsHighlights(transaction: Transaction, value: EditorHighlights): bool
   });
 }
 
+/**
+ * The redraw of the decorations this dispatch changes has ProseMirror write the selection it
+ * holds over the page's (`selectionToDOM`). A highlight change can arrive after a key moved the
+ * caret and before ProseMirror read the move: the pulse's end on its timer, a spec's marks once
+ * their reads answer, a margin card's hover, which takes no focus. So this has ProseMirror read
+ * the page first (`readThePage`), where `canReadTheCaret` says the page's caret may be read, and
+ * the redraw then writes the caret the page already shows.
+ */
 function dispatchHighlightChange(view: EditorView, change: HighlightChange): void {
   // A host writes its highlights from an effect, which can run after the effect that tore this
-  // editor down (INFRA-2409); the pulse's own timer reads the same flag.
+  // editor down; the pulse's own timer reads the same flag.
   if (view.isDestroyed) return;
+  if (canReadTheCaret(view)) readThePage(view);
   view.dispatch(view.state.tr.setMeta(highlightsKey, change).setMeta("addToHistory", false));
 }
 
@@ -248,20 +249,8 @@ export function setActiveHighlights(
   dispatchHighlightChange(view, { kind: "active", target, ids: next });
 }
 
-/** Draws `marks` on their blocks and drops every mark the last call drew: one call carries the
- *  host's whole set. Two marks of one block draw both classes and both titles, a line apart. */
 export function setBlockMarks(view: EditorView, marks: readonly BlockMark[]): void {
-  const drawings = new Map<string, { classes: string[]; titles: string[] }>();
-  for (const { blockId, className, title } of marks) {
-    let drawing = drawings.get(blockId);
-    if (drawing === undefined) {
-      drawing = { classes: [], titles: [] };
-      drawings.set(blockId, drawing);
-    }
-    if (!drawing.classes.includes(className)) drawing.classes.push(className);
-    if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
-  }
-  dispatchHighlightChange(view, { kind: "block-marks", marks: drawings });
+  dispatchHighlightChange(view, { kind: "block-marks", marks: blockMarkDrawings(marks) });
 }
 
 export function pulseHighlight(view: EditorView, target: HighlightTarget, id: string): void {

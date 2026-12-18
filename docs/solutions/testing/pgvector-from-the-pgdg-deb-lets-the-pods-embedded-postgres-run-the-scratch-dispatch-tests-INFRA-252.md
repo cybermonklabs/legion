@@ -8,7 +8,7 @@ tags:
   - scratch-dispatch
   - go-test
 date: 2026-10-26
-status: active
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) carries pgvector and replaces the zonky 16 server; the rest stands
 module: packages/daemon
 related_issues:
   - "INFRA-252"
@@ -19,6 +19,12 @@ related_issues:
 
 Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-pods-postgres-lanes-and-the-nats-only-tests-are-skipped-by-name-LEGION-668.md.
 
+- A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector, which
+  `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts (`skill://legion-worker/references/tools.md`,
+  "The database your tests use"): use it, and unpack nothing into a zonky server. The zonky server
+  is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names").
 - The `*AgainstScratchDispatch` tests in `internal/daemon` need no skip in the pod: they fail only
   because Dispatch's migration 0072 runs `create extension vector`. Unpack
   `postgresql-16-pgvector_<version>-1.pgdg22.04+1_amd64.deb` from

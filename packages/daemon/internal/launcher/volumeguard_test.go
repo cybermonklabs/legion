@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -180,6 +181,7 @@ func reclaimableRootPaths() []string {
 // itself in use counts as used. The negative control is a sibling path no process names, so a
 // pass is not a reader answering yes to everything.
 func TestTheUsedPathSetReadsEveryProcEntry(t *testing.T) {
+	t.Parallel()
 	const (
 		entry = "/legion/scratch/cache/ms-playwright"
 		held  = entry + "/chromium-1200/chrome-linux/chrome"
@@ -227,6 +229,7 @@ func TestTheUsedPathSetReadsEveryProcEntry(t *testing.T) {
 // everything it was about to delete. The control is another process holding a path the same way,
 // which must count: without it a reader that found nothing at all would pass.
 func TestTheUsedPathSetLeavesTheReadersOwnProcessOut(t *testing.T) {
+	t.Parallel()
 	const (
 		own   = "/legion/go/build/ab/abcdefabcdefabcdefabcdefabcdefab-a"
 		other = "/legion/go/build/cd/cdefabcdefabcdefabcdefabcdefabcd-d"
@@ -248,14 +251,13 @@ func TestTheUsedPathSetLeavesTheReadersOwnProcessOut(t *testing.T) {
 }
 
 // A /proc read the kernel refuses names the process it could not read and is carried back, since
-// the sweep decides on it: nothing is deleted when the first read of a sweep was refused. A
-// process that exited under the pass is no refusal — every read of it answers ENOENT and its
-// paths went with it — and a refused process still contributes what was read before the refusal.
+// the sweep decides on it: nothing is deleted when the first read is refused. A refused process
+// still contributes the paths the reader found. The policy's errno rows are in proc_test.go.
 //
-// Both stagings are the same branch of the reader. The mode-000 directory is the one a pod
-// stages, and it refuses only a reader that is not root; the file where the fd directory belongs
-// refuses every reader, and is what this case runs when the test process is root.
+// The mode-000 directory refuses only a reader that is not root. A regular file where the fd
+// directory belongs refuses every reader.
 func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
+	t.Parallel()
 	const (
 		stillRead = "/legion/scratch/tmp/go-build2026/one"
 		gone      = "/legion/scratch/tmp/go-build1999/two"
@@ -276,8 +278,7 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 	}
 	for _, staging := range stagings {
 		t.Run(staging.name, func(t *testing.T) {
-			// The third process has no entry at all, which is what the kernel shows of a process
-			// that exited while the pass read it.
+			// The third process has no readable entries and adds neither paths nor refusals.
 			proc, pids := writeProcFixture(t, staging.process, fixtureProcess{pid: 400, fds: []string{gone}}, fixtureProcess{pid: 500})
 			used := readUsedPaths(proc, reclaimableRootPaths(), os.Getpid())
 			if len(used.Refused) != 1 {
@@ -296,6 +297,128 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 	}
 }
 
+// A regular file where cwd belongs makes readlink fail even for root. Move
+// the fixture's clock on each sleep so the exit and timeout do not race a goroutine.
+func TestADeadProcessIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	const held = "/legion/scratch/tmp/go-build2026/open"
+	for _, tc := range []struct {
+		name           string
+		state          byte
+		flags, threads int
+		next           byte
+		forged, holds  bool
+		laterEntry     bool
+		wantRefused    int
+	}{
+		{name: "Z with one thread", state: 'Z', threads: 1},
+		{name: "Z with one thread skips a later descriptor", state: 'Z', threads: 1, laterEntry: true},
+		{name: "Z with two threads", state: 'Z', threads: 2, holds: true, wantRefused: 1},
+		{name: "S", state: 'S', threads: 1, wantRefused: 1},
+		{name: "missing stat", wantRefused: 1},
+		{name: "exiting then Z", state: 'R', flags: 4, threads: 1, next: 'Z'},
+		{name: "still exiting", state: 'R', flags: 4, threads: 1, wantRefused: 1},
+		{name: "forged State line", state: 'S', threads: 1, forged: true, wantRefused: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process := fixtureProcess{pid: 325}
+			if tc.holds || tc.laterEntry {
+				process.fds = []string{held}
+			}
+			root, pids := writeProcFixture(t, process)
+			dir := filepath.Join(root, strconv.Itoa(pids[0]))
+			write := func(entry, text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, entry), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("cwd", "")
+			// A second refused link must not add a second refusal for this process.
+			write("exe", "")
+			name := "volume-guard ) child"
+			if tc.forged {
+				name = "child\nState:\tZ"
+				write("status", "Name:\t"+name+"\nState:\tS\nThreads:\t1\n")
+			}
+			writeStat := func(state byte, flags int) {
+				t.Helper()
+				write("stat", fmt.Sprintf("%d (%s) %c 0 0 0 0 0 %d 0 0 0 0 0 0 0 0 0 0 %d\n",
+					pids[0], name, state, flags, tc.threads))
+			}
+			if tc.state != 0 {
+				writeStat(tc.state, tc.flags)
+			}
+			now := time.Unix(0, 0)
+			clock := fault.ProcReadClock{
+				Now: func() time.Time { return now },
+				Sleep: func(d time.Duration) {
+					now = now.Add(d)
+					if tc.next != 0 {
+						writeStat(tc.next, 0)
+					}
+				},
+			}
+			used := readUsedPathsWithClock(root, reclaimableRootPaths(), clock, os.Getpid())
+			if n := len(used.Refused); n != tc.wantRefused {
+				t.Fatalf("Refused = %q (%d), want %d", used.Refused, n, tc.wantRefused)
+			}
+			if tc.holds && !used.Covers(held) {
+				t.Errorf("Covers(%q) = false for the fd of a leader with a live thread", held)
+			}
+			if tc.laterEntry && used.Covers(held) {
+				t.Errorf("Covers(%q) = true; the descriptor was read after cwd proved the process exited", held)
+			}
+			if tc.wantRefused != 0 && tc.state != 0 {
+				for _, fragment := range []string{strconv.Quote(name), fmt.Sprintf("state=%c", tc.state), fmt.Sprintf("threads=%d", tc.threads)} {
+					if !strings.Contains(used.Refused[0], fragment) {
+						t.Errorf("refusal %q does not contain %q", used.Refused[0], fragment)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Read only the process the test starts. Do not reap it until the guard has
+// read it: under gVisor a zombie's cwd link can return EACCES rather than ENOENT.
+func TestAZombieOfThePodIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cmd := exec.Command("/bin/true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	zombie := false
+	t.Cleanup(func() {
+		if !zombie {
+			_ = cmd.Process.Kill()
+		}
+		if err := cmd.Wait(); zombie && err != nil {
+			t.Errorf("reap the child: %v", err)
+		}
+	})
+	pid := strconv.Itoa(cmd.Process.Pid)
+	proc := filepath.Join("/proc", pid)
+	testwait.Until(t, "the child's /proc stat to show Z", func() (string, bool) {
+		raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+		if err != nil {
+			return err.Error(), false
+		}
+		stat, err := fault.ParseProcStat(raw)
+		return string(raw), err == nil && stat.State == 'Z'
+	})
+	zombie = true
+	if err := os.Symlink(proc, filepath.Join(root, pid)); err != nil {
+		t.Fatal(err)
+	}
+	_, linkErr := os.Readlink(filepath.Join(proc, "cwd"))
+	t.Logf("unreaped child %s: %v", pid, linkErr)
+	if used := readUsedPaths(root, reclaimableRootPaths(), os.Getpid()); len(used.Refused) != 0 {
+		t.Errorf("unreaped child %s was refused: %q", pid, used.Refused)
+	}
+}
+
 // A process's descriptors on a root are one hold of that root however many there are: the set is
 // read again as often as once a second while a sweep deletes, and a process holding hundreds of
 // descriptors on one root added hundreds of entries to the roots it holds, sorted and compacted
@@ -304,6 +427,7 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 // process alone, then the whole set. The negative control is descriptors keeping an entry per
 // descriptor, as it did at 8a30be78, which held 302.
 func TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt(t *testing.T) {
+	t.Parallel()
 	roots := reclaimableRootPaths()
 	tmp, build, bun := roots[0], roots[1], roots[3]
 	process := fixtureProcess{pid: 101}
@@ -313,7 +437,7 @@ func TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt(t *testing.T) 
 	process.fds = append(process.fds, build, build, build+"/ab/abcdef-a")
 	proc, pids := writeProcFixture(t, process)
 
-	read := procProcess{dir: filepath.Join(proc, strconv.Itoa(pids[0])), pid: pids[0], under: roots,
+	read := procProcess{dir: filepath.Join(proc, strconv.Itoa(pids[0])), under: roots,
 		lines: bufio.NewReaderSize(nil, procMapsReadBytes)}
 	read.read()
 	if read.refusal != "" {
@@ -335,6 +459,7 @@ func TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt(t *testing.T) 
 // `go-build` tree leaves the tree's own time as old as its creation; a guard that read that time
 // would delete the cache the build is writing.
 func TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry(t *testing.T) {
+	t.Parallel()
 	old := time.Now().Add(-48 * time.Hour)
 	fresh := time.Now().Add(-time.Minute)
 	dir := t.TempDir()
@@ -452,6 +577,7 @@ func writeAged(t *testing.T, path string, at time.Time) {
 // would have given, and newerThan walks the same way. A refused level is the error the guard
 // answers with, and the listing passes the entry over and names it (list, volumetrim.go).
 func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnAbsoluteOne(t *testing.T) {
+	t.Parallel()
 	old := time.Now().Add(-48 * time.Hour)
 	fresh := time.Now().Add(-time.Minute)
 	dir := t.TempDir()
@@ -551,6 +677,7 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 // whole, as fs.ReadDir read it at b7085e21, which held every name's entry and lstat for as long
 // as the level was being visited.
 func TestTheGuardWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
+	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	const names, sample, bound = 20000, 2000, 1 << 20
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "entry", "wide")
@@ -603,6 +730,7 @@ func TestTheGuardWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 // with the stop's own error. The negative control is the walk at dd846980, which asks only before
 // it opens the directory: it visited every name and answered no error.
 func TestTheGuardWalkAsksItsStopBetweenTheBatchesOfOneDirectory(t *testing.T) {
+	t.Parallel()
 	const names = 2000
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "wide")
@@ -645,6 +773,7 @@ func TestTheGuardWalkAsksItsStopBetweenTheBatchesOfOneDirectory(t *testing.T) {
 // carries the reason, since a cache root filling with such entries is why a pod stays over its
 // mark.
 func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspaces", "cybermonklabs", "legion", "infra-2009")
 	mkdirFixture(t, workspace)
@@ -719,9 +848,9 @@ func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
 type guardTree struct {
 	Self   string // the test binary, which the namespace child re-enters for its processes
 	Copy   string // that binary copied into the tree: the one process's exe and mapping
-	Open   string // the file one process holds open
+	Open   string
 	Mapped string // the file one process maps and holds no descriptor on
-	Cwd    string // the directory one process and its threads work in
+	Cwd    string
 	Root   string // the directory one process chroots into
 	Unused string // the negative control: a path of the tree no process of it uses
 	Ready  string // where each process writes its marker once it is holding what it holds
@@ -766,6 +895,7 @@ var guardHeldFile *os.File
 // The negative control is a path of the same tree no process uses: a reader that answered yes to
 // everything would pass every case above and fail this one.
 func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -797,12 +927,12 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	output := &lockedBuffer{}
-	child := exec.Command(self, "-test.run=^TestVolumeGuardNamespaceHelper$")
+	child := exec.Command(self, reentry(t, "TestVolumeGuardNamespaceHelper")...)
 	child.Dir = "/"
 	child.Env = append(os.Environ(), volumeGuardNamespaceEnv+"="+string(plan))
 	child.SysProcAttr = attr
@@ -820,7 +950,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	// Each process reports itself ready by a marker of its own; the chrooted one writes its
 	// marker inside the root it took, which is that same directory from here.
 	markers := []string{filepath.Join(tree.Ready, "opener"), filepath.Join(tree.Ready, "runner"), filepath.Join(tree.Ready, "mapper"), filepath.Join(tree.Root, "chrooted")}
-	deadline := time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second))
+	deadline := time.Now().Add(beforeDeadline(t))
 	for ready := false; !ready; {
 		ready = true
 		for _, marker := range markers {
@@ -837,7 +967,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the four processes were not ready within the bound\n%s", output.String())
+			t.Fatalf("the four processes were not ready under the test's hang guard\n%s", output.String())
 		}
 		time.Sleep(testwait.Poll)
 	}
@@ -901,6 +1031,7 @@ func threadCwdNames(t *testing.T, cwd string) bool {
 // TestVolumeGuardNamespaceHelper is the child the case clones into a role's namespaces: it
 // starts the four processes the case looks for and then waits to be killed with its namespace.
 func TestVolumeGuardNamespaceHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(volumeGuardNamespaceEnv)
 	if encoded == "" {
 		return
@@ -929,7 +1060,7 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		if process.Kind == "runner" {
 			argv0 = tree.Copy
 		}
-		started := exec.Command(argv0, "-test.run=^TestVolumeGuardProcessHelper$")
+		started := exec.Command(argv0, reentry(t, "TestVolumeGuardProcessHelper")...)
 		started.Dir = "/"
 		started.Env = append(os.Environ(), volumeGuardProcessEnv+"="+string(plan))
 		started.Stdout, started.Stderr = os.Stdout, os.Stderr
@@ -939,12 +1070,13 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		}
 	}
 	time.Sleep(guardHold)
-	os.Exit(0)
+	exitHelper(t)
 }
 
 // TestVolumeGuardProcessHelper is one process inside those namespaces: it takes hold of the one
 // thing its kind is for, reports itself ready and waits.
 func TestVolumeGuardProcessHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(volumeGuardProcessEnv)
 	if encoded == "" {
 		return
@@ -1004,7 +1136,7 @@ func TestVolumeGuardProcessHelper(t *testing.T) {
 		fail(err)
 	}
 	time.Sleep(guardHold)
-	os.Exit(0)
+	exitHelper(t)
 }
 
 // A process whose working directory is a reclaimable root is not a hold on the root: the spec
@@ -1020,6 +1152,7 @@ func TestVolumeGuardProcessHelper(t *testing.T) {
 // container's own /proc: the go-build tree under it stayed, and the line said the root "is held
 // open by a process of the pod and is skipped whole".
 func TestAProcessStandingInARootIsNoHoldOnIt(t *testing.T) {
+	t.Parallel()
 	for _, stand := range []struct {
 		name  string
 		place func(process *fixtureProcess, path string)

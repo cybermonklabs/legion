@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -40,6 +42,21 @@ type Service struct {
 	// AllowedHosts are the ENVOY_ALLOWED_HOSTS names, each as HostName writes it, that an
 	// unauthenticated listener serves /v1 to beside loopback.
 	AllowedHosts []string
+	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ModeFromEnv): how the listener names
+	// the session consumers it creates, read once here and never again; fixed when unset. A value
+	// it does not know refuses the start.
+	ConsumerNames consumernames.Mode
+	// HostListener is ENVOY_LISTENER_ROLE=host (bus.ParseListenerRole): the listener of a host,
+	// connecting as the NATS user its sessions share, which runs fixed names for good and reads no
+	// cutover marker. The fresh naming mode is refused beside it.
+	HostListener bool
+	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
+	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
+	// listener's NATS grant for these projects (natsgrant.Edge; cmd/listener's edge_nats.go) and
+	// /v1 admits only a broker token whose projects are all among these (cmd/listener's
+	// EdgeAdmits). Empty, the variable unset or empty, is every other listener, which reads
+	// nothing of it.
+	EdgeProjects []string
 }
 
 func (s Service) ListenAddress() string {
@@ -50,11 +67,20 @@ func (s Service) ListenAddress() string {
 // PORT is unset. With ENVOY_LISTEN_FD it inspects the inherited socket that names, and
 // ENVOY_LISTEN_HOST and PORT, each only when set, must name the socket's address: no default stands
 // in for one that is unset, and PORT=0 names no socket. It only inspects the socket; main adopts
-// it.
+// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses, by the
+// rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
+// ENVOY_CONSUMER_NAMES before it checks the id.
 func Load(defaultPort int) (Service, error) {
 	machine := strings.TrimSpace(os.Getenv("ENVOY_MACHINE_ID"))
 	if machine == "" {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID is required")
+	}
+	consumerNames, err := consumernames.ModeFromEnv()
+	if err != nil {
+		return Service{}, err
+	}
+	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
+		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
 	raw := strings.TrimSpace(os.Getenv("NATS_URLS"))
 	if raw == "" {
@@ -110,6 +136,18 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	hostListener, err := bus.ParseListenerRole(os.Getenv(bus.ListenerRoleEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	if hostListener && consumerNames == consumernames.ModeFresh {
+		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
+	edgeProjects, err := parseEdgeProjects(os.Getenv(EdgeProjectsEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	return Service{
 		AllowedHosts:   allowedHosts,
 		MachineID:      machine,
@@ -120,6 +158,9 @@ func Load(defaultPort int) (Service, error) {
 		ListenHost:     listenHost,
 		Port:           port,
 		ListenSocket:   listenSocket,
+		ConsumerNames:  consumerNames,
+		HostListener:   hostListener,
+		EdgeProjects:   edgeProjects,
 	}, nil
 }
 
@@ -133,8 +174,9 @@ var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z
 
 // parseAllowedHosts reads ENVOY_ALLOWED_HOSTS: comma-separated host names or addresses, blank
 // entries skipped. An entry that is not a host name or an IP address (one carrying a port, a
-// scheme, a path or a stray bracket) is refused naming it, since a Host is compared by its name
-// alone.
+// scheme, a path or a stray bracket) is refused naming its position in the list, never its text,
+// which can be a credential or a URL holding one pasted there, since a Host is compared by its
+// name alone.
 //
 // CheckAllowedHosts in github.com/sjawhar/envoy/infra/core carries this rule by hand on the
 // plugin's side, so a component is refused before it deploys a listener that would not boot, and
@@ -145,7 +187,7 @@ var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z
 // rules and pins that asymmetry.
 func parseAllowedHosts(raw string) ([]string, error) {
 	var hosts []string
-	for _, entry := range strings.Split(raw, ",") {
+	for index, entry := range strings.Split(raw, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -153,7 +195,7 @@ func parseAllowedHosts(raw string) ([]string, error) {
 		_, _, withPort := net.SplitHostPort(entry)
 		name := HostName(entry)
 		if withPort == nil || !hostEntry.MatchString(entry) || (net.ParseIP(name) == nil && !dnsName.MatchString(name)) {
-			return nil, fmt.Errorf("invalid ENVOY_ALLOWED_HOSTS entry %q: want a host name or address with no port, scheme or path", entry)
+			return nil, fmt.Errorf("invalid ENVOY_ALLOWED_HOSTS entry %d: want a host name or address with no port, scheme or path", index+1)
 		}
 		hosts = append(hosts, name)
 	}
@@ -171,4 +213,24 @@ func HostName(host string) string {
 		host = host[1 : len(host)-1]
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
+}
+
+// EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).
+const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
+
+// parseEdgeProjects reads ENVOY_EDGE_PROJECTS: project keys separated by commas or white space,
+// read by the rule a broker token's own list is read by (oauthwire.ParseProjects): sorted, each
+// once, at most oauthwire.MaxProjects, and nil when empty. A key that is not a project key, a key
+// named twice and a longer list are refused, naming the variable, and so is a value other than
+// the empty string that names no project (a lone comma, white space): that is a misspelt edge
+// setting, and a listener started from it would serve with no edge rules.
+func parseEdgeProjects(raw string) ([]string, error) {
+	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", EdgeProjectsEnvVar, err)
+	}
+	if raw != "" && len(projects) == 0 {
+		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
+	}
+	return projects, nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,10 +36,12 @@ func sessionActor(session string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q}`, session)
 }
 
-// writeProjects writes the projects and their repository mappings. Each project has one default
-// mapping, which an issue with no repository of its own resolves to, and one more that the issues
-// carrying a repository of their own use. Each project also names the seed's own person as its
-// default assignee, the column every project fills
+const expertPressReader = "seed-reader@dispatch.invalid"
+
+// writeProjects writes the projects. Each project has a default repository (default_repo), which
+// an issue with no repository of its own resolves to. The issues that carry a repository of their
+// own name a second one (projectPlan.OwnRepo). Each project also names the seed's own person as
+// its default assignee, the column every project fills
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), and that person
 // is written first as somebody who has signed in (0068_people): every write that stores a
 // default holds it to a people row (allowedLogin, internal/dispatch/api/issue_assignee.go), so
@@ -55,21 +58,29 @@ func (r *seedRun) writeProjects(ctx context.Context) error {
 		}
 		for index, project := range r.plan.projects {
 			if _, err := tx.Exec(ctx, `
-				insert into projects (key, name, default_assignee, next_number, created_at, last_seq)
-				values ($1, $2, $3, 1, $4, 0)
-			`, project.Key, project.Name, seedAuthor.ID, timeAt(index, len(r.plan.projects))); err != nil {
+				insert into projects (key, name, default_assignee, default_repo, next_number, created_at, last_seq)
+				values ($1, $2, $3, $4, 1, $5, 0)
+			`, project.Key, project.Name, seedAuthor.ID, project.Repo, timeAt(index, len(r.plan.projects))); err != nil {
 				return fmt.Errorf("project %s: %w", project.Key, err)
 			}
-			for _, mapping := range []struct {
-				repo    string
-				primary bool
-			}{{project.Repo, true}, {project.OwnRepo, false}} {
-				if _, err := tx.Exec(ctx, `
-					insert into repo_projects (repo, project, created_by, created_at, is_default)
-					values ($1, $2, $3::jsonb, $4, $5)
-				`, mapping.repo, project.Key, seedActor, baseTime, mapping.primary); err != nil {
-					return fmt.Errorf("repo mapping %s: %w", mapping.repo, err)
-				}
+		}
+		if r.sizes.expertPress {
+			private := r.plan.expertPressPrivateProjects()
+			if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key in ($1, $2)`,
+				private[0].Key, private[1].Key); err != nil {
+				return fmt.Errorf("make the profile's two projects private: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into people (email, signed_in_at, member_kind)
+				values ($1, $2, 'restricted') on conflict (email) do nothing
+			`, expertPressReader, baseTime); err != nil {
+				return fmt.Errorf("write the profile's restricted reader: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+				values ($1, 'person', $3, $4::jsonb, $5), ($2, 'person', $3, $4::jsonb, $5)
+			`, r.plan.projects[0].Key, private[0].Key, expertPressReader, seedActor, baseTime); err != nil {
+				return fmt.Errorf("list the restricted reader on the citing and first private projects: %w", err)
 			}
 		}
 		return nil
@@ -127,13 +138,18 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 
 // writeIssues writes every issue, parents before children, so issues_parent_key_fkey holds on
 // each row as it lands. The search vector, the title lexemes and the embedding queue row are the
-// triggers' work, as they are on every other write.
+// triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
+// the transaction that copies their rows and in each issue's project, as the server's issue create
+// does (api's createIssue); the seed records no event of an issue, so what the node write states
+// carries the sentinel.
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
 	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
+		nodes := make([]graphstore.Node, 0, to-from)
 		for index := from; index < to; index++ {
 			issue := issues[index]
+			project := r.plan.projects[issue.Project].Key
 			var parent *string
 			if issue.Parent >= 0 {
 				parent = &issues[issue.Parent].Key
@@ -143,14 +159,18 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 				repo = &r.plan.projects[issue.Project].OwnRepo
 			}
 			var closedAt any
-			if issue.Status == "done" {
+			if issue.closed() {
 				closedAt = issue.CreatedAt.Add(seedSpan / 10)
 			}
 			rows = append(rows, []any{
-				issue.Key, r.plan.projects[issue.Project].Key, issue.Number,
+				issue.Key, project, issue.Number,
 				r.plan.vocabulary.phrase(r.random, 7), issue.Status, parent, seedActor,
 				issue.CreatedAt, issue.CreatedAt, closedAt, issue.Rank, repo, int16(index % 4),
 			})
+			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))
+		}
+		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
+			return fmt.Errorf("the issues' nodes: %w", err)
 		}
 		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{
 			"key", "project_key", "number", "title", "status", "parent_key", "created_by",

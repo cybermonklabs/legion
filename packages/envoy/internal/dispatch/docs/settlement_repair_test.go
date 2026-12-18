@@ -13,20 +13,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Settlement repairs an ask block's server-owned attributes into the document as it stands when
-// the repair is written, not into the tree settlement read before its database work: a paragraph a
-// browser edits in between keeps the edit, and the stored document and the version the settlement
-// writes hold both (LEGION-479).
+// While another build serves, settlement repairs an ask block's server-owned attributes - the
+// answer written into the block for the release before's pages (rollWindowAskAttributes) - into
+// the document as it stands when the repair is written, not into the tree settlement read before
+// its database work: a paragraph a browser edits in between keeps the edit, and the stored
+// document and the version the settlement writes hold both (LEGION-479).
 func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -54,6 +62,7 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 // before it versions writes the version of the document as it stands, the edit included, rather
 // than of the tree its stamp read (LEGION-479).
 func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -82,8 +91,11 @@ func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 // left, and its repair's write loaded the room again from the store - writes nothing into the
 // replacement: its version is read from the document it held, which would never get the repair.
 // The settlement the replacement's load arms versions the document with the repair (LEGION-479).
+// The repair is the answer settlement writes into the block while another build serves.
 func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -122,12 +134,15 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 }
 
-// A settlement that repairs a block versions the document as it stands after its repairs, so the
-// version holds an edit a browser made during the settlement's database work. It credits that
-// edit's author too: the edit's own settlement finds the document already versioned and writes no
-// version that could credit them (LEGION-479).
+// A settlement that repairs a block - the answer it writes into the block while another build
+// serves - versions the document as it stands after its repairs, so the version holds an edit a
+// browser made during the settlement's database work. It credits that edit's author too: the
+// edit's own settlement finds the document already versioned and writes no version that could
+// credit them (LEGION-479).
 func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -160,8 +175,11 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 // An edit a browser makes after a repairing settlement has read the tree its version is rendered
 // from - while that version renders - is not in the version, so the version does not credit its
 // author. The version the edit's own settlement writes holds it and credits them (LEGION-479).
+// The repair is the answer settlement writes into the block while another build serves.
 func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -222,9 +240,12 @@ func latestVersionAuthors(t *testing.T, service *Service, artifactID string) []m
 // so the update is unstored when the repair is appended. The version never stands ahead of the
 // store - the stored updates through its doc_update_version fold to its text, whatever becomes of
 // the edit's own append - and the edit's own settlement finds the document already versioned
-// (LEGION-479).
+// (LEGION-479). The repair is the answer settlement writes into the block while another build
+// serves.
 func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -274,6 +295,7 @@ func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, wa
 // scheduled. The repair's transaction, which changed nothing, still reports an update; its slot is
 // finished with that update and the room's persistence worker consumes it (LEGION-479).
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
@@ -320,6 +342,7 @@ func latestVersionNumber(t *testing.T, service *Service, artifactID string) int 
 // persistence worker at the next update it is handed, and every later update of the room with it
 // (LEGION-479).
 func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -358,11 +381,12 @@ func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T)
 // content change, for which the next settlement would version a document nobody edited
 // (LEGION-479).
 func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -398,7 +422,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	// and its bytes are its own: an update that wrote nothing has the same bytes as any other that
 	// wrote nothing, and would take the marker's classification.
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = "marker"
+		tree.Children[0].Attrs.BlockID = pmdoc.Some("marker")
 		return tree
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -414,11 +438,14 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	}
 }
 
-// A settlement that both stamps block ids and repairs an ask block writes two updates into the
-// room, and the room's persistence worker is handed each on its own. Both are held from it and
-// released once each reaches it (LEGION-479).
+// A settlement that both stamps block ids and repairs an ask block - the answer it writes into the
+// block while another build serves - writes two updates into the room, and the room's persistence
+// worker is handed each on its own. Both are held from it and released once each reaches it
+// (LEGION-479).
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -426,14 +453,14 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 		answerBlockAsk(t, service, artifactID)
 		paragraph := fmt.Sprintf("round %d", round)
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-			tree.Children[0].Attrs["state"] = "open"
+			tree.Children[0].Attrs.Block["state"] = "open"
 			return appendUnidentifiedBlocks(t, paragraph)(tree)
 		})
 		settleCurrentGeneration(t, service, artifactID)
 		if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
 			t.Fatalf("round %d: settlement left %d unstamped blocks, so it never stamped", round, repairs)
 		}
-		if state := liveTree(t, service, artifactID).Children[0].Attrs["state"]; state != "answered" {
+		if state := liveTree(t, service, artifactID).Children[0].Attrs.Block["state"]; state != "answered" {
 			t.Fatalf("round %d: ask block state = %v, so settlement never repaired it", round, state)
 		}
 		requireNoSuppressedSlots(t, service, artifactID, fmt.Sprintf("round %d", round))
@@ -445,8 +472,10 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 // another write gives up - recovers, and its readers' wait for that recovery ends: the failed
 // room's eviction, which compacts the document's old rows under the document's advisory lock the
 // settlement holds, waits for the repair's commit to reach the room's persistence rather than
-// retiring the room's worker under it (roomServer, LEGION-498).
+// retiring the room's worker under it (roomServer).
 func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
+	// Not parallel: closeWaitsForRepair reads every goroutine's stack in the process,
+	// where a close of another test's service would count as its own.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	pause := pauseRepairCommits(service)
@@ -463,12 +492,12 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
 	})
 	pause.let()
-	select {
-	case <-settled:
-	case <-time.After(recoveryBound):
-		endRoomLockHolders(t, service)
-		t.Fatal("deadlock: the settlement never returned once its room failed under its commit")
-	}
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			endRoomLockHolders(t, service)
+		}
+	})
+	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
 	awaitRecovered(t, service, artifactID)
 
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
@@ -486,6 +515,8 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 // the settlement has. Shutdown's settlement is refused its broadcast once the room is shutting
 // down and fails the room, whose unstored updates its browsers send again when they reconnect.
 func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.T) {
+	// Not parallel: closeWaitsForRepair and the consumeSuppressedPersistence probe read every
+	// goroutine's stack in the process, where another test's goroutines would count as its own.
 	for _, closer := range []struct {
 		name  string
 		close func(service *Service, artifactID string) error
@@ -517,7 +548,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			}
 
 			settled := settleUnderPause(t, service, pause, artifactID, generation)
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				if t.Failed() {
 					service.purgeSuppressedPersistence(artifactID)
 					endRoomLockHolders(t, service)
@@ -548,13 +579,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				name string
 				done <-chan struct{}
 			}{{"the settlement", settled}, {"the second writer", written}, {"the room's close", closed}} {
-				select {
-				case <-step.done:
-				case <-time.After(10 * time.Second):
-					service.purgeSuppressedPersistence(artifactID)
-					endRoomLockHolders(t, service)
-					t.Fatalf("deadlock: %s never returned once the room closed under the settlement's repair commit", step.name)
-				}
+				testwait.Receive(t, step.name+" to return once the room closed under the settlement's repair commit", step.done)
 			}
 			if closeErr != nil || writeErr != nil {
 				t.Fatalf("close = %v, second writer = %v", closeErr, writeErr)
@@ -610,20 +635,26 @@ func requireNextSettlementStamps(t *testing.T, service *Service, artifactID, wan
 // settlement closes when it returns, once pause holds its stamp's commit.
 func settleUnderPause(t *testing.T, service *Service, pause *repairCommitPause, artifactID string, generation uint64) <-chan struct{} {
 	t.Helper()
-	t.Cleanup(pause.let)
+	testcleanup.Add(t, pause.let)
 	pause.armed.Store(true)
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	select {
-	case <-pause.held:
-	case <-settled:
-		t.Fatal("the settlement returned without committing into the room")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settlement never committed into the room")
-	}
+	testwait.Until(t, "the settlement's repair commit to reach the room", func() (string, bool) {
+		select {
+		case <-settled:
+			t.Fatal("the settlement returned without committing into the room")
+		default:
+		}
+		select {
+		case <-pause.held:
+			return "the repair commit is held", true
+		default:
+			return "the repair commit has not reached its hold", false
+		}
+	})
 	return settled
 }
 
@@ -647,29 +678,33 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 // takes (CloseRoom, closeRoom and closeOwned, a failed room's eviction's); and closeInstance, which
 // the close of a room behind the head takes.
 func closeWaitsForRepair() bool {
-	return goroutinesIn("(*roomServer).closeWhenFree", "sync.(*RWMutex).Lock")+
-		goroutinesIn("(*roomServer).closeInstance", "sync.(*RWMutex).Lock") > 0
+	for _, stack := range goroutinetest.Traces() {
+		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
+			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
+			return true
+		}
+	}
+	return false
 }
 
-// awaitCloseWaitingForRepair blocks until a close the service makes of the room waits for the
-// paused repair's commit (closeWaitsForRepair), failing at once if the close returns first, and
-// otherwise only after a ceiling no ordering of the close's own waits reaches - Shutdown's close
-// comes after its own settlement of the room has waited, up to its drain budget, for the document
-// lock the paused repair holds. On the ceiling it reports where the service's goroutines stand and
-// what the database's sessions wait on, so a close held up elsewhere names what held it.
+// awaitCloseWaitingForRepair waits for the close's repair gate, preserving the early-return
+// failure and reporting stacks and database sessions if the shared deadline comes first.
 func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
 	t.Helper()
-	ceiling := time.After(ShutdownDrainBudget + 2*time.Minute)
-	for !closeWaitsForRepair() {
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			describeCloseWait(t, service)
+		}
+	})
+	testwait.Until(t, "the room's close to wait for the repair's commit", func() (string, bool) {
 		select {
 		case <-closed:
 			t.Fatal("the room's close returned without waiting for the repair's commit")
-		case <-ceiling:
-			describeCloseWait(t, service)
-			t.Fatal("the room's close never waited for the repair's commit")
-		case <-time.After(10 * time.Millisecond):
+		default:
 		}
-	}
+		waiting := closeWaitsForRepair()
+		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
+	})
 }
 
 // describeCloseWait logs the stack of every goroutine standing in the service's close, shutdown
@@ -744,24 +779,16 @@ func (pause *repairCommitPause) let() {
 	pause.release.Do(func() { close(pause.proceed) })
 }
 
-// answerBlockAsk answers the document's one indexed ask in its row alone, so the block disagrees
-// with it until settlement repairs the block.
+// answerBlockAsk answers the document's one indexed ask through the one writer of an ask's answer
+// state (asks.Settle), on its node and its row and nowhere in its document. While another build
+// serves (serveTwoBuilds) the block then disagrees with it until settlement repairs the block
+// (rollWindowAskAttributes); on a fleet of one build no byte of the block holds the answer.
 func answerBlockAsk(t *testing.T, service *Service, artifactID string) model.AskAnswer {
 	t.Helper()
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-	answerJSON, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode answer: %v", err)
-	}
-	tag, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where block_artifact_id = $1
-	`, artifactID, answerJSON)
-	if err != nil {
-		t.Fatalf("answer indexed ask: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("answered %d asks, want the document's one", tag.RowsAffected())
-	}
+	change := asks.Answered(answer)
+	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, answer.At
+	settleTheDocumentsAsk(t, service, artifactID, change)
 	return answer
 }
 
@@ -769,10 +796,34 @@ func answerBlockAsk(t *testing.T, service *Service, artifactID string) model.Ask
 // answer it again.
 func reopenBlockAsk(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'open', answer = null where block_artifact_id = $1
-	`, artifactID); err != nil {
-		t.Fatalf("reopen indexed ask: %v", err)
+	change := asks.Reopened()
+	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+	settleTheDocumentsAsk(t, service, artifactID, change)
+}
+
+// settleTheDocumentsAsk writes change on the document's one indexed ask, in a transaction of its
+// own, as a route writes an answer state.
+func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, change asks.Change) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the answer state's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `select id::text from asks where block_artifact_id = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's asks: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("the document holds asks %v (%v), want its one", ids, err)
+	}
+	if _, err := asks.Settle(ctx, tx, ids[0], change); err != nil {
+		t.Fatalf("write the answer state of ask %s: %v", ids[0], err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the answer state's write: %v", err)
 	}
 }
 
@@ -832,20 +883,35 @@ func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pm
 // from room, and returns that document with the update the browser sends room for the change.
 func peerEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte) {
 	t.Helper()
+	peer, update, err := peerEditUpdate(room, edit)
+	if peer == nil {
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	return peer, update
+}
+
+// peerEditUpdate syncs a fresh peer from room and returns the peer and the update its edit leaves.
+// A sync or read error returns neither. An edit error returns both with the error.
+func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte, error) {
 	peer := crdt.New()
 	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
-		t.Fatalf("sync peer from the room: %v", err)
+		return nil, nil, fmt.Errorf("sync peer from the room: %w", err)
 	}
 	synced := peer.StateVector()
 	tree, err := treeOf(peer)
 	if err != nil {
-		t.Fatalf("read peer document: %v", err)
+		return nil, nil, fmt.Errorf("read peer document: %w", err)
 	}
 	fragment := peer.GetXmlFragment(fragmentName)
 	peer.Transact(func(txn *crdt.Transaction) {
-		if err := pmdoc.Update(txn, fragment, edit(tree)); err != nil {
-			t.Errorf("edit peer document: %v", err)
-		}
+		err = pmdoc.Update(txn, fragment, edit(tree))
 	})
-	return peer, crdt.EncodeStateAsUpdateV1(peer, synced)
+	update := crdt.EncodeStateAsUpdateV1(peer, synced)
+	if err != nil {
+		return peer, update, fmt.Errorf("edit peer document: %w", err)
+	}
+	return peer, update, nil
 }

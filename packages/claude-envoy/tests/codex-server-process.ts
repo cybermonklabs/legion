@@ -4,29 +4,25 @@
  * `codex` process: the server is its child, so its parent is the process whose session record it
  * waits for (`codexSessionRecordFile(<state>, <parent pid>)`), and `recordFor` writes that record
  * as the plugin's `SessionStart` hook does. Its environment is only what a test hands it, as Codex
- * hands a plugin's server only its manifest's `env_vars`, with `PATH` and bun's transpiler cache
- * (`transpilerCache`) added.
+ * hands a plugin's server only its manifest's `env_vars`, with `PATH` added and Bun's transpiler
+ * cache off (`./transpiler-cache.ts`: a harness variable, since Codex hands the plugin's server no
+ * such variable, and the released plugin runs one bundled file).
  *
  * Used by the rows that run the Codex server's own NATS dial against a stand-in hub and broker:
  * tests/codex-connection-proof.test.ts and tests/codex-prints-no-secret.test.ts.
  */
 import { mkdirSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import type { Subprocess } from "bun"
-import {
-  codexSessionRecordFile,
-  processStarted,
-  writeCodexSessionRecord,
-} from "../src/codex/codex-session-record"
+import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 export interface CodexServer {
   readonly process: Subprocess<"pipe", "pipe", "pipe">
-  /** Everything the server has written to stderr so far. */
   stderr(): string
-  /** Stops the server: SIGTERM, then SIGKILL after 5 s. */
   stop(): Promise<void>
 }
 
@@ -50,25 +46,9 @@ export function codexHomes(root: string, envoy: Record<string, unknown>) {
 }
 
 /**
- * The transpiler cache this test process's bun reads (`BUN_RUNTIME_TRANSPILER_CACHE_PATH`, else
- * `$XDG_CACHE_HOME/bun/@t@`, else `~/.bun/install/cache/@t@`, as bun 1.4.4 places it). The server
- * runs this checkout's TypeScript, and under the fresh `HOME` a test hands it, bun would write its
- * cache there, 266 files that the removal of the row's directory must then delete. Handing it this
- * cache keeps them out. A harness variable: Codex hands the plugin's server no such variable, and
- * the released plugin runs one bundled file.
- */
-function transpilerCache(): string {
-  const named = process.env["BUN_RUNTIME_TRANSPILER_CACHE_PATH"]
-  if (named !== undefined && named !== "") return named
-  const xdg = process.env["XDG_CACHE_HOME"]
-  if (xdg !== undefined && xdg !== "") return join(xdg, "bun", "@t@")
-  return join(homedir(), ".bun", "install", "cache", "@t@")
-}
-
-/**
- * Starts the server with `env` as its whole environment (PATH and the transpiler cache are added)
- * in `pluginRoot`, the directory Codex starts it in, and keeps its stdin open, as Codex keeps the
- * MCP pipe.
+ * Starts the server with `env` as its whole environment (PATH and the transpiler cache setting are
+ * added) in `pluginRoot`, the directory Codex starts it in, and keeps its stdin open, as Codex
+ * keeps the MCP pipe.
  */
 export function startCodexServer(env: Record<string, string>, pluginRoot: string): CodexServer {
   let stderr = ""
@@ -76,7 +56,7 @@ export function startCodexServer(env: Record<string, string>, pluginRoot: string
     cwd: pluginRoot,
     env: {
       PATH: process.env["PATH"] ?? "",
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache(),
+      ...NO_TRANSPILER_CACHE,
       ...env,
     },
     stdin: "pipe",
@@ -120,7 +100,6 @@ export async function recordFor(
   })
 }
 
-/** Polls `condition` every 50 ms until it holds; throws naming `what` after `ms`. */
 export async function until(
   condition: () => boolean,
   what: string,

@@ -4,49 +4,76 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
 // the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
 // whose outbox the message is written to, which differs from issue only for an architect told of
-// an issue below its own.
+// an issue below its own. agent is the agent of the running step the recipient works, where the
+// sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
+// otherwise. worker keeps an explicitly selected task-step recipient, including an ended run;
+// recipients that name none keep the active-worker lookup.
 type roleRecipient struct {
-	issue string
-	role  claim.Role
-	row   string
+	issue  string
+	role   claim.Role
+	row    string
+	agent  claim.Agent
+	worker claim.Token
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, and the issue its outbox row belongs to.
+// is published to, the role and the agent of the recipient that named it first, and the issue its
+// outbox row belongs to. The role is the recipient's and never read off the token, which names the
+// claim's agent: the worker on a role's step need not be the role's own claim.
 type addressedRole struct {
 	token claim.Token
+	role  claim.Role
+	agent claim.Agent
 	issue string
 }
 
-// addressRoles is the one collection the daemon's role messages are addressed by (tellChecks,
-// tellGateMoved, mergeForward, mergeForwardLanded): the claim token of each recipient, in the
-// order given and each token once, so a role named twice - the implementer that also holds the
-// phase - is told once. A recipient with no role is a phase no worker holds, and is nobody.
+// addressRoles resolves each recipient's explicit worker, or the active worker on its role's
+// step (RoleWorker, over the recipients' issues' open runs). An explicit task-step recipient can
+// name an ended run without treating that run as currently working. A recipient that names no
+// worker and has no open run uses the role's own claim, as an architect normally does, in
+// the given order and without duplicates, so a role named twice, or two roles one agent works, is
+// told once. A recipient with no role is a phase no worker holds, and is skipped.
 //
-// unnamable is the policy for a recipient whose claim token cannot be built, and the one thing the
-// four senders choose of how the collection runs: nil ends the collection with that error, and so
-// the fact's transaction, while a function is given the recipient and the error and may answer nil
-// to leave that one untold and address the rest. tellChecks, mergeForward and mergeForwardLanded
-// pass nil, so a holder they cannot name rolls their fact back. tellGateMoved, whose message is
-// secondary to the record the transaction writes, passes a function that logs (logUnnamable),
-// since aborting would roll the gate's move back for a name the daemon could not spell.
-func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
+// A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
+// and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
+// failed read of the runs is the transaction's failure under either policy. runs is the open runs
+// a caller already read in tx for every recipient's issue, so the rows are read once; nil reads
+// them here.
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error, runs []record.Run) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
+	}
+	if runs == nil {
+		issues := make([]string, 0, len(recipients))
+		for _, recipient := range recipients {
+			if recipient.role != "" && recipient.worker == "" && !slices.Contains(issues, recipient.issue) {
+				issues = append(issues, recipient.issue)
+			}
+		}
+		if runs, err = e.store.OpenRuns(ctx, tx, issues); err != nil {
+			return nil, err
+		}
 	}
 	addressed := make([]addressedRole, 0, len(recipients))
 	for _, recipient := range recipients {
 		if recipient.role == "" {
 			continue
 		}
-		token, err := claim.NewToken(projectToken, recipient.issue, recipient.role)
+		var err error
+		token := recipient.worker
+		if token == "" {
+			token, err = RoleWorker(projectToken, recipient.issue, recipient.role, runs)
+		}
 		if err != nil {
 			if unnamable == nil {
 				return nil, err
@@ -59,7 +86,7 @@ func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnama
 		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, role: recipient.role, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }

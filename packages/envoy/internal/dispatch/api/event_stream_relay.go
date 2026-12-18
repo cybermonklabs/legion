@@ -1,20 +1,25 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -38,12 +43,16 @@ const (
 	// eventRelayGapMin and eventRelayGapMax bound the fallback re-read a generation schedules
 	// while a gap stands open above the safe horizon held by an older transaction
 	// (events.GapHeld): it first waits eventRelayGapMin, doubles the wait up to eventRelayGapMax
-	// while the horizon stays where it was, and starts again from eventRelayGapMin each time the
-	// horizon moves. The transaction holding the gap is usually a write whose commit notifies,
-	// and that notification reads at once; the fallback is for one that ends without notifying (a
-	// write that appends no event, another database's transaction on the instance, another
-	// process's observation), which nothing else would announce. It runs only while a gap is
-	// open.
+	// while the horizon stays where it was (eventGapBackoff), and starts again from
+	// eventRelayGapMin each time the horizon moves. The transaction holding the gap is an event
+	// write whose commit notifies, and that notification reads at once; the fallback is for one
+	// that ends without notifying (an event write that rolls back, or one that only updated
+	// events), which nothing else would announce. It runs only while a gap is open.
+	// eventRelayGapMin is how soon a generation re-reads a gap whose write ended without
+	// notifying just after the read that found it held, so such a write holds its events back
+	// about 10 ms; eventRelayGapMax bounds what a gap held open costs, one observation of the
+	// horizon every 250 ms for as long as its write stays open, and how late past such a write's
+	// end the generation publishes what it held back.
 	eventRelayGapMin = 10 * time.Millisecond
 	eventRelayGapMax = 250 * time.Millisecond
 )
@@ -58,10 +67,10 @@ const EventsChannel = "dispatch_events"
 // eventGapReread schedules a generation's re-read while a gap stands open above the safe horizon
 // (run), on the cadence the horizon's package documentation describes ("Cadence"): at once when
 // the read's own observation is the only one unproven (events.GapUnproven), since observing again
-// proves it unless an older transaction id is still running; otherwise (events.GapHeld) on the
-// next commit notification, read without the coalescing window (eager), or after the fallback
-// delay (eventRelayGapMin to eventRelayGapMax), whichever comes first. Nothing is scheduled while
-// no gap is open, so an idle generation observes nothing.
+// proves it unless an event write of this database older than its observer is still open;
+// otherwise (events.GapHeld) on the next commit notification, read without the coalescing window
+// (eager), or after the fallback delay (eventRelayGapMin to eventRelayGapMax), whichever comes
+// first. Nothing is scheduled while no gap is open, so an idle generation observes nothing.
 //
 // The re-reads it asks for at once are bounded by the event log's own commits: a read gets one
 // only when the horizon moved since the read before (or the gap is new), and the horizon moves
@@ -70,15 +79,17 @@ const EventsChannel = "dispatch_events"
 // first read after the gap is found held or the horizon moved: one that leaves the horizon where
 // it was sends the next back through the window.
 //
-// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); timer is the
-// fallback, nil while none is scheduled, and now an immediate re-read; wait the fallback's current
-// delay, zero while no gap is open; safe the horizon the read that scheduled it read through;
-// held whether that read found the gap held; eager whether the next notification reads without
-// the coalescing window. Its one generation's read goroutine alone touches it, and receives the
-// re-read from due.
+// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); clock is what
+// the fallback is armed on, the relay's (eventStreamRelay.clock), and the real clock where it is
+// nil; timer is the fallback, nil while none is scheduled, and now an immediate re-read; wait the
+// fallback's current delay, zero while no gap is open; safe the horizon the read that scheduled
+// it read through; held whether that read found the gap held; eager whether the next notification
+// reads without the coalescing window. Its one generation's read goroutine alone touches it, and
+// receives the re-read from due.
 type eventGapReread struct {
 	first time.Duration
-	timer *time.Timer
+	clock clock.Clock
+	timer clock.Timer
 	now   bool
 	wait  time.Duration
 	safe  int64
@@ -97,30 +108,35 @@ var gapRereadNow = func() <-chan time.Time {
 // needs (see eventGapReread): none for no gap; at once for a gap only the read's own observation
 // holds, when the horizon moved or the gap is new; otherwise the fallback, from its first delay
 // when the horizon moved or the gap was not held before, else after the last delay doubled up to
-// eventRelayGapMax.
+// eventRelayGapMax (eventGapBackoff).
 func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 	g.stop()
 	if gap == events.GapNone {
 		g.wait, g.held, g.eager = 0, false, false
 		return
 	}
-	first := g.first
-	if first == 0 {
-		first = eventRelayGapMin
-	}
+	backoff := eventGapBackoff(g.first)
 	moved := g.wait == 0 || safe != g.safe
 	g.safe = safe
 	if gap == events.GapUnproven && moved {
-		g.now, g.wait, g.held, g.eager = true, first, false, true
+		g.now, g.wait, g.held, g.eager = true, backoff.Next(0), false, true
 		return
 	}
 	if moved || !g.held {
-		g.wait, g.eager = first, true
+		g.wait, g.eager = backoff.Next(0), true
 	} else {
-		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
+		g.wait, g.eager = backoff.Next(g.wait), false
 	}
 	g.held = true
-	g.timer = time.NewTimer(g.wait)
+	g.timer = cmp.Or[clock.Clock](g.clock, clock.Real()).NewTimer(g.wait)
+}
+
+// eventGapBackoff is the schedule of a held gap's fallback re-read, read by the delay it last used
+// (Next): first, the fallback's first delay (eventGapReread.first, zero for eventRelayGapMin),
+// doubling up to eventRelayGapMax, or standing at first when first is the longer (a Backoff reads a
+// Cap below its Base as the Base).
+func eventGapBackoff(first time.Duration) retry.Backoff {
+	return retry.Backoff{Base: cmp.Or(first, eventRelayGapMin), Cap: eventRelayGapMax}
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -139,7 +155,7 @@ func (g *eventGapReread) due() <-chan time.Time {
 	case g.now:
 		return gapRereadNow
 	case g.timer != nil:
-		return g.timer.C
+		return g.timer.C()
 	}
 	return nil
 }
@@ -173,35 +189,53 @@ type eventStreamRelay struct {
 	server   *server
 	lifetime context.Context
 
-	// dial, listenIdle, pingTimeout and backoff are the listener's (pglisten.Listener). Nil dial
-	// is the shared pool's Listener, taken when a generation starts rather than when the relay is
-	// built: Register mounts a relay on every server, a storeless one included (the route table's).
-	dial                    func(ctx context.Context) (*pgx.Conn, error)
-	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
+	// dial is the listener's (pglisten.Listener). Nil dial is the shared pool's Listener, taken
+	// when a generation starts rather than when the relay is built: Register mounts a relay on
+	// every server, a storeless one included (the route table's).
+	dial func(ctx context.Context) (*pgx.Conn, error)
 	// coalesce is the window a notification waits before its read; zero is eventRelayCoalesce.
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
-	// readAfter reads one page of the committed events in (after, through]; nil is
-	// readEventsAfterID. A test counts the relay's reads of the event log through it.
-	readAfter func(ctx context.Context, after, through int64) ([]model.Event, error)
+	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and every
+	// wait of the relay's listener (pglisten.Listener.Clock: its LISTEN, its idle period, its ping,
+	// its close and its redial backoff) run on; nil is the real clock. A test sets a fake it moves,
+	// so a row reads what the relay has armed rather than waiting a span of the relay's out on the
+	// wall clock.
+	clock clock.Clock
+	// aroundPage runs before each page a read takes of the event log (page), and the function it
+	// answers runs once that page's read has returned; nil in production. The read itself is
+	// always the production one: a test counts the pages through the hook, or holds one before
+	// its read.
+	aroundPage func() (ended func())
+	// aroundRead runs before each read of a generation's loop (run), and the function it answers
+	// runs once that read has ended, its retries included; nil in production. A test holds the
+	// reads back and counts the ones under way through it, so it orders a reset of the log
+	// against them by what the relay is doing rather than by a sleep.
+	aroundRead func() (ended func())
+	// afterRead is called by run once a read has returned and its re-read is scheduled, with the
+	// horizon it read through and the gap it left open. Nil in production; tests wait on it for
+	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
+	afterRead func(safe int64, gap events.Gap)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
-	running sync.WaitGroup
+	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
+	// generation starts after. subscribe counts a generation's two under mu, the lock wait stops it
+	// under, so a start still finishing has either counted them by then or starts none.
+	running duty.Work
 
-	// mu guards closed, starting, generation, and the running generation's cursor and subscriber
-	// count. It is held across publishing a page and moving the cursor over it, and across a new
-	// subscription and its read of that cursor (subscribe), so the cursor a subscriber reads
-	// covers exactly the events published before its subscription existed.
+	// mu guards starting, startsRead, generation, and the running generation's cursor and
+	// subscriber count. It is held across publishing a page and moving the cursor over it, and
+	// across a new subscription and its read of that cursor (subscribe), so the cursor a
+	// subscriber reads covers exactly the events published before its subscription existed.
 	mu sync.Mutex
-	// closed is set by wait: the lifetime has ended and no generation starts again.
-	closed bool
 	// starting is open while one caller runs a generation's first cursor read, which runs without
 	// mu so that no other caller's subscribe waits on the database while holding it: that read
-	// waits for a safe horizon, which any open write on the instance can hold back.
+	// waits for a safe horizon, which any open event write of this database can hold back.
 	starting chan struct{}
+	// startsRead counts the generation starts that have read the log (firstRelayCursor's newest id
+	// and gaps) and so await the horizon or are past it: an event that commits after a start's read
+	// stands above the cursor that start answers. A test orders its writes after that read by it.
+	startsRead int
 	// generation is the running generation, nil while nobody subscribes.
 	generation *relayGeneration
 }
@@ -273,7 +307,7 @@ type relaySubscription struct {
 // either published into this subscription or already at or below its head, never neither.
 //
 // A generation's first cursor read (firstRelayCursor) waits for a safe horizon, which an open
-// write anywhere on the instance can hold back, so it runs outside mu: the caller running it marks
+// event write of this database can hold back, so it runs outside mu: the caller running it marks
 // starting, and every other caller waits on starting (or its own ctx) rather than on mu or a spin.
 // A read that fails starts nothing and is the caller's error; the next subscription tries again.
 // Once the lifetime has ended, or a read ends after it has, subscribe refuses.
@@ -284,9 +318,9 @@ type relaySubscription struct {
 func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubscription, error) {
 	for {
 		r.mu.Lock()
-		if r.closed || r.lifetime.Err() != nil {
+		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(http.StatusServiceUnavailable, "SHUTTING_DOWN", "the server is shutting down")
+			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
 		if g := r.generation; g != nil {
 			defer r.mu.Unlock()
@@ -305,7 +339,11 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		r.starting = starting
 		r.mu.Unlock()
 
-		cursor, cursorAt, err := r.server.firstRelayCursor(ctx)
+		cursor, cursorAt, err := r.server.firstRelayCursor(ctx, func() {
+			r.mu.Lock()
+			r.startsRead++
+			r.mu.Unlock()
+		})
 
 		r.mu.Lock()
 		r.starting = nil
@@ -314,9 +352,9 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			r.mu.Unlock()
 			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if r.closed || r.lifetime.Err() != nil {
+		if r.lifetime.Err() != nil || !r.running.Begin(2) {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(http.StatusServiceUnavailable, "SHUTTING_DOWN", "the server is shutting down")
+			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
 		g := r.startLocked(cursor, cursorAt)
 		subscription := r.joinLocked(g, buffer)
@@ -346,7 +384,7 @@ func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubsc
 }
 
 // startLocked runs a new generation's listener and read loop from the cursor its start read, with
-// mu held.
+// mu held and both goroutines already counted in running (subscribe's Begin(2)).
 func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
 	runCtx, stop := context.WithCancel(r.lifetime)
 	g := &relayGeneration{
@@ -361,30 +399,30 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	if dial == nil {
 		dial = r.server.deps.Store.Pool.Listener
 	}
+	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
+	// fake moves the relay through a redial as it moves it through a coalescing window).
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
 		Channels:    []string{EventsChannel},
-		ListenIdle:  r.listenIdle,
-		PingTimeout: r.pingTimeout,
-		Backoff:     r.backoff,
+		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	r.running.Add(2)
 	go func() { defer r.running.Done(); listener.Run(runCtx) }()
 	go func() { defer r.running.Done(); r.run(runCtx, g) }()
 	r.generation = g
 	return g
 }
 
-// wait marks the relay closed, so no generation starts again, then returns once every
+// wait stops the relay's count, so no generation starts again, then returns once every
 // generation's goroutines have. It is called after the lifetime ended, which ends them all. It
-// takes mu once before its Wait, so a start still finishing has either counted its goroutines by
-// then or will see the relay closed and start none (subscribe).
+// stops the count under mu, so a start still finishing has either counted its goroutines by then
+// or will find the count stopped and start none (subscribe), and waits after releasing mu, which a
+// generation's read loop takes to publish and a subscription's cancel takes to leave.
 func (r *eventStreamRelay) wait() {
 	r.mu.Lock()
-	r.closed = true
+	r.running.Stop()
 	r.mu.Unlock()
 	r.running.Wait()
 }
@@ -413,21 +451,25 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // run publishes what each wake announced, until ctx ends. A wake waits the coalescing window
 // before its read, unless a gap is open and the read is the one that can close it (eager); a
 // notification arriving during a read leaves the one signal the channel holds, which becomes
-// exactly one more read after it.
+// exactly one more read after it. A read that fails is read again eventRelayRetry later. The
+// window and that retry wait on the relay's clock (eventStreamRelay.clock).
 //
 // A read that leaves a gap open above the horizon (an observed id the horizon does not yet cover)
 // schedules a re-read of its own on the horizon's cadence (eventGapReread): at once when its own
-// observation is the only one unproven, which the next observation proves unless an older
-// transaction id is still running; and while an older transaction holds the gap, on that
-// transaction's commit notification, read at once, or after the fallback delay, eventRelayGapMin
-// doubling to eventRelayGapMax while the horizon stands still and back to eventRelayGapMin
-// whenever it moves. Nothing is scheduled while no gap is open, so an idle generation observes
-// nothing. A gap re-read skips the reset check: it asks only whether the horizon has moved, on
-// the horizon's own connection, and reads the shared pool only once there is something to
-// publish, so a gap held open by a long transaction costs no request a connection. A reset is
-// still caught at the next notification, which the refill's own inserts send.
+// observation is the only one unproven, which the next observation proves unless an event write
+// of this database older than its observer is still open; and while such an older event write
+// holds the gap, on that write's commit notification, read at once, or after the fallback delay,
+// eventRelayGapMin doubling to eventRelayGapMax while the horizon stands still and back to
+// eventRelayGapMin whenever it moves. Nothing is scheduled while no gap is open, so an idle
+// generation observes nothing. A gap re-read skips the separate reset check: it asks only whether
+// the horizon has moved, on the horizon's own connection, and reads the shared pool only once
+// there is something to publish, so a gap held open by a long event write costs no request a
+// connection. Each page it reads is still checked against a reset in its own statement (read): a
+// page the check refuses publishes nothing, and the read's check of the cursor that follows ends
+// the generation.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
-	gaps := eventGapReread{first: r.gapFallback}
+	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
+	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
 	for {
 		checkReset := true
@@ -435,7 +477,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		case <-ctx.Done():
 			return
 		case <-g.wake:
-			if !gaps.eager && !waitFor(ctx, r.window()) {
+			if !gaps.eager && timers.Sleep(ctx, r.window()) != nil {
 				return
 			}
 		case <-gaps.due():
@@ -454,14 +496,27 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			}
 		}
 		gaps.stop()
+		var ended func()
+		if r.aroundRead != nil {
+			ended = r.aroundRead()
+		}
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
-			if !waitFor(ctx, eventRelayRetry) {
+			if timers.Sleep(ctx, eventRelayRetry) != nil {
+				if ended != nil {
+					ended()
+				}
 				return
 			}
 			safe, gap, ok = r.read(ctx, g, checkReset)
 		}
+		if ended != nil {
+			ended()
+		}
 		gaps.schedule(safe, gap)
+		if r.afterRead != nil {
+			r.afterRead(safe, gap)
+		}
 	}
 }
 
@@ -472,24 +527,26 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 // stopped while its read was in flight publishes only into its own stream, which has no subscriber
 // left. It pages until a short page or until the cursor stands on the horizon, all through the one
 // horizon it read first: what commits meanwhile is the next read's. A log that was reset under the
-// cursor is answered first, and publishes nothing (resetCursor); checkReset false skips that check
-// (run's gap re-read).
+// cursor is answered first, and publishes nothing (resetCursor); checkReset false skips that
+// separate check (run's gap re-read).
+//
+// Each page is read only while the row at the cursor still carries the created_at the relay read
+// (readEventsAfterIDOnLog), in the page's own statement. The reset check above is a statement of
+// its own, so a reset can commit after it and before a page. Read without that guard, the page
+// would hold the new log's rows above the old cursor: the relay would publish them as the events
+// after the ones it published, and move its cursor onto a row of the new log, so no later reset
+// check could tell the log was reset, and no subscription would ever be ended. A page the guard
+// refuses is empty: the read then checks the cursor and, on a reset, ends the generation.
 //
 // It answers the horizon it read through and what a gap open above it waits for (Horizon.Gap):
 // an event observed above the horizon that this read could not publish, which run re-reads for.
 // ok false is a read that failed.
 func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkReset bool) (safe int64, gap events.Gap, ok bool) {
-	tracked := store.WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	horizon := r.server.horizon()
 	if checkReset {
-		switch reset, err := r.resetCursor(tracked, g); {
-		case err != nil:
-			if ctx.Err() == nil {
-				slog.Warn("dispatch: the event stream relay could not check its cursor against the event log; retrying", "error", err)
-			}
-			return 0, events.GapNone, false
-		case reset:
-			return 0, events.GapNone, true
+		if reset, ok := r.resetCursor(tracked, g); reset || !ok {
+			return 0, events.GapNone, ok
 		}
 	}
 	safe, err := horizon.Safe(tracked)
@@ -500,16 +557,25 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		return 0, events.GapNone, false
 	}
 	for {
-		cursor, _ := r.at(g)
+		cursor, at := r.at(g)
 		if cursor >= safe {
 			return safe, horizon.Gap(), true
 		}
-		committed, err := r.page(tracked, cursor, safe)
+		committed, err := r.page(tracked, cursor, at, safe)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("dispatch: the event stream relay could not read the committed events; retrying", "error", err)
 			}
 			return 0, events.GapNone, false
+		}
+		if len(committed) == 0 {
+			// Every id up to safe is final, so a page with none of them read either rolled-back ids
+			// or a log whose row at the cursor the guard no longer found. Only a check tells them
+			// apart.
+			if reset, ok := r.resetCursor(tracked, g); reset || !ok {
+				return 0, events.GapNone, ok
+			}
+			return safe, horizon.Gap(), true
 		}
 		relayed := make([]relayedEvent, len(committed))
 		for index, event := range committed {
@@ -527,13 +593,19 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 	}
 }
 
-// page reads the committed events in (after, through]: the relay's one read of the event log's
-// rows, the read an events subscription's catch-up also pages through (readEventsAfterID).
-func (r *eventStreamRelay) page(ctx context.Context, after, through int64) ([]model.Event, error) {
-	if r.readAfter != nil {
-		return r.readAfter(ctx, after, through)
+// page reads the committed events in (after, through] while the event at after still carries
+// afterAt: the relay's one read of the event log's rows (readEventsAfterIDOnLog). An events
+// subscription's catch-up pages through the same rows (readEventsAfterID).
+//
+// The relay reads one page for every subscriber at once and resolves no credential, so it reads
+// as one that proves no author (refs' visibility registry).
+func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
+	if r.aroundPage != nil {
+		if ended := r.aroundPage(); ended != nil {
+			defer ended()
+		}
 	}
-	return r.server.readEventsAfterID(ctx, after, through, maxEventReplay)
+	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
@@ -552,13 +624,14 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 
 // resetCursor tells an event log that was reset under g's cursor from one that has merely gone
 // quiet, and answers a reset by forgetting the horizon the old log proved and ending g with every
-// subscription it holds. The check reads eventCursorCheck and eventLogWasReset, which the events
-// subscriptions share: a log whose newest id is below the cursor, or whose row at the cursor is
-// gone or carries another created_at — a `truncate events restart identity` refilled past it,
-// which is what e2e/seed.ts does between browser scenarios — is a log the cursor no longer names a
-// position in. Nothing of the first kind of reset would ever be published: the new log's ids start
-// again at 1, far below the cursor, so `id > cursor` matches no row until they have climbed back
-// past it, and the stream falls silent for every reader.
+// subscription it holds. The check reads events.EventCursorCheck and events.EventLogWasReset,
+// which the events subscriptions and the keyword fill share: a log whose newest id is below the
+// cursor, or whose row at the cursor is gone or carries another created_at, is a log the cursor no
+// longer names a position in. e2e/reset.ts resets the log between browser scenarios by deleting
+// its rows and restarting its ids, and the next scenario's writes refill it; `truncate events
+// restart identity` does the same. Nothing of the first kind of reset would ever be published: the
+// new log's ids start again at 1, far below the cursor, so `id > cursor` matches no row until they
+// have climbed back past it, and the stream falls silent for every reader.
 //
 // The horizon is the old log's too: its H stands among the old ids, above every id the new log has
 // handed out, so read as it stands it would cap nothing until the new log climbed past it, and a
@@ -578,14 +651,19 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // marking every view dirty rather than by dropping anything, because it holds a projection of its
 // own that it can recompute from the database; an events subscription holds nothing but a
 // reader's feed, which only that reader can rebuild.
-func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (bool, error) {
+//
+// It answers ok false for a check that failed, which it logs, so run reads again.
+func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
 	cursor, at := r.at(g)
-	maxID, cursorAt, err := eventCursorCheck(ctx, r.server.deps.Store.Pool, cursor)
+	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.Store.Pool, cursor)
 	if err != nil {
-		return false, err
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: the event stream relay could not check its cursor against the event log; retrying", "error", err)
+		}
+		return false, false
 	}
-	if !eventLogWasReset(cursor, at, maxID, cursorAt) {
-		return false, nil
+	if !events.EventLogWasReset(cursor, at, maxID, cursorAt) {
+		return false, true
 	}
 	r.server.resetEventHorizon()
 	r.mu.Lock()
@@ -593,7 +671,7 @@ func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) 
 	r.mu.Unlock()
 	slog.Warn("dispatch: the event log was reset; the event stream relay forgot its horizon and ended its open subscriptions",
 		"cursor", cursor, "newest", maxID)
-	return true, nil
+	return true, true
 }
 
 // at is the id g has published through and that event's created_at.
@@ -625,12 +703,12 @@ func (r *eventStreamRelay) window() time.Duration {
 // after the read and none committed before it, but those between the lowest late one and the
 // newest id. A gap still empty then is a rollback, and moves the cursor nowhere.
 //
-// The wait is the start's: as long as any transaction open on the instance holds the horizon back,
+// The wait is the start's: as long as an event write of this database holds the horizon back,
 // with the subscription's events_start not yet sent (feedEvents). The gap read covers the ids above
 // the floor, which are the ids written since a recent mark, however long the log. An event that
 // commits between the subscription's start and this read, a round trip apart, counts as committed
-// before it.
-func (s *server) firstRelayCursor(ctx context.Context) (int64, time.Time, error) {
+// before it. read runs once the log has been read, before the wait.
+func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
 	pool := s.deps.Store.Pool
 	floor, err := s.firstRelayFloor(ctx)
 	if err != nil {
@@ -640,6 +718,7 @@ func (s *server) firstRelayCursor(ctx context.Context) (int64, time.Time, error)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
+	read()
 	if _, err := s.horizon().Await(ctx); err != nil {
 		return 0, time.Time{}, err
 	}
@@ -784,11 +863,11 @@ func (s *server) horizon() *events.Horizon {
 }
 
 // resetEventHorizon forgets what this process proved of an event log that was reset under its
-// readers (eventLogWasReset): the horizon (Horizon.Reset) and the marks, each of which names a
-// position in a log that no longer exists. The next generation's first cursor is then taken under
-// a horizon proven after the reset, which waits for every write open at the reset to end. The
-// relay's reset check is its one caller (resetCursor); the delivery hub, which reads no event log
-// of its own, answers the same reset by recomputing its views.
+// readers (events.EventLogWasReset): the horizon (Horizon.Reset) and the marks, each of which names
+// a position in a log that no longer exists. The next generation's first cursor is then taken
+// under a horizon proven after the reset, which waits for every write open at the reset to end.
+// The relay's reset check is its one caller (resetCursor); the delivery hub, which reads no event
+// log of its own, answers the same reset by recomputing its views.
 func (s *server) resetEventHorizon() {
 	s.horizon().Reset()
 	s.eventMarks.forget()
@@ -804,46 +883,4 @@ func lastEventThrough(ctx context.Context, q queryer, through int64) (int64, tim
 		return 0, time.Time{}, nil
 	}
 	return id, at, err
-}
-
-// eventCursorCheck reads the newest event's id (0 when the log is empty) and the created_at of the
-// event at cursor (nil when no row holds it): the event stream relay (resetCursor) and an events
-// subscription (feedEvents) compare them with what they read for their cursor to tell an event log
-// that was reset (eventLogWasReset).
-//
-// Both come from one statement, so they describe one log. A `truncate events restart identity`
-// (e2e/seed.ts) takes an ACCESS EXCLUSIVE lock, and a statement holds its ACCESS SHARE lock on
-// events until it ends, so the reset lands wholly before or wholly after this read. Read as two
-// statements, a reset committing between them answered with the old log's newest id and no row at
-// the cursor: the relay then took the old log's head for the new log's and ended the generation
-// opened after the reset as a second reset.
-func eventCursorCheck(ctx context.Context, q queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
-	if err := q.QueryRow(ctx, `
-		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)
-	`, cursor).Scan(&maxID, &cursorAt); err != nil {
-		return 0, nil, err
-	}
-	return maxID, cursorAt, nil
-}
-
-// eventLogWasReset is whether the event log was reset under a reader's cursor, from what
-// eventCursorCheck read for it (maxID, cursorAt) and what the reader read when it moved there (at):
-// a log whose newest id is below the cursor, or whose row at the cursor is gone or carries another
-// created_at — a `truncate events restart identity` refilled past it, which is what e2e/seed.ts:20
-// and :150 do between browser scenarios. The cursor is always an existing row's id, or 0 before the
-// first, so until a reset the row at it carries the created_at the reader read.
-func eventLogWasReset(cursor int64, at time.Time, maxID int64, cursorAt *time.Time) bool {
-	return maxID < cursor || (cursor > 0 && (cursorAt == nil || !cursorAt.Equal(at)))
-}
-
-// waitFor waits for d, or until ctx ends; false means ctx ended.
-func waitFor(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

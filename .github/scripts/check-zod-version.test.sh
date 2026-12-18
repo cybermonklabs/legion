@@ -6,7 +6,7 @@
 # script into it, so the script under test is the file CI runs.
 #
 # Run from anywhere: .github/scripts/check-zod-version.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_zod_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -18,8 +18,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree that passes — the root and two workspaces on zod 4.3.6 (one of them as a
-# devDependency), and a workspace that declares no zod. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -65,7 +63,6 @@ run_check() {
   set -e
 }
 
-# set_zod <file> <version>: rewrites the one zod declaration in a fixture manifest.
 set_zod() {
   sed -i "s/\"zod\": \"[^\"]*\"/\"zod\": \"$2\"/" "$1"
 }
@@ -95,10 +92,10 @@ set_zod "$root/packages/contracts/package.json" "4.4.0"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the manifest that drifted" \
-  "$(contains "$out" 'packages/contracts/package.json:4: names zod 4.4.0, where the manifests disagree')"
+  "$(contains "$out" "packages/contracts/package.json:4: names zod 4.4.0, where the manifests disagree")"
 check "names every version and where each is declared" \
-  "$(contains "$out" '4.3.6 in package.json:4, packages/pi-envoy/package.json:4; 4.4.0 in packages/contracts/package.json:4')"
-check "does not blame the manifests that agree" "$(is "$(contains "$out" 'package.json:4: names zod 4.3.6')" false)"
+  "$(contains "$out" "4.3.6 in package.json:4, packages/pi-envoy/package.json:4; 4.4.0 in packages/contracts/package.json:4")"
+check "does not blame the manifests that agree" "$(is "$(contains "$out" "package.json:4: names zod 4.3.6")" false)"
 
 echo "case: a tie names every declaration"
 root=$(fixture tie)
@@ -106,9 +103,9 @@ set_zod "$root/packages/contracts/package.json" "4.4.0"
 set_zod "$root/packages/pi-envoy/package.json" "4.5.0"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the root" "$(contains "$out" '^::error file=package.json::package.json:4: names zod 4.3.6')"
-check "names contracts" "$(contains "$out" 'packages/contracts/package.json:4: names zod 4.4.0')"
-check "names pi-envoy" "$(contains "$out" 'packages/pi-envoy/package.json:4: names zod 4.5.0')"
+check "names the root" "$(contains "$out" "^::error file=package.json::package.json:4: names zod 4.3.6")"
+check "names contracts" "$(contains "$out" "packages/contracts/package.json:4: names zod 4.4.0")"
+check "names pi-envoy" "$(contains "$out" "packages/pi-envoy/package.json:4: names zod 4.5.0")"
 
 echo "case: two sections of one manifest disagree"
 root=$(fixture two-sections)
@@ -125,7 +122,7 @@ cat > "$root/packages/contracts/package.json" <<'JSON'
 JSON
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the peer declaration" "$(contains "$out" 'packages/contracts/package.json:7: names zod 4.4.0')"
+check "names the peer declaration" "$(contains "$out" "packages/contracts/package.json:7: names zod 4.4.0")"
 
 echo "case: a root override counts as a declaration"
 root=$(fixture override)

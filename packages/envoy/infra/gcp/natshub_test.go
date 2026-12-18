@@ -92,14 +92,11 @@ func newMocks() *pulumitest.Mocks {
 			case "kubernetes:core/v1:Secret":
 				// The API server sets a Secret's resourceVersion on every write; the state keeps the
 				// metadata the program registered, with it added.
-				metadata := resource.PropertyMap{}
-				if registered, ok := args.Inputs["metadata"]; ok && registered.IsObject() {
-					for key, value := range registered.ObjectValue() {
-						metadata[key] = value
-					}
-				}
-				metadata["resourceVersion"] = resource.NewProperty(args.Name + "-resource-version")
-				out["metadata"] = resource.NewProperty(metadata)
+				out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
+			case "kubernetes:core/v1:ServiceAccount":
+				// The API server gives a ServiceAccount its uid when it creates it, which a grant
+				// by uid names; the state keeps the registered metadata, with it added.
+				out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "uid", mockServiceAccountUID(args.Name)))
 			}
 			return "", out
 		},
@@ -129,6 +126,22 @@ func newMocks() *pulumitest.Mocks {
 		},
 	}
 }
+
+// registeredMetadataWith is the metadata args registered, with key set to value, as the API
+// server adds a field it computes to an object's metadata.
+func registeredMetadataWith(args pulumi.MockResourceArgs, key, value string) resource.PropertyMap {
+	metadata := resource.PropertyMap{}
+	if registered, ok := args.Inputs["metadata"]; ok && registered.IsObject() {
+		for k, v := range registered.ObjectValue() {
+			metadata[k] = v
+		}
+	}
+	metadata[resource.PropertyKey(key)] = resource.NewProperty(value)
+	return metadata
+}
+
+// mockServiceAccountUID is the uid the mocks give the ServiceAccount registered as name.
+func mockServiceAccountUID(name string) string { return name + "-uid" }
 
 // getClusterToken is the gcp provider's getCluster invoke, which gcp:Dispatch looks the cluster
 // existingCluster names up with.
@@ -443,6 +456,7 @@ func await(t *testing.T, o pulumi.StringOutput) string {
 }
 
 func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
+	t.Parallel()
 	var natsURL, instanceGroup string
 	m, err := run(t, exampleArgs(), func(h *gcp.NatsHub) {
 		natsURL, instanceGroup = await(t, h.NatsUrl), await(t, h.InstanceGroup)
@@ -456,6 +470,7 @@ func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
 }
 
 func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Users = []gcp.NATSUserArgs{{Name: "example-daemon", NKey: keyA, Daemon: true}}
 	args.Listener = nil
@@ -472,6 +487,7 @@ func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 }
 
 func TestNatsHubOnTheConsumersNetworkCreatesNone(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Network = pulumi.StringPtr("example-network")
 	args.Subnetwork = pulumi.StringPtr("example-subnetwork")
@@ -483,6 +499,7 @@ func TestNatsHubOnTheConsumersNetworkCreatesNone(t *testing.T) {
 }
 
 func TestNatsHubNetworkFromAnOutputReachesTheFirewallAndTheTemplate(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.Network = pulumi.String("example-network").ToStringOutput().ToStringPtrOutput()
 	m, err := run(t, args, nil, true)
@@ -492,6 +509,7 @@ func TestNatsHubNetworkFromAnOutputReachesTheFirewallAndTheTemplate(t *testing.T
 }
 
 func TestNatsHubGroupWaitsForTheKeyAndItsGrant(t *testing.T) {
+	t.Parallel()
 	m, err := run(t, exampleArgs(), nil, true)
 	require.NoError(t, err)
 
@@ -506,6 +524,7 @@ func TestNatsHubGroupWaitsForTheKeyAndItsGrant(t *testing.T) {
 }
 
 func TestNatsHubMachineTypeAndDiskReachTheTemplate(t *testing.T) {
+	t.Parallel()
 	args := exampleArgs()
 	args.MachineType = pulumi.StringRef("e2-medium")
 	args.DiskType = pulumi.StringRef("pd-ssd")
@@ -528,6 +547,7 @@ func TestNatsHubMachineTypeAndDiskReachTheTemplate(t *testing.T) {
 // pulumi up waits for the group to be stable, which its VM is once healthy, so the group's create
 // and update timeouts are that delay after the provider's own 15 minutes.
 func TestNatsHubInitialDelayCoversTheFirstBootsFullRead(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		diskType *string
 		size     *int
@@ -567,6 +587,7 @@ func TestNatsHubInitialDelayCoversTheFirstBootsFullRead(t *testing.T) {
 // SetAutonaming), and each must stay RFC 1035 within 63 characters. The tailnet hostname and
 // natsUrl's host are a DNS label.
 func TestNatsHubDerivedNamesFitGCPForTheShortestAndLongestHostname(t *testing.T) {
+	t.Parallel()
 	rfc1035 := func(max int) *regexp.Regexp {
 		return regexp.MustCompile(fmt.Sprintf(`^[a-z](?:[-a-z0-9]{0,%d}[a-z0-9])?$`, max-2))
 	}

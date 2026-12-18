@@ -6,9 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -25,13 +27,14 @@ import (
 // it. The read takes no supervisor lock: with a fact's transaction holding the fact lock and a
 // Create waiting for it inside the supervisor's lock, the read answers at once.
 func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool, "LEGION-208")
 	putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -44,7 +47,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
 	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
 
-	fact, err := pool.Begin(ctx)
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	if _, err := st.HoldSessions(ctx, "legion", planner, supervise.RecordedHolds("ses-planner", "")); err != nil {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
-	next, err := pool.Begin(ctx)
+	next, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +123,7 @@ func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workfl
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
 	counted := &countingHolds{Store: st}
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: counted, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -153,6 +156,7 @@ func (s *countingHolds) HoldSessions(ctx context.Context, project string, token 
 //
 // The control (the pull request records the run): stepAgent with no hold check names ses_taken.
 func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool, st, sup, w, _ := stepAgentRig(t)
 	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)
@@ -174,7 +178,7 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 			t.Fatalf("create %s recording %s: %v", c.token, c.session, err)
 		}
 	}
-	fact, err := pool.Begin(ctx)
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +202,7 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 // The control (the pull request records the run): stepAgent asking Machine.HoldsItsSession, as
 // 5da94fd7fc did: "HoldSessions was called 1 times while the fact lock was held, want none".
 func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool, st, sup, w, counted := stepAgentRig(t)
 	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
@@ -209,7 +214,7 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}, ""); err != nil {
 		t.Fatalf("create the planner: %v", err)
 	}
-	fact, err := pool.Begin(ctx)
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

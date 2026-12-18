@@ -9,6 +9,8 @@
 -- where the new daemon reads it: one whose pull request already merged is closed by the boot's
 -- sweep (workflow's sweepMerged), and one still open is its merger's to merge. The moves run
 -- before the constraints are swapped, since the new lists refuse the old value.
+--
+-- It carries no way back.
 update issues set phase = 'merging' where phase = 'awaiting_merge';
 update issues set held_from = 'merging' where held_from = 'awaiting_merge';
 

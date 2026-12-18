@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The operator's spawn of a root draws the tree-unit experiments the project declares, in the
@@ -45,12 +47,13 @@ func TestTheOperatorsSpawnDrawsTheMemoryGroupOfTheTreeItOpens(t *testing.T) {
 		Now:              func() time.Time { return drawnAt },
 	}).Handler
 	recorded := spawnBody()
-	if err := h.store.Tx(ctx, func(tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
 			Key: recorded.Tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: recorded.Tree, Project: testDispatchProject, Title: recorded.Tree, Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed the root's record: %v", err)
 	}
@@ -88,7 +91,7 @@ func TestTheOperatorsSpawnDrawsTheMemoryGroupOfTheTreeItOpens(t *testing.T) {
 func readAssignments(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	var held []record.Assignment
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		held, err = record.NewStore().AssignmentsOf(context.Background(), tx, key)
 		return err
@@ -111,7 +114,7 @@ func readAssignments(t *testing.T, h *harness, key string) []string {
 func readIssue(t *testing.T, h *harness, key string) *record.Issue {
 	t.Helper()
 	var stored *record.Issue
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		stored, err = record.NewStore().Issue(context.Background(), tx, key)
 		return err

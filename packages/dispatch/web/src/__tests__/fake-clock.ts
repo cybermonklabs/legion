@@ -1,4 +1,9 @@
 import { jest } from "bun:test";
+import {
+  turn as realTurn,
+  type TurnsUntilOptions,
+  turnsUntil,
+} from "@legion/test-fixtures/fake-clock";
 import { act } from "@testing-library/react";
 
 /**
@@ -55,6 +60,26 @@ export function realClock(): void {
 /** Lets every promise a write chained run as far as it goes without the clock moving. */
 export async function settle(): Promise<void> {
   for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+}
+
+/**
+ * Lets the real event loop turn, each turn inside `act`, until `done` answers true, and moves no
+ * clock but what `each` moves. Bun's fake clock holds `setTimeout` and not the real `setImmediate`
+ * (and `Date.now` reads the fake clock), so what reaches a page on real turns - a
+ * `BroadcastChannel` message in happy-dom, a `fake-indexeddb` keep - arrives here while every
+ * product timer stays where the row left it. A row waits here rather than in `waitFor`, which
+ * moves a held clock 50 ms each time it polls, when it must show something came without a timer:
+ * how many polls a step takes depends on how loaded the machine is, so a clock `waitFor` moved
+ * says how often it polled and not what the product waited for. The wait is `turnsUntil`'s
+ * (`@legion/test-fixtures/fake-clock`): it takes no count of turns or duration, fails at the row's
+ * deadline read in real time naming `what` and what `state` says, and runs `each` before each turn.
+ */
+export async function onRealTurns(
+  done: () => boolean,
+  what: string,
+  options: Pick<TurnsUntilOptions, "each" | "state"> = {}
+): Promise<void> {
+  await turnsUntil(what, done, { ...options, turn: () => act(realTurn) });
 }
 
 /** Runs `body` on the fake clock, so a wait inside it - a backoff, a send's deadline, a key's

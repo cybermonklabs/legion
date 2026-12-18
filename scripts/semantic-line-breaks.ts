@@ -2,9 +2,11 @@
 // touch different lines: one sentence per line (R1), a blank line before each list item (R2), and
 // no list item or table row longer than one screen (R3, which counts a nested item's lines toward
 // that item, not toward its parent). The guides that
-// scripts/semantic-line-breaks.guides.test.ts checks keep this layout, and ci.yaml's test job
-// runs that test behind the guide_layout filter, which names those guides and this script;
-// `--write` fixes the layout by changing only whitespace.
+// scripts/semantic-line-breaks.guides.test.ts checks keep this layout. `--write` fixes the layout
+// by changing only whitespace, and only where the check finds a fault:
+// it re-lays out a paragraph in which R1 finds two sentences on one line, and adds the blank lines
+// R2 asks for. A paragraph the check accepts keeps its line breaks, so a file the check accepts
+// stays byte for byte.
 //
 // `--write` is conservative by rule. It leaves a leading YAML front matter block (closed by `---`
 // or by YAML's `...`) and the text of a setext heading byte for byte, and R1 does not read them.
@@ -21,13 +23,15 @@
 // `--write` then writes a file only when three guards hold: the text is the same once whitespace
 // is folded; the file renders the same, parsed before and after with micromark and its GFM and
 // front matter extensions (CommonMark, GitHub's tables, footnotes, task lists and strikethrough,
-// and YAML front matter, which must stay exactly the same); and a second re-layout of the result
-// changes nothing. A construct this script misreads therefore leaves the file as it was and fails
-// loudly, naming the first block whose rendering would change or the first line a second
-// re-layout would change. The rendering comparison ignores only what a re-layout must change:
-// where a line breaks inside text (not inside a code span, nor in the block whose HTML holds one of
-// the opens above or any block after it), and whether a list is loose (the blank lines R2 puts
-// between items). Only `--write` loads the parser, so check mode runs without `bun install`.
+// and YAML front matter, which must stay exactly the same); and the check accepts the result, so a
+// second `--write` changes nothing. A construct this script misreads therefore leaves the file as
+// it was and fails loudly, naming the first block whose rendering would change. So does a fault
+// the re-layout cannot fix or would make, such as two sentences in a heading or a list item over
+// one screen: each is named with its rule and its line in the file as it is on disk. The
+// rendering comparison ignores only what a re-layout must change: where a line breaks inside text
+// (not inside a code span, nor in the block whose HTML holds one of the opens above or any block
+// after it), and whether a list is loose (the blank lines R2 puts between items). Only `--write`
+// loads the parser, so check mode runs without `bun install`.
 // `--write` also refuses, before anything else, a file that is not valid UTF-8, and a file holding a
 // vertical tab, a form feed, a carriage return (CRLF line endings included) or a byte order mark
 // past the first, which GitHub's cmark-gfm reads where these rules do not (ODD_WHITESPACE).
@@ -42,12 +46,9 @@ const PARSER_MISSING =
 
 const USAGE = "usage: bun scripts/semantic-line-breaks.ts [--write] <file.md>...\n";
 
-/** A list item's own lines, or a table row, longer than this many screen rows fails R3. */
 const MAX_SCREEN_ROWS = 50;
 const SCREEN_WIDTH = 100;
-/** `--write` breaks a line longer than this after `; ` or `: `, or before ` —`. */
 const MAX_LINE = 160;
-/** Neither part of such a break may be shorter than this, indentation excluded. */
 const MIN_PART = 40;
 
 const BLANK = /^[ \t]*$/;
@@ -59,9 +60,7 @@ const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 const SETEXT_UNDERLINE = /^(?:=+|-+)[ \t]*$/;
 const THEMATIC_BREAK = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const ITEM_MARKER = /^(?:([-*+])|(\d{1,9})[.)])(?=[ \t]|$)/;
-/** A link reference definition: its destination, if on this line, and what follows it. */
 const LINK_DEFINITION = /^\[[^\]]+\]:[ \t]*(?:(<[^>]*>|[^ \t]+)[ \t]*)?(.*)$/;
-/** A link destination at the start of a definition's second line, and what follows it. */
 const LINK_DESTINATION = /^(?:<[^>]*>|[^ \t]+)[ \t]*(.*)$/;
 const TITLE_CLOSERS: Partial<Record<string, string>> = { '"': '"', "'": "'", "(": ")" };
 /** A GFM table delimiter row, trimmed, if it holds a `|`: micromark reads `---` as an underline. */
@@ -107,18 +106,11 @@ const TASK_BOX_LINE = /^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)+\[[ xX]\][ \t]*$/;
  * name character, so `<preview` is no match.
  */
 const VERBATIM_OPEN = /<(pre|code|tt|kbd|samp|textarea|script|style)(?![A-Za-z0-9-])/i;
-/** Whitespace inside inline HTML: spaces and tabs, and at most one line ending. */
 const TAG_SPACE = String.raw`[ \t]*(?:\r?\n[ \t]*)?`;
-/** CommonMark's open tag: a tag name, attributes each led by whitespace, an optional `/`, `>`. */
 const OPEN_TAG = new RegExp(
   String.raw`<[A-Za-z][A-Za-z0-9-]*(?:(?=[ \t\r\n])${TAG_SPACE}[A-Za-z_:][A-Za-z0-9_.:-]*(?:${TAG_SPACE}=${TAG_SPACE}(?:[^ \t\r\n"'=<>${"`"}]+|'[^']*'|"[^"]*"))?)*${TAG_SPACE}/?>`,
   "y"
 );
-/**
- * CommonMark's other inline raw HTML, read at a `<`: a closing tag, a comment, a processing
- * instruction, a declaration and CDATA; then its autolinks, a URI (no ASCII control character,
- * space, `<` or `>`) and an email address.
- */
 const INLINE_HTML: readonly RegExp[] = [
   new RegExp(`</[A-Za-z][A-Za-z0-9-]*${TAG_SPACE}>`, "y"),
   /<!--(?:-?>|[\s\S]*?-->)/y,
@@ -141,7 +133,6 @@ const YAML_DOCUMENT_END = /^\.\.\.[ \t]*\r?$/;
 
 const SENTENCE_MARKS = ".!?";
 const SENTENCE_CLOSERS = ")]\"'*_”’";
-/** A sentence start; `(` opens one only before a capital or a backtick: `(The cost is…)`. */
 const SENTENCE_START = /^(?:[\p{Lu}a-z0-9`["“]|\*\*|\([\p{Lu}`])/u;
 const ABBREVIATIONS = [
   "e.g.",
@@ -166,13 +157,12 @@ const ABBREVIATIONS = [
   "et al.",
   "pp.",
 ];
-/** A numbered label a bold or italic span opens with, not a sentence end: `**4a.`, `_2._`. */
 const EMPHASIS_LABEL = /(?:^|[^\p{L}\p{N}*_])(?:\*\*|__|\*|_)\(?\d{1,3}[A-Za-z]?\.$/u;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
-/** Text up to a `.` that numbers an item or heading, not a sentence end: `1.`, `- 12.`, `## 3.`. */
 const LIST_MARKER_PREFIX = /^[ \t]*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\d{1,9}\.$/;
 /** The whitespace `tr -s '[:space:]' ' '` folds. */
 const WHITESPACE_RUN = /[ \t\n\v\f\r]+/g;
+const WHITESPACE_CHAR = /[ \t\n\v\f\r]/;
 
 type LineKind = "blank" | "fence" | "code" | "table" | "heading" | "html" | "text" | "other";
 
@@ -184,34 +174,25 @@ interface Paragraph {
 
 interface LineInfo {
   kind: LineKind;
-  /** The line holds a list item's marker. */
   itemStart: boolean;
   paragraph?: Paragraph;
-  /**
-   * The line is in the first block whose raw HTML matches VERBATIM_OPEN, or after it: `--write`
-   * leaves it byte for byte, and R1 and R2 do not read it.
-   */
   verbatim?: boolean;
 }
 
 interface ListItem {
   first: number;
-  /** The item's last non-blank line. */
   last: number;
   contentColumn: number;
 }
 
 interface VerbatimFrom {
-  /** 0-based index of the line holding the tag. */
   line: number;
-  /** The tag name in angle brackets, lower-cased, e.g. `<pre>`. */
   tag: string;
 }
 
 interface Blocks {
   lines: LineInfo[];
   items: ListItem[];
-  /** Where markVerbatim found the first verbatim open, if anywhere. */
   verbatimFrom: VerbatimFrom | undefined;
 }
 
@@ -229,19 +210,18 @@ interface ItemMarker {
   contentColumn: number;
 }
 
-/** What the next line of a link reference definition may still hold. */
 type DefinitionTail = "destination" | "title" | { closer: string };
 
 type BlockStart =
   | { type: "item"; marker: ItemMarker }
   | { type: "fence"; fence: Fence }
-  /** `end` is the text whose line ends the block, undefined when the start line already did. */
   | { type: "html"; end: RegExp | undefined }
   | { type: "definition"; tail: DefinitionTail | undefined }
   | { type: "code" | "table" | "heading" | "underline" | "other" };
 
 interface Finding {
   line: number;
+  column: number;
   rule: 1 | 2 | 3;
   message: string;
 }
@@ -276,7 +256,6 @@ function parseItemMarker(line: string, at: number): ItemMarker | undefined {
   };
 }
 
-/** Index of the first `char` at or after `from` that no backslash escapes, or -1. */
 function unescapedIndex(text: string, char: string, from: number): number {
   for (let at = from; at < text.length; at++) {
     if (text[at] === "\\") at++;
@@ -285,7 +264,6 @@ function unescapedIndex(text: string, char: string, from: number): number {
   return -1;
 }
 
-/** How many cells a table row holds: an outer `|` on either side does not separate two. */
 function tableCells(row: string): number {
   const text = row.trim();
   let cells = 1;
@@ -297,7 +275,6 @@ function tableCells(row: string): number {
   return cells;
 }
 
-/** What may follow a link reference definition whose line holds `rest` after its destination. */
 function definitionTail(rest: string): DefinitionTail | undefined {
   if (rest === "") return "title";
   const closer = TITLE_CLOSERS[rest.charAt(0)];
@@ -382,12 +359,6 @@ function blockStart(
   return undefined;
 }
 
-/**
- * Sorts each line into the block it belongs to, CommonMark-style: a leading YAML front matter
- * block, fences, indented code, tables, HTML blocks, link reference definitions, paragraphs (lazy
- * continuation lines included), list items and the lines that are none of these. Check and write
- * both read the document through this.
- */
 function scanBlocks(source: readonly string[]): Blocks {
   const lines: LineInfo[] = [];
   const items: ListItem[] = [];
@@ -429,7 +400,6 @@ function scanBlocks(source: readonly string[]): Blocks {
     }
   };
 
-  // A marker line may hold nested markers, then any block, then paragraph text.
   const openItems = (
     index: number,
     line: string,
@@ -467,7 +437,6 @@ function scanBlocks(source: readonly string[]): Blocks {
       inParagraph && matched === open.length,
       next
     );
-    // Inside a table, indented text and a delimiter row are rows too.
     if (
       table &&
       (start === undefined || start.type === "code" || DELIMITER_ROW.test(line.trim()))
@@ -495,7 +464,6 @@ function scanBlocks(source: readonly string[]): Blocks {
     return start.type === "item" ? openItems(index, line, start.marker, next) : openBlock(start);
   };
 
-  /** Whether the line goes on with the link reference definition above it, a title or its rest. */
   const continuesDefinition = (tail: DefinitionTail, line: string): boolean => {
     const text = line.trim();
     definition = undefined;
@@ -532,7 +500,6 @@ function scanBlocks(source: readonly string[]): Blocks {
       html = undefined;
     }
     if (fence) {
-      // A closing fence is indented at most three columns past its container's content column.
       const run = FENCE_CLOSE.exec(line)?.[1] ?? "";
       const fenceIndent = indentLength(line) - (innermost?.contentColumn ?? 0);
       if (fenceIndent <= 3 && run.startsWith(fence.char) && run.length >= fence.length) {
@@ -558,14 +525,6 @@ function scanBlocks(source: readonly string[]): Blocks {
   return { lines, items, verbatimFrom: markVerbatim(source, lines, frontMatter + 1) };
 }
 
-/**
- * Marks verbatim the lines of the first block, read in document order from line `from`, whose raw
- * HTML matches VERBATIM_OPEN, and every line after it to the end of the file. A paragraph is one
- * block, and so is a run of lines of one other kind up to the next list item's marker. An HTML
- * block's raw HTML is its whole text; another block's is the inline HTML proseMask reads, so a tag
- * named in a code span, an autolink or escaped text counts for nothing. Fences and indented code
- * hold none. Returns the line and tag of the match, or undefined when there is none.
- */
 function markVerbatim(
   source: readonly string[],
   lines: LineInfo[],
@@ -597,7 +556,6 @@ function markVerbatim(
   return undefined;
 }
 
-/** Says on stderr where a verbatim element turns R1, R2 and `--write` off for the rest of the file. */
 function warnVerbatim(path: string, from: VerbatimFrom | undefined): void {
   if (from === undefined) return;
   process.stderr.write(
@@ -605,7 +563,6 @@ function warnVerbatim(path: string, from: VerbatimFrom | undefined): void {
   );
 }
 
-/** Index of the next run of exactly `length` backticks at or after `from`, or -1. */
 function findBacktickRun(line: string, from: number, length: number): number {
   let at = from;
   while (at < line.length) {
@@ -626,7 +583,6 @@ function backtickRunLength(line: string, at: number): number {
   return end - at;
 }
 
-/** Index of the `)` that closes a link destination starting at `from`, or -1. */
 function destinationEnd(line: string, from: number): number {
   let depth = 0;
   for (let at = from; at < line.length; at++) {
@@ -656,14 +612,6 @@ function htmlEnd(text: string, from: number): number {
   return -1;
 }
 
-/**
- * Which characters of the text are prose: outside inline code spans, inline HTML (a tag or an
- * autolink, as htmlEnd reads it) and link destinations, read left to right, so whichever of a code
- * span and inline HTML starts first wins and a `<` inside a code span opens no tag.
- * A backtick run with no equal-length run after it in the text is literal text, and so is a `<`
- * that opens no inline HTML. The text may be a whole paragraph, its lines joined with `\n`.
- * Each inline HTML construct's start and end are pushed onto `html` when it is given.
- */
 function proseMask(text: string, html?: [number, number][]): boolean[] {
   const prose = new Array<boolean>(text.length).fill(true);
   let at = 0;
@@ -701,7 +649,6 @@ function proseMask(text: string, html?: [number, number][]): boolean[] {
   return prose;
 }
 
-/** A line of text and which of its characters are prose, as proseMask reads them. */
 interface Masked {
   text: string;
   prose: boolean[];
@@ -763,10 +710,6 @@ function sentenceBreaks(line: string, prose = proseMask(line)): number[] {
   return breaks;
 }
 
-/**
- * The index of each space a line longer than MAX_LINE may break at: after `; ` or `: `, or before
- * ` —`.
- */
 function longLineBreaks({ text, prose }: Masked): number[] {
   const breaks: number[] = [];
   for (let space = 1; space < text.length - 1; space++) {
@@ -780,10 +723,6 @@ function longLineBreaks({ text, prose }: Masked): number[] {
   return breaks;
 }
 
-/**
- * The line cut at each of the given spaces, the spaces dropped. A cut that would start a line with
- * text that opens a block or ends the paragraph is skipped.
- */
 function cutLine(line: Masked, cuts: readonly number[]): Masked[] {
   let kept = [...cuts];
   for (;;) {
@@ -797,7 +736,6 @@ function cutLine(line: Masked, cuts: readonly number[]): Masked[] {
   }
 }
 
-/** Breaks a line longer than MAX_LINE, left to right, while what is left is still too long. */
 function wrapLongLine(line: Masked, indent: string): string[] {
   const { text } = line;
   if (text.length <= MAX_LINE) return [text];
@@ -840,7 +778,6 @@ function joinParagraph(source: readonly string[]): Masked[] {
       HARD_BREAK.test(previous.text) ||
       mask[lineBreak] !== true ||
       startsBlock(line.slice(indent)) ||
-      // The line above stands alone.
       TASK_BOX_LINE.test(above) ||
       HTML_TAG_LINE.test(above.trimStart()) ||
       RULE_LIKE_LINE.test(above)
@@ -856,7 +793,6 @@ function joinParagraph(source: readonly string[]): Masked[] {
   return logical;
 }
 
-/** R2: a list item that starts right after a non-blank line, unless the item's line is verbatim. */
 function needsBlankBefore(
   lines: readonly string[],
   info: LineInfo | undefined,
@@ -870,9 +806,36 @@ function needsBlankBefore(
   );
 }
 
+interface ParagraphBreaks {
+  paragraph: Paragraph;
+  source: string[];
+  joined: string;
+  breaks: number[];
+}
+
 /**
- * The document with each paragraph re-laid out and a blank line before each list item; verbatim
- * lines stay byte for byte.
+ * R1 in the paragraph that starts on line `index`, which it reads whole; undefined where no
+ * paragraph starts or where its first line is verbatim. The check reports each break, and
+ * `--write` re-lays out a paragraph only where this finds one, as it adds only the blank lines
+ * needsBlankBefore finds.
+ */
+function paragraphBreaks(
+  lines: readonly string[],
+  info: LineInfo | undefined,
+  index: number
+): ParagraphBreaks | undefined {
+  const paragraph = info?.paragraph;
+  if (paragraph?.first !== index || info?.verbatim === true) return undefined;
+  const source = lines.slice(paragraph.first, paragraph.last + 1);
+  const joined = source.join("\n");
+  return { paragraph, source, joined, breaks: sentenceBreaks(joined) };
+}
+
+/**
+ * The document with a blank line before each list item, and each paragraph the check reports R1
+ * in re-laid out, both found as the check finds them (needsBlankBefore, paragraphBreaks), so a
+ * paragraph the check accepts keeps its line breaks. Every other line, verbatim lines included,
+ * stays byte for byte.
  */
 function relayout(text: string, blocks: Blocks): string {
   const { lines, trailingNewline } = splitLines(text);
@@ -880,9 +843,9 @@ function relayout(text: string, blocks: Blocks): string {
   for (let index = 0; index < lines.length; index++) {
     const info = blocks.lines[index];
     if (needsBlankBefore(lines, info, index)) out.push("");
-    const paragraph = info?.paragraph;
-    if (paragraph?.first === index && info?.verbatim !== true) {
-      const source = lines.slice(paragraph.first, paragraph.last + 1);
+    const r1 = paragraphBreaks(lines, info, index);
+    if (r1 !== undefined && r1.breaks.length > 0) {
+      const { paragraph, source } = r1;
       const indent = paragraph.continuationIndent;
       const margin = new Array<boolean>(indent.length).fill(true);
       for (const logical of joinParagraph(source)) {
@@ -896,14 +859,13 @@ function relayout(text: string, blocks: Blocks): string {
         }
       }
       index = paragraph.last;
-    } else {
-      out.push(lines[index] ?? "");
+      continue;
     }
+    out.push(lines[index] ?? "");
   }
   return out.join("\n") + (trailingNewline ? "\n" : "");
 }
 
-/** Where the two texts differ once whitespace runs are folded to one space, or undefined. */
 function foldedDifference(before: string, after: string): string | undefined {
   const a = before.replace(WHITESPACE_RUN, " ");
   const b = after.replace(WHITESPACE_RUN, " ");
@@ -930,7 +892,7 @@ interface ParsedNode {
   type: string;
   value?: string;
   children?: ParsedNode[];
-  position?: { start: { line: number } };
+  position?: { start: { line: number } } | undefined;
 }
 
 /**
@@ -961,10 +923,6 @@ function renderedForm(node: ParsedNode, inText: boolean, exact: boolean): unknow
   return form;
 }
 
-/**
- * Which top-level blocks render exactly, whitespace in their text included: the first whose
- * subtree holds an HTML node whose raw value matches VERBATIM_OPEN, and every block after it.
- */
 function exactBlocks(blocks: readonly ParsedNode[]): boolean[] {
   const opens = (node: ParsedNode): boolean =>
     (node.type === "html" && VERBATIM_OPEN.test(node.value ?? "")) ||
@@ -973,7 +931,6 @@ function exactBlocks(blocks: readonly ParsedNode[]): boolean[] {
   return blocks.map((_, n) => first !== -1 && n >= first);
 }
 
-/** Parses markdown into its top-level blocks. */
 type Parse = (text: string) => ParsedNode[];
 
 /**
@@ -1025,7 +982,6 @@ async function loadParser(): Promise<Parse | undefined> {
   return undefined;
 }
 
-/** The first top-level block whose rendering differs between the two texts, or undefined. */
 function renderDifference(parse: Parse, before: string, after: string): string | undefined {
   const blocksBefore = parse(before);
   const blocksAfter = parse(after);
@@ -1052,18 +1008,51 @@ function renderDifference(parse: Parse, before: string, after: string): string |
 }
 
 /**
- * Where a second re-layout would change the re-laid-out text again, or undefined when it is a
- * fixed point. Its rules are meant to leave their own output as it is: a change here means the
- * first pass misread a construct, so the file is not written.
+ * The line of `before` that holds the character standing at `at` in `after`, or, where that one is
+ * whitespace, the next one that is not. `after` differs from `before` in whitespace alone
+ * (foldedDifference found nothing else), so both hold their other characters in the same order,
+ * and counting those before `at` finds it.
  */
-function secondRelayoutDifference(text: string): string | undefined {
-  const again = relayout(text, scanBlocks(splitLines(text).lines));
-  if (again === text) return undefined;
-  const lines = text.split("\n");
-  const changed = again.split("\n");
+function lineBefore(before: string, after: string, at: number): number {
+  let skip = 0;
+  for (let n = 0; n < at; n++) if (!WHITESPACE_CHAR.test(after.charAt(n))) skip++;
   let line = 0;
-  while (lines[line] === changed[line]) line++;
-  return `a second re-layout would change it again (first difference at line ${line + 1} of the re-laid-out text)`;
+  for (let n = 0; n < before.length; n++) {
+    const char = before.charAt(n);
+    if (char === "\n") line++;
+    else if (!WHITESPACE_CHAR.test(char) && skip-- === 0) break;
+  }
+  return line;
+}
+
+/**
+ * Why `--write` must not write `next`, the re-layout of `text`: it would differ in more than
+ * whitespace, it would render differently, or the check would still report a finding in it, each
+ * named by its rule and its line in `text`. A rendering refusal still lists the findings, so one
+ * run names every fault. Empty when `next` may be written. A result the check accepts is one a
+ * second `--write` leaves as it is.
+ */
+function writeRefusals(parse: Parse, text: string, blocks: Blocks, next: string): string[] {
+  const refusals: string[] = [];
+  if (next !== text) {
+    const difference = foldedDifference(text, next);
+    if (difference !== undefined) {
+      return [`the re-layout would change more than whitespace (${difference})`];
+    }
+    const rendering = renderDifference(parse, text, next);
+    if (rendering !== undefined) refusals.push(rendering);
+  }
+  const { lines } = splitLines(next);
+  const starts = [0];
+  for (const line of lines) starts.push((starts.at(-1) ?? 0) + line.length + 1);
+  for (const { line, column, rule, message } of check(
+    next,
+    next === text ? blocks : scanBlocks(lines)
+  )) {
+    const onDisk = next === text ? line : lineBefore(text, next, (starts[line] ?? 0) + column);
+    refusals.push(`line ${onDisk + 1} would fail R${rule}: ${message}`);
+  }
+  return refusals;
 }
 
 function screenRows(lines: readonly string[]): number {
@@ -1084,7 +1073,7 @@ function check(text: string, blocks: Blocks): Finding[] {
     if (info === undefined) continue;
     // R2 first: an item may open with a fence or indented code.
     if (needsBlankBefore(lines, info, index)) {
-      findings.push({ line: index, rule: 2, message: excerpt(line, 0) });
+      findings.push({ line: index, column: 0, rule: 2, message: excerpt(line, 0) });
     }
     if (info.kind === "fence" || info.kind === "code") continue;
     // R1 reads a paragraph whole, so a code span a line break cuts in two still masks its text.
@@ -1093,19 +1082,19 @@ function check(text: string, blocks: Blocks): Finding[] {
     // setext headings.
     const paragraph = info.paragraph;
     const read = info.verbatim !== true;
+    const r1 = paragraphBreaks(lines, info, index);
     if (paragraph === undefined) {
       const prose = read && (info.kind === "heading" || info.kind === "table");
       for (const space of prose ? sentenceBreaks(line) : []) {
-        findings.push({ line: index, rule: 1, message: excerpt(line, space) });
+        findings.push({ line: index, column: space - 1, rule: 1, message: excerpt(line, space) });
       }
-    } else if (read && paragraph.first === index) {
-      const source = lines.slice(paragraph.first, paragraph.last + 1);
-      const joined = source.join("\n");
-      for (const space of sentenceBreaks(joined)) {
-        const offset = joined.slice(0, space).split("\n").length - 1;
+    } else if (r1 !== undefined) {
+      const { source, joined, breaks } = r1;
+      for (const space of breaks) {
+        const row = joined.slice(0, space).split("\n").length - 1;
         const column = space - (joined.lastIndexOf("\n", space) + 1);
-        const message = excerpt(source[offset] ?? "", column);
-        findings.push({ line: paragraph.first + offset, rule: 1, message });
+        const message = excerpt(source[row] ?? "", column);
+        findings.push({ line: index + row, column: column - 1, rule: 1, message });
       }
     }
     if (info.kind === "table") {
@@ -1113,6 +1102,7 @@ function check(text: string, blocks: Blocks): Finding[] {
       if (rows > MAX_SCREEN_ROWS) {
         findings.push({
           line: index,
+          column: 0,
           rule: 3,
           message: `${rows} screen rows: ${excerpt(line, 0)}`,
         });
@@ -1143,7 +1133,7 @@ function check(text: string, blocks: Blocks): Finding[] {
   for (const [item, rows] of own) {
     if (rows > MAX_SCREEN_ROWS) {
       const message = `${rows} screen rows: ${excerpt(lines[item.first] ?? "", 0)}`;
-      findings.push({ line: item.first, rule: 3, message });
+      findings.push({ line: item.first, column: 0, rule: 3, message });
     }
   }
   return findings.sort((a, b) => a.line - b.line || a.rule - b.rule);
@@ -1167,7 +1157,6 @@ const LENIENT_UTF8 = new TextDecoder("utf-8");
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 const BYTE_ORDER_MARK = "\uFEFF";
 
-/** Whether the bytes start with UTF-8's byte order mark (EF BB BF). */
 function hasByteOrderMark(bytes: Uint8Array): boolean {
   return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 }
@@ -1181,12 +1170,15 @@ async function checkFiles(paths: readonly string[]): Promise<number> {
   let status = 0;
   for (const path of paths) {
     const text = await readText(path);
-    if (text === undefined) return 2;
+    if (text === undefined) {
+      status = 2;
+      continue;
+    }
     const blocks = scanBlocks(splitLines(text).lines);
     warnVerbatim(path, blocks.verbatimFrom);
     for (const finding of check(text, blocks)) {
       process.stdout.write(`${path}:${finding.line + 1}: R${finding.rule}: ${finding.message}\n`);
-      status = 1;
+      status = Math.max(status, 1);
     }
   }
   return status;
@@ -1206,7 +1198,10 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
   let status = 0;
   for (const path of paths) {
     const bytes = await readBytes(path);
-    if (bytes === undefined) return 2;
+    if (bytes === undefined) {
+      status = 2;
+      continue;
+    }
     let text: string;
     try {
       text = STRICT_UTF8.decode(bytes);
@@ -1227,17 +1222,13 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
     const blocks = scanBlocks(splitLines(text).lines);
     const next = relayout(text, blocks);
     warnVerbatim(path, blocks.verbatimFrom);
-    if (next === text) continue;
-    const difference = foldedDifference(text, next);
-    const refusal =
-      difference === undefined
-        ? (renderDifference(parse, text, next) ?? secondRelayoutDifference(next))
-        : `the re-layout would change more than whitespace (${difference})`;
-    if (refusal === undefined) {
-      await writeFile(path, hasByteOrderMark(bytes) ? BYTE_ORDER_MARK + next : next);
-    } else {
+    const refusals = writeRefusals(parse, text, blocks, next);
+    for (const refusal of refusals) {
       process.stderr.write(`${path}: refusing to write: ${refusal}\n`);
       status = 2;
+    }
+    if (refusals.length === 0 && next !== text) {
+      await writeFile(path, hasByteOrderMark(bytes) ? BYTE_ORDER_MARK + next : next);
     }
   }
   return status;
@@ -1245,11 +1236,14 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
 
 // `bun scripts/semantic-line-breaks.ts [--write] <file.md>...` prints `file:line: R<n>: <excerpt>`
 // for each finding and exits 1 when there is one; with `--write` it re-lays out each file in place
-// and exits 2, writing nothing for that file, when the result would differ in more than whitespace,
-// would render differently, or would change again under a second re-layout. In both modes, a file
-// whose verbatim element (`<pre>`, `<code>` and the like, outside code) turns the checks off for
-// the rest of the file gets one `file:line: warning: <tag> opens a verbatim element; ...` line on
-// stderr; it does not change the exit code.
+// and exits 2, writing nothing for that file, when the result would differ in more than whitespace
+// or would render differently, or when the check would still report a finding in it, which it
+// names as `file: refusing to write: line <n> would fail R<n>: <excerpt>`, the line being the
+// file's own. In both modes, a file whose verbatim element (`<pre>`, `<code>` and the like,
+// outside code) turns the checks off for the rest of the file gets one
+// `file:line: warning: <tag> opens a verbatim element; ...` line on stderr; it does not change the
+// exit code. A path that cannot be read is named on stderr and makes the exit 2 in both modes; the
+// files after it are still checked or written.
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const write = args[0] === "--write";

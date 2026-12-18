@@ -1,7 +1,10 @@
+/** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
+ *  reload; needs a session reply delivered live */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import {
+  agentFilter,
   agentGroupToggle,
   agentRow,
   BROADCAST_REFUSED,
@@ -9,6 +12,8 @@ import {
   type FakeSession,
   getSentMessages,
   isBroadcastInput,
+  openAgentFilter,
+  openAgentFilters,
   pickAgentFilter,
   postedBroadcasts,
   QUEUED,
@@ -35,11 +40,13 @@ import {
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
-import { type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { closeControlPanel } from "./table-controls";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -243,10 +250,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // themselves - a question whose next move is a person's, on an issue assigned to them - and
     // what waits on the session, on anybody's issue. A card with no open asks shows neither.
     const needsYou = plannerCard.getByRole("link", { name: "Needs you 1" });
-    await expect(needsYou).toHaveAttribute(
-      "href",
-      `/?agent=${planner.session_id}&section=needs-you`
-    );
+    await expect(needsYou).toHaveAttribute("href", `/?agent=${planner.session_id}`);
     const waitingOnAgent = plannerCard.getByRole("link", { name: "Waiting on agent 2" });
     // The Inbox opens on the reader's own work, and these two questions are on two people's
     // issues, so the link clears the filter: nothing it counted is left out of the list it
@@ -274,6 +278,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
     await plannerToggle.click();
+    await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
     // Until a message is typed the hint's line says why Send waits; then it says how to send.
     await expect(plannerCard).toContainText("Type a message first.");
@@ -313,19 +318,19 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       path: testInfo.outputPath(`agents-expanded-${width}.png`),
     });
 
-    // Each pill's number is the number of rows the list its link opens holds. Needs you opens
-    // the reader's own questions waiting on them, from this session: its one row. The Inbox's
-    // reading column writes the row it selects into that address as `?item=` (INFRA-575), so
-    // each list here carries the selection beside the filter its link named, and a question's
-    // text is read in the list column, which the column beside it repeats for the selected row.
+    // Needs you opens both turns for this session, but its badge counts only the reader's
+    // turn. At reading-column widths the Inbox can add `item` to the URL without changing
+    // the narrowing. Scope the text checks to the list because the pane repeats the selected row.
     const selected = "(?:item=[^&]+&)?";
     const list = inboxList(page);
     await needsYou.click();
     await expect(page).toHaveURL(
-      new RegExp(`\\?agent=${planner.session_id}&${selected}section=needs-you$`, "u")
+      new RegExp(`\\?agent=${planner.session_id}(?:&item=[^&]+)?$`, "u")
     );
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(list.getByText("First", { exact: true })).toBeVisible();
+    await expect(list.getByText("Second", { exact: true })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Inbox section" })).toHaveCount(0);
     await page.goBack();
     await expect(plannerCard.getByRole("link", { name: "Needs you 1" })).toBeVisible();
 
@@ -336,8 +341,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("link", { name: "Clear agent filter" });
-    await expect(chip).toHaveText("Asks from Planner · clear");
+    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
+    await expect(chip).toHaveText("Asks from Planner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -349,7 +354,9 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // Clearing the agent keeps the filter the pill arrived with, and the row it was reading.
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(inbox.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(
+      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -359,8 +366,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 // known-session store holds any more - its session ended after the page listed it - is queued
 // rather than failed. Dispatch makes no send, since its registry read answers `no live session`,
 // and publishes on the session's own agent subject the envelope the listener's send would have
-// stored, so the listener gives it up with the agent wake and the session reads it when it runs
-// again. The card reads the one queued sentence a person reads for every stopped session. The
+// stored, so the listener waits once, reports the agent wake, and the session reads it when it
+// runs again. The card reads the one queued sentence a person reads for every stopped session. The
 // harness runs Dispatch with NATS disabled, so the row reads what the server published from its
 // test hook rather than from a stream.
 // SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
@@ -377,6 +384,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await page.goto("/agents");
     const card = agentRow(page, planner.session_id);
     await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    await page.mouse.move(0, 0);
     const composer = card.getByRole("textbox", { name: "Comment" });
     await expect(composer).toBeVisible();
     // The session ends after the page listed it, with no record left in the registry or the
@@ -620,6 +628,13 @@ test("opening a row marks read the newer of two replies written in one milliseco
     body: "Question A",
     delivery: "aside",
   });
+  // Write Alice's follow-up before any session reply exists, so it marks no reply read.
+  // Its assigned time still puts A first, where the page meets the older session reply.
+  const followUp = await createAgentMessage(planner.session_id, {
+    body: "Follow-up on A",
+    delivery: "aside",
+    in_reply_to: askA.id,
+  });
   const answerA = (await replyToMessageDelivery(
     askA.id,
     { attempt: 1, body: "Answer A" },
@@ -634,13 +649,6 @@ test("opening a row marks read the newer of two replies written in one milliseco
     { attempt: 1, body: "Answer B" },
     plannerActor
   )) as Message;
-  // Alice's follow-up moves exchange A above B in the server's order, so the page meets the older
-  // reply first: a comparison to the millisecond would keep it.
-  const followUp = await createAgentMessage(planner.session_id, {
-    body: "Follow-up on A",
-    delivery: "aside",
-    in_reply_to: answerA.id,
-  });
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
@@ -688,6 +696,80 @@ test("opening a row marks read the newer of two replies written in one milliseco
     await expect
       .poll(async () => (await getAgentStates())[planner.session_id]?.unread_replies)
       .toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// INFRA-5200: the compact top bar's counts are one group - Peek, the Inbox and the new replies -
+// that moves under the title whole when it does not fit beside it, never one count alone; the
+// replies count is still the link that opens the Agents page. Two replies make the count.
+test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
+  browser,
+}) => {
+  await setLiveSessions([planner]);
+  const plannerActor = { id: planner.session_id, kind: "session" as const };
+  for (const body of ["Question A", "Question B"]) {
+    const ask = await createAgentMessage(planner.session_id, { body, delivery: "aside" });
+    await replyToMessageDelivery(ask.id, { attempt: 1, body: `Answer to ${body}` }, plannerActor);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    const bar = page.locator("header").first();
+    const replies = bar.getByRole("link", { exact: true, name: "New replies 2" });
+    await expect(replies).toBeVisible();
+    const counts = [
+      bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
+      bar.getByRole("link", { name: /^Inbox/ }),
+      replies,
+    ];
+    const tops: number[] = [];
+    for (const count of counts) {
+      // The wait above drew the bar, and each count is drawn with it.
+      const box = await count.boundingBox();
+      if (box === null) throw new Error("a count of the top bar has no box");
+      tops.push(Math.round(box.y));
+    }
+    expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
+    await assertPageFits(page);
+
+    await replies.click();
+    await expect(page).toHaveURL(/\/agents$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// The Layout rule (`web/src/AGENTS.md`), point 2: a role with no break in it shortens to an
+// ellipsis inside its own pill, with the whole role as its title, so it never runs past its row
+// at 360 px.
+test("a role with no break in it ends in an ellipsis inside its pill and stays inside its row at 360 px", async ({
+  browser,
+}) => {
+  const role = `legion-${"infrastructure".repeat(6)}`;
+  await setLiveSessions([{ ...planner, roles: [role] }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto("/agents");
+    const row = page.locator(`[data-agent-row="${planner.session_id}"]`);
+    const words = row.getByText(role, { exact: true });
+    await expect(words).toBeVisible();
+    const read = await words.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const card = element.closest("[data-agent-row]")?.getBoundingClientRect();
+      return {
+        cut: element.scrollWidth > element.clientWidth,
+        inside: card !== undefined && box.right <= card.right + 0.5,
+        sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    });
+    expect(read).toEqual({ cut: true, inside: true, sideways: false });
+    await expect(words).toHaveAttribute("title", role);
   } finally {
     await alice.close();
   }
@@ -757,6 +839,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
 
     await row("Planner B").uncheck();
+    await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
@@ -803,6 +886,66 @@ test("the header checkbox selects and clears only the rows the filters match, by
   } finally {
     await alice.close();
   }
+});
+
+/** The select-all header's height before a tick and once Clear selection is drawn, at 1024x768
+ *  in a context with touch or with a mouse; and the first row of the list does not move. Below
+ *  1280 px, where a pointer of the device is coarse, every button keeps its 44 px floor
+ *  (`styles.css`'s `touch-floor`), so a header lower than that would grow under Clear selection
+ *  as it appears and move every row of the list (R4). Chromium reads touch as a coarse pointer. */
+async function headerAcrossATick(
+  browser: Browser,
+  hasTouch: boolean
+): Promise<{ after: number; before: number }> {
+  const session = (id: string, title: string): FakeSession => ({
+    capabilities: ["aside", "btw"],
+    dir: `/workspaces/${id}`,
+    machine_id: "build-host",
+    roles: ["planner"],
+    session_id: `${id}-session`,
+    title,
+  });
+  await setLiveSessions([session("planner-a", "Planner A"), session("planner-b", "Planner B")]);
+  const alice = await asUser(browser, "alice", { hasTouch });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 768, width: 1024 });
+    await page.goto("/agents");
+    const agents = page.getByRole("region", { name: "Agents" });
+    const header = agents
+      .getByRole("checkbox", { name: "Select all matching agents" })
+      .locator("xpath=..");
+    const height = async () => Math.round((await header.boundingBox())?.height ?? Number.NaN);
+    const first = shownAgentRows(page).first();
+    await expect(first).toBeVisible();
+    const top = async () => Math.round((await first.boundingBox())?.y ?? Number.NaN);
+    const before = await top();
+    const heightBefore = await height();
+    await agents.getByRole("checkbox", { name: "Select Planner B for broadcast" }).check();
+    await expect(agents.getByRole("button", { name: "Clear selection" })).toBeVisible();
+    await expect.poll(top, { message: "ticking a row moved the first row" }).toBe(before);
+    return { after: await height(), before: heightBefore };
+  } finally {
+    await alice.close();
+  }
+}
+
+test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, true),
+    "with touch the select-all header is not Clear selection's 44 px before and after a tick"
+  ).toEqual({ after: 44, before: 44 });
+});
+
+test("at 1024 px ticking a row moves no row with a mouse: the select-all header stays 32 px", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, false),
+    "with a mouse the select-all header is not its own 32 px before and after a tick"
+  ).toEqual({ after: 32, before: 32 });
 });
 
 // Select-all ticks rows in `toggleMatching`'s order, and the chips name the selection in the order
@@ -945,11 +1088,17 @@ function wholeAbove(box: { y: number; height: number } | null, composerTop: numb
   return box !== null && box.y >= 0 && box.y + box.height <= composerTop;
 }
 
-/** Whole cards above the composer, of the rows a reader sees. */
+/** Measure the elements from one query, not indexed locators, because scrolling redraws the
+ *  window. Detached or undrawn rows have no layout box and must not count as zero-sized cards
+ *  above the composer. */
 async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<number> {
   const composerTop = (await composer.boundingBox())?.y ?? 0;
-  const boxes = await Promise.all(
-    (await shownAgentRows(agents.page()).all()).map((card) => card.boundingBox())
+  const boxes = await shownAgentRows(agents.page()).evaluateAll((cards) =>
+    cards.map((card) => {
+      if (card.getClientRects().length === 0) return null;
+      const { height, y } = card.getBoundingClientRect();
+      return { height, y };
+    })
   );
   return boxes.filter((box) => wholeAbove(box, composerTop)).length;
 }
@@ -1051,14 +1200,24 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     await scrollFirstCardToTop();
     expect(await wholeCardsAbove(agents, composer)).toBeGreaterThanOrEqual(2);
 
-    // The recipients are one line that scrolls sideways to its last chip.
+    // The recipients are one line that never scrolls sideways: the first chip and a "+39" that
+    // shows the rest. Opened, they wrap inside the composer, and the last chip is reachable
+    // there, whole and still inside the list's own width.
     const chips = composer.getByRole("list", { name: "Selected agents" });
-    expect(await chips.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    const sideways = () => chips.evaluate((element) => element.scrollWidth > element.clientWidth);
+    expect(await sideways()).toBe(false);
+    const more = chips.getByRole("button", { name: "+39, show all 40 agents" });
+    const [moreBox, firstBox] = [
+      await more.boundingBox(),
+      await chips.getByRole("button", { name: /^Planner 01/ }).boundingBox(),
+    ];
+    expect(Math.abs((moreBox?.y ?? Infinity) - (firstBox?.y ?? 0))).toBeLessThan(1);
+    await more.click();
     const last = chips.getByRole("button", { name: /^Planner 40/ });
     await last.scrollIntoViewIfNeeded();
     await expect(last).toBeInViewport();
+    expect(await sideways()).toBe(false);
     const [lastBox, lineBox] = [await last.boundingBox(), await chips.boundingBox()];
-    expect(lastBox?.y).toBe(lineBox?.y);
     expect((lastBox?.x ?? Infinity) + (lastBox?.width ?? 0)).toBeLessThanOrEqual(
       (lineBox?.x ?? 0) + (lineBox?.width ?? 0) + 0.5
     );
@@ -1227,7 +1386,7 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   await page.goto("/agents");
   await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
   await expect(composer).toBeVisible();
-  await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("btw");
+  await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
   return {
     agents,
     composer,
@@ -1239,10 +1398,11 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   };
 }
 
-test("with half the recipients unable to take the mode, the compact composer keeps its budget and every exclusion stays reachable on one line", async ({
+test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
+  // A phone's touch screen keeps the 44 px floor below 1280 px, which the row budget counts on.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     // Planners 21 to 40 advertise `aside` only, so the fixture's BTW excludes them. Every earlier
@@ -1256,30 +1416,96 @@ test("with half the recipients unable to take the mode, the compact composer kee
     // element added to the compact composer has no room: the budget goes red while the composer
     // is still inside its 50vh cap and nothing on screen looks wrong.
     await expectNoticeWithinBudget(page, fixture.composer, async (at) => {
-      // All twenty stay named on the line, and its last name scrolls into view.
+      // The notice names all twenty. It is bounded, not cut: a touch reader scrolls it, and its
+      // last name, scrolled to, stands whole inside the notice's own box, with no title to ask.
       for (let index = 21; index <= 40; index += 1) {
         await expect
           .soft(fixture.excludedLine, at)
           .toContainText(`Planner ${index} (does not advertise BTW)`);
       }
       const last = await fixture.excludedLine.evaluate((element) => {
-        const lastName = "Planner 40";
-        const scrolls = element.scrollWidth > element.clientWidth;
+        const style = getComputedStyle(element);
         // Each excluded agent is drawn by `AgentName`: its name is the text of its live link.
         const link = [...element.querySelectorAll("[data-agent-name] a")].find(
-          (node) => node.textContent === lastName
+          (node) => node.textContent === "Planner 40"
         );
-        if (link === undefined) return { scrolls, visible: false };
-        // Scroll the line so the name's left edge meets the line's, then read both again.
-        element.scrollLeft +=
-          link.getBoundingClientRect().left - element.getBoundingClientRect().left;
-        const [name, line] = [link.getBoundingClientRect(), element.getBoundingClientRect()];
+        if (link === undefined) {
+          return { boxes: "no link", clamped: true, scrollable: false, visible: false };
+        }
+        // The name's words, not the link's box: an inline link's padding runs past its line, and
+        // what a reader reads is the text. Scroll the notice so the words' top edge meets the
+        // notice's, as a reader's swipe would, then read both again.
+        const words = document.createRange();
+        words.selectNodeContents(link);
+        element.scrollTop +=
+          words.getBoundingClientRect().top - element.getBoundingClientRect().top;
+        const [name, line] = [words.getBoundingClientRect(), element.getBoundingClientRect()];
         return {
-          scrolls,
-          visible: name.left >= line.left - 0.5 && name.right <= line.right + 0.5,
+          boxes: `the name at ${name.top}-${name.bottom} in the notice at ${line.top}-${line.bottom}`,
+          clamped: style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis",
+          scrollable: style.overflowY === "auto" || style.overflowY === "visible",
+          visible:
+            name.top >= line.top - 0.5 &&
+            name.bottom <= line.bottom + 0.5 &&
+            element.scrollWidth <= element.clientWidth + 1,
         };
       });
-      expect.soft(last, at).toEqual({ scrolls: true, visible: true });
+      const { boxes, ...read } = last;
+      expect.soft(read, `${at}: ${boxes}`).toEqual({
+        clamped: false,
+        scrollable: true,
+        visible: true,
+      });
+    });
+    // Each exclusion is on its excluded agent's own chip, which says its reason in words: "+39"
+    // opens the recipients, and the last excluded chip shows its whole text, nothing cut, inside
+    // the screen once it is in view.
+    await page.setViewportSize({ height: 664, width: 390 });
+    await fixture.composer.getByRole("button", { name: "+39, show all 40 agents" }).click();
+    for (let index = 21; index <= 40; index += 1) {
+      await expect(fixture.excludedChip(`Planner ${index}`)).toHaveCount(1);
+    }
+    const lastChip = fixture.excludedChip("Planner 40");
+    await lastChip.scrollIntoViewIfNeeded();
+    await expect(lastChip).toBeInViewport({ ratio: 1 });
+    const drawn = await lastChip.evaluate((chip) => {
+      const parts = [chip, ...chip.querySelectorAll("*")] as HTMLElement[];
+      return {
+        cut: parts.some(
+          (part) =>
+            part.scrollWidth > part.clientWidth + 1 ||
+            getComputedStyle(part).textOverflow === "ellipsis"
+        ),
+        text: (chip as HTMLElement).innerText.replace(/\s+/g, " ").trim(),
+      };
+    });
+    expect(drawn).toEqual({ cut: false, text: "Planner 40 · does not advertise BTW ✕" });
+  } finally {
+    await alice.close();
+  }
+});
+
+// The closed compact composer shows one chip, the first chosen agent's, and a session's real
+// title runs past seventy characters ("Legion architect · INFRA-5201 · …"), where every other
+// budget row names its sessions `Planner NN`. That chip, here an excluded one that carries its
+// reason too, stays one line, so the composer keeps its budget at every compact size.
+test("on a phone the closed composer keeps its budget and its one chip one line when the first chosen agent's title is seventy characters", async ({
+  browser,
+}) => {
+  // With touch on, as on a phone: one line of a chip is then its 44 px floor.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    const long = "Planner 01 · Legion architect · INFRA-5201 · Dispatch layout rule and its seed";
+    const sessions = planners(40, 20).map((session, index) =>
+      index === 0 ? { ...session, capabilities: ["aside"], title: long } : session
+    );
+    const fixture = await openNoticeFixture(page, sessions);
+    const first = fixture.excludedChip(long);
+    await expect(first).toBeVisible();
+    await expectNoticeWithinBudget(page, fixture.composer, async (at) => {
+      // One line of a chip is its 44 px touch target; a wrapped title would be two or more.
+      expect.soft((await first.boundingBox())?.height ?? Infinity, at).toBeLessThanOrEqual(44.5);
     });
   } finally {
     await alice.close();
@@ -1311,8 +1537,10 @@ test.describe("the composer's notices share one slot, highest first, within budg
       await expectNoticeWithinBudget(page, fixture.composer, async (at) => {
         await expect.soft(fixture.limit, at).toHaveCount(1);
         await expect.soft(fixture.excludedLine, at).toHaveCount(0);
-        await expect.soft(fixture.excludedChip("Planner 111"), at).toHaveCount(1);
       });
+      // The excluded chip is behind the recipients' "+N", which opens them where they are.
+      await fixture.composer.getByRole("button", { name: "+119, show all 120 agents" }).click();
+      await expect(fixture.excludedChip("Planner 111")).toHaveCount(1);
     } finally {
       await alice.close();
     }
@@ -1333,11 +1561,15 @@ test.describe("the composer's notices share one slot, highest first, within budg
       });
       await page.setViewportSize({ height: 664, width: 390 });
       // One recipient off the selection, taken out at the chip the composer shows for it: the
-      // list is windowed, and the hundred-and-first row is not drawn at this scroll position.
+      // list is windowed, and the hundred-and-first row is not drawn at this scroll position. The
+      // chip is behind the recipients' "+N", which opens them where they are and folds them
+      // again, so the second budget reads the composer as the reader leaves it.
+      await fixture.composer.getByRole("button", { name: "+110, show all 111 agents" }).click();
       await fixture.composer.getByTitle("Remove Planner 101 from this broadcast").click();
       await expect(
         fixture.composer.getByRole("heading", { name: "Broadcast to 100 of 110 selected" })
       ).toBeVisible();
+      await fixture.composer.getByRole("button", { name: "Show fewer agents" }).click();
       await expectNoticeWithinBudget(page, fixture.composer, async (at) => {
         await expect.soft(fixture.limit, at).toHaveCount(0);
         await expect.soft(fixture.excludedLine, at).toHaveCount(1);
@@ -1362,18 +1594,18 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     const header = agents.getByRole("checkbox", { name: "Select all matching agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
-    const mode = composer.getByRole("combobox", { name: "Delivery mode" });
+    const mode = listTrigger(composer, "Delivery mode");
     const sends = page.getByRole("region", { name: "Sends" });
 
     await header.click();
     await message.fill("Keep this draft.");
-    await mode.selectOption("aside");
+    await pickFromList(mode, "Aside");
     // Clearing the selection takes the composer away; picking again brings the draft back.
     await header.click();
     await expect(composer).toHaveCount(0);
     await header.click();
     await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveValue("aside");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
 
     // Send hands the draft to the queue, so the composer goes with the selection. The server
     // refuses it, and the send's row keeps it: Restore draft puts the message, its mode and its
@@ -1410,7 +1642,7 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     await expect(restore).toBeEnabled();
     await restore.click();
     await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveValue("aside");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
@@ -1535,7 +1767,7 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
 
     await header.click();
     await message.fill("Refused first.");
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Aside");
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     const failed = row("Refused first.");
@@ -1561,8 +1793,12 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
       row("Refused first.").getByRole("link", { name: "Sent to 2 agents" })
     ).toBeVisible();
     await expect(sends.getByText(/^Could not send/)).toHaveCount(0);
-    expect(posted).toHaveLength(3);
-    expect(posted[0]).toEqual({
+    // Three writes, counted by key: a request the store sent again under its key, after a dropped
+    // answer, is the same write. The third is the refused one's message under a key of its own.
+    const keys = distinctKeys(posted);
+    expect(keys).toHaveLength(3);
+    const refused = posted[0];
+    expect(refused).toEqual({
       input: {
         body: "Refused first.",
         delivery: "aside",
@@ -1570,8 +1806,10 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
       },
       key: expect.any(String),
     });
-    expect(posted[2]).toEqual({ input: posted[0]?.input, key: expect.any(String) });
-    expect(posted[2]?.key).not.toBe(posted[0]?.key);
+    expect(posted.find((write) => write.key === keys[2])).toEqual({
+      input: refused?.input,
+      key: expect.any(String),
+    });
   } finally {
     await alice.close();
   }
@@ -1674,7 +1912,8 @@ test("a selection over the broadcast limit says so and never asks the server", a
 
     // One fewer is within the limit: the reason goes and Send comes back. The row itself is not
     // drawn - the list is windowed and the hundred-and-first row is far below the window - so
-    // the recipient comes off at the chip the composer shows for it.
+    // the recipient comes off at the chip the composer shows for it, behind the recipients' "+N".
+    await composer.getByRole("button", { name: "+91, show all 101 agents" }).click();
     await composer.getByTitle("Remove Planner 101 from this broadcast").click();
     await expect(composer.getByText(/^At most 100 recipients/)).toHaveCount(0);
     await expect(composer.getByRole("button", { name: "Send to 100" })).toBeEnabled();
@@ -1708,11 +1947,11 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
-    const mode = composer.getByRole("combobox", { name: "Delivery mode" });
+    const mode = listTrigger(composer, "Delivery mode");
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
     await message.fill("Report status.");
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
 
     // The label refuses rather than counting, and the reason rides the button itself: the
     // Excluded line, which names each agent, why, and the mode that would reach them. The line
@@ -1745,7 +1984,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     expect(await getSentMessages()).toEqual([]);
 
     // The mode was the whole cause: switching to the one named brings Send back.
-    await mode.selectOption("steer");
+    await pickFromList(mode, "Send");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("title");
@@ -2086,6 +2325,100 @@ test("an agent row's directory is still shown beside the longest name in use, so
         `against ${Math.round(control?.width ?? 0)}px in the same row with a short name`
     ).toBeGreaterThan(0);
     await expect(directory).toBeVisible();
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
+  browser,
+}) => {
+  // A 59-character machine id: a control sized to its text at this length is wider than a 390 px
+  // phone, which zooms out to fit it. Counted here rather than trusted, since a shorter name would
+  // prove nothing about the strip's width.
+  const machine59 = "legion-pod-sjawhar-legion-infra-341-dispatch-web-builder-01";
+  expect(machine59).toHaveLength(59);
+
+  const onLongMachine: FakeSession = {
+    capabilities: ["aside", "btw"],
+    dir: "/workspaces/filters",
+    last_seen: Date.now(),
+    machine_id: machine59,
+    roles: ["implementer"],
+    session_id: "long-machine-session",
+    title: "Filter bar",
+  };
+  // A second session on a short machine name, so the pick below has a row to take away.
+  const onShortMachine: FakeSession = {
+    ...onLongMachine,
+    machine_id: "build-host",
+    session_id: "short-machine-session",
+    title: "Other machine",
+  };
+  await setLiveSessions([onLongMachine, onShortMachine]);
+
+  // Dispatch activity of its own, so both rows sit under `Active`, at the top of the list where
+  // the window draws them.
+  await createProject({ key: "MACH", name: "Machines" });
+  const issue = await createIssue({ project: "MACH", title: "Agent filter widths" });
+  for (const session of [onLongMachine, onShortMachine]) {
+    await createComment(
+      issue.key,
+      { body: `Working from ${session.dir}.` },
+      { actor: { id: session.session_id, kind: "session" }, as: "agent" }
+    );
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await expect(shownAgentRows(page)).toHaveCount(2);
+
+    // Nothing on the page is wider than the screen, so the browser never zooms out, and each
+    // filter fits inside that screen on its own. Each filter is a `MultiSelect` in the panel the
+    // control row's one **Filter** trigger opens: a trigger reads `Machine · 1` and never an
+    // option's own text, so what is measured here is the control and not what it holds.
+    await assertPageFits(page);
+    const viewport = page.viewportSize()?.width ?? 0;
+    await openAgentFilters(page);
+    for (const filter of ["machine", "role"] as const) {
+      const trigger = agentFilter(page, filter);
+      await expect(trigger).toBeVisible();
+      const box = await trigger.boundingBox();
+      expect(
+        Math.round(box?.width ?? 0),
+        `the ${filter} filter is ${Math.round(box?.width ?? 0)}px wide in a ${viewport}px viewport`
+      ).toBeLessThanOrEqual(viewport);
+    }
+
+    // The name the control's width cuts short is one hover away, inside it: the machine filter's
+    // own option carries the whole name, and the list it is drawn in is still inside the screen.
+    const machine = agentFilter(page, "machine");
+    await openAgentFilter(page, "machine");
+    const option = page.getByRole("option", { exact: true, name: machine59 });
+    await expect(option).toBeVisible();
+    await expect(option.locator("[title]")).toHaveAttribute("title", machine59);
+    const drawn = await option.boundingBox();
+    const right = Math.round((drawn?.x ?? 0) + (drawn?.width ?? 0));
+    expect(
+      right,
+      `the machine option ends at ${right}px in a ${viewport}px viewport`
+    ).toBeLessThanOrEqual(viewport);
+    await assertPageFits(page);
+
+    // And picking it filters by that whole name while the trigger keeps its own width, and the
+    // row's chip that names the pick leaves the page as wide as the screen.
+    await option.click();
+    await expect(machine).toHaveText("Machine · 1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await closeControlPanel(page);
+    await expect(shownAgentRows(page)).toHaveCount(1);
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await assertPageFits(page);
   } finally {
     await context.close();
     await setLiveSessions([]);

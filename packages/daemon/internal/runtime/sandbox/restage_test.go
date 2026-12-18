@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // movedStreamURL and movedDaemonURL stand in for the daemon's own addresses after it moved:
@@ -25,8 +27,9 @@ const (
 	movedDaemonURL = "http://192.0.2.9:13370"
 )
 
-// secondRuntime builds another Runtime over g's same fake cluster state, with testOptions edited by
-// move (the addresses a restarted daemon hands its role processes), on g's own context and store:
+// secondRuntime builds another Runtime over g's same fake cluster state, with testOptions' shape,
+// g's BootTimeout, and move's changes (the addresses a restarted daemon hands its role processes),
+// on g's own context and store:
 // the fake controller started in newRig, which goes on reconciling whichever Runtime's patches
 // land, is this package's stand-in for the one real Agent Sandbox controller that ever serves a
 // cluster, whatever daemon address last wrote its Sandboxes. This is how a daemon's own move to a
@@ -38,6 +41,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	opts := testOptions()
 	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
+	opts.BootTimeout = g.opts.BootTimeout
 	if g.store != nil {
 		opts.Store = g.store
 	}
@@ -46,9 +50,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.start(g.ctx, g.clients); err != nil {
-		t.Fatal(err)
-	}
+	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
 	return func() *Runtime {
 		g.r = r
 		return r
@@ -74,11 +76,11 @@ func readopt(t *testing.T, ctx context.Context, r *Runtime, locs ...runtime.Loca
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seen []runtime.Observation
-	for range locs {
-		seen = append(seen, next(t, observations))
+	claims := make([]claim.Token, 0, len(locs))
+	for _, loc := range locs {
+		claims = append(claims, loc.Claim)
 	}
-	return seen
+	return firstOfEach(t, observations, claims...)
 }
 
 // observationOf is the one observation of seen about loc's claim.
@@ -133,6 +135,7 @@ func startEnv(start shimwire.LauncherStart) map[string]string {
 // role's saved session there; a sibling relaunched after it resumes into that same new pod
 // (LEGION-592).
 func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
@@ -188,6 +191,51 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	}
 }
 
+// The relaunch of a role whose launcher dials the stream the daemon moved from stops the process
+// before its start (the supervisor's stopsFirst). That stop is refused at once, naming the moved
+// stream, with nothing sent and the claim kept in the watch: the launcher never reaches this
+// daemon, and one whose connection is gone keeps its child. The relaunch goes on to its Resume,
+// which replaces the pod, and the role's next generation runs in the new one.
+func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod(t *testing.T) {
+	t.Parallel()
+	// BootTimeout is the bound the refusal is measured against: the refusal makes no wait, while a
+	// stop waiting for a launcher that never connects takes a boot timeout and the termination grace.
+	g := newRig(t, nil, withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	tester := workerSpec(t)
+	testerLoc := g.spawn(tester)
+	r2 := secondRuntime(t, g, moveStream)()
+	readopt(t, g.ctx, r2, testerLoc)
+	stops := stopsSent(g, workerToken)
+
+	began := time.Now()
+	err := r2.Suspend(g.ctx, testerLoc)
+	took := time.Since(began)
+	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("the relaunch's stop of the tester took %s, want its refusal before the boot timeout %s", took, g.opts.BootTimeout)
+	}
+	if watched, ok := r2.recorded(workerToken); !ok || watched.Incarnation != testerLoc.Incarnation {
+		t.Fatalf("the refused stop left the watch holding %+v (%t), want the tester's process %s still in it", watched, ok, testerLoc.Incarnation)
+	}
+	if got := stopsSent(g, workerToken); got != stops {
+		t.Fatalf("%d stops sent, want the %d before the relaunch: no launcher reaches this daemon", got, stops)
+	}
+
+	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	if err != nil {
+		t.Fatalf("Resume the tester after its refused stop: %v", err)
+	}
+	if newTester.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
+		t.Fatalf("Resume kept the pod %s; the pod dialing the moved stream was not replaced", testerLoc.Sandbox.PodUID)
+	}
+	if obs, err := r2.Probe(g.ctx, newTester); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("Probe the replaced pod's tester: %+v, %v; want Alive", obs, err)
+	}
+}
+
 // A daemon whose API moved while its worker stream stayed put leaves every role it re-adopts
 // dialling the stream it still listens on, and running a generation told a LEGION_DAEMON_URL that
 // no longer reaches it, so the agent's every call to the daemon's API fails. The Sandbox's record of
@@ -195,6 +243,7 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 // the value the generation was started with and the one a new generation is handed, and the
 // relaunch starts a new generation in the same pod, told the new URL (LEGION-592).
 func TestARoleToldAStaleDaemonURLGetsANewGenerationInTheSamePod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
@@ -247,6 +296,7 @@ func TestARoleToldAStaleDaemonURLGetsANewGenerationInTheSamePod(t *testing.T) {
 // the round has ended the pod (ReplacePod), the next launch makes one mounting both for every
 // role, and a sibling resumes into that same new pod.
 func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
@@ -268,7 +318,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 			obs.Kind, obs.Detail)
 	}
 	want := (movedAddress{agentSecretsTokenVolume, "(unset)", enrollmentName(brokerTokenProjection(broker))}).String()
-	if drifted := driftOf(t, g.ctx, r2, testerLoc); !slices.Contains(drifted, want) {
+	if drifted := driftOf(t, g, r2, testerLoc); !slices.Contains(drifted, want) {
 		t.Errorf("PodDrift = %q, want %q among it", drifted, want)
 	}
 
@@ -296,7 +346,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 	if held := heldInPod(r2, pod, claim.Roles); len(held) > 0 {
 		t.Fatalf("the replaced pod holds %+v, which a pod created now is not handed", held)
 	}
-	if drifted := driftOf(t, g.ctx, r2, newTester); len(drifted) > 0 {
+	if drifted := driftOf(t, g, r2, newTester); len(drifted) > 0 {
 		t.Fatalf("the replaced pod has drifted: %q", drifted)
 	}
 	mounted := slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool {
@@ -324,7 +374,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 // runtime's making holding no such projection fails the test, there being nothing to read.
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
 			continue
@@ -340,24 +390,25 @@ func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath 
 
 // ghItemsFor is what a gh volume projects for owners, in the order a launch of them builds it:
 // each owner's hosts.yml and config.yml under a directory of its own name, and the bundle's one
-// pairs file in the root after them (ghconfig.PairsFile), which every launch holding a directory
-// at all projects.
+// pairs file and the deployment's trusted list in the root after them (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), which every launch holding a directory at all projects.
 func ghItemsFor(owners ...string) []corev1.KeyToPath {
-	items := make([]corev1.KeyToPath, 0, 2*len(owners)+1)
+	items := make([]corev1.KeyToPath, 0, 2*len(owners)+2)
 	for _, owner := range owners {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 	}
 	if len(items) > 0 {
-		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	return items
 }
 
-// A project that gains a GitHub owner — a repository of a new owner in its mapping, which the
-// restarted daemon serves (appauth.GitHubDirs) and renders a directory for in every role's
-// bundle — leaves every issue pod created before it projecting the owners of its own creation:
+// A project that gains a GitHub owner — both Apps installed on a new owner, which the restarted
+// daemon serves (appauth.GitHubDirs) and renders a directory for in every role's bundle — leaves
+// every issue pod created before it projecting the owners of its own creation:
 // the refresher adds the new owner's two keys to the live role Secret, but a pod's projection
 // names the keys it was built with, so /var/run/legion/gh holds no directory of that owner and
 // every gh call of its roles against that owner's repositories runs as nobody. The pod has
@@ -367,10 +418,11 @@ func ghItemsFor(owners ...string) []corev1.KeyToPath {
 // everything unpushed on it. Once the round has ended the pod (ReplacePod), the next launch makes
 // one projecting the new owner's files too, and that pod has drifted from nothing.
 func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -386,7 +438,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 		t.Fatalf("%s at %+v, want the tester alive at its recorded locator until its round ends: %s", obs.Kind, obs.Locator, obs.Detail)
 	}
 	want := (movedAddress{ghVolumeName, ghDirsName(staticDirs), ghDirsName(servedDirs)}).String()
-	drifted := driftOf(t, g.ctx, r2, testerLoc)
+	drifted := driftOf(t, g, r2, testerLoc)
 	if !slices.Contains(drifted, want) {
 		t.Errorf("PodDrift = %q, want %q among it", drifted, want)
 	}
@@ -433,8 +485,30 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	if held := heldInPod(r2, pod, claim.Roles); len(held) > 0 {
 		t.Fatalf("the replaced pod holds %+v, which a pod created now is not handed", held)
 	}
-	if drifted := driftOf(t, g.ctx, r2, newTester); len(drifted) > 0 {
+	if drifted := driftOf(t, g, r2, newTester); len(drifted) > 0 {
 		t.Fatalf("the replaced pod has drifted: %q", drifted)
+	}
+}
+
+// A pod created before the trusted list existed projects no item for it, and a projection's
+// items are fixed for the pod's life, so its roles read no list and trust no repository until a
+// new pod replaces it. That is no drift: no update round opens over it, since no drift kind names
+// the list and the gh projection's reading reads no such item (ghProjectionOf), so the release
+// that brings the list replaces no pod, whatever the deployment trusts.
+func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"} }))
+	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	before := slices.DeleteFunc(ghItemsFor(staticDirs...), func(item corev1.KeyToPath) bool { return item.Key == PrepushRepositoriesKey })
+	projectGhItems(t, g, g.r, name, before)
+	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
+		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
+	}
+	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
+		if moved, drifted := g.r.movedGhDirs(g.pod(name), role); drifted {
+			t.Errorf("%s's gh directories read as moved (%s), want none: the pod holds every directory the daemon serves and projects the pairs file", role, moved.String())
+		}
 	}
 }
 
@@ -452,11 +526,11 @@ const repositoryDirectory = "acme/widgets"
 func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	projectGhItems(t, g, r, name, ghItemsFor(slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))...))
-	for _, role := range podKindFor(claim.RoleTester).roles() {
+	for _, role := range podKindFor(claim.RoleTester).roles(r.issueRoles) {
 		if g.secret(roleSecretName(name, role)) == nil {
 			continue
 		}
-		rendered := ghconfig.Render(staticOwnerToken(role, "acme"), string(appauth.AppRoleFor(role)), staticCredentialExpiry)
+		rendered := ghconfig.Render(staticOwnerToken(role, "acme"), string(appOf(t, role)), staticCredentialExpiry)
 		editSecret(g, roleSecretName(name, role), func(secret *corev1.Secret) {
 			secret.Data[GitHubHostsKey(repositoryDirectory)] = []byte(rendered.Hosts)
 			secret.Data[GitHubConfigKey(repositoryDirectory)] = []byte(rendered.Config)
@@ -470,11 +544,11 @@ func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) 
 // r reads to hold it.
 func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev1.KeyToPath) {
 	t.Helper()
-	roles := podKindFor(claim.RoleTester).roles()
+	roles := podKindFor(claim.RoleTester).roles(r.issueRoles)
 	project := func(spec *corev1.PodSpec) {
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
-				if volume.Name == roleVolume(ghVolume, role) && volume.Secret != nil {
+				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
 					spec.Volumes[i].Secret.Items = slices.Clone(items)
 				}
 			}
@@ -495,7 +569,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
 	holds := func(spec corev1.PodSpec) bool {
 		for _, volume := range spec.Volumes {
-			if volume.Name == roleVolume(ghVolume, claim.RoleTester) && volume.Secret != nil {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleTester) && volume.Secret != nil {
 				return slices.Equal(volume.Secret.Items, items)
 			}
 		}
@@ -520,11 +594,12 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 // an owner directory the pod lacks; the pod the round ends is replaced by one holding owner
 // directories alone, which has drifted from nothing.
 func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	projectARepositoryDirectory(t, g, g.r, testerLoc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	projected := slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(projected...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q", held, projected)
@@ -539,7 +614,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 		return connected && state.Child != nil
 	})
 	want := (movedAddress{ghVolumeName + " holds a repository directory", repositoryDirectory, "the owner directories alone"}).String()
-	if drifted := driftOf(t, g.ctx, r2, testerLoc); !slices.Contains(drifted, want) {
+	if drifted := driftOf(t, g, r2, testerLoc); !slices.Contains(drifted, want) {
 		t.Fatalf("PodDrift = %q, want %q among it", drifted, want)
 	}
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -569,7 +644,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Errorf("the replaced pod's gh volume projects %+v, want the two files of each of %q and no repository directory", held, staticDirs)
 	}
-	if drifted := driftOf(t, g.ctx, r2, newTester); len(drifted) > 0 {
+	if drifted := driftOf(t, g, r2, newTester); len(drifted) > 0 {
 		t.Fatalf("the replaced pod has drifted: %q", drifted)
 	}
 }
@@ -601,19 +676,20 @@ func ownerRuleOwners(repos []ghrepo.Repository, pair ghrepo.Rename) []string {
 // answers for the issue recorded on recordedSmoke (appauth.GitHubDirs), over both Apps as an
 // issue pod's projection is read. GitHubDirs answers from the record each App's last bundle
 // build wrote and calls GitHub itself not at all, so a bundle of each App is built first, over
-// an App installed on every owner the mapping names, which is this deployment's.
+// an App installed on every owner of repos, which is this deployment's.
 func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	t.Helper()
-	served := func() []ghrepo.Repository { return repos }
+	listed := func() []ghrepo.Repository { return repos }
+	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnMapped{served: served}), served, renames, installed, nil, nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, claimsOfListed(listed), nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		if _, err := credential(context.Background(), role, recordedSmoke); err != nil {
+		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
-	return appauth.GitHubDirs(served, renames, installed, nil, appauth.Roles, recordedSmoke)
+	return appauth.GitHubDirs(served, renames, installed, nil, listed, appauth.Roles, recordedSmoke)
 }
 
 // A pod created before this change, whose gh volume projects one directory for each owner the
@@ -641,6 +717,7 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 // names, not the one GitHub holds it under now, and that cache's token is minted for the owner
 // serving the repository now: the token and GH_CONFIG_DIR follow a rename, never an address.
 func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
+	t.Parallel()
 	stateA := []ghrepo.Repository{servingSmoke}
 	stateB := []ghrepo.Repository{servingSmoke, otherOfRecordedOwner}
 	for state, repos := range map[string][]ghrepo.Repository{"A": stateA, "B": stateB} {
@@ -656,14 +733,14 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
 	cache := CacheSandboxName(testProject, spec.Repository)
 	// reading is what k5 records of one owner-set state: whether the runtime reports the pod's gh
 	// address moved, the GH_CONFIG_DIR the role's generation is started with, the repository cache
-	// its pod's fetch is addressed at, and the owner that cache's token is minted for.
+	// workspace-init is addressed at, and the owner that cache's token is minted for.
 	type reading struct {
 		moved                           bool
 		configDir, cacheURL, cacheToken string
@@ -674,7 +751,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 		return reading{
 			moved:      moved,
 			configDir:  startEnv(lastStart(t, g, workerToken))["GH_CONFIG_DIR"],
-			cacheURL:   g.fetchEnv(loc.Sandbox.Name)["LEGION_REPOSITORY_CACHE_URL"],
+			cacheURL:   g.initEnv(loc.Sandbox.Name)["LEGION_REPOSITORY_CACHE_URL"],
 			cacheToken: string(g.secret(cacheSecretName(cache)).Data[provisionTokenKey]),
 		}
 	}
@@ -704,7 +781,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
 		t.Fatalf("%s at %+v, want the tester alive at its recorded locator in state B: %s", obs.Kind, obs.Locator, obs.Detail)
 	}
-	for _, reason := range driftOf(t, g.ctx, r2, loc) {
+	for _, reason := range driftOf(t, g, r2, loc) {
 		if strings.Contains(reason, ghVolumeName) {
 			t.Errorf("PodDrift names %q in state B, so the daemon opens an update round over the pod's gh directory", reason)
 		}
@@ -744,9 +821,10 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
-		// The bundle's pairs file is in both projections — every launch holding a directory
-		// projects it — so the added owner's own two items are what tell them apart.
-		if item.Key == GitHubPairsKey {
+		// The bundle's pairs file and the trusted list are in both projections — every launch
+		// holding a directory projects them — so the added owner's own two items are what tell
+		// them apart.
+		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue
 		}
 		if !slices.Contains(launched, item) || slices.Contains(ghItems(t, pod, claim.RoleTester), item) {
@@ -764,6 +842,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 // by the daemon's own act (Displaced), never dead, and relaunched together, as the supervisor's
 // machines relaunch them, they move into one new pod that has drifted from nothing.
 func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T) {
+	t.Parallel()
 	before := AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	now := before
 	now.Audience = "agent-secrets-next"
@@ -788,13 +867,13 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 		t.Fatal(err)
 	}
 	drift := (movedAddress{agentSecretsTokenVolume, enrollmentName(brokerTokenProjection(&before)), enrollmentName(brokerTokenProjection(&now))}).String()
-	seen := []runtime.Observation{next(t, observations), next(t, observations)}
+	seen := firstOfEach(t, observations, testerLoc.Claim, reviewerLoc.Claim)
 	for _, loc := range []runtime.Locator{testerLoc, reviewerLoc} {
 		obs := observationOf(t, seen, loc)
 		if obs.Kind != runtime.Alive || obs.Locator != loc {
 			t.Fatalf("%s: %s at %+v (%s), want it alive at its recorded locator until its round ends", loc.Claim, obs.Kind, obs.Locator, obs.Detail)
 		}
-		if drifted := driftOf(t, g.ctx, r2, loc); !slices.Contains(drifted, drift) {
+		if drifted := driftOf(t, g, r2, loc); !slices.Contains(drifted, drift) {
 			t.Fatalf("%s: PodDrift = %q, want %q among it", loc.Claim, drifted, drift)
 		}
 	}
@@ -868,7 +947,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 		t.Fatalf("the new pod holds %+v, which a pod created now is not handed", held)
 	}
 	for _, loc := range moved {
-		if drifted := driftOf(t, g.ctx, r2, loc); len(drifted) > 0 {
+		if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
 			t.Fatalf("the new pod has drifted for %s: %q", loc.Claim, drifted)
 		}
 	}
@@ -882,6 +961,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 // the pod and re-provision its workspace at every restart. Either way the relaunch keeps the live
 // pod: a drifted one is its round's to replace, never a launch's.
 func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
+	t.Parallel()
 	broker := AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	carryingMore := func(pod *corev1.Pod) {
 		for i := range pod.Spec.Volumes {
@@ -894,7 +974,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, agentSecretsKeyVolume):
+			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}
@@ -925,7 +1005,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 				return connected && state.Child != nil
 			})
 			want := (movedAddress{agentSecretsTokenVolume, enrollmentName(brokerTokenProjection(&before)), enrollmentName(brokerTokenProjection(&now))}).String()
-			drifted := driftOf(t, g.ctx, r2, loc)
+			drifted := driftOf(t, g, r2, loc)
 			if slices.Contains(drifted, want) != tc.drifted {
 				t.Fatalf("PodDrift = %q, want the enrollment drifted %t (%q)", drifted, tc.drifted, want)
 			}
@@ -967,6 +1047,7 @@ func heldInPod(r *Runtime, pod *corev1.Pod, roles []claim.Role) []movedAddress {
 // URL to move (Runtime.enrollsIn). A role holding nothing moved and whose pod has drifted from
 // nothing is alive and its pod kept.
 func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
+	t.Parallel()
 	broker := AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	enrolled := func(edit func(*AgentSecrets)) func(*Options) {
 		return func(o *Options) {
@@ -1021,7 +1102,7 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 				case tc.where != "" && (obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, tc.where+" ")):
 					t.Fatalf("%s: %s (%s), want StaleAddress naming %s", loc.Claim, obs.Kind, obs.Detail, tc.where)
 				}
-				drifted := strings.Join(driftOf(t, g.ctx, r2, loc), "; ")
+				drifted := strings.Join(driftOf(t, g, r2, loc), "; ")
 				if (tc.drifts == "") != (drifted == "") || (tc.drifts != "" && !strings.Contains(drifted, tc.drifts+" ")) {
 					t.Fatalf("%s: PodDrift = %q, want %q", loc.Claim, drifted, tc.drifts)
 				}
@@ -1044,6 +1125,7 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 // A role already running with every address the runtime hands now is left alone: Observe reports it
 // Alive, never StaleAddress, so nothing about it is ever replaced.
 func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	if obs := readopt(t, g.ctx, g.r, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
@@ -1056,8 +1138,9 @@ func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
 // no notion of registration at all, only of the pod it watches, so re-adoption catches a stale
 // stream whatever phase the supervisor's claim is in.
 func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
-	g.autoStart.Store(false) // the pod the controller creates stays Pending
+	g.autoStart.Store(false)
 	loc := g.spawn(workerSpec(t))
 	if pod := g.pod(loc.Sandbox.Name); pod == nil || pod.Status.Phase != corev1.PodPending {
 		t.Fatalf("the issue pod is %+v, want it Pending", pod)
@@ -1069,19 +1152,43 @@ func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 	}
 }
 
-// Recording a generation's addresses costs one API write per role start: a role started in a
-// running issue pod sends the Sandbox one patch, of that role's annotation alone, and nothing else.
-func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
+// A first start in a running pod patches only its address record on the Sandbox and adds its
+// launch record to the slot's Secret. A later start of the same role writes only the patch.
+// When the credential is current, both launches leave the Secret's data unchanged.
+func TestAFirstStartWritesItsAddressAndLaunchRecordsAndALaterStartWritesOnlyItsAddress(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
+	slot := roleSecretName(SandboxName(workerToken), claim.RoleTester)
+	before := g.secret(slot).DeepCopy()
 	g.clearActions()
-	g.spawn(workerSpec(t))
+	spec := workerSpec(t)
+	g.spawn(spec)
 	writes := g.writes()
-	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
-		t.Fatalf("a start in a running pod wrote %v, want one patch of its Sandbox", writes)
+	if len(writes) != 2 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) ||
+		writes[1].verb != "update" || writes[1].resource != "secrets" || writes[1].name != slot {
+		t.Fatalf("a first start wrote %v, want one Sandbox patch and one slot Secret update", writes)
 	}
 	if body := writes[0].patch; !strings.Contains(body, addressesAnnotation(claim.RoleTester)) || strings.Contains(body, addressesAnnotation(claim.RoleArchitect)) {
 		t.Errorf("the patch %s is not the tester's record alone", body)
 	}
-	t.Logf("one role start: %d write, %d bytes of patch body", len(writes), len(writes[0].patch))
+	after := g.secret(slot).DeepCopy()
+	if want := launchedRecord(spec.Generation, claim.RoleTester); !maps.EqualFunc(after.Data, before.Data, slices.Equal) || after.Annotations[launchedRoleAnnotation] != want {
+		t.Errorf("launch annotation = %q, want %q and unchanged Secret data", after.Annotations[launchedRoleAnnotation], want)
+	}
+	delete(after.Annotations, launchedRoleAnnotation)
+	delete(before.Annotations, launchedRoleAnnotation)
+	if !maps.Equal(after.Annotations, before.Annotations) {
+		t.Errorf("other annotations = %v, want %v", after.Annotations, before.Annotations)
+	}
+	first := writes
+	g.clearActions()
+	spec.Generation++
+	g.spawn(spec)
+	writes = g.writes()
+	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
+		t.Fatalf("a later start wrote %v, want only its Sandbox patch", writes)
+	}
+	t.Logf("first start: %d writes (address patch of %d bytes and slot launch record); later start: %d write (address patch of %d bytes)",
+		len(first), len(first[0].patch), len(writes), len(writes[0].patch))
 }

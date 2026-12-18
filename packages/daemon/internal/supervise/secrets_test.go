@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -11,6 +12,7 @@ import (
 )
 
 func TestAFreshLaunchEnrollsAtRegistrationWithTheSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -38,10 +40,11 @@ func TestAFreshLaunchEnrollsAtRegistrationWithTheSession(t *testing.T) {
 	}
 }
 
-// In an issue pod six role processes share one pod uid, so the broker tells their enrollments
+// In an issue pod every role process shares one pod uid, so the broker tells their enrollments
 // apart by slot: the pod's real uid stays the identity the broker verifies against the projected
 // token, and the slot is the daemon's own `<role>-g<generation>`, never the composed incarnation.
 func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
@@ -62,6 +65,7 @@ func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 }
 
 func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -74,9 +78,9 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 	if got := broker.revocations(); len(got) != 1 || got[0] != first {
 		t.Fatalf("the suspension revoked %v, want [%s]", got, first)
 	}
-	h.must(RequestResume{Claim: h.token})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.wantState(StateLaunching)
-	h.helloWithIdentity() // the resumed pod's hello: the claim already records its session
+	h.helloWithIdentity()
 	enrollments := broker.enrolled()
 	if len(enrollments) != 2 || enrollments[1].Session != session || enrollments[1].PodUID != h.locator().Incarnation ||
 		enrollments[1].PodUID == enrollments[0].PodUID {
@@ -91,11 +95,12 @@ func TestAResumedClaimEnrollsOnItsHello(t *testing.T) {
 }
 
 func TestEveryEndOfAProcessRevokesItsEnrollment(t *testing.T) {
+	t.Parallel()
 	for name, end := range map[string]func(h *harness){
 		"found gone":           func(h *harness) { h.observe(runtime.Gone) },
 		"not the recorded pod": func(h *harness) { h.observe(runtime.NotRecordedProcess) },
 		"suspended":            func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
-		"stopped":              func(h *harness) { h.must(RequestStop{Claim: h.token}) },
+		"stopped":              func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
 		"the agent exited":     func(h *harness) { h.exit() },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -118,6 +123,7 @@ func TestEveryEndOfAProcessRevokesItsEnrollment(t *testing.T) {
 }
 
 func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T) {
+	t.Parallel()
 	// A pod whose agent never registers is enrolled only if its claim already had a session (a
 	// resume); a fresh launch holds the identity and enrolls nothing, so the deadline revokes
 	// nothing and discards the identity with the process.
@@ -141,6 +147,7 @@ func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T
 }
 
 func TestAFailedRevocationIsRetriedThenLeftToTheLease(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.revokeFails = 2
@@ -148,12 +155,12 @@ func TestAFailedRevocationIsRetriedThenLeftToTheLease(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	id := h.claim().Enrollment.ID
-	h.observe(runtime.Gone) // the first attempt runs on the machine's goroutine and fails
+	h.observe(runtime.Gone)
 	if got := broker.revocations(); len(got) != 0 {
 		t.Fatalf("revoked %v before any retry", got)
 	}
-	h.advance(revokeRetryDelay) // the second attempt, from the clock; fails
-	h.advance(revokeRetryDelay) // the third succeeds
+	h.advance(revokeRetryDelay)
+	h.advance(revokeRetryDelay)
 	if got := broker.revocations(); len(got) != 1 || got[0] != id {
 		t.Fatalf("revocations %v after two failures, want [%s] on the third attempt", got, id)
 	}
@@ -177,6 +184,7 @@ func TestAFailedRevocationIsRetriedThenLeftToTheLease(t *testing.T) {
 // the machine makes one attempt, retries nothing, and logs that the enrollment's lease ends it once
 // the pod stops renewing.
 func TestARevocationTheBrokerRefusesIsNotRetried(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.revokeErr = permanentErr{"broker answered 403 NOT_ENROLLING_CREDENTIAL: only the launcher credential that enrolled a pod may end its enrollment"}
@@ -199,6 +207,7 @@ func TestARevocationTheBrokerRefusesIsNotRetried(t *testing.T) {
 }
 
 func TestATransientEnrollmentFailureIsRetriedOnTheNextAliveObservation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.enrollErr = errors.New("broker unreachable")
@@ -224,6 +233,7 @@ func TestATransientEnrollmentFailureIsRetriedOnTheNextAliveObservation(t *testin
 // presents a token the shim reads again then, never the expired one, which the broker refuses as
 // POD_TOKEN_EXPIRED.
 func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.enrollErr = errors.New("broker answered 0 NO_MACHINE_CREDENTIAL: token login failed: broker answered 503 DATABASE: down")
@@ -235,7 +245,7 @@ func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.
 		t.Fatalf("enrolled %+v while the login was pending", c.Enrollment)
 	}
 
-	h.clock.Advance(80 * time.Minute) // the login is approved long after the hello
+	h.clock.Advance(80 * time.Minute)
 	broker.enrollErr = nil
 	fresh := podToken(h.clock.Now().Add(time.Hour))
 	h.conn.SetAgentSecretsToken(fresh)
@@ -260,6 +270,7 @@ func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.
 // the broker verifies it: within the Enroll call's RPC bound plus a minute of clock skew. A token
 // that outlives that is presented as the hello carried it.
 func TestAHeldTokenIsReadAgainOnlyWhenItCouldExpireBeforeTheBrokerVerifiesIt(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		left  time.Duration // the hello token's life left when the agent registers
 		reads int
@@ -295,6 +306,7 @@ func TestAHeldTokenIsReadAgainOnlyWhenItCouldExpireBeforeTheBrokerVerifiesIt(t *
 // command. The machine presents the broker nothing it would refuse: it drops the identity and
 // waits for the shim's next hello, whose token is read then, as it does after a refusal.
 func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.conn.FailAgentSecretsToken(fmt.Errorf("worker-stream: %s refused agent-secrets-token: Unknown command: agent-secrets-token: %w", h.token, runtime.ErrTokenRefused))
@@ -315,16 +327,17 @@ func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
 	if refused := h.logs.lines("agent-secrets: enrollment refused"); len(refused) != 0 {
 		t.Fatalf("the expired token reached the broker: %q", refused)
 	}
-	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour))) // the shim reconnected
+	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour)))
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}
 }
 
 func TestATokenRequestTheTransportLosesIsRetriedOnTheNextAliveObservation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
-	h.conn.FailAgentSecretsToken(errors.New("worker-stream: agent-secrets-token: no answer on the worker stream within the RPC timeout"))
+	h.conn.FailAgentSecretsToken(errors.New("worker-stream: agent-secrets-token: no answer on the worker stream within the request's reply deadline"))
 	h.launch()
 	h.helloWithToken(podToken(h.clock.Now().Add(-time.Minute)))
 	h.register()
@@ -342,6 +355,7 @@ func TestATokenRequestTheTransportLosesIsRetriedOnTheNextAliveObservation(t *tes
 }
 
 func TestAPermanentEnrollmentRefusalWaitsForTheNextHello(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.enrollErr = permanentErr{"broker answered 403 POD_IDENTITY_MISMATCH: the token names another pod"}
@@ -356,13 +370,14 @@ func TestAPermanentEnrollmentRefusalWaitsForTheNextHello(t *testing.T) {
 	if lines := h.logs.lines("agent-secrets: enrollment refused", "POD_IDENTITY_MISMATCH"); len(lines) != 1 {
 		t.Fatalf("log %q", h.logs.lines("agent-secrets"))
 	}
-	h.helloWithIdentity() // the shim reconnected with a fresh token
+	h.helloWithIdentity()
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the fresh hello did not enroll")
 	}
 }
 
 func TestTheEnrollmentIsResentToAReconnectedShim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.withSecrets()
 	h.launch()
@@ -383,6 +398,7 @@ func TestTheEnrollmentIsResentToAReconnectedShim(t *testing.T) {
 }
 
 func TestARestartKeepsTheEnrollmentAndTellsTheReconnectedShim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -404,6 +420,7 @@ func TestARestartKeepsTheEnrollmentAndTellsTheReconnectedShim(t *testing.T) {
 }
 
 func TestWithoutABrokerNothingIsEnrolledOrRevoked(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.helloWithIdentity()
@@ -429,6 +446,7 @@ func (e expiredTokenErr) TokenExpired() bool { return true }
 // identity, and at its next observation asks the shim for the pod's current token and enrolls the
 // same key with it, rather than waiting for a hello.
 func TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	broker.enrollErr = expiredTokenErr{"broker answered 403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at 2026-10-11T04:54:28Z)"}
@@ -462,5 +480,44 @@ func TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation(t *testing.
 	}
 	if c := h.claim(); c.Enrollment == nil {
 		t.Fatal("the claim records no enrollment")
+	}
+}
+
+// nulIDEnroller is the broker answering every enrollment with an id that ends in a NUL.
+type nulIDEnroller struct{ *fakeEnroller }
+
+func (e nulIDEnroller) Enroll(ctx context.Context, p PodEnrollment) (string, error) {
+	id, err := e.fakeEnroller.Enroll(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	return id + "\x00", nil
+}
+
+// The broker's enrollment id is held as the store keeps it (storetext.Text): a NUL in it is
+// U+FFFD in the claim, in the claim's write and in what the shim is told, as a restart would read
+// it back from the store.
+func TestABrokerEnrollmentIDWithNULIsHeldAsTheStoreKeepsIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.deps.Secrets = nulIDEnroller{&fakeEnroller{now: h.clock.Now}}
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+
+	const want = "enr-1\uFFFD"
+	held, stored := h.claim().Enrollment, h.store.load(testToken).Enrollment
+	if held == nil || stored == nil {
+		t.Fatalf("the claim holds the enrollment %+v and its write carries %+v, want one in each", held, stored)
+	}
+	if held.ID != want {
+		t.Errorf("the claim holds the enrollment id %q, want %q, as the store keeps the broker's", held.ID, want)
+	}
+	if stored.ID != want {
+		t.Errorf("the claim's write carries the enrollment id %q, want %q", stored.ID, want)
+	}
+	if told := h.conn.Enrollments(); len(told) != 1 || told[0] != want {
+		t.Errorf("the shim was told %q, want [%q]", told, want)
 	}
 }

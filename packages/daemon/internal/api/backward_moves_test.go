@@ -88,7 +88,7 @@ func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 // issue has had none: the key's absence is how a reader tells an issue that carries no counts
 // from one whose counts the daemon holds, which an empty object would not say.
 func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
-	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion))
+	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := backwardMovesServed(t, body)
 
 	counted := served["LEGION-20/implementer"]
@@ -123,7 +123,7 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 // A plugin below backwardMovesContract is served no worker carrying `backwardMoves`: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
 // for a key it does not name, and one built after strips the key, so the strip is what keeps the
-// counts from a caller that did not ask for them. The route authenticates nobody, so it knows
+// counts from a caller that did not ask for them. A credential shapes no answer, so it knows
 // that plugin by the pod the request came from: a caller whose pod's claims record a contract
 // below this one is served no counts, and a caller whose pod records this contract is served
 // them.
@@ -152,8 +152,8 @@ func TestBackwardMovesContractIsTheContractThatAddedTheCounts(t *testing.T) {
 		t.Fatalf("backwardMovesContract = %d, want %d, the contract whose entry in version.go added the workers' counts of the moves back",
 			backwardMovesContract, addedBackwardMoves)
 	}
-	if backwardMovesContract > DaemonAPIVersion {
+	if backwardMovesContract > DaemonAPIVersion() {
 		t.Fatalf("backwardMovesContract = %d, above DaemonAPIVersion %d: no caller could be served the counts",
-			backwardMovesContract, DaemonAPIVersion)
+			backwardMovesContract, DaemonAPIVersion())
 	}
 }

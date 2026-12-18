@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -21,19 +22,21 @@ const (
 	askedText  = "The daemon must replace the pod that runs this issue's roles. The reasons are: image a, now b."
 )
 
-// The three lines the executor writes, one for each way a row ends without an error. The first
+// The five lines the executor writes, one for each way a row ends without an error. The first
 // is the line the production check reads (requirement R8).
 const (
 	askPublishedLine = "outbox update ask published to the role topic"
 	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
 	askLeftLine      = "outbox update ask finished without a publish: the claim no longer records its round"
+	askSuspendedLine = "outbox update ask finished without a publish: the daemon suspended the claim"
+	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
 )
 
 // askRunner is an outbox runner as hook_prompt_test.go's unit case builds one — a project, a
 // publisher and a log — with the claim supervisor the executor reads the round from. Each role in
 // rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
 // no claim this daemon supervises.
-func askRunner(t *testing.T, publisher notify.Publisher, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
+func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
@@ -43,7 +46,7 @@ func askRunner(t *testing.T, publisher notify.Publisher, rounds map[claim.Role]s
 		}
 	}
 	logs := &syncBuffer{}
-	return &outbox{project: "legion", notices: publisher, supervisor: sup, log: jsonLogger(logs)}, logs
+	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs)}, logs
 }
 
 // askRow is the ask of askedRound to role, as row id.
@@ -56,10 +59,12 @@ func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
 // since the architect's process runs in the pod too. The message is the sweep's text unchanged,
-// under the row's own key, so a retried row is one delivery. When the publisher has taken it, the
-// executor writes the one line the production check greps for, with the row, the issue, the round,
-// the pod, the claim, the role and the topic.
+// under this claim's key of the row (record.UpdateAskKey), so a retried row is one delivery and the
+// wait route tells the ask from news for this claim alone (record.IsUpdateAskKey). When the
+// publisher has taken it, the executor writes the one line the production check greps for, with
+// the row, the issue, the round, the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
+	t.Parallel()
 	for i, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
 		t.Run(string(role), func(t *testing.T) {
 			publisher := &outboxPublisher{}
@@ -74,8 +79,13 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 			if len(published) != 1 {
 				t.Fatalf("publishes = %#v, want the one ask", published)
 			}
-			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) || got.key != record.OutboxKey(row.ID) {
-				t.Fatalf("the ask went as %#v, want %q on %s under %s", got, askedText, topic, record.OutboxKey(row.ID))
+			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) {
+				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
+			}
+			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			if key := published[0].key; key != record.UpdateAskKey(token, row.ID) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
+					key, role, row.ID, record.UpdateAskKey(token, row.ID))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {
@@ -100,6 +110,7 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 // finishes with one Info line and writes no published line. The claim here records no ask mark,
 // and an undelivered ask writes none; podupdate_undelivered_ask_test.go holds the sweep's ask again.
 func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
+	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the tester's topic: %w", notify.ErrNoHolder)}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleTester: askedRound})
 	row := askRow(t, 73, claim.RoleTester)
@@ -120,6 +131,7 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 // supervises no claim of the role — the row finishes with one Info line and publishes nothing:
 // a role is never asked about a round that is not its own.
 func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
+	t.Parallel()
 	for i, tc := range []struct {
 		name    string
 		rounds  map[claim.Role]string
@@ -152,8 +164,11 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 // confirm the ask in time can take it on the next attempt, a holder that does not advertise the
 // delivery mode can be replaced by another session on the role, and a forward the listener's own
 // NATS grant denies goes through once an operator changes that grant. No published line is
-// written for any of them.
+// written for any of them. Each attempt of the row publishes under one key, the attempt that goes
+// through among them, and a second row of the round under a key of its own: the listener takes a
+// key once, so the retried row is one delivery and the second row is not taken for its repeat.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
+	t.Parallel()
 	publisher := &outboxPublisher{}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, 77, claim.RoleImplementer)
@@ -172,10 +187,32 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the failed asks logged %v, want no published line", published)
 	}
+	second := askRow(t, 78, claim.RoleImplementer)
+	if err := runner.execute(context.Background(), second); err == nil {
+		t.Fatalf("the ask of row %d was taken while every publish fails, want its retry", second.ID)
+	}
+	publisher.err = nil
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the attempt of row %d once the publish goes through = %v, want the row finished", row.ID, err)
+	}
+	token, tester := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	keys := publisher.keys()
+	if len(keys) != 5 {
+		t.Fatalf("the attempts published under the keys %q, want five: row %d's four and row %d's one", keys, row.ID, second.ID)
+	}
+	if first := keys[0]; keys[1] != first || keys[2] != first || keys[4] != first || keys[3] == first {
+		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
+			keys, row.ID, second.ID)
+	}
+	for _, key := range []string{keys[0], keys[3]} {
+		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
+		}
+	}
 }
 
-// wakeCountingTrees is the runner's tree store with every pod wake counted: TakePodWake is the
-// step that brings a released pod back for a delivery (wakeForDelivery), and every other call
+// wakeCountingTrees is the runner's tree store with every pod wake counted: TakeDeliveryWake is
+// the step that brings a released pod back for a delivery (wakeForDelivery), and every other call
 // goes to the store it wraps.
 type wakeCountingTrees struct {
 	outboxTrees
@@ -183,11 +220,11 @@ type wakeCountingTrees struct {
 	takes int
 }
 
-func (w *wakeCountingTrees) TakePodWake(ctx context.Context, project, issue string, role claim.Role, kind string, at time.Time) (bool, error) {
+func (w *wakeCountingTrees) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error) {
 	w.mu.Lock()
 	w.takes++
 	w.mu.Unlock()
-	return w.outboxTrees.TakePodWake(ctx, project, issue, role, kind, at)
+	return w.outboxTrees.TakeDeliveryWake(ctx, project, issue, token, role, generation, at, mark)
 }
 
 func (w *wakeCountingTrees) taken() int {
@@ -196,12 +233,18 @@ func (w *wakeCountingTrees) taken() int {
 	return w.takes
 }
 
-// The ask wakes nothing (dispatch://INFRA-2981 R1). A role whose pod an idle release took holds
-// no live session, so its topic answers notify.ErrNoHolder and the row finishes there: no pod
-// wake is taken, no process is resumed, and the claim stays released. The round ends at its
-// bound whether or not that role answers. The negative control is c-one-channel's: an executor
-// that called wakeForDelivery first, as hookPrompt does, takes a wake and resumes the claim here.
+// The ask wakes nothing and publishes nothing to a role whose pod an idle release took
+// (dispatch://INFRA-2981 R1, dispatch://INFRA-4109 R1). The machine refuses the ask of a claim the
+// daemon suspended (supervise's Claim.PassedOverByRound), a released claim included, so it ends
+// the row at UpdateAskSuspended before any publish, and the row finishes with one Info line of its
+// own. No publish reaches the listener, which raises a role wake for every publish to a role with
+// no holder. No pod wake is taken, no process is resumed, and the claim stays released. The sweep
+// asks a claim only once its agent is ready (askRound reads supervise.SaidReady), and a released
+// claim is not ready, so this row stands for one that the sweep queued before the release. The
+// negative control is c-one-channel's: an executor that called wakeForDelivery first, as
+// hookPrompt does, takes a wake and resumes the claim here.
 func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
@@ -214,7 +257,10 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 	}
 	trees := &wakeCountingTrees{outboxTrees: rig.runner.trees}
 	rig.runner.trees = trees
-	rig.runner.notices = &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: %w", notify.ErrNoHolder)}
+	publisher := &outboxPublisher{}
+	rig.runner.notices = publisher
+	logs := &syncBuffer{}
+	rig.runner.log = jsonLogger(logs)
 	resumes := len(rig.rt.CallsOf("Resume"))
 
 	row := mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
@@ -223,16 +269,24 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 		t.Fatalf("the ask to a released role = %v, want the row finished", err)
 	}
 
+	lines := loggedLines(t, logs.String(), `"msg":"`+askSuspendedLine+`"`)
+	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) ||
+		lines[0]["round"] != askedRound || lines[0]["claim"] != string(rig.token) {
+		t.Errorf("lines %q = %v in\n%s\nwant one Info line naming row %d, its round and the claim %s", askSuspendedLine, lines, logs.String(), row.ID, rig.token)
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Errorf("the ask published %+v, want no publish: a publish to a role with no holder raises a role wake", published)
+	}
 	if n := trees.taken(); n != 0 {
 		t.Errorf("the ask took %d pod wakes, want none: a released pod is not brought back to be asked", n)
 	}
 	if n := len(rig.rt.CallsOf("Resume")) - resumes; n != 0 {
 		t.Errorf("the ask resumed %d processes, want none", n)
 	}
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Errorf("the claim after the ask = %s by %s, want it still released", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); !got.Released() || got.UpdateTaskedAt != nil {
+		t.Errorf("the claim after the ask = %s by %s, asked at %v; want it still released and not asked", got.State, got.SuspendedBy, got.UpdateTaskedAt)
 	}
-	if _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, claim.RoleImplementer); err != nil || open {
+	if _, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || open {
 		t.Errorf("the role's open resume after the ask = %t, %v; want none", open, err)
 	}
 }

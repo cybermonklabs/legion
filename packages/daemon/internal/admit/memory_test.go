@@ -19,9 +19,10 @@ import (
 )
 
 // drawnAs is one experiment's answer for a unit, as one line, so two answers are compared whole and
-// a failure names what each holds: the arm drawn, the mode it was drawn under and the instant. An
-// answer with no instant reads the same whatever the other two say, which is what a hand-over
-// settles a unit at for an experiment the tree it left never answered.
+// a failure names what each holds: the arm drawn, the mode it was drawn under and the instant. The
+// arms these tests draw name no `plan`, so no answer they compare holds a group. An answer with no
+// instant reads the same whatever the other two say, which is what a hand-over settles a unit at
+// for an experiment the tree it left never answered.
 func drawnAs(variant, mode string, at *time.Time) string {
 	when := "no draw"
 	if at != nil {
@@ -139,6 +140,7 @@ func pinnedSource(value uint64) func(uint64) (uint64, error) {
 // later pass under a changed mode leaves every row exactly as it stands: the tree runs under the
 // arms it was drawn, for as long as it lives.
 func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-1"
 	for _, tc := range []struct {
 		name string
@@ -163,11 +165,11 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
+			admission, source := quietDrawing(t, 1)
 			admission.UseExperiments(declaring(tc.mode))
-			admission.source = refusingSource(t)
+			source.next = refusingSource(t)
 			if tc.reads {
-				admission.source = pinnedSource(tc.value)
+				source.next = pinnedSource(tc.value)
 			}
 			seedWaiting(t, pool, root, "A")
 
@@ -188,7 +190,7 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 			// writes nothing at all: not an arm, and no other column of any row either.
 			before := answers(t, pool, root)
 			admission.UseExperiments(declaring(config.ExperimentOn))
-			admission.source = refusingSource(t)
+			source.next = refusingSource(t)
 			tick(t, pool, admission, "second-pass")
 			if after := answers(t, pool, root); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after a pass under changed modes the root holds %v, want %v unchanged", after, before)
@@ -206,14 +208,15 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 // after this release must hold what a tree opened before it holds, so this reads the whole row
 // and not the arm alone.
 func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-1"
 	pool := migratedPool(t)
-	admission := quiet(t, 1)
+	admission, source := quietDrawing(t, 1)
 	// Exactly what the loader gives such a project: a project with no `memory` block and no
 	// `experiments` key at all.
 	admission.UseExperiments(config.Project{}.ExperimentsDeclared("projects.LEGION"))
 	// Mode off decides without a draw, so the source is one that fails the test when it is read.
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 	seedWaiting(t, pool, root, "A")
 
 	tick(t, pool, admission, "admit")
@@ -234,15 +237,16 @@ func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *te
 
 // A tree is drawn once, and everything that happens to it afterwards keeps every answer byte for
 // byte: a re-admission of its root (a new generation), the clearing of that generation's rows
-// (record.Store.ClearTreeGeneration), and the next epoch its lifecycle opens after a cleanup
+// (workflow.Engine.ClearTreeGeneration), and the next epoch its lifecycle opens after a cleanup
 // confirmed. Each of those passes runs under modes the operator has since changed and a source
 // that fails the test when it is read, so a second draw would be loud.
 func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	admission := quiet(t, 1)
+	admission, source := quietDrawing(t, 1)
 	admission.UseExperiments(declaring(config.ExperimentOn))
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const root = "LEGION-1"
@@ -265,6 +269,9 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// The root signs off, lingers, and a person hands it back to Legion: a new generation of the
 	// same tree, recorded from the copy read before the draw.
 	linger(t, pool, root)
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so the todo re-admits it as today.
+	confirmNeverMerged(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
@@ -276,7 +283,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 
 	// Clearing the generation's rows is not the tree's experiments' business either.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ClearTreeGeneration(ctx, tx, root, fixedNow); err != nil {
+		if err := engine.ClearTreeGeneration(ctx, tx, root, 2, fixedNow); err != nil {
 			t.Fatalf("clear the tree's generation: %v", err)
 		}
 	})
@@ -287,7 +294,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// The tree's cleanup is reserved and confirmed and the root goes back into the waiting line:
 	// its promotion opens the tree's second epoch, which creates no row and so draws nothing. The
 	// seed writes the record again from a copy that carries no answer at all — which is what a
-	// re-admission does too, since an answer is a row of its own and record.Store.PutIssue writes
+	// re-admission does too, since an answer is a row of its own and record.Store.PutStanding writes
 	// none — so what the tree reads afterwards is what the draw wrote and nothing else.
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -324,10 +331,11 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 // project the operator has moved to `off`, so a child that drew for itself would carry no arm at
 // all, drawn as `off`, at the later hour — three differences from what it must carry.
 func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
+	admission, source := quietDrawing(t, 2)
 	admission.UseExperiments(declaring(config.ExperimentOn))
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
@@ -367,13 +375,14 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 // Nothing here is refused and nothing errors: such a tree simply runs without memory, as it has
 // all along.
 func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	admission := quiet(t, 2)
+	admission, source := quietDrawing(t, 2)
 	// A project that would draw every new tree `memory` and `deep`: a draw of this tree would be
 	// loud.
 	admission.UseExperiments(declaring(config.ExperimentOn))
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
@@ -413,6 +422,9 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 	}
 	// And no later pass draws for the root either: a re-admission opens the same row again.
 	linger(t, pool, root)
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so the todo re-admits it as today.
+	confirmNeverMerged(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
@@ -432,11 +444,12 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 // may read, so a draw would be loud: the child would carry `memory` and `deep`, drawn as `on`, at
 // the hour of its hand-over, where the tree it left holds nothing at all.
 func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
-	admission := quiet(t, 2)
+	admission, source := quietDrawing(t, 2)
 	admission.UseExperiments(declaring(config.ExperimentOn))
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
@@ -494,10 +507,11 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 // tree — the one moment a lifecycle row is created — and draws it `memory` and `deep`, recorded as
 // `random` at the hour of that pass.
 func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
+	admission, source := quietDrawing(t, 2)
 	admission.UseExperiments(declaring(config.ExperimentRandom))
-	admission.source = pinnedSource(0)
+	source.next = pinnedSource(0)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child = "LEGION-1", "LEGION-2"
@@ -518,7 +532,7 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	}
 	// And the draw is made once: a later pass over the same tree creates no row and draws
 	// nothing, under a source that fails the test when it is read.
-	admission.source = refusingSource(t)
+	source.next = refusingSource(t)
 
 	tick(t, pool, admission, "another-pass-over-the-childs-own-tree")
 
@@ -545,6 +559,7 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 // read the old tree's lifecycle rows at the child's own first open would refuse the child its
 // draw in the run where the old root goes first, and draw it in the other.
 func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing.T) {
+	t.Parallel()
 	const root, child = "LEGION-1", "LEGION-2"
 	later := fixedNow.Add(time.Hour)
 	for _, tc := range []struct {
@@ -558,9 +573,9 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			pool := migratedPool(t)
 			// No slot stands free while the hand-over and the hand-back run, so neither root is
 			// promoted before the one pass below, and the source fails the test if anything draws.
-			handing := quiet(t, 0)
+			handing, handingSource := quietDrawing(t, 0)
 			handing.UseExperiments(declaring(config.ExperimentRandom))
-			handing.source = refusingSource(t)
+			handingSource.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 			// The old tree as the record holds it: a root waiting for a slot it never gets, so
@@ -574,13 +589,15 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			if got := answers(t, pool, child); len(got) != 0 {
 				t.Fatalf("the handed-over child holds %v, want none: the tree it left was never opened", got)
 			}
-			// The person hands the old root back to Legion, so both roots wait for a slot.
+			// The person hands the old root back to Legion, so both roots wait for a slot. It closed
+			// with no merge in its record, and the person confirmed that its work never merged (D17).
+			confirmNeverMerged(t, pool, root)
 			apply(t, pool, handing, "root-handed-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
 				Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
 
-			promoting := quiet(t, 2)
+			promoting, promotingSource := quietDrawing(t, 2)
 			promoting.UseExperiments(declaring(config.ExperimentRandom))
-			promoting.source = pinnedSource(0)
+			promotingSource.next = pinnedSource(0)
 			promoting.now = func() time.Time { return later }
 
 			tick(t, pool, promoting, "promote-both-roots")
@@ -607,7 +624,9 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 // handOverChild records child in root's tree, signs root off, and hands child to Legion as a tree
 // of its own at at, the hour of the hand-over, which is where every test of a hand-over above
 // starts. The child is recorded holding no answer of its own, as every child of a tree is, since
-// a tree's answers are its root's; what the hand-over settles it at is what each caller reads.
+// a tree's answers are its root's; what the hand-over settles it at is what each caller reads. The
+// child closed with no merge in its record, and a person confirmed that its work never merged
+// (D17), so its todo admits it as an orphan as today.
 func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler,
 	root, child, rank string, at time.Time) {
 	t.Helper()
@@ -615,6 +634,7 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: root, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1,
 		Status: "done", Rank: rank, LastDispatchSeq: 2})
+	confirmNeverMerged(t, pool, child)
 	if got := answers(t, pool, child); len(got) != 0 {
 		t.Fatalf("a child of the tree holds %v, want none: a tree's answers are its root's", got)
 	}
@@ -676,7 +696,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 		}
 		until := fixedNow.Add(time.Hour)
 		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
-		if err := records.PutIssue(ctx, tx, *stored); err != nil {
+		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}
 		if err := records.ReleaseSlot(ctx, tx, key); err != nil {

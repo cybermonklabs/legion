@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,13 +14,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // reopenedPool opens a second pool on pool's database, from the configuration pool was opened
-// with and whatever change configure makes to a copy of it, and closes it after t ends. The
-// production pool is built in store.Open and is not a seam a test may configure, so every test
-// that needs a pool of its own shape opens it here: Traced, Reopened, SingleConnection and
-// SecondProcess.
+// with and whatever change configure makes to a copy of it, and closes it after t ends
+// (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
+// may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
+// SingleConnection and SecondProcess.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	config := pool.Config()
@@ -29,15 +31,16 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 		t.Fatalf("open a second pool on the same database: %v", err)
 	}
 	reopened := store.NewPool(opened)
-	t.Cleanup(reopened.Close)
+	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
 	return reopened
 }
 
 // Reopened is a store on database's own database whose pool reopenedPool opens with configure's
-// change to its configuration.
+// change to its configuration. The store ends the settings restore and the lock-holder diagnosis
+// of its migrations at t's give-up (withTestDeadline).
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return &store.Store{Pool: reopenedPool(t, database.Pool, configure)}
+	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
 // SingleConnection is a Reopened store of one connection, which every read on it takes, so a test
@@ -84,6 +87,8 @@ func (c *StatementCounter) Count() int64 {
 }
 
 // AwaitQuiet waits until counter has counted no statement for quiet, failing once within passes.
+// Rows not yet moved to the shared wait still use this; AwaitQuietBecause is the form a moved row
+// calls, and this goes with its last caller.
 func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -99,11 +104,43 @@ func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Dura
 	}
 }
 
+// AwaitQuietBecause waits, through the shared wait, until counter has counted no statement over a
+// span of quiet: a span held for why, as testwait.Span holds one, which says why neither the state
+// the code leaves, synctest.Wait nor a later action's effect shows the code at rest instead. Its
+// one bound is the shared wait's, and its failure names the last count it read.
+func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Duration, why string) {
+	t.Helper()
+	if strings.TrimSpace(why) == "" {
+		t.Fatal("storetest.AwaitQuietBecause needs a why: say which of the state, synctest.Wait and a later action's effect does not reach the code")
+	}
+	last, since := counter.Count(), time.Now()
+	testwait.Until(t, fmt.Sprintf("the statements counted to stop for %v (%s)", quiet, why), func() (int64, bool) {
+		if n := counter.Count(); n != last {
+			last, since = n, time.Now()
+		}
+		return last, time.Since(since) >= quiet
+	})
+}
+
 // RequireNoStatements fails if counter counts any statement over window.
+// Rows not yet moved to the shared wait still use this; RequireNoStatementsBecause is the form a
+// moved row calls, and this goes with its last caller.
 func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Duration, what string) {
 	t.Helper()
 	before := counter.Count()
 	time.Sleep(window)
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("%s: %d statements over %v, want none", what, made, window)
+	}
+}
+
+// RequireNoStatementsBecause fails if counter counts any statement over a span of window, a
+// testwait.Span held for why, which says why neither the state the code leaves, synctest.Wait nor
+// a later action's effect proves the absence instead.
+func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
+	t.Helper()
+	before := counter.Count()
+	testwait.Span(t, window, why)
 	if made := counter.Count() - before; made != 0 {
 		t.Errorf("%s: %d statements over %v, want none", what, made, window)
 	}
@@ -200,4 +237,66 @@ func (c *CommitBetweenReads) Fired() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fired
+}
+
+// StatementGate is a pgx tracer that stops at one statement of the connections it traces. Once
+// armed, it calls at, once, at the start of the first statement match accepts, with that
+// statement's context and connection, before pgx sends the statement, and then returns the context
+// as it came: at ends the caller's context there, or waits for the caller to end it. RolledBack
+// then delivers how the first ROLLBACK pgx starts on that connection from that statement on ended:
+// the statement itself, or the rollback of the transaction it failed.
+type StatementGate struct {
+	mu          sync.Mutex
+	match       func(pgx.TraceQueryStartData) bool
+	at          func(context.Context, *pgx.Conn)
+	held        *pgx.Conn
+	rollingBack bool
+	rolledBack  chan error
+}
+
+// NewStatementGate is a StatementGate that is not armed yet.
+func NewStatementGate() *StatementGate {
+	return &StatementGate{rolledBack: make(chan error, 1)}
+}
+
+// IsRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
+func IsRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
+
+// Arm makes the gate stop at the first statement match accepts from now on.
+func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.match, g.at = match, at
+}
+
+// RolledBack delivers, once, the error the first ROLLBACK pgx starts on the connection the gate
+// stopped at, from the statement it stopped at on, ended with: nil where the database rolled it back.
+func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
+
+func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	g.mu.Lock()
+	var at func(context.Context, *pgx.Conn)
+	if g.at != nil && g.match(data) {
+		at, g.at, g.held = g.at, nil, conn
+	}
+	if conn == g.held && IsRollback(data) {
+		g.rollingBack = true
+	}
+	g.mu.Unlock()
+	if at != nil {
+		at(ctx, conn)
+	}
+	return ctx
+}
+
+func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	g.mu.Lock()
+	ended := conn == g.held && g.rollingBack
+	if ended {
+		g.held, g.rollingBack = nil, false
+	}
+	g.mu.Unlock()
+	if ended {
+		g.rolledBack <- data.Err
+	}
 }

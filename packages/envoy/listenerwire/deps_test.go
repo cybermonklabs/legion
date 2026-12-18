@@ -4,14 +4,20 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// listenerwire imports the standard library and nothing else, so a client links no package of the
-// server by reading its bodies. A listing that names no package, this one included, has read
-// nothing and fails as UNKNOWN.
-func TestListenerwireImportsOnlyTheStandardLibrary(t *testing.T) {
+// listenerwire imports the standard library and httpoutage, the outage rule Outage reads, which
+// imports the standard library alone, so a client links no package of the server by reading its
+// bodies. A listing that names no package, this one included, has read nothing and fails as
+// UNKNOWN.
+func TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/listenerwire"
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".").Output()
+	const rule = "github.com/sjawhar/envoy/httpoutage"
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
@@ -25,8 +31,9 @@ func TestListenerwireImportsOnlyTheStandardLibrary(t *testing.T) {
 		switch {
 		case path == self:
 			found = true
+		case path == rule:
 		case standard != "true":
-			t.Errorf("listenerwire imports %s, which is not the standard library", path)
+			t.Errorf("listenerwire imports %s, which is neither the standard library nor %s", path, rule)
 		}
 	}
 	if listed == 0 || !found {

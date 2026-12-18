@@ -8,7 +8,8 @@
 #   vm.sh up --config FILE [--run ID] [--loadgen PATH]
 #       Starts every container of the deployment by image digest, each on the machine the
 #       deployment file puts it on, with the CPU and memory limits of the specification below
-#       and nothing silently defaulted, installs loadgen and the stub embedder on the load
+#       and nothing silently defaulted, gives NATS the buckets a listener copies before any
+#       listener starts (nats_provision), installs loadgen and the stub embedder on the load
 #       machine, makes the database cloudsql.database names when the instance does not hold it
 #       yet, and waits until Dispatch answers /healthz. With no --run it makes the run
 #       directory and names the run in <root>/current; with --run it starts the
@@ -253,6 +254,9 @@
 # cgroup.jsonl, steps/, curves/ and logs/. up names the run in <root>/current, and every
 # later subcommand takes that run unless --run names another.
 #
+# LOADTEST_VM_TUNNEL_SECONDS (default 60; a whole number of seconds above 0, written as at most 18
+# digits with no leading zero) bounds the profiling tunnel: a seam for vm.test.sh alone.
+#
 # A step whose machine is stopped is discarded, never recorded: each machine stops itself 72
 # hours after it starts (R11), and a machine that is gone is not a Dispatch failure. step reads
 # every machine's Compute API status before the reset and again after the load; any one of them
@@ -296,8 +300,9 @@ RUN_SLACK_SECONDS=900
 # How long the stub embedder is given to write its certificate before up gives up on it.
 STUB_EMBED_SECONDS=60
 # How long the step's profiling tunnel is given to answer before the step is refused, and how
-# long between two reads through it.
-TUNNEL_SECONDS=60
+# long between two reads through it. The first is LOADTEST_VM_TUNNEL_SECONDS where it is set, a
+# seam for vm.test.sh alone (the header); no deployment sets it, and unset it is 60.
+TUNNEL_SECONDS=${LOADTEST_VM_TUNNEL_SECONDS:-60}
 TUNNEL_POLL_SECONDS=2
 # The port the tunnel listens on, on the load machine, and the command that opens it there. Both
 # are the deployment file's to change (ports.pprof_tunnel, pprof_tunnel_command): that machine's
@@ -480,8 +485,10 @@ parse() {
     esac
   done
   [ -n "${OPT[config]:-}" ] || die "$CMD: --config is required: name the deployment's JSON file (there is no default; the deployment is dispatch://INFRA-1051's, and nothing of it is named in this script)"
+  [[ $TUNNEL_SECONDS =~ ^[1-9][0-9]{0,17}$ ]] || die "$CMD: LOADTEST_VM_TUNNEL_SECONDS is '$TUNNEL_SECONDS', not a whole number of seconds above 0, written as at most 18 digits with no leading zero"
   CONFIG=$(abs_file --config "${OPT[config]}")
   jq -e . "$CONFIG" >/dev/null 2>&1 || die "$CMD: --config $CONFIG is not readable JSON"
+  cfg_load
   check_placement
   check_route_mixes
 }
@@ -493,11 +500,140 @@ positional() {
 
 # ---- the deployment file -------------------------------------------------------------------------
 
+# A value of the deployment file is answered out of a reading of the whole file: one jq takes
+# every value into CFG_TYPE and CFG_VALUE, by its path, with its type and what `jq -r` prints of
+# it, and cfg_read answers a filter out of them. Before, every value read ran a jq of its own over
+# the same file: 297 of them in one up and 408 in a step, each a process started and waited on in
+# turn. Every answer is still the file's as it is at that read: cfg_current reads the file's text
+# again first, with the shell's own mapfile, and takes a new reading when the text differs from
+# the one the reading was taken from, so an edit while a series runs reaches the next read, as it
+# did when each read ran jq. What cfg_read cannot answer exactly as jq would -- an object or an
+# array, which jq prints whole, and a step jq refuses, such as a name under a string -- still runs
+# jq, and so does every read of a shell that never ran cfg_load.
+#
+# CFG_FILE is the file the reading is of, CFG_TEXT the text it was taken from, and CFG_LOADED is 1
+# when that text gave a reading.
+CFG_FILE="" CFG_TEXT="" CFG_LOADED=""
+declare -A CFG_TYPE=() CFG_VALUE=()
+
+# CFG_DUMP: the program cfg_parse runs. For each path of the file, three fields, each ended by a
+# NUL: the path as a filter spells it (.name for a name of letters, digits and '_', ["key"] for
+# any other key, [N] for an index), the value's jq type, and what `jq -r` prints of it, empty for
+# null and false since `// empty` drops them. A string that holds a NUL is typed `nul`, which
+# cfg_read leaves to jq: no shell variable holds a NUL. The last field is `end`, so a reading cut
+# short is no reading. The file is read whole (--slurp), and only a file of exactly one document,
+# an object, gives any: a jq of its own runs once per document, so a second document after the
+# object (`{...} 123`) is one jq refuses at the read of a name, and that stays jq's to refuse.
+# shellcheck disable=SC2016 # a jq program, not a shell expansion
+CFG_DUMP='if length == 1 and (.[0] | type) == "object" then .[0] | (
+  (. as $doc
+    | paths
+    | . as $p
+    | ($doc | getpath($p)) as $v
+    | (if ($v | type) == "string" and ($v | explode | any(. == 0)) then "nul" else ($v | type) end) as $t
+    | ($p | map(if type == "number" then "[\(.)]"
+        elif test("^[A-Za-z_][A-Za-z0-9_]*$") then ".\(.)"
+        else "[\(tojson)]" end) | join("")),
+      $t,
+      (if $t == "string" then $v elif $t == "number" or $v == true then ($v | tojson) else "" end)
+    | ., "\u0000"),
+  "end", "\u0000")
+else empty end'
+
+# cfg_load: the first reading of $CONFIG, which parse takes before anything else reads the file.
+# A file this cannot read leaves no reading, and every read runs jq as it did before.
+cfg_load() {
+  CFG_FILE=$CONFIG CFG_TEXT="" CFG_LOADED=""
+  cfg_current || true
+}
+
+# cfg_current: 0 when CFG_TYPE and CFG_VALUE hold the file as it is now. It reads the file's text
+# and takes a new reading (cfg_parse) when that text is not the one the reading was taken from. A
+# file it cannot read, an empty one, or one holding a NUL anywhere, which no shell variable holds,
+# is jq's: 1. The shell's read, given NUL as its end, says which: it stops at the first NUL and
+# returns 0, or reads the whole file and returns 1 at its end. (mapfile, which this used, drops a
+# NUL that ends the file, so a file ending in one was answered from the reading where jq refuses
+# it.)
+cfg_current() {
+  local text="" status=2
+  [ -n "$CFG_FILE" ] && [ "$CFG_FILE" = "$CONFIG" ] || return 1
+  { IFS= read -r -d '' text; status=$?; } 2>/dev/null <"$CONFIG" || true
+  ((status == 1)) && [ -n "$text" ] || return 1
+  [ "$text" = "$CFG_TEXT" ] || cfg_parse "$text"
+  [ -n "$CFG_LOADED" ]
+}
+
+# cfg_parse TEXT: the reading of TEXT, the file's whole text, into CFG_TYPE and CFG_VALUE.
+cfg_parse() {
+  local fields=() i
+  CFG_TEXT=$1 CFG_LOADED="" CFG_TYPE=() CFG_VALUE=()
+  mapfile -d '' -t fields < <(jq -s -j "$CFG_DUMP" <<<"$1" 2>/dev/null)
+  ((${#fields[@]} % 3 == 1)) && [ "${fields[-1]}" = end ] || return 0
+  for ((i = 0; i + 3 < ${#fields[@]}; i += 3)); do
+    CFG_TYPE[${fields[i]}]=${fields[i + 1]}
+    CFG_VALUE[${fields[i]}]=${fields[i + 2]}
+  done
+  CFG_LOADED=1
+}
+
+# cfg_read FILTER: what `jq -r "FILTER // empty"` prints of the file as it is now, into CFG_READ,
+# when FILTER is a path -- steps of .name, ["key"] with no quote, backslash or control character in
+# the key (the dump spells those keys as jq's tojson escapes them), and [N]
+# -- and the answer is a string, a number, true or nothing; 1 for every other case, which the
+# caller hands to jq. A step under null or under nothing is nothing, as jq has it; a name under
+# anything but an object, and an index under anything but an array, are jq's to refuse.
+cfg_read() {
+  local rest=$1 path="" step kind key type=object
+  local name_re='^\.([A-Za-z_][A-Za-z0-9_]*)(.*)$' key_re='^\["([^"\\[:cntrl:]]*)"\](.*)$'
+  local index_re='^\[(0|[1-9][0-9]*)\](.*)$' ident_re='^[A-Za-z_][A-Za-z0-9_]*$'
+  CFG_READ="" CFG_OUT=""
+  # A filter that opens with [ is jq's array constructor, not a step: it is jq's to answer.
+  [[ $rest == .* ]] && cfg_current || return 1
+  while [ -n "$rest" ]; do
+    if [[ $rest =~ $name_re ]]; then
+      step=.${BASH_REMATCH[1]} kind=name rest=${BASH_REMATCH[2]}
+    elif [[ $rest =~ $key_re ]]; then
+      key=${BASH_REMATCH[1]} kind=name rest=${BASH_REMATCH[2]}
+      step="[\"$key\"]"
+      [[ ! $key =~ $ident_re ]] || step=.$key
+    elif [[ $rest =~ $index_re ]]; then
+      step="[${BASH_REMATCH[1]}]" kind=index rest=${BASH_REMATCH[2]}
+    else
+      return 1
+    fi
+    # The rest of the filter is still read through after nothing, so a filter jq cannot compile
+    # is still jq's to refuse.
+    case $type:$kind in
+      object:name | array:index)
+        path+=$step
+        type=${CFG_TYPE[$path]-absent}
+        ;;
+      null:* | absent:*) ;;
+      *) return 1 ;;
+    esac
+  done
+  # CFG_OUT is what jq itself prints, a line or nothing (null, false or nothing at all), for a
+  # caller that hands jq's output on; CFG_READ is what a command substitution of it keeps.
+  CFG_OUT=""
+  case $type in
+    string | number | boolean) CFG_READ=${CFG_VALUE[$path]} ;;
+    null | absent) ;;
+    *) return 1 ;;
+  esac
+  [ "$type" = boolean ] && [ -z "$CFG_READ" ] || [ "$type" = null ] || [ "$type" = absent ] ||
+    CFG_OUT=$CFG_READ$'\n'
+  while [[ $CFG_READ == *$'\n' ]]; do CFG_READ=${CFG_READ%$'\n'}; done
+}
+
 # cfg FILTER [DEFAULT]: one value of the deployment file. Without a DEFAULT, a missing value is
 # refused naming the filter, so no command runs half configured.
 cfg() {
   local v
-  v=$(jq -r "$1 // empty" "$CONFIG") || die "reading $1 from $CONFIG failed"
+  if cfg_read "$1"; then
+    v=$CFG_READ
+  else
+    v=$(jq -r "$1 // empty" "$CONFIG") || die "reading $1 from $CONFIG failed"
+  fi
   if [ -z "$v" ]; then
     [ $# -ge 2 ] || die "the deployment file $CONFIG names no $1"
     v=$2
@@ -532,6 +668,10 @@ vm_keys() { jq -r '.vms // {} | keys_unsorted[]' "$CONFIG"; }
 # container_vm_configured ROLE: the machine the deployment file starts ROLE on, empty when it
 # places ROLE nowhere. check_placement is what reads it; everything else takes CONTAINER_VM.
 container_vm_configured() {
+  if cfg_read ".containers[\"$1\"]"; then
+    printf '%s' "$CFG_OUT"
+    return 0
+  fi
   jq -r --arg role "$1" ".containers[\$role] // empty" "$CONFIG" ||
     die "reading .containers from $CONFIG failed"
 }
@@ -633,7 +773,11 @@ port_of() { cfg_valid port ".ports.$1"; }
 # load_listener_port N: the port of the Nth load listener (1-based), from ports.load_listeners.
 load_listener_port() {
   local v
-  v=$(jq -r ".ports.load_listeners[$(($1 - 1))] // empty" "$CONFIG")
+  if cfg_read ".ports.load_listeners[$(($1 - 1))]"; then
+    v=$CFG_READ
+  else
+    v=$(jq -r ".ports.load_listeners[$(($1 - 1))] // empty" "$CONFIG")
+  fi
   [ -n "$v" ] || die "the deployment file $CONFIG gives no ports.load_listeners[$(($1 - 1))]: name a port for each of the ${#LOAD_LISTENERS[@]} load listeners"
   valid port "$v" || die "the deployment file $CONFIG gives ports.load_listeners[$(($1 - 1))] as '$v', which is not a port"
   printf '%s\n' "$v"
@@ -643,6 +787,8 @@ remote_root() { cfg_valid path .paths.remote_root; }
 nats_store() { cfg_valid path .paths.nats_store "$(remote_root)/nats"; }
 cert_path() { cfg_valid path .paths.cert "$(remote_root)/stub-embed.pem"; }
 remote_loadgen() { cfg_valid path .paths.remote_loadgen "$(remote_root)/loadgen"; }
+# remote_fixturebuckets: up's copy of fixturebuckets on the NATS machine (nats_provision).
+remote_fixturebuckets() { printf '%s/fixturebuckets\n' "$(remote_root)"; }
 remote_work() { cfg_valid path .paths.remote_work "$(remote_root)/work"; }
 
 # production_seed: the baseline population's own seed on the load machine, beside the loop seed.
@@ -974,7 +1120,11 @@ membytes() {
 }
 
 # container_env ROLE: ROLE's environment, one NAME=value a line. Empty for a container that takes
-# none.
+# none. Dispatch presents its machine's Google identity to the listener it calls (the
+# deployment's dispatch_service_account, an identity token for VM_LISTENER_AUDIENCE the metadata
+# server mints), the identity that listener takes every send's source dispatch and a send's role
+# mark from: without it Dispatch refuses every send before it calls the listener.
+VM_LISTENER_AUDIENCE=envoy-listener-loadtest
 container_env() {
   local role=$1
   case $role in
@@ -993,6 +1143,7 @@ ENVOY_MACHINE_ID=dispatch
 ENVOY_ALLOW_REMOTE_NATS=1
 ENVOY_URL=$(listener_url)
 ENVOY_TOKEN=$(cfg .secrets.listener_token)
+ENVOY_ACCOUNT_GOOGLE_AUDIENCE=$VM_LISTENER_AUDIENCE
 DISPATCH_EMBEDDER=azure
 DISPATCH_AZURE_EMBED_ENDPOINT=$(stub_embed_url)
 DISPATCH_AZURE_EMBED_KEY=$(cfg .secrets.embed_key)
@@ -1008,6 +1159,9 @@ ENVOY_MACHINE_ID=$role
 NATS_URLS=$(nats_url)
 ENVOY_ALLOW_REMOTE_NATS=1
 ENVOY_API_TOKEN=$(cfg .secrets.listener_token)
+ENVOY_OIDC_GOOGLE_AUDIENCE=$VM_LISTENER_AUDIENCE
+ENVOY_OIDC_GOOGLE_ACCOUNTS=$(cfg_valid service_account .dispatch_service_account)
+ENVOY_DISPATCH_PRINCIPAL=$(cfg_valid service_account .dispatch_service_account)
 EOF
       ;;
   esac
@@ -1104,6 +1258,22 @@ container_start() {
 container_stop() {
   local role=$1
   docker_on "$(container_vm "$role")" rm -f "$role" >/dev/null 2>&1 || true
+}
+
+# nats_provision: the buckets a listener copies, made on NATS before any listener starts on it,
+# since no listener creates one. up runs it once NATS is started, and reset once
+# NATS is started again on its emptied store. fixturebuckets provisions only a server on its own
+# machine's loopback, so it runs on the NATS machine, from the copy up put there, against the
+# port the container publishes on that machine: once a second until NATS takes the connection,
+# for up to a minute.
+nats_provision() {
+  local vm
+  vm=$(container_vm nats)
+  # shellcheck disable=SC2016 # expanded by the NATS machine's sh
+  on_vm "$vm" sh -c 'i=0; until "$1" -url "$2"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
+    sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
+    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
+  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
 }
 
 # ---- the stub embedder --------------------------------------------------------------------------
@@ -1306,6 +1476,19 @@ db_rename() {
 
 # ---- Dispatch -----------------------------------------------------------------------------------
 
+# wait_hub_listener_ready: /readyz returns 200 only once the listener finishes startup on the
+# bus. /healthz alone also answers 200 during startup, before the notification stream exists.
+wait_hub_listener_ready() {
+  local vm url deadline=$((EPOCHSECONDS + HEALTHZ_SECONDS))
+  vm=$(container_vm hub-listener)
+  url="http://127.0.0.1:$(listener_port hub-listener)/readyz"
+  until on_vm_for 15 "$vm" curl -fsS --max-time 5 "$url" >/dev/null 2>&1; do
+    ((EPOCHSECONDS < deadline)) ||
+      die "hub-listener /readyz on the $vm VM did not confirm startup within $HEALTHZ_SECONDS s; check its log before starting Dispatch"
+    sleep "$HEALTHZ_POLL_SECONDS"
+  done
+}
+
 # wait_healthz: poll Dispatch's /healthz until it answers ok, within HEALTHZ_SECONDS. A container
 # that is no longer running never will answer, so each poll reads its state first and refuses at
 # once with the end of its log, rather than spending the whole bound on a question already
@@ -1382,6 +1565,10 @@ loadgen_local() {
 loadgen_bin() {
   printf '%s\n' "${OPT[loadgen]:-$(cfg .paths.loadgen "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/bin/loadgen")}"
 }
+
+# fixturebuckets_bin: the path of this pod's fixturebuckets, for the copy onto the NATS machine:
+# the one beside loadgen, which stack.sh setup builds into the same directory.
+fixturebuckets_bin() { printf '%s/fixturebuckets\n' "$(dirname -- "$(loadgen_bin)")"; }
 
 # endpoints [PPROF]: every endpoint flag of loadgen seed and run (guard.go), into ENDPOINTS. Each
 # one is the deployment's own, which is what R2 asks and what check reads back. PPROF is the
@@ -1531,9 +1718,12 @@ cmd_up() {
   parse "config run loadgen" "" "$@"
   positional 0 "no positional arguments"
   if [ -n "${OPT[run]:-}" ]; then use_run; else new_run; fi
-  local role vm bin
+  local role vm bin fixturebuckets
   bin=$(loadgen_bin)
   [ -x "$bin" ] || die "up: no loadgen at $bin: build it (packages/envoy/loadtest/stack.sh setup) or name it with --loadgen"
+  fixturebuckets=$(fixturebuckets_bin)
+  [ -x "$fixturebuckets" ] ||
+    die "up: no fixturebuckets at $fixturebuckets, beside loadgen: build both (packages/envoy/loadtest/stack.sh setup)"
   # The way in, before anything is started: no ssh of this script authenticates until the run's
   # key is imported and the OS Login user read (oslogin_ready).
   oslogin_ready
@@ -1547,6 +1737,7 @@ cmd_up() {
   on_vm "$LOAD_VM" mkdir -p -- "$(remote_work)" || die "up: making $(remote_work) on the $LOAD_VM VM failed"
   put_file "$LOAD_VM" "$bin" "$(remote_loadgen)"
   on_vm "$LOAD_VM" chmod 755 "$(remote_loadgen)" || die "chmod of $(remote_loadgen) on the $LOAD_VM VM failed"
+  put_file "$(container_vm nats)" "$fixturebuckets" "$(remote_fixturebuckets)" 755
   # The database Dispatch opens, if the instance does not hold it yet. A new instance ships with
   # the login's own database and no other, and Dispatch exits "database does not exist" rather
   # than making one; its migrations run themselves once it can open it.
@@ -1563,7 +1754,9 @@ cmd_up() {
   # so a Dispatch started before it has nothing to trust and every embed fails.
   stub_embed_start
   for role in "${CONTAINERS[@]%% *}"; do
+    if [ "$role" = dispatch ]; then wait_hub_listener_ready; fi
     container_start "$role"
+    [ "$role" != nats ] || nats_provision
   done
   wait_healthz
   note "up done: ${CONTAINERS[*]%% *} started; run $RUN"
@@ -1970,8 +2163,9 @@ reset_deployment() {
   psql_at postgres "create database $database template $template" >/dev/null ||
     die "create database $database from $template failed"
   steps+=("create database $database template $template")
-  # 4. NATS again on a fresh JetStream store: the store is its machine's disk, so the restart
-  # alone would keep every stream, consumer and KV bucket of the step before. The removal goes
+  # 4. NATS again on a fresh JetStream store, given the buckets a listener copies again
+  # (nats_provision): the store is its machine's disk, so the restart alone would keep every
+  # stream, consumer and KV bucket of the step before. The removal goes
   # through sudo, as every docker call on these machines does, because what is inside the store
   # is the NATS container's: that container runs as root and makes jetstream/ there at mode 700,
   # which the ssh user cannot descend into, so that user's own rm -rf of the store is refused
@@ -1988,6 +2182,8 @@ reset_deployment() {
   steps+=("fresh jetstream store $(nats_store)")
   container_start nats
   steps+=("start nats")
+  nats_provision
+  steps+=("provision nats")
   container_start hub-listener
   steps+=("start hub-listener")
   # 5. the four load listeners and the Dispatch listener.
@@ -1995,7 +2191,10 @@ reset_deployment() {
     container_start "$role"
     steps+=("start $role")
   done
-  # 6. and 7. Dispatch, and the wait on /healthz.
+  # 6. The listener must have provisioned the stream before Dispatch starts.
+  wait_hub_listener_ready
+  steps+=("hub-listener ready")
+  # 7. Dispatch, and the wait on /healthz.
   container_start dispatch
   steps+=("start dispatch")
   wait_healthz

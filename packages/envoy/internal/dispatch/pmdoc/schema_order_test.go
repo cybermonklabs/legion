@@ -19,10 +19,10 @@ func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 		}},
 	}
 	useTestBlockSchema(t, BlockSchema{
-		Version: active.schema.Version,
-		Nodes:   active.schema.Nodes,
-		Marks:   active.schema.Marks,
-		Types: append(slices.Clone(active.schema.Types),
+		Version: active.Load().schema.Version,
+		Nodes:   active.Load().schema.Nodes,
+		Marks:   active.Load().schema.Marks,
+		Types: append(slices.Clone(active.Load().schema.Types),
 			BlockTypeSchema{Name: "ordered", Content: BlockContentParagraphs, Render: "host", Attributes: declared},
 		),
 	})
@@ -33,10 +33,10 @@ func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 
 	doc := &Node{Type: "doc", Children: []*Node{{
 		Type:  "ordered",
-		Attrs: Attrs{BlockIDAttr: "b-1", "zeta": "z", "alpha": "a", "mid": "two"},
+		Attrs: Attrs{BlockID: Some("b-1"), Block: BlockValues{"zeta": "z", "alpha": "a", "mid": "two"}},
 		Children: []*Node{{
 			Type:     "paragraph",
-			Attrs:    Attrs{BlockIDAttr: "b-2"},
+			Attrs:    Attrs{BlockID: Some("b-2")},
 			Children: []*Node{{Type: "text", Text: "Body text."}},
 		}},
 	}}}

@@ -126,9 +126,14 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	asked := &rootHearsCalls{}
 	if wired {
 		// The daemon's own reading of whether a root architect's task may be sent
-		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as daemon.go wires it.
+		// (workflowRuntime.rootHears), over this rig's pool and store, exactly as
+		// daemon_supervision.go wires it.
 		sup.deps.RootHears = asked.wrap((&workflowRuntime{pool: pool, records: records}).rootHears)
 	}
+	// The daemon's own writing of a root architect's task at its send (workflowRuntime.rootTask),
+	// wired either way, as daemon_supervision.go wires it beside every workflow: an answered root's
+	// resume is queued with no text and written there (supervise.Delivery.Resume).
+	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
 	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
@@ -139,9 +144,9 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
-			},
+			}},
 		},
 	}
 }
@@ -178,10 +183,7 @@ func (r *mainPathRig) nextSeq() int64 {
 // keyed by its id.
 func (r *mainPathRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // admitPass is one admission pass, the controller's tick: it reconciles the roots waiting on a
@@ -264,7 +266,7 @@ func (r *mainPathRig) runStarts() {
 		case err != nil:
 			r.t.Fatalf("run the architect start row %d: %v", row.ID, err)
 		}
-		if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
 		}); err != nil {
 			r.t.Fatalf("finish the architect start row %d: %v", row.ID, err)
@@ -520,6 +522,7 @@ func toldInPlacePath(r *mainPathRig) string {
 // held task's place: the held task is retired unsent, and the decision it named is told by the
 // catch-up that start writes.
 func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
+	t.Parallel()
 	for _, path := range mainPaths {
 		t.Run(path.name, func(t *testing.T) {
 			sent := map[bool]int{}

@@ -1,7 +1,41 @@
 package gcp
 
+import (
+	"testing"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
+
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
+
+// ShellCommand starts a shell under its test's deadline, ShellCommandUntilTheTestDeadline one that
+// ends on an event of its own under the test's deadline alone, and ScriptContext and
+// UntilTheTestDeadline are the deadlines a test gives any other command it starts (shell_test.go),
+// for the tests outside the package.
+var (
+	ShellCommand                     = shellCommand
+	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
+	ScriptContext                    = scriptContext
+	UntilTheTestDeadline             = untilTheTestDeadline
+)
+
+// ScriptTests are the tests inside the package whose stand-ins and scripts take a path under the
+// test's own directory as shell text, the tailnet service's (tailnet_service_test.go), each by its
+// name, for the test outside the package that runs them again under GOTMPDIRs and TMPDIRs whose
+// names a script reads (quoted_paths_test.go).
+var ScriptTests = map[string]func(*testing.T){
+	"TestTailnetServiceAdvertiserExitsOnSIGTERM":                        TestTailnetServiceAdvertiserExitsOnSIGTERM,
+	"TestTailnetServiceIsReadyOnlyOnceApproved":                         TestTailnetServiceIsReadyOnlyOnceApproved,
+	"TestTailnetServiceRecoversAStuckAdvertisement":                     TestTailnetServiceRecoversAStuckAdvertisement,
+	"TestTailnetServiceStaysQuietWhileDraining":                         TestTailnetServiceStaysQuietWhileDraining,
+	"TestTailnetServiceFollowsANewNode":                                 TestTailnetServiceFollowsANewNode,
+	"TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode":    TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode,
+	"TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt": TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt,
+	"TestTailnetServiceWithACertificateBoundsItsOrders":                 TestTailnetServiceWithACertificateBoundsItsOrders,
+	"TestTailnetServicePreStopDrainsThenLogsOut":                        TestTailnetServicePreStopDrainsThenLogsOut,
+	"TestTailnetServiceProbes":                                          TestTailnetServiceProbes,
+}
 
 // ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -45,6 +79,9 @@ type ClusteredNatsHubSettings struct {
 	PodSelector                              map[string]string
 	Tailnet                                  *ClusteredHubTailnetSettings
 	Listener                                 *ClusteredHubListenerSettings
+	// RouteSecretName, RouteSecretKey and RouteStage are routeAuthorization's, all empty without
+	// it.
+	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
 // ClusteredHubTailnetSettings is the resolved tailnet entry.
@@ -96,8 +133,14 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 			ClientNamespaces: l.clientNamespaces, CPU: l.cpu, Memory: l.memory, Env: l.env,
 		}
 	}
+	if r := s.route; r != nil {
+		settings.RouteSecretName, settings.RouteSecretKey, settings.RouteStage = r.secretName, r.secretKey, r.stage.String()
+	}
 	return settings, nil
 }
+
+// ClusteredHubRouteStages are routeAuthorization.stage's names, in their order.
+var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 
 // ClusteredHubListenerNamed is the session listener args resolve, with its refusals naming path in
 // place of the input the listener is declared at, for the test that holds the listener's token
@@ -149,8 +192,13 @@ type DispatchRollingUpdate struct {
 // exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
 // RollingUpdate.
 type DispatchSettings struct {
-	DatabaseVersion    string
-	DatabaseTier       string
+	DatabaseVersion string
+	DatabaseTier    string
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
+	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
+	DatabaseName       string
+	DatabaseUser       string
+	ExistingNetwork    string
 	DeletionProtection bool
 	Namespace          string
 	Replicas           int
@@ -167,9 +215,15 @@ type DispatchSettings struct {
 	ProxyEphemeral     string
 	PprofPort          int
 	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
-	// second origin as rendered, "" when unset.
-	ServerURL     string
-	OutsideOrigin string
+	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
+	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	ServerURL              string
+	OutsideOrigin          string
+	SignInDomain           string
+	SignInWorkspaceDomains []string
+
+	GitHubLinkClientSecretName string
+	GitHubLinkClientSecretKey  string
 }
 
 // ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
@@ -180,24 +234,32 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	}
 	strategy := dispatchStrategyFor(s.replicas)
 	settings := DispatchSettings{
-		DatabaseVersion:    s.databaseVersion,
-		DatabaseTier:       s.databaseTier,
-		DeletionProtection: s.deletionProtection,
-		Namespace:          s.namespace,
-		Replicas:           s.replicas,
-		StrategyType:       strategy.strategyType,
-		AgentSecretsURL:    s.agentSecretsURL,
-		AppClientID:        s.appClientID,
-		AppID:              s.appID,
-		AppKeySecretName:   s.appKeySecretName,
-		AppKeySecretKey:    s.appKeySecretKey,
-		AppCPU:             s.appResources.appCPU,
-		AppMemory:          s.appResources.appMemory,
-		AppEphemeral:       s.appResources.appEphemeralStorage,
-		ProxyEphemeral:     s.appResources.proxyEphemeralStorage,
-		PprofPort:          s.pprofPort,
-		ServerURL:          s.serverURL(),
-		OutsideOrigin:      s.outsideOrigin,
+		DatabaseVersion:        s.databaseVersion,
+		DatabaseTier:           s.databaseTier,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
+		DeletionProtection:     s.deletionProtection,
+		Namespace:              s.namespace,
+		Replicas:               s.replicas,
+		StrategyType:           strategy.strategyType,
+		AgentSecretsURL:        s.agentSecretsURL,
+		AppClientID:            s.appClientID,
+		AppID:                  s.appID,
+		AppKeySecretName:       s.appKeySecretName,
+		AppKeySecretKey:        s.appKeySecretKey,
+		AppCPU:                 s.appResources.appCPU,
+		AppMemory:              s.appResources.appMemory,
+		AppEphemeral:           s.appResources.appEphemeralStorage,
+		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
+		PprofPort:              s.pprofPort,
+		ServerURL:              s.serverURL(),
+		OutsideOrigin:          s.outsideOrigin,
+		SignInDomain:           s.signIn.domain,
+		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+
+		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
+		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	if rolling := strategy.rollingUpdate; rolling != nil {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
@@ -211,9 +273,9 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 }
 
 // DispatchListenerEnvError resolves the listener container's environment from the one NATS URL,
-// for the refusal tests, with the front door's proxy in the default namespace: nil when the URL
-// renders an environment.
+// for the refusal tests, with the front door's proxy in the default namespace and no NATS
+// credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
-	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, hostname+"-listener", url)
+	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
 }

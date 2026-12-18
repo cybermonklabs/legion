@@ -64,7 +64,7 @@ func TestNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 // (which wins over the variable) or the variable.
 func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -86,7 +86,7 @@ func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 // With no seed configured, the server that requires one refuses the daemon, and the error says so.
 func TestNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	_, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	conn, err := connect(t, url, env(nil))
 	if err == nil {
 		conn.Close()
@@ -127,8 +127,8 @@ func TestTheConfigurationKeyOutranksBothVariables(t *testing.T) {
 	}
 }
 
-// A seed configured but unusable is an error, naming the key or variable and the path, never a
-// fallback to the next source or to connecting without a credential.
+// A seed configured but unusable is an error, naming the key or variable, and the path of a file
+// that was opened, never a fallback to the next source or to connecting without a credential.
 func TestAnUnusableSeedIsAnErrorNamingItsSource(t *testing.T) {
 	userSeed, _ := testnkeys.User(t)
 	missing := filepath.Join(t.TempDir(), "missing.seed")
@@ -146,11 +146,11 @@ func TestAnUnusableSeedIsAnErrorNamingItsSource(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{"a missing key file", missing, map[string]string{"NATS_NKEY_SEED_FILE": good}, "nats_nkey_seed_file names " + missing + ", which could not be read"},
+		{"a missing key file", missing, map[string]string{"NATS_NKEY_SEED_FILE": good}, "nats_nkey_seed_file names a file that could not be read: it does not exist"},
 		{"a blank key file", blank, nil, "nats_nkey_seed_file names " + blank + ", which is empty"},
 		{"a key file holding no seed", notASeed, map[string]string{"NATS_NKEY_SEED": userSeed}, "nats_nkey_seed_file (" + notASeed + ") does not hold a valid nkey seed"},
 		{"a key file holding an account seed", accountSeed, nil, "nats_nkey_seed_file (" + accountSeed + ") holds an nkey seed that is not a user's"},
-		{"a missing file", "", map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": userSeed}, "NATS_NKEY_SEED_FILE names " + missing + ", which could not be read"},
+		{"a missing file", "", map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": userSeed}, "NATS_NKEY_SEED_FILE names a file that could not be read: it does not exist"},
 		{"a blank file", "", map[string]string{"NATS_NKEY_SEED_FILE": blank}, "NATS_NKEY_SEED_FILE names " + blank + ", which is empty"},
 		{"an empty pointer", "", map[string]string{"NATS_NKEY_SEED_FILE": "", "NATS_NKEY_SEED": userSeed}, "NATS_NKEY_SEED_FILE is set but empty"},
 		{"a file holding no seed", "", map[string]string{"NATS_NKEY_SEED_FILE": notASeed}, "NATS_NKEY_SEED_FILE (" + notASeed + ") does not hold a valid nkey seed"},

@@ -36,6 +36,7 @@ import (
 // and not changing reports the same numbers, which an id built from those numbers would have
 // ApplyFact drop as already applied (volumeTrimReports.report).
 func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw := testpg.ClonePool(t, "legion_volume_glue_test")
 	st, err := store.Open(ctx, raw.Config().ConnString())
@@ -56,9 +57,9 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	if err := records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+	if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
 		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}); err != nil {
+		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,27 +1,36 @@
 import { describe, expect, test } from "bun:test";
-
+import type {
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamSettings,
+  AgentStreamSettingsReported,
+  AgentStreamTurnFrame,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamSettings,
-  type AgentStreamSettingsReported,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
+
+import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
   type AgentStreamContextFrame,
   applyFrame,
   applyFrames,
+  applyRenderableFrame,
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
-  isRenderableFrame,
+  matchTurnBody,
+  mergeHistory,
+  mergeReplay,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
+import { isRenderableFrame } from "./renderable-frame";
 
 function message(
   seq: number,
@@ -30,7 +39,7 @@ function message(
   text: string,
   streaming: boolean,
   model?: string
-): AgentStreamFrame {
+): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: {
@@ -47,6 +56,44 @@ function message(
 }
 
 describe("the live conversation", () => {
+  test("a turn frame fills the turn slot by the newest seq", () => {
+    const running = {
+      kind: "turn",
+      running: true,
+      seq: 4,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const idle = {
+      kind: "turn",
+      running: false,
+      seq: 5,
+      stoppable: true,
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    const first = applyRenderableFrame(thread, running);
+    expect(first.turn).toEqual(running);
+    const ended = applyRenderableFrame(first, idle);
+    expect(ended.turn).toEqual(idle);
+    expect(applyRenderableFrame(ended, running)).toBe(ended);
+    expect(ended.messages).toBe(thread.messages);
+  });
+
+  test("each invalid turn frame of fixtures/agent-stream-stop.json is dropped and the thread is unchanged", () => {
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    for (const { name, valid, value } of stop.turnFrames) {
+      if (!valid) expect(applyFrames(thread, [value]), name).toBe(thread);
+    }
+  });
+
   test("a snapshot that lost its race never overwrites a newer one", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(2, "a50", 50, "Hello there", false),
@@ -57,12 +104,142 @@ describe("the live conversation", () => {
     expect(state.messages[0]?.streaming).toBe(false);
   });
 
+  test("a replay keeps the last live snapshot and its sequence bound", () => {
+    const live = applyFrame(EMPTY_CONVERSATION, message(10, "a50", 50, "Last live text", false));
+    const replayed = mergeReplay(live, [
+      message(9, "a50", 50, "Stale replay", false),
+      message(11, "a60", 60, "Unseen turn", false),
+    ]);
+    const after = applyFrame(replayed, message(9, "a50", 50, "Late frame", false));
+    expect(toThreadMessages(after).map((item) => item.content)).toEqual([
+      [{ text: "Last live text", type: "text" }],
+      [{ text: "Unseen turn", type: "text" }],
+    ]);
+  });
+
+  test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
+    const final = message(10, "a50", 50, "Final", false);
+    const live = applyFrame(EMPTY_CONVERSATION, final);
+    expect(mergeReplay(live, [final])).toBe(live);
+    const later = mergeReplay(live, [message(12, "a50", 50, "Stale tokens", true)]);
+    expect(later.applied["m:a50"]).toBe(12);
+    expect(later.messages).toBe(live.messages);
+    expect(applyFrame(later, message(11, "a50", 50, "Lower seq", false))).toBe(later);
+  });
+
+  test("equal-time pages follow the history tie above their boundary and sort legacy ties separately", () => {
+    const newest = message(10, "a", 50, "replayed", false);
+    const older = message(1, "z", 50, "paged", false);
+    const legacy = [message(5, "r", 50, "legacy r", false), message(4, "b", 50, "legacy b", false)];
+    const tail = { ...newest, message: { ...newest.message, historyTie: `${"a".repeat(42)}A` } };
+    const head = { ...older, message: { ...older.message, historyTie: `${"Z".repeat(42)}A` } };
+    for (const order of [
+      [tail, ...legacy],
+      [...legacy, tail],
+    ]) {
+      const state = mergeHistory(mergeReplay(EMPTY_CONVERSATION, order), [head]);
+      expect(toThreadMessages(state).map(({ id }) => id)).toEqual(["z", "a", "b", "r"]);
+    }
+  });
+
+  test("an unreadable history tie does not hide a turn or change its sequence and ID fallback", () => {
+    const wrongType = message(10, "b", 50, "Latest text", false);
+    const wrongPadding = message(4, "z", 50, "Different turn", false);
+    const state = mergeReplay(EMPTY_CONVERSATION, [
+      { ...wrongType, message: { ...wrongType.message, historyTie: 42 } },
+      message(9, "b", 50, "Old text", false),
+      { ...wrongPadding, message: { ...wrongPadding.message, historyTie: `${"a".repeat(42)}B` } },
+      message(5, "c", 50, "No tie", false),
+    ]);
+    expect(toThreadMessages(state).map(({ id, content }) => ({ content, id }))).toEqual([
+      { content: [{ text: "Latest text", type: "text" }], id: "b" },
+      { content: [{ text: "No tie", type: "text" }], id: "c" },
+      { content: [{ text: "Different turn", type: "text" }], id: "z" },
+    ]);
+  });
+
   test("messages are ordered by the session's own clock, not by arrival", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(1, "a90", 90, "second", false),
       message(2, "u10", 10, "first", false),
     ]);
     expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["u10", "a90"]);
+  });
+
+  test("a row a millisecond after another stands after it, whatever its id, even when its latest snapshot arrives first", () => {
+    const reply = message(19, "a51", 51, "done", false);
+    const announcement = {
+      kind: "message",
+      message: {
+        at: 50,
+        id: "z50",
+        parts: [{ text: "Oh My Pi background result:", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 13,
+      v: 1,
+    } satisfies AgentStreamFrame;
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      reply,
+      announcement,
+      { ...reply, seq: 20, message: { ...reply.message, streaming: true } },
+    ]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a51"]);
+    expect(toThreadMessages(state)[0]?.content).toEqual(announcement.message.parts);
+    expect(state.messages.at(-1)?.streaming).toBe(false);
+  });
+
+  test("equal timestamps in old version-1 frames draw the same rows live and on replay", () => {
+    const draft = message(1, "z50", 50, "first draft", true);
+    const other = message(2, "a50", 50, "second", false);
+    const settled = message(3, "z50", 50, "first", false);
+    const live = applyFrames(EMPTY_CONVERSATION, [draft, other, settled]);
+    const replay = applyFrames(EMPTY_CONVERSATION, [other, settled]);
+    expect(toThreadMessages(live).map((entry) => entry.id)).toEqual(["a50", "z50"]);
+    expect(toThreadMessages(replay)).toEqual(toThreadMessages(live));
+  });
+
+  test("a late conversation clear removes abandoned frames without removing its replacement", () => {
+    const clear = { kind: "conversation-cleared", seq: 10, v: 1 } as const;
+    const newerClear = { ...clear, seq: 20 };
+    const result = (seq: number) => ({
+      kind: "tool-result",
+      result: { at: 60, isError: false, output: "done", toolCallId: `c${seq}`, toolName: "read" },
+      seq,
+      v: 1,
+    });
+    const commands = { commands: [], kind: "commands", seq: 1, v: 1 };
+    const retained = message(21, "same-id", 60, "Selected branch", false);
+    const draft = {
+      ...message(21, "same-id", 60, "Draft in replacement", true),
+      conversationSeq: 20,
+    };
+    const firstBranch = applyFrames(EMPTY_CONVERSATION, [
+      commands,
+      clear,
+      message(11, "same-id", 10, "Earlier settled row", false),
+    ]);
+    expect(toThreadMessages(applyFrames(firstBranch, [draft]))[0]?.status).toEqual({
+      type: "running",
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      commands,
+      message(5, "same-id", 10, "Replaced row", false),
+      message(6, "abandoned", 20, "Abandoned branch", false),
+      result(7),
+      clear,
+      message(11, "old-replacement", 50, "Earlier branch", false),
+      retained,
+      result(22),
+      newerClear,
+      clear,
+      result(19),
+      message(19, "late", 80, "Frame received late", false),
+    ]);
+    const replay = applyFrames(EMPTY_CONVERSATION, [newerClear, retained, result(22), commands]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["same-id"]);
+    expect(state).toEqual(replay);
   });
 
   test("a tool result finds its call whichever order the two arrive in", () => {
@@ -123,6 +300,18 @@ describe("a settled message in the thread", () => {
     expect(toThreadMessages(state)[0]?.status).toEqual({ reason: "stop", type: "complete" });
     expect(toThreadMessages(state)[0]?.content).toEqual([{ text: "Hello there", type: "text" }]);
   });
+
+  test("a legacy frame with no streaming field stays settled", () => {
+    const legacy = {
+      kind: "message",
+      message: { at: 50, id: "a50", parts: [{ text: "Done", type: "text" }], role: "assistant" },
+      seq: 1,
+      v: 1,
+    } as const;
+    const state = applyFrames(EMPTY_CONVERSATION, [legacy, message(2, "a50", 50, "Draft", true)]);
+    expect(toThreadMessages(state)[0]?.content).toEqual(legacy.message.parts);
+    expect(toThreadMessages(state)[0]?.status).toEqual({ reason: "stop", type: "complete" });
+  });
 });
 
 describe("a frame this build cannot render", () => {
@@ -173,10 +362,82 @@ describe("a frame this build cannot render", () => {
   });
 });
 
-// A person's direct message from Dispatch becomes the session's own user turn, and the session
-// tags that user message with the Dispatch message's id, so the view can show it once. The bus is
-// open to any client, so the tag is honoured only where the publisher's contract puts it.
-describe("a user message a person's Dispatch message became", () => {
+/** A user message as the wire carries it to every web, old or new: version 1, text parts only. */
+function userMessage(
+  seq: number,
+  id: string,
+  ...texts: string[]
+): Extract<AgentStreamFrame, { kind: "message" }> {
+  return {
+    kind: "message",
+    message: {
+      at: seq * 10,
+      id,
+      parts: texts.map((text) => ({ text, type: "text" as const })),
+      role: "user",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  };
+}
+
+// A runtime event and an Envoy card reach the web as user messages, so a web older than the data
+// part still draws them; this web reads each one once into the part its thread draws.
+describe("a runtime event or an Envoy card in the thread", () => {
+  test("a runtime event is one agent-event data part: its first text part names the sender, the rest are its body", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      userMessage(1, "e:omp:hook", "Oh My Pi hook:", "First line", "Second line"),
+    ]);
+    const [row] = toThreadMessages(state);
+    expect(row?.role).toBe("user");
+    expect(row?.content).toEqual([
+      {
+        data: { body: "First line\nSecond line", code: false, source: "Oh My Pi hook:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("an Envoy card's sender is the heading its text opens with, and a fenced body is code", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      userMessage(1, "c10:notice", "Envoy message from Planner:\n\n```\nfrom: Planner\n```"),
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "from: Planner", code: true, source: "Envoy message from Planner:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a runtime event whose sender part is empty is named a conversation event", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "e:omp:quiet", "", "Body")]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "Body", code: false, source: "Conversation event:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a person's user message keeps its text parts", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "u10", "Hello", "again")]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: "Hello", type: "text" },
+      { text: "again", type: "text" },
+    ]);
+  });
+});
+
+// A person's direct message from Dispatch becomes the session's own user turn, and any Dispatch
+// message the session takes as an Envoy card is that card; the session tags either with the
+// Dispatch message's id, so the view can show the message once. The bus is open to any client, so
+// the tag is honoured only where the publisher's contract puts it.
+describe("a user message a Dispatch message became", () => {
   test("names the Dispatch message it delivered; a tag anywhere else costs the tag, not the message", () => {
     const frame = (seq: number, message: Record<string, unknown>): AgentStreamFrame =>
       ({ kind: "message", message, seq, v: 1 }) as unknown as AgentStreamFrame;
@@ -210,7 +471,7 @@ describe("a user message a person's Dispatch message became", () => {
     ]);
 
     expect(dispatchTurns(state)).toEqual(
-      new Map([["u10", { dispatchMessageId: "m-1", text: "Where is the dashboard?" }]])
+      new Map([["u10", { dispatchMessageId: "m-1", text: "Where is the dashboard?", via: "turn" }]])
     );
     expect(toThreadMessages(state).map((message) => message.id)).toEqual([
       "u10",
@@ -218,6 +479,182 @@ describe("a user message a person's Dispatch message became", () => {
       "u30",
       "a40",
     ]);
+  });
+
+  /** A card that delivers Dispatch message `m-card` from `sender`, under `id`, as every runtime
+   *  publishes one: its heading, its body, then each note and picture placeholder, a part each. */
+  function deliveredCard(id: string, sender: unknown, ...texts: string[]) {
+    return {
+      kind: "message",
+      message: {
+        at: 20,
+        dispatchMessageId: "m-card",
+        id,
+        parts: texts.map((text) => ({ text, type: "text" })),
+        role: "user",
+        sender,
+        streaming: false,
+      },
+      seq: 7,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+  }
+
+  test("the guard takes a card's sender as text no longer than a part, and refuses any other", () => {
+    const card = (sender: unknown) =>
+      deliveredCard("c20:delivery", sender, "Envoy message from Architect · CORE-1:", "Ship it.");
+    for (const sender of ["Architect · CORE-1", "x".repeat(AGENT_STREAM_LIMITS.partChars)]) {
+      expect(isRenderableFrame(card(sender))).toBe(true);
+    }
+    expect(isRenderableFrame(card(undefined))).toBe(true);
+    for (const sender of [
+      7,
+      null,
+      ["Architect"],
+      { name: "Architect" },
+      "x".repeat(AGENT_STREAM_LIMITS.partChars + 1),
+    ]) {
+      expect(isRenderableFrame(card(sender))).toBe(false);
+      expect(applyFrames(EMPTY_CONVERSATION, [card(sender)]).messages).toEqual([]);
+    }
+  });
+
+  // Every runtime publishes a card that delivers a Dispatch message, whoever wrote it, in one
+  // shape under any id (`formatAgentStreamDeliveredMessage`): the view reads its body as the
+  // part after the heading, and draws the card as an event row under its sender, its notes and
+  // placeholders under the body.
+  test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
+    const heading = "Envoy message from Architect · CORE-1:";
+    const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
+    const note = "body_note: Dispatch cut this body; read it whole with dispatch read.";
+    for (const id of ["c20:delivery", "u20"]) {
+      const frame = deliveredCard(id, "Architect · CORE-1", heading, body, note, "[image]");
+      for (const state of [
+        applyFrames(EMPTY_CONVERSATION, [frame]),
+        mergeReplay(EMPTY_CONVERSATION, [frame]),
+        mergeHistory(EMPTY_CONVERSATION, [frame]),
+      ]) {
+        const turn = dispatchTurns(state).get(id);
+        expect(turn).toEqual({ dispatchMessageId: "m-card", text: body, via: "card" });
+        if (turn === undefined) throw new Error("Missing card take");
+        expect(matchTurnBody(turn, body)).toBe(true);
+        const [row] = toThreadMessages(state);
+        expect(row?.content).toEqual([
+          {
+            data: { body: `${body}\n${note}\n[image]`, code: false, source: heading },
+            name: "agent-event",
+            type: "data",
+          },
+        ]);
+        expect(row?.stream).toEqual({ at: 20, id });
+      }
+    }
+  });
+
+  test("a card's empty body is its turn, and its note stays a note under no blank line", () => {
+    const frame = deliveredCard("c20:delivery", "bob", "Envoy message from bob:", "", "note: n");
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).get("c20:delivery")).toEqual({
+      dispatchMessageId: "m-card",
+      text: "",
+      via: "card",
+    });
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "note: n", code: false, source: "Envoy message from bob:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  // A frame that names a sender but is not in the delivered card's layout says nothing the view
+  // can check against a stored message: it takes no message's place, and it is still drawn under
+  // its sender, never as the viewer's own turn.
+  test("a card whose first part is no heading naming its sender takes no message's place", () => {
+    const frame = deliveredCard("c20:delivery", "bob", "Ship it.", "note: n");
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).size).toBe(0);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "Ship it.\nnote: n", code: false, source: "Envoy message from bob:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a tagged turn with no sender is a person's direct turn in its words, drawn as text under any id", () => {
+    const body = "Look at this";
+    const frame = deliveredCard("c20:delivery", undefined, body, "[image]");
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).get("c20:delivery")).toEqual({
+      dispatchMessageId: "m-card",
+      text: `${body}\n[image]`,
+      via: "turn",
+    });
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: body, type: "text" },
+      { text: "[image]", type: "text" },
+    ]);
+  });
+
+  test("a million-character card is read from its body part within one second", () => {
+    const words = "x".repeat(1_000_000);
+    const heading = "Envoy message from Architect · CORE-1:";
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      deliveredCard("c20:large", "Architect · CORE-1", heading, words),
+    ]);
+    const started = performance.now();
+    const turn = dispatchTurns(state).get("c20:large");
+    expect(turn?.text).toBe(words);
+    if (turn === undefined) throw new Error("Missing card take");
+    expect(matchTurnBody(turn, words)).toBe(true);
+    expect(matchTurnBody({ ...turn, text: "x".repeat(DISPATCH_EVENT_BODY_MAX) }, words)).toBe(true);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { data: { body: words, code: false, source: heading }, name: "agent-event", type: "data" },
+    ]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+// Where a session could not read in full a body its event carried in part, its card holds the
+// part the event carried: the server's own cut of the stored body (`dispatchEventBody`). Those
+// words say the stored message only when they are that cut to the unit, and a body at or under
+// the bound rides whole, so no head of a body ever says it.
+describe("a card's body part against a stored body Dispatch's event cut", () => {
+  const BOUND = DISPATCH_EVENT_BODY_MAX;
+  const card = (text: string) => ({ dispatchMessageId: "m-1", text, via: "card" }) as const;
+  const blocks = `${"a".repeat(20_000)}\n\n${"b".repeat(15_000)}`;
+
+  test("the whole body, read in full, says the message", () => {
+    expect(matchTurnBody(card(blocks), blocks)).toBe(true);
+  });
+
+  test("the cut words say the message only as the server's cut, to the unit", () => {
+    expect(matchTurnBody(card("a".repeat(20_000)), blocks)).toBe(true);
+    for (const words of [
+      "a".repeat(19_999),
+      `${"a".repeat(20_000)}\n`,
+      `${"a".repeat(20_000)}\n\n${"b".repeat(10)}`,
+      `${"a".repeat(20_000)} `,
+    ]) {
+      expect(matchTurnBody(card(words), blocks)).toBeUndefined();
+    }
+  });
+
+  test("a cut the bound puts inside a surrogate pair leaves the whole pair out", () => {
+    const body = `${"a".repeat(BOUND - 1)}${"\u{1F680}".repeat(10)}`;
+    expect(matchTurnBody(card("a".repeat(BOUND - 1)), body)).toBe(true);
+    expect(matchTurnBody(card(`${"a".repeat(BOUND - 1)}\uD83D`), body)).toBeUndefined();
+    expect(matchTurnBody(card(`${"a".repeat(BOUND - 1)}\u{1F680}`), body)).toBeUndefined();
+  });
+
+  test("a body at or under the bound rides whole, so no head of it says the message", () => {
+    const full = "a".repeat(BOUND);
+    expect(matchTurnBody(card(full), full)).toBe(true);
+    expect(matchTurnBody(card("a".repeat(BOUND - 1)), full)).toBeUndefined();
+    expect(matchTurnBody(card("First line."), "First line.\n\nSecond line.")).toBeUndefined();
   });
 });
 
@@ -228,7 +665,7 @@ describe("a user message a person's Dispatch message became", () => {
 // is what `conversationParts` (`@legion/pi-shared/agent-stream`) writes for it (INFRA-1026).
 describe("a streamed row read against the body it says it delivered", () => {
   const picture = (name: string) => `![${name}](dispatch://agent/s1/artifact/i3-${name}96-png@v1)`;
-  const row = (text: string) => ({ dispatchMessageId: "m-1", text });
+  const row = (text: string) => ({ dispatchMessageId: "m-1", text, via: "turn" }) as const;
 
   test("a bracketed word no picture accounts for is a word the person never wrote", () => {
     expect(turnSaysBody(row("Ship it?\n[shipped]"), "Ship it?")).toBe(false);
@@ -426,6 +863,14 @@ describe("the model that produced an assistant turn", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "first", false)]);
     expect(currentModel(state)).toBeUndefined();
   });
+
+  test("a fetched turn keeps its model without setting the live header's model", () => {
+    const state = mergeHistory(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "from the transcript", false, "anthropic/claude-opus-5"),
+    ]);
+    expect(state.messages[0]?.model).toBe("anthropic/claude-opus-5");
+    expect(currentModel(state)).toBeUndefined();
+  });
 });
 
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {
@@ -598,10 +1043,9 @@ describe("the session's settings", () => {
       settingsFrame(17, { v: 2 }),
     ];
     const before = settingsFrame(1);
-    let state = applyFrame(EMPTY_CONVERSATION, before);
+    const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
     for (const frame of bad) {
-      state = applyFrame(state, frame);
-      expect(state.settings).toEqual(before);
+      expect(applyFrames(state, [frame])).toBe(state);
     }
   });
 
@@ -615,7 +1059,8 @@ describe("the session's settings", () => {
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
-      state = applyFrame(state, frame);
+      expect(isRenderableFrame(frame)).toBe(true);
+      state = applyRenderableFrame(state, frame);
       expect(state.settings).toEqual(frame);
     }
   });
@@ -653,7 +1098,7 @@ function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentS
 }
 
 /** A `context-cleared` frame (INFRA-4325): the session reports no window now. */
-function clearedFrame(seq: number): AgentStreamFrame {
+function clearedFrame(seq: number): Extract<AgentStreamFrame, { kind: "context-cleared" }> {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
@@ -686,7 +1131,7 @@ describe("the session's context figures", () => {
       contextFrame(12, { v: 2 }),
     ];
     for (const frame of bad) {
-      expect(applyFrame(EMPTY_CONVERSATION, frame).context).toBeUndefined();
+      expect(applyFrames(EMPTY_CONVERSATION, [frame])).toBe(EMPTY_CONVERSATION);
     }
   });
 
@@ -723,16 +1168,18 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame no newer than the reading changes nothing", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
-    expect(applyFrame(read, clearedFrame(4))).toBe(read);
-    expect(applyFrame(read, clearedFrame(5))).toBe(read);
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
+    expect(applyRenderableFrame(read, clearedFrame(4))).toBe(read);
+    expect(applyRenderableFrame(read, clearedFrame(5))).toBe(read);
     expect(read.context).toEqual(contextFrame(5));
   });
 
   test("a reading newer than a clearing frame draws the figures again, and an older one does not", () => {
     const cleared = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
-    expect(applyFrame(cleared, contextFrame(6, { tokens: 4_000 })).context).toBeUndefined();
-    expect(applyFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
+    expect(
+      applyRenderableFrame(cleared, contextFrame(6, { tokens: 4_000 })).context
+    ).toBeUndefined();
+    expect(applyRenderableFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
       contextFrame(7, { tokens: 4_000 })
     );
   });
@@ -749,7 +1196,7 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame with no seq, or of another version, is dropped", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
     const bad: unknown[] = [
       { kind: "context-cleared", v: 1 },
       { kind: "context-cleared", seq: "6", v: 1 },
@@ -757,7 +1204,7 @@ describe("the session's context figures", () => {
     ];
     for (const frame of bad) {
       expect(isRenderableFrame(frame)).toBe(false);
-      expect(applyFrame(read, frame)).toBe(read);
+      expect(applyFrames(read, [frame])).toBe(read);
     }
     expect(isRenderableFrame(clearedFrame(6))).toBe(true);
   });

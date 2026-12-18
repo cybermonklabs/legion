@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,9 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -34,7 +39,7 @@ type engineStub struct {
 func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if e.recordChild != nil {
 		if dispatch, ok := fact.(intake.DispatchIssue); ok && dispatch.Key == e.recordChild.Key {
-			if err := e.store.PutIssue(ctx, tx, *e.recordChild); err != nil {
+			if err := seedPut(ctx, tx, e.store, *e.recordChild); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -48,7 +53,7 @@ func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			return intake.Result{}, nil
 		}
 		stored.Phase = phase.Done
-		if err := e.store.PutIssue(ctx, tx, *stored); err != nil {
+		if err := seedPut(ctx, tx, e.store, *stored); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -57,9 +62,9 @@ func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 
 const testProject = "LEGION"
 
-// handed is the label set of an issue handed to Legion.
-// handed is the label list intake.DispatchIssue.Labels once carried; the wire types now
-// resolve HandedOver at the decode/client boundary, so tests set it directly.
+// handed is HandedOver of an issue handed to Legion. The wire types resolve it from the issue's
+// labels at the decode and client boundary, and every decision reads that bool, so tests set it
+// directly.
 const handed = true
 
 var fixedNow = time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
@@ -79,6 +84,21 @@ func (r servedRepositories) ResolveRepository(resolved string) (workflow.Resolut
 		return workflow.Resolution{Refusal: "the review App is not installed on acme/gadgets", LeftOut: true}, nil
 	}
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
+}
+
+// prepared is fact as the daemon's preparation of a recorded issue's fact leaves it, over these
+// repositories (its prepareRecorded): carrying GitHub's read of the repository it resolves to
+// where both role Apps are installed on it, GitHub's refusal for acme/gadgets, whose review App is
+// not, and neither for a repository GitHub did not answer for. A correction is written from that
+// read and from nothing the daemon keeps (workflow.Engine.ApplyRepositoryChange).
+func (r servedRepositories) prepared(fact intake.DispatchIssue) intake.DispatchIssue {
+	if branch, ok := r[fact.ResolvedRepo]; ok {
+		fact.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(fact.ResolvedRepo), DefaultBranch: branch}
+	}
+	if fact.ResolvedRepo == "acme/gadgets" {
+		fact.RepositoryRefusal, fact.RepositoryRefusalKind = "the review App is not installed on acme/gadgets", intake.RefusedByGitHub
+	}
+	return fact
 }
 
 func newAdmission(t *testing.T, cap int, log *slog.Logger) *Admission {
@@ -106,8 +126,16 @@ func newAdmissionWithSteps(t *testing.T, cap int, steps []record.DesignStep, log
 // under, and a test of two keys proves a behaviour reads none of it.
 func newAdmissionForProject(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
 	t.Helper()
+	return newAdmissionDrawing(t, project, cap, steps, log, nil)
+}
+
+// newAdmissionDrawing is newAdmissionForProject whose engine draws every `random` experiment from
+// source, the one source admission draws with too (workflow.Engine's ExperimentSource); nil is the
+// engine's own, experiment.CryptoSource.
+func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger, source func(uint64) (uint64, error)) *Admission {
+	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Repositories: testRepositories, Steps: steps,
-		Clock: func() time.Time { return fixedNow }}, log)
+		ExperimentSource: source, Clock: func() time.Time { return fixedNow }}, log)
 	admission := New(record.NewStore(), engine, cap, project, log)
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -116,12 +144,12 @@ func newAdmissionForProject(t *testing.T, project string, cap int, steps []recor
 // architectStart is the task admission queues with the start of a root architect
 // (workflow.ArchitectStartTask), derived from the record exactly as admission derives it: what
 // workflow.ArchitectStartOf reads of the root as it stands now — whether a hand-over carried it in,
-// the design gate rows it holds and the run its architect claim last served — under the gate
-// steps its own admission runs, and what its tree is owed where a person decided something on it
-// while nobody in the tree could hear them (decided). A test about what admission writes names the
-// task through this helper; which shape each root gets, and the whole text of each shape, are
-// pinned in internal/workflow (TestTheArchitectTaskOfEachShape, TestTheArchitectTaskShapeRule)
-// and the delivery to a launched architect in internal/daemon
+// the design gate rows it holds, the run its architect claim last served and the roots that rest
+// on its approval — under the gate steps its own admission runs, and what its tree is owed where a
+// person decided something on it while nobody in the tree could hear them (decided). A test about
+// what admission writes names the task through this helper; which shape each root gets, and the
+// whole text of each shape, are pinned in internal/workflow (TestTheArchitectTaskOfEachShape,
+// TestTheArchitectTaskShapeRule) and the delivery to a launched architect in internal/daemon
 // (TestAFreshAdmissionGivesItsArchitectItsStartTask).
 func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, decided string) string {
 	t.Helper()
@@ -129,7 +157,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 	var start workflow.ArchitectStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.GatedSteps(), root)
+		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), admission.engine.GatedSteps(), root)
 		if err != nil {
 			t.Fatalf("read what the architect task of %s is derived from: %v", key, err)
 		}
@@ -140,10 +168,22 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 
 func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, fact intake.DispatchIssue, engine intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
+
+// notStateRows is the predicate that leaves the state lane's rows (record.LaneState) out of a read
+// of the whole outbox: a write of an issue, a slot, a claim or the admission block queues one when
+// the store's state events are on, and a test that counts or lists the outbox asserts the rows of
+// the other lanes.
+var notStateRows = func() string {
+	var kinds []string
+	for _, kind := range record.LaneKinds(record.LaneState) {
+		kinds = append(kinds, "'"+string(kind)+"'")
+	}
+	return "kind not in (" + strings.Join(kinds, ", ") + ")"
+}()
 
 type effect struct {
 	kind    record.OutboxKind
@@ -160,22 +200,26 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 
 // effects is the outbox as these tests compare it: every row in id order, its payload decoded,
 // with every task-less phase start and every step record left out. A phase worker's start is one
-// row, which carries the task and waits for the issue's admission slot (workflow.StartOrOwe); a
-// start that names a phase and carries no task is a role admission brings back beside it, which
-// asks that role nothing. These assertions are about the starts that carry work, as the workflow
-// package's own helpers are. A start that names no phase is no phase worker's — the architect
-// start promotion makes, the production check's look — and is left in. A step record is written
-// beside the rows of each start and end of a step, and the tests of those sites read it exactly
-// (workflow's step_sites_test.go and step_sites_linger_test.go, and step_records_test.go here for
-// admission's own sites), so every row of any other kind is still compared here.
+// row, which carries the task and, in a phase that keeps a slot (record.SlotRule.PhaseKeepsSlot), waits
+// for the issue's admission slot (workflow.StartOrOwe); a start that names a phase and carries no
+// task is a role admission brings back beside it, which asks that role nothing. These assertions
+// are about the starts that carry work, as the workflow package's own helpers are. A start that
+// names no phase is no phase worker's — the architect start promotion makes, the production
+// check's look — and is left in. A step record is written beside the rows of each start and end
+// of a step, and the tests of those sites read it exactly (workflow's step_sites_test.go and
+// step_sites_linger_test.go, and step_records_test.go here for admission's own sites), so every
+// row of any other kind is still compared here.
 //
 // A supervise start carries the phase entry its task is of (record.SuperviseRequest.Entry),
-// which the transition raised on the role's phases row: the record counts the entries a role has
-// been handed, so two runs of the same events write the same number and a comparison of two runs
-// reads it like any other field.
+// which the transition raised on the run its start began, the architect's on its own phases row:
+// the record counts the entries a role has been handed, so two runs of the same events write the
+// same number and a comparison of two runs reads it like any other field.
+//
+// The state lane's rows are left out too (notStateRows): these tests assert the effects of the
+// other lanes, and the state events are asserted where they are written.
 func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox order by id`)
+	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where `+notStateRows+` order by id`)
 	if err != nil {
 		t.Fatalf("list outbox: %v", err)
 	}
@@ -307,11 +351,55 @@ func maybeIssue(t *testing.T, pool *pgxpool.Pool, key string) *record.Issue {
 	return got
 }
 
+// resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
+// the issue now: workflow's Engine.ResumeTask, the one place every resume is composed, read in a
+// transaction it rolls back.
+func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the resume task of %s: %v", key, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	issue, err := record.NewStore().Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
+	}
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
+	if err != nil {
+		t.Fatalf("compose the resume task of %s: %v", key, err)
+	}
+	return task
+}
+
+// putIssue seeds issue standing at its Phase (seedPut): a seed again of an issue the test seeded
+// before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutIssue(context.Background(), tx, issue); err != nil {
-			t.Fatalf("put issue: %v", err)
+		if err := seedPut(context.Background(), tx, record.NewStore(), issue); err != nil {
+			t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+		}
+	})
+}
+
+// confirmNeverMerged records a person's confirmation that the work of each of keys never merged
+// (record.Store.ConfirmNeverMerged), as a person's backlog of a closed issue does (D17 of the
+// done-by-checks plan). A todo on a closed issue whose record holds no merge waits for its merge
+// read, and only that confirmation lets it run as today. So a test of today's rerun of such an
+// issue, a re-admission's whole clear or a re-entry, gives its fixture this before the todo.
+func confirmNeverMerged(t *testing.T, pool *pgxpool.Pool, keys ...string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		for _, key := range keys {
+			if err := record.NewStore().ConfirmNeverMerged(context.Background(), tx, key); err != nil {
+				t.Fatalf("confirm that the work of %s never merged: %v", key, err)
+			}
 		}
 	})
 }
@@ -345,7 +433,7 @@ func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank str
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, issue); err != nil {
+		if err := seedIssueAt(context.Background(), tx, records, issue, issue.Phase); err != nil {
 			t.Fatalf("put active issue: %v", err)
 		}
 		slots, err := records.Slots(context.Background(), tx)
@@ -403,7 +491,7 @@ func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	t.Helper()
-	tx, err := pool.Begin(context.Background())
+	tx, err := store.NewPool(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin transaction: %v", err)
 	}
@@ -446,22 +534,26 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 	reconcileWithPosition(t, pool, admission, summaries, 1, 0, false)
 }
 
-func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) {
+// reconcileWithPosition applies summaries through Reconcile at target and the consumer's position,
+// and answers the keys Reconcile found older than an issue fact the daemon applied.
+func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
 		listed[i] = intake.ListedIssue(summary)
 	}
-	scoped, committed := intake.WithCommitHooks(context.Background())
-	scoped, settle := intake.OpenSettlers(scoped, admission)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := admission.Reconcile(scoped, tx, listed, target, position); err != nil {
-			t.Fatalf("Reconcile: %v", err)
+	var refused []string
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		ctx, settle := intake.OpenSettlers(ctx, admission)
+		var err error
+		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+			return err
 		}
-		if err := settle(scoped, tx); err != nil {
-			t.Fatalf("settle the reconcile: %v", err)
-		}
-	})
-	committed()
+		return settle(ctx, tx)
+	}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	drainRank(t, pool, admission)
+	return refused
 }

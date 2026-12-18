@@ -29,20 +29,24 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
 	go func() {
 		defer close(out)
-		ticker := time.NewTicker(r.probeInterval)
-		defer ticker.Stop()
+		// The period's timer is armed again as it fires, before the sweep it starts, so a sweep
+		// that outlasts the period is followed by the next at once, as a ticker's would be.
+		period := r.clock.NewTimer(r.probeInterval)
+		defer period.Stop()
 		for r.sweep(ctx, out) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-period.C():
+				period.Reset(r.probeInterval)
 			}
 		}
 	}()
 	return out, nil
 }
 
-// sweep reports every displaced locator (displacedObservation) and lets it go, then probes every
+// sweep reports every displaced locator (displacedObservation) and every pane replaced for the
+// pane user whose process has ended (endedReplacements), and lets each go, then probes every
 // watched process once, reporting false once ctx has ended.
 func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) bool {
 	for _, loc := range r.displacedLocators() {
@@ -52,6 +56,14 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 		case out <- r.displacedObservation(loc):
 		}
 		r.forgetDisplaced(loc)
+	}
+	for _, obs := range r.endedReplacements() {
+		select {
+		case <-ctx.Done():
+			return false
+		case out <- obs:
+		}
+		r.forgetReplacement(obs.Locator)
 	}
 	for _, entry := range r.trackedProcesses() {
 		obs, err := r.Probe(ctx, entry.locator)
@@ -92,11 +104,24 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 // charged nothing. Without the key such a locator is an error naming its claim and the key, and
 // nothing is reaped (paneOf).
 //
+// Under runtime.tmux.pane_user, before any located claim joins the watch, the Unix user of each
+// retained pane's worker shim is read, and a pane whose shim runs as another user is stopped and
+// later reported Gone and Displaced (reconcilePaneUsers). A pane whose user cannot be read is
+// watched unconfirmed, and that read's failure is joined into this call's error after the
+// reaping has run.
+//
+// An orphan's age is its window's last activity, which tmux gives floored to the whole second,
+// measured against the runtime's clock read after the listing that gave it. A moment read before
+// the listing can fall in an earlier second than the activity listed — output the pane wrote
+// while the listing ran — and then an orphan of any age reads as younger than a grace of 0; read
+// after, it is never earlier than the activity, so grace 0 reaps every orphan a listing shows.
+//
 // A listing with nothing behind it (no server, no session) reaps nothing; a listing that failed
 // otherwise is an error, as is a kill that failed for a reason other than its target being gone,
 // after every other candidate has been tried.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
+	var retained []retainedPane
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
@@ -108,13 +133,22 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			foreigners = append(foreigners, *entry.Locator)
 			continue
 		}
-		if _, _, err := r.paneOf(*entry.Locator); err != nil {
+		pane, inc, err := r.paneOf(*entry.Locator)
+		if err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
-		located = append(located, *entry.Locator)
+		if r.pane == nil {
+			located = append(located, *entry.Locator)
+		} else {
+			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc})
+		}
 	}
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
+	var identity error
+	if r.pane != nil {
+		located, identity = r.reconcilePaneUsers(ctx, retained)
+	}
 	r.adoptExactly(located)
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
@@ -122,8 +156,10 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		knownWindows[entry.locator.Tmux.Window] = true
 		knownPanes[entry.locator.Tmux.Pane] = true
 	}
-	now := r.now()
 	var failures []error
+	if identity != nil {
+		failures = append(failures, identity)
+	}
 
 	windows, err := r.run(ctx, listOwnedWindowsArgv(r.socket, r.socket))
 	if err != nil {
@@ -133,6 +169,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		return fmt.Errorf("reconcile orphans: list-windows%s", exited(windows))
 	}
 	if windows.exitCode == 0 {
+		now := r.now()
 		for _, window := range readUnknownWindows(windows.stdout, r.socket, knownWindows) {
 			if now.Sub(window.activity) < grace {
 				continue
@@ -152,6 +189,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		return errors.Join(append(failures, fmt.Errorf("reconcile orphans: list-panes%s", exited(panes)))...)
 	}
 	if panes.exitCode == 0 {
+		now := r.now()
 		for _, pane := range readUnknownPanes(panes.stdout, r.socket, knownPanes) {
 			if now.Sub(pane.activity) < grace {
 				continue

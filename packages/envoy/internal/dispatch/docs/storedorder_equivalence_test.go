@@ -71,7 +71,7 @@ func checkStoredOrderEquivalence(t *testing.T, updates [][]byte, gapped bool, si
 	tx := &storedOrderHistoryTx{updates: updates, versions: versions}
 	var got, want StoredOrderReport
 	wantErr := fullPrefixStoredOrder(context.Background(), tx, "replay", since, nil, &want)
-	gotErr := foldStoredOrder(context.Background(), tx, "replay", since, nil, &got)
+	gotErr := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &got)
 	if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
 		for i, update := range updates {
 			t.Logf("row %d: %x", versions[i], update)
@@ -99,10 +99,12 @@ func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 }
 
 func TestStoredOrderReplayWithOverlappingParkedUpdates(t *testing.T) {
+	t.Parallel()
 	checkStoredOrderEquivalence(t, storedOrderOverlappingHistory(t), false, time.Time{})
 }
 
 func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
+	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
 	defer seed.Destroy()
 	seed.Transact(typeParagraph(seed, "base"))
@@ -170,6 +172,7 @@ func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 }
 
 func TestBuildForkPreservesOverlappingParkedUpdates(t *testing.T) {
+	t.Parallel()
 	updates := storedOrderOverlappingHistory(t)
 	full := newDocumentCopy()
 	defer full.Destroy()

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,12 +43,21 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
+// resolvedKey is the issue the one-pull-request read credits facts to, held to its own repository
+// (resolveAttributionCandidates, firstHeldCandidate, attributedTo with the head in the pull
+// request's own repository): the rule a head write applies before its fork test. "" for nobody.
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
-	key, source, err := resolveStoredIssueKey(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
+	attributor := NewAttributor()
+	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
-		t.Fatalf("resolveStoredIssueKey(%+v): %v", facts, err)
+		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
 	}
+	var picked *attributionCandidate
+	if i := firstHeldCandidate(candidates); i >= 0 {
+		picked = &candidates[i]
+	}
+	key, source := attributedTo(facts.Repo, facts.Repo, picked)
 	if key == nil {
 		return "", source
 	}
@@ -70,9 +80,19 @@ func storedIssueKey(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	return *issue
 }
 
+// ownHead is inputs as a read of this build stores them for a pull request whose head branch is in
+// its own repository, repo: with that repository as the head repository (AttributionInputs.HeadRepo).
+// A stored row with none is one stored before 20261215043907, whose inputs the backfill reads
+// again and the walk leaves alone until then (attributionInputsUnread).
+func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
+	inputs.HeadRepo = &repo
+	return &inputs
+}
+
 // TestAttributionTakesAnExternalLinkNamingThePullRequest: source 1, an issue whose external
 // link is the pull request's own URL.
 func TestAttributionTakesAnExternalLinkNamingThePullRequest(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-101"}, map[string][]string{
 		"ATTR-101": {"https://github.com/acme/widgets/pull/101"},
@@ -88,6 +108,7 @@ func TestAttributionTakesAnExternalLinkNamingThePullRequest(t *testing.T) {
 // TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest: a link to pull/103 credits
 // nothing to pull/102, though the URLs share a prefix.
 func TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-103"}, map[string][]string{
 		"ATTR-103": {"https://github.com/acme/widgets/pull/1030"},
@@ -105,6 +126,7 @@ func TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest(t *testing.T) 
 // full URL or a bare #N in the pull request's own repository, that an issue's external link
 // names.
 func TestAttributionTakesACitedGitHubIssue(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-111", "ATTR-112", "ATTR-113"}, map[string][]string{
 		"ATTR-111": {"https://github.com/acme/widgets/issues/77"},
@@ -162,6 +184,7 @@ func TestAttributionTakesACitedGitHubIssue(t *testing.T) {
 // what the body cites, whole: an extra citation is a defect of its own, which a membership test
 // would pass over.
 func TestCitedIssuesCreditsTheURLsOwnPath(t *testing.T) {
+	t.Parallel()
 	const cited = "https://github.com/acme/widgets/issues/7"
 	const citedAB = "https://github.com/a/b/issues/7"
 	const citedCD = "https://github.com/c/d/issues/9"
@@ -233,34 +256,37 @@ func TestCitedIssuesCreditsTheURLsOwnPath(t *testing.T) {
 		{"a host-byte run longer than a host name", strings.Repeat("a", 300) + ".github.com/acme/widgets/issues/7", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := citedIssues("acme/widgets", row.body); !slices.Equal(got, row.want) {
+			if got := citedIssues("acme/widgets", citebody.New(row.body, nil)); !slices.Equal(got, row.want) {
 				t.Errorf("citedIssues(%q) = %v, want %v", row.body, got, row.want)
 			}
 		})
 	}
 }
 
-// TestCitedIssuesCostsNoMoreThanTheBodyIsLong holds that the reading is linear in the body: the
-// finder walks it once, and each match reads at most a host name's length of digits and host
-// bytes before its path. The body is 1 MiB with no whitespace in it and an issue path every
-// thirteen bytes, which is the shape a reading that walks back to the nearest space pays the
-// square of: such a walk costs about 1.5 s at 64 KiB and so about 380 s at 1 MiB, where this one
-// costs about a third of a second, nearly all of it the finder's own pass. The deadline is some
-// thirty times that, so a loaded machine stays green and a walking reader cannot pass.
+// TestCitedIssuesCostsNoMoreThanTheBodyIsLong holds that the reading is linear in the body. It
+// reaches the body only through citebody's counted reads, and the row holds those counts
+// (holdToTheReader): one pass over the body for each finder, at most four spans for each issue
+// path and one for each bare reference, and no span longer than citationReach and the longest
+// path, so how busy the machine is decides nothing. The body is 1 MiB with no whitespace in it and
+// an issue path every thirteen bytes, which is the shape a reading that walks back to the nearest
+// space pays the square of: such a reading needs the body back to its start at every path. The body
+// and citedIssues' reading of it are the ones the differential reads too, made once per test
+// process (citationBigBody, citationBigBodyReading).
 func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
+	t.Parallel()
 	const cited = "https://github.com/acme/widgets/issues/7"
-	const deadline = 10 * time.Second
-	body := strings.Repeat("/a/b/issues/1", 1<<20/13) + ",github.com/acme/widgets/issues/7"
-	began := time.Now()
-	got := citedIssues("acme/widgets", body)
-	if took := time.Since(began); took > deadline {
-		t.Errorf("citedIssues over %d bytes took %s, want under %s", len(body), took, deadline)
+	body := citationBigBody()
+	reading := citationBigBodyReading()
+	got, reads := reading.urls, reading.reads
+	t.Logf("a body of %d bytes: %+v", len(body), reads)
+	for _, problem := range holdToTheReader("a body of "+strconv.Itoa(len(body))+" bytes", body, reads) {
+		t.Error(problem)
 	}
 	if !slices.Equal(got, []string{cited}) {
 		t.Fatalf("a body of %d bytes cites %v, want %s and nothing else", len(body), got, cited)
 	}
 	whole := "https://github.com/acme/widgets/issues/7" + strings.Repeat("x", 4096)
-	if got := citedIssues("acme/widgets", whole); len(got) != 0 {
+	if got := citedIssues("acme/widgets", citebody.New(whole, nil)); len(got) != 0 {
 		t.Fatalf("a path running past the issue number cites %v, want nothing", got)
 	}
 }
@@ -268,6 +294,7 @@ func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
 // TestAttributionTakesTheHeadBranch: source 3, a key in the branch name, matched whatever its
 // case.
 func TestAttributionTakesTheHeadBranch(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-121"}, nil)
 	key, source := resolvedKey(t, ctx, pool, attributionFacts{
@@ -281,6 +308,7 @@ func TestAttributionTakesTheHeadBranch(t *testing.T) {
 // TestAttributionFallsBackToCommitMessages: source 5, the first known key across the commit
 // messages in commit order, which is read only where the four sources above name nobody.
 func TestAttributionFallsBackToCommitMessages(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-131", "ATTR-132"}, nil)
 	key, source := resolvedKey(t, ctx, pool, attributionFacts{
@@ -296,6 +324,7 @@ func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 // cites, then the head branch, then the title and the body, then the commit messages; each
 // source is tried only when every earlier one found nothing.
 func TestAttributionTakesTheSourcesInOrder(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	prURL := "https://github.com/acme/widgets/pull/140"
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-141", "ATTR-142", "ATTR-143", "ATTR-144", "ATTR-145"}, map[string][]string{
@@ -334,6 +363,7 @@ func TestAttributionTakesTheSourcesInOrder(t *testing.T) {
 // carries as readily as one that does it. Rule 1 credited this pull request to the issue its
 // title names.
 func TestAttributionTakesTheHeadBranchOverTheTitle(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-231", "ATTR-232"}, nil)
 	key, source := resolvedKey(t, ctx, pool, attributionFacts{
@@ -349,6 +379,7 @@ func TestAttributionTakesTheHeadBranchOverTheTitle(t *testing.T) {
 // Someone linking an issue to the pull request, or the pull request citing a GitHub issue an
 // issue holds, names the issue as deliberately as a branch does.
 func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	prURL := "https://github.com/acme/widgets/pull/240"
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-241", "ATTR-242", "ATTR-243"}, map[string][]string{
@@ -386,9 +417,66 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 	}
 }
 
+// TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStoredIn: two issues whose
+// links both name one pull request are two candidates of one source and one place, and they rank
+// by key. A URL holds one link (issue_external_links_url), so the two links spell it two ways, as
+// GitHub spells the repository (`Acme/Widgets`) and lowercased, as Dispatch stores a GitHub link,
+// and the link source compares both lowercased. So every reader of the ranked list — one pull
+// request's pick (resolvedKey), the stored rows' pick (AttributePullRequests) and the
+// first naming source's list (ResolvedCandidates) — answers alike for two pull requests
+// whose links were stored in opposite orders, as two databases holding the same links may hold
+// them.
+func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStoredIn(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	link := func(spelling string, number int) string {
+		return "https://github.com/" + spelling + "/pull/" + strconv.Itoa(number)
+	}
+	// #250's links are stored ATTR-252's first, #255's ATTR-251's first.
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-252"}, map[string][]string{"ATTR-252": {link("acme/widgets", 250)}})
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-251"}, map[string][]string{"ATTR-251": {link("Acme/Widgets", 250), link("acme/widgets", 255)}})
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-252"}, map[string][]string{"ATTR-252": {link("Acme/Widgets", 255)}})
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	pulls := []PullRequestKey{{Repo: "acme/widgets", Number: 250}, {Repo: "acme/widgets", Number: 255}}
+	for _, pull := range pulls {
+		url := "https://github.com/acme/widgets/pull/" + strconv.Itoa(pull.Number)
+		key, source := resolvedKey(t, ctx, pool, attributionFacts{Repo: pull.Repo, URL: url, Title: "feat: no key here"})
+		if key != "ATTR-251" || source != sourceExternalLink {
+			t.Errorf("#%d resolved %q from %q, want ATTR-251, the lower key of the two linking it, from %q",
+				pull.Number, key, source, sourceExternalLink)
+		}
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: pull.Repo, Number: pull.Number, Title: "feat: no key here", URL: url,
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, AttributionInputs{}),
+		}); err != nil {
+			t.Fatalf("seed #%d: %v", pull.Number, err)
+		}
+	}
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+		t.Fatalf("attribute the stored rows: %v", err)
+	}
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
+	if err != nil {
+		t.Fatalf("read the stored rows' candidates: %v", err)
+	}
+	for _, pull := range pulls {
+		if stored := storedIssueKey(t, ctx, pool, pull.Repo, pull.Number); stored != "ATTR-251" {
+			t.Errorf("#%d is stored crediting %s, want ATTR-251", pull.Number, stored)
+		}
+		var keys []string
+		for _, candidate := range resolved[pull] {
+			keys = append(keys, candidate.Key)
+		}
+		if !slices.Equal(keys, []string{"ATTR-251", "ATTR-252"}) {
+			t.Errorf("#%d's candidates read %v, want [ATTR-251 ATTR-252]", pull.Number, keys)
+		}
+	}
+}
+
 // TestAttributionRefusesAKeyDispatchDoesNotHave: a key-shaped string in every source that names
 // no stored issue credits nothing.
 func TestAttributionRefusesAKeyDispatchDoesNotHave(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key, source := resolvedKey(t, ctx, pool, attributionFacts{
 		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/150",
@@ -405,6 +493,7 @@ func TestAttributionRefusesAKeyDispatchDoesNotHave(t *testing.T) {
 // reads only what the attribution needs: the pull request once and its commits once (one page),
 // never FetchPullRequest's first-commit read, which a complete row already answered.
 func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-161"}, nil)
@@ -419,7 +508,8 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
-		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'
+		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}', attribution_head_repo = 'acme/widgets'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}
@@ -436,7 +526,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "fix/attr-161-history"},
+			"head": map[string]any{"ref": "fix/attr-161-history", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/160/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -455,7 +545,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	})
 	noRuns(t, fake)
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 	reconcile.runOnce(ctx)
 
@@ -482,6 +572,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 // no sessions and no attribution inputs rather than recording them short for good, and the next
 // pass completes it once the commits answer.
 func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-181"}, nil)
@@ -505,7 +596,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature"},
+			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -523,7 +614,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	})
 	noRuns(t, fake)
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
@@ -550,13 +641,14 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 // stored rows, those checked longest ago first, so the walk comes round to every row and an
 // issue that links a pull request credits it within one walk of the table.
 func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	for number := 190; number < 195; number++ {
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
@@ -568,13 +660,13 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("first pass: %v", err)
 	}
 	if n := checked(); n != 2 {
 		t.Fatalf("after one pass of 2: %d rows checked, want 2", n)
 	}
-	if _, err := AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
 	if n := checked(); n != 4 {
@@ -585,7 +677,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, map[string][]string{
 		"ATTR-191": {"https://github.com/acme/widgets/pull/194"},
 	})
-	changed, err := AttributePullRequests(ctx, pool, 2)
+	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2)
 	if err != nil {
 		t.Fatalf("third pass: %v", err)
 	}
@@ -601,13 +693,14 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 // TestReconcileCreditsAPullRequestAnIssueLinksLater: a pull request stored with no issue is
 // credited once an issue's external link names it, by the next pass and with no GitHub call.
 func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-171"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 170, Title: "feat: unlinked", URL: "https://github.com/acme/widgets/pull/170",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}
@@ -622,7 +715,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	noRuns(t, fake)
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 
 	reconcile.runOnce(ctx)
 	issueOf := func() *string {

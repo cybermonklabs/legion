@@ -1,15 +1,33 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { Suggestions, WriteSuggestion } from "../../api/types";
+import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";
 
-const answer = { at: "2026-10-01T00:00:00Z", selected: [], text: null, user: "alice" };
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const answerText = "Use the private worksheet for the first example.";
+const previousAsk = {
+  state: "answered" as const,
+  answer: {
+    at: "2026-10-01T00:00:00Z",
+    selected: [],
+    text: answerText,
+    text_tree: displayTree(answerText) as DisplayTree,
+    user: "alice",
+  },
+};
 
 const issueItem: WriteSuggestion = {
   href: "/issues/CORE-12",
@@ -34,7 +52,7 @@ const documentItem: WriteSuggestion = {
 };
 
 const askItem: WriteSuggestion = {
-  ask: { answer, state: "answered" },
+  ask: previousAsk,
   href: "/issues/CORE-30/asks/ask-1",
   id: "ask-1",
   kind: "ask",
@@ -89,6 +107,7 @@ test("lists each related item as a link named by its owner, with where an ask st
     expect(askLink.getAttribute("href")).toBe("/issues/CORE-30/asks/ask-1");
     expect(askLink.getAttribute("target")).toBe("_blank");
     expect(screen.getByText("Answered")).toBeTruthy();
+    expect(screen.queryByText(answerText)).toBeNull();
   } finally {
     view.unmount();
   }

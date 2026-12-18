@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The other half of the backfill, and the one the release ships against: a root whose first spec
@@ -26,18 +28,19 @@ import (
 // So the member test leaves the root's own row out, and only a member below it says the gate
 // opened.
 func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
 	records := record.NewStore()
 	waiting := bootProject + "-1"
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The root as the pre-release daemon left it: version 1 of its spec with a person, the
 		// wait recorded, and the row it keeps while that wait lasts.
 		root := bootIssue(waiting, waiting, "in_progress", phase.AwaitingPerson)
 		root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec",
 			Since: record.EventMark{Seq: 3, At: time.Now().UTC()}}
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, phase.AwaitingPerson); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
@@ -65,16 +68,17 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 // A member below the root in a phase the workflow reaches only after the gate opened still says
 // the gate opened: the clause the fix narrows keeps the case it exists for.
 func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
 	records := record.NewStore()
 	root, child := bootProject+"-3", bootProject+"-4"
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)

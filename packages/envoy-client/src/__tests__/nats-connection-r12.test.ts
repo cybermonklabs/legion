@@ -10,13 +10,16 @@ import { natsConnectionOptions } from "../nats-connection";
 // auth service decides - the TypeScript broker credential is slice E2's - so this option changes
 // only these clients, and only on a hub with no auth service.
 //
-// Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage) with static nkey users only, the hub
-// restarted without the client's user for 12 s: natsConnectionOptions at the merge base closed
-// with 'Authorization Violation' after 2 refusals; at the head it took 6 refusals and never closed.
+// Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage at that commit) with static nkey users
+// only, the hub restarted without the client's user for 12 s: natsConnectionOptions at the merge
+// base closed with 'Authorization Violation' after 2 refusals; at the head it took 6 refusals and
+// never closed.
 const user = nkeys.createUser();
 const seed = { value: new TextDecoder().decode(user.getSeed()), source: "test" };
 
 describe("natsConnectionOptions without a credential the auth service decides (R12)", () => {
+  // Each keeps nats.js's own redials too: its default handler, 2 s apart, not the broker token's
+  // backoff (`brokerRedialDelays`).
   test("a seeded connection gives up on a repeated refusal, as at the merge base", () => {
     const options = natsConnectionOptions({
       servers: ["nats://127.0.0.1:4222"],
@@ -24,6 +27,8 @@ describe("natsConnectionOptions without a credential the auth service decides (R
       credential: { kind: "seed", seed },
     });
     expect(options.ignoreAuthErrorAbort).not.toBe(true);
+    expect(options.reconnectDelayHandler).toBeUndefined();
+    expect(options.reconnectTimeWait).toBe(2_000);
   });
 
   test("a connection with no credential gives up on a repeated refusal, as at the merge base", () => {
@@ -33,5 +38,7 @@ describe("natsConnectionOptions without a credential the auth service decides (R
       credential: { kind: "none" },
     });
     expect(options.ignoreAuthErrorAbort).not.toBe(true);
+    expect(options.reconnectDelayHandler).toBeUndefined();
+    expect(options.reconnectTimeWait).toBe(2_000);
   });
 });

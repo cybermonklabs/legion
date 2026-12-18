@@ -5,7 +5,7 @@
 // tree through the daemon's own intake and routes, and reads GET /legion/v1/state at each step.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonWithin), so the proof exercises the real configuration
+// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration
 // load, the real store and its migrations, the real HTTP API, the real claim supervision, the real
 // openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
 // transports production has — the GitHub envelopes of the ENVOY_NOTIFICATIONS stream and the
@@ -44,7 +44,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -62,8 +64,8 @@ const (
 )
 
 // admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
-// drives, the architect session of the tree whose children it releases and parks, and the
-// stand-ins the steps read the daemon's own writes back from.
+// drives, the architect session of the tree whose children it releases and moves to backlog, and
+// the stand-ins the steps read the daemon's own writes back from.
 type admissionIssuesLive struct {
 	liveProof
 	rt    *fake.Runtime
@@ -77,7 +79,12 @@ type admissionIssuesLive struct {
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
-	// seq numbers the check settlements this run publishes, so each carries a snapshot of its own.
+	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
+	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
+	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
+	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
+	// below that reading is none of the write's, and leaves its row to hold the issue's later
+	// events (intake's PendingOwnWrite).
 	seq int
 }
 
@@ -92,15 +99,16 @@ type admissionIssuesArchitect struct {
 // against one booted daemon, in the order each step's state follows from the last: two live trees
 // holding no admission row at all, the two released children holding both rows of a cap that
 // counts issues while their parent waits, a red head that returns the second tree's root to
-// implementing and leaves its start waiting for a row the full cap has none of, and the
-// parking of the two children, which frees the rows that return and that parent's first phase
-// then take.
+// implementing and leaves its start waiting for a row the full cap has none of, and the owning
+// architect's backlog of the two children, which frees the rows that return and that parent's
+// first phase then take.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
+	t.Parallel()
 	r := newAdmissionIssuesLive(t)
 	r.step("step1-two-live-trees-hold-no-slot", r.liveTreesHoldNoSlot)
 	r.step("step2-the-released-children-hold-both-slots-and-their-parent-waits", r.childrenHoldTheSlots)
 	r.step("step3-a-backward-move-returns-a-waiting-issue-and-its-start-waits-for-a-slot", r.backwardMoveReturnsAWaitingIssue)
-	r.step("step4-the-parked-children-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
+	r.step("step4-the-children-in-backlog-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
 }
 
 // newAdmissionIssuesLive boots the daemon over the package's broker with the two trees already
@@ -121,13 +129,13 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
 		root: proof.cfg.Project + "-1", childOne: proof.cfg.Project + "-2", childTwo: proof.cfg.Project + "-3",
-		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
+		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1, seq: 1,
 	}
 	r.seedTrees()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
-	r.d = startDaemonWithin(t, r.cfg, o, r.log(), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	return r
 }
@@ -173,12 +181,15 @@ func (r *admissionIssuesLive) seedTrees() {
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
+	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
+	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
+	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
@@ -192,11 +203,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -220,13 +231,17 @@ func (r *admissionIssuesLive) seedTrees() {
 	// reads a parent's children from the mirror rather than from Dispatch, so the two filed
 	// children have a row each naming the parent whose first phase they hold.
 	r.write("the Dispatch mirror of the board", func(tx pgx.Tx) error {
-		for _, row := range []record.DispatchIssueRow{
-			{Key: r.root, Project: r.cfg.Project, Status: "in_progress", Seq: 1},
-			{Key: r.accepting, Project: r.cfg.Project, Status: "needs_review", Seq: 1},
-			{Key: r.childOne, Project: r.cfg.Project, Status: "backlog", Parent: r.root, Seq: 1},
-			{Key: r.childTwo, Project: r.cfg.Project, Status: "backlog", Parent: r.root, Seq: 1},
+		for _, reading := range []record.DispatchReading{
+			{Key: r.root, Project: r.cfg.Project, Seq: 1,
+				Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+			{Key: r.accepting, Project: r.cfg.Project, Seq: 1,
+				Status: record.Carry("needs_review"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+			{Key: r.childOne, Project: r.cfg.Project, Seq: 1,
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
+			{Key: r.childTwo, Project: r.cfg.Project, Seq: 1,
+				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
 		} {
-			if err := r.records.PutDispatchIssue(ctx, tx, row); err != nil {
+			if err := r.records.PutDispatchIssue(ctx, tx, reading); err != nil {
 				return err
 			}
 		}
@@ -253,7 +268,9 @@ func (r *admissionIssuesLive) seedTrees() {
 // it was seeding on an error.
 func (r *admissionIssuesLive) write(what string, body func(tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := r.st.Tx(context.Background(), body); err != nil {
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return body(tx)
+	}); err != nil {
 		r.t.Fatalf("seed %s: %v", what, err)
 	}
 }
@@ -291,7 +308,7 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	dialShim(t, r.built.address, launch.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)
@@ -332,7 +349,7 @@ func (r *admissionIssuesLive) grant() string {
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}
@@ -438,7 +455,7 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	}
 	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "todo", r.root, true)
+		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {
@@ -501,20 +518,16 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Step 4. The architect parks both children, which takes them out of the workflow and frees the
-// two slots they held. The line hands them to the returning issue first, whose work came back, and
-// to the parent, whose children have now left: the parent's first phase starts, which is the order
-// children-first keeps, and both issues hold slots of the same cap that held the children.
+// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
+// workflow and frees the two slots they held: the daemon takes the write of the architect that
+// owns a child as it takes a person's move. The line hands the slots to the returning issue first,
+// whose work came back, and to the parent, whose children have now left: the parent's first phase
+// starts, which is the order children-first keeps, and both issues hold slots of the same cap that
+// held the children.
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
-		status, body := r.d.request(http.MethodPost, "/legion/v1/children/park",
-			api.ChildRequest{GrantID: r.grant(), Issue: child}, false)
-		if status != http.StatusOK {
-			t.Fatalf("park_child of %s by %s's architect = %d %s, want 200", child, r.root, status, body)
-		}
-		r.note("drove POST /legion/v1/children/park of %s by %s's architect: %d", child, r.root, status)
-		r.publishStatus(child, "backlog", r.root, true)
+		r.publishStatus(child, "backlog", r.root, r.architect.session)
 	}
 
 	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {
@@ -535,39 +548,32 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	}
 	for _, child := range []string{r.childOne, r.childTwo} {
 		if got := state.Issues[child]; got.Slot != nil {
-			t.Fatalf("the parked %s still holds slot %s, want the slot freed when it left the workflow", child, slotOf(got))
+			t.Fatalf("%s in backlog still holds slot %s, want the slot freed when it left the workflow", child, slotOf(got))
 		}
 	}
-	r.note("read back: %d slots of a cap of %d, held by the returned %s and by %s, which is planning; the two parked children hold none",
+	r.note("read back: %d slots of a cap of %d, held by the returned %s and by %s, which is planning; the two children in backlog hold none",
 		len(state.Admission.Active), state.Admission.Cap, r.accepting, r.root)
 }
 
-// publishStatus publishes Dispatch's own event of key's move to status under parent, which the
-// daemon's consumer reads as it reads any issue event: the architect's own route writes the status
-// to Dispatch, and this is the event Dispatch relays for that write (daemon true) or for a
-// person's (daemon false). The board is moved with it, as Dispatch's board moves.
-func (r *admissionIssuesLive) publishStatus(key, status, parent string, daemon bool) {
+// publishStatus publishes Dispatch's own event of key's move to status under parent, written by
+// session, which the daemon's consumer reads as it reads any issue event. session is the daemon's
+// own (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
+// or the architect's registered session for the architect's own write in Dispatch. The board is
+// moved with it, as Dispatch's board moves, and stores the event (publishDispatch).
+func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
 	r.seq++
-	actor := map[string]string{"kind": "user", "id": "operator"}
-	if daemon {
-		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
-	}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	actor := map[string]string{"kind": "session", "id": session}
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch",
-		fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
-	r.note("drove Dispatch's own event of that write: %s is %s under %s", key, status, parent)
+	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
 }
 
 // sendBackFromAccepting is the architect's request_backward_move of the accepting issue to

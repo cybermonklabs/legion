@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestCoreAndTheListenerAgreeOnAnAllowedHost (infra/core/allowed_hosts_agreement_test.go) imports
 // the listener's config package, which go list does not count: a non-test import would put it in
-// `go list -deps ./cmd/...`, the path list a plugin release is cut from (AGENTS.md, "Release
-// contract"), so an edit to Envoy's config would cut a plugin release.
+// `go list -deps ./cmd/...`, the path list a plugin release is cut from (README.md, "Changing the
+// module"), so an edit to Envoy's config would cut a plugin release.
 func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
 	// The two tests of this package each start a `go list -deps`, which is seconds of work and no
 	// shared state, so they run beside each other rather than one after the other.
@@ -29,7 +31,7 @@ func TestCoreCompilesNoListenerConfigPackage(t *testing.T) {
 func moduleDeps(t *testing.T, pattern string) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pattern)
-	list.Dir = filepath.Join("..", "..")
+	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
 	out, err := list.CombinedOutput()
 	require.NoError(t, err, string(out))
 	return strings.Fields(string(out))

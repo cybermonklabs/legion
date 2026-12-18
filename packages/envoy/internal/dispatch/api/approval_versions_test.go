@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,13 +17,18 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An approval request remains one conversation across document versions. A version move keeps its
@@ -29,10 +36,11 @@ import (
 // the requesting agent. Handing the revision back updates the same card and makes the human its
 // next actor again.
 func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Moving approval", "A spec")
@@ -141,6 +149,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 // thread records neither, and the next human reply takes the turn back on every read, the Inbox's
 // order and the comment's own event included.
 func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
+	t.Parallel()
 	for _, flow := range []struct {
 		name     string
 		move     bool
@@ -160,8 +169,8 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Hand-back turn", "A spec")
@@ -313,6 +322,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 // so it adds no entry to the card's edit history, and an answer the human started from the card
 // before the hand-back is saved rather than refused ASK_EDITED.
 func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
+	t.Parallel()
 	for _, flow := range []struct {
 		name    string
 		move    bool
@@ -325,8 +335,8 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Rewordless hand-back", "A spec")
@@ -407,6 +417,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 // The test parks the hand-back after it has taken the owner row, with a lock on the ask row that
 // OpenApprovalAsk waits for, then starts the human's comment, which queues on the owner row.
 func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := newInteractionDeps(t, nil)
 	issue := createInteractionIssue(t, handler, "TEST", "Racing hand-back", "A spec")
@@ -443,7 +454,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	handBackHandler, handBackPID := oneConnectionHandler(t, deps)
 	handedBack := make(chan *httptest.ResponseRecorder, 1)
 	go func() { handedBack <- approvalRequest(handBackHandler) }()
-	if response, early := storetest.WaitForQueuedBehind(t, hold, handBackPID, handedBack, 10*time.Second); early {
+	if response, early := storetest.WaitForQueuedBehind(t, hold, handBackPID, handedBack); early {
 		t.Fatalf("the hand-back answered %d before it queued behind the ask row: %s", response.Code, response.Body.String())
 	}
 	commentHandler, commentPID := oneConnectionHandler(t, deps)
@@ -452,7 +463,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 		commented <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"ask_id": askID, "body": "And the backoff?"}, "alice")
 	}()
-	if response, early := storetest.WaitForQueuedBehind(t, hold, commentPID, commented, 10*time.Second); early {
+	if response, early := storetest.WaitForQueuedBehind(t, hold, commentPID, commented); early {
 		t.Fatalf("the comment answered %d before it queued behind the owner row: %s", response.Code, response.Body.String())
 	}
 	if err := hold.Rollback(ctx); err != nil {
@@ -505,6 +516,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 // not been handed back. The action answers that same open card and pins its review to the version
 // the human saw, rather than resolving the card and losing its thread.
 func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing.T) {
+	t.Parallel()
 	for _, review := range []struct {
 		name   string
 		state  string
@@ -517,8 +529,8 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 		t.Run(review.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Header review", "A spec")
@@ -573,6 +585,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 // settlement names the latest known browser editor, or SettlementActor when the browser edit was
 // ambiguous.
 func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
+	t.Parallel()
 	asker := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -590,7 +603,9 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		handler         http.Handler
 		database        *store.Store
 		documentService *docs.Service
+		clock           *clocktest.Fake
 		broker          *events.Broker
+		project         string
 		issueKey        string
 		artifactID      string
 		askID           string
@@ -598,18 +613,18 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		wsURL           string
 		peers           []*syncedPeer
 	}
-	open := func(t *testing.T, settle time.Duration) *document {
+	open := func(t *testing.T) *document {
 		t.Helper()
-		doc := &document{broker: events.NewBroker()}
+		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker(), project: "TEST"}
 		doc.handler, doc.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 			doc.documentService = docs.New(docs.Deps{
-				Store: database, Events: doc.broker, Settle: settle,
+				Store: database, Events: doc.broker, Clock: doc.clock,
 				Identity: headerIdentity(database),
 			})
-			t.Cleanup(func() { _ = doc.documentService.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
 			return doc.documentService
 		})
-		issue := createInteractionIssue(t, doc.handler, "TEST", "Moving approval", "A spec")
+		issue := createInteractionIssue(t, doc.handler, doc.project, "Moving approval", "A spec")
 		doc.issueKey, doc.artifactID = issue.Key, issue.PrimaryArtifactID
 		requested := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/approval-requests", map[string]any{
 			"actor": sessionActor(), "summary": "Caps retries at three attempts.",
@@ -624,7 +639,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		}](t, requested).Ask.ID
 		doc.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 		server := httptest.NewServer(doc.sockets.serve(doc.documentService.ServeHTTP))
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		doc.wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + doc.artifactID
 		return doc
 	}
@@ -632,7 +647,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Helper()
 		peer := &syncedPeer{wsURL: doc.wsURL, sockets: doc.sockets, headers: headers, artifactID: doc.artifactID, doc: crdt.New()}
 		peer.connect(t)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		doc.peers = append(doc.peers, peer)
 		return peer
 	}
@@ -642,6 +657,22 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Helper()
 		peer.appendParagraph(t, text)
 		peer.barrier(t)
+	}
+	// fireSettle waits until the room's settlement timer is armed at docs.DefaultSettle past the
+	// fake clock's present and moves the fake to that exact moment, which fires that settlement.
+	// The check and the move are one SetWhen, so nothing armed between them can fire early: if
+	// any timer of the service is due sooner, such as VerifyMark's wait for a mark (MarkWait, a
+	// second), SetWhen refuses the move and fails the row by name rather than firing it early.
+	fireSettle := func(t *testing.T, doc *document, what string) {
+		t.Helper()
+		at := doc.clock.Now().Add(docs.DefaultSettle)
+		doc.clock.AwaitArmedAt(t, what, at)
+		if armed, moved := doc.clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			return at, len(armed) == 0 || !armed[0].Before(at)
+		}); !moved {
+			t.Fatalf("%s is armed for %s, but the fake also holds %v armed before it: moving the fake there would fire those too",
+				what, at.Format(time.RFC3339Nano), armed)
+		}
 	}
 	type askRead struct {
 		Ask struct {
@@ -654,22 +685,21 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 
 	for _, write := range []struct {
-		name   string
-		settle time.Duration
-		write  func(t *testing.T, doc *document)
+		name  string
+		write func(t *testing.T, doc *document)
 		// authors is how many writers version 2 credits, editor is who moves the ask, and
 		// askerHears says whether the outbox sends its ask.edited to the asking session.
 		authors    int
 		editor     model.Actor
 		askerHears bool
 	}{
-		{"an edit", time.Hour, func(t *testing.T, doc *document) {
+		{"an edit", func(t *testing.T, doc *document) {
 			edit(t, doc.handler, doc.artifactID, map[string]any{"summary": "revise"})
 		}, 1, asker, false},
-		{"an edit with no summary", time.Hour, func(t *testing.T, doc *document) {
+		{"an edit with no summary", func(t *testing.T, doc *document) {
 			edit(t, doc.handler, doc.artifactID, map[string]any{})
 		}, 1, asker, false},
-		{"a write only settlement versions", 20 * time.Millisecond, func(t *testing.T, doc *document) {
+		{"a write only settlement versions", func(t *testing.T, doc *document) {
 			// A write whose transaction writes no version is versioned by settlement alone, so
 			// this movement is settlement's and reaches followers once settlement commits.
 			published, stop := doc.broker.Subscribe()
@@ -677,23 +707,27 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			if _, err := replaceDocumentText(doc.database, doc.documentService, doc.artifactID, "A revised spec", alice); err != nil {
 				t.Fatalf("revise document: %v", err)
 			}
+			fireSettle(t, doc, "the document's settlement after the write")
 			waitForArtifactVersion(t, doc.handler, doc.artifactID, 2)
-			deadline := time.After(5 * time.Second)
-			for {
-				select {
-				case event, ok := <-published:
-					if !ok {
-						t.Fatal("the document service closed the subscription before settlement published the moved approval")
+			seen := []string{}
+			testwait.Until(t, "settlement to publish an ask.edited for "+doc.askID+" (the event types seen)", func() ([]string, bool) {
+				for {
+					select {
+					case event, ok := <-published:
+						if !ok {
+							t.Fatal("the document service closed the subscription before settlement published the moved approval")
+						}
+						seen = append(seen, event.Type)
+						if payload, isAsk := event.Payload.(model.AskEditEventPayload); isAsk && event.Type == "ask.edited" && payload.ID == doc.askID {
+							return seen, true
+						}
+					default:
+						return seen, false
 					}
-					if payload, isAsk := event.Payload.(model.AskEditEventPayload); isAsk && event.Type == "ask.edited" && payload.ID == doc.askID {
-						return
-					}
-				case <-deadline:
-					t.Fatalf("settlement published no ask.edited for %s", doc.askID)
 				}
-			}
+			})
 		}, 1, alice, true},
-		{"a named version", time.Hour, func(t *testing.T, doc *document) {
+		{"a named version", func(t *testing.T, doc *document) {
 			if _, err := replaceDocumentText(doc.database, doc.documentService, doc.artifactID, "A revised spec", alice); err != nil {
 				t.Fatalf("revise document: %v", err)
 			}
@@ -701,18 +735,19 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 				t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 			}
 		}, 1, alice, true},
-		{"an upload", time.Hour, func(t *testing.T, doc *document) {
+		{"an upload", func(t *testing.T, doc *document) {
 			if uploaded := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/issues/"+doc.issueKey+"/artifacts", map[string]any{
 				"actor": sessionActor(), "name": "spec.md", "content": "A revised spec",
+				"precondition": uploadBase(t, doc.handler, doc.artifactID),
 			}); uploaded.Code != http.StatusCreated {
 				t.Fatalf("upload a version: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 			}
 		}, 1, asker, false},
-		{"two connected peers where the second types", time.Hour, func(t *testing.T, doc *document) {
+		{"two connected peers where the second types", func(t *testing.T, doc *document) {
 			connect(t, doc, secondHumanPeer)
 			typeNote(t, connect(t, doc, humanPeer), "A note from bob.")
 		}, 2, docs.SettlementActor, true},
-		{"an earlier author and the next browser editor", time.Hour, func(t *testing.T, doc *document) {
+		{"an earlier author and the next browser editor", func(t *testing.T, doc *document) {
 			earlierCtx := context.Background()
 			earlierTx, err := doc.database.Pool.Begin(earlierCtx)
 			if err != nil {
@@ -721,10 +756,20 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			defer earlierTx.Rollback(earlierCtx)
 			earlierJoined, earlierLedger := doc.documentService.Join(earlierCtx, earlierTx)
 			defer earlierLedger.Discard()
-			if _, err := doc.documentService.ReplaceText(earlierJoined, doc.artifactID, "A temporary spec", alice); err != nil {
+			// The token is read on the joined context, which reads the tree this write works on:
+			// the undo names what the write before it left, not what the room held before both.
+			earlierBase, err := replacementPrecondition(earlierJoined, doc.documentService, doc.artifactID)
+			if err != nil {
+				t.Fatalf("read the document's token: %v", err)
+			}
+			if _, err := doc.documentService.ReplaceText(earlierJoined, doc.artifactID, "A temporary spec", alice, earlierBase); err != nil {
 				t.Fatalf("write the earlier edit: %v", err)
 			}
-			if _, err := doc.documentService.ReplaceText(earlierJoined, doc.artifactID, "A spec", alice); err != nil {
+			undoBase, err := replacementPrecondition(earlierJoined, doc.documentService, doc.artifactID)
+			if err != nil {
+				t.Fatalf("read the document's token for the undo: %v", err)
+			}
+			if _, err := doc.documentService.ReplaceText(earlierJoined, doc.artifactID, "A spec", alice, undoBase); err != nil {
 				t.Fatalf("undo the earlier edit: %v", err)
 			}
 			if err := earlierLedger.Commit(earlierCtx); err != nil {
@@ -732,7 +777,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			}
 			typeNote(t, connect(t, doc, humanPeer), "A note from bob.")
 		}, 2, bob, true},
-		{"an agent's joined write and a human's typing in one settlement window", time.Hour, func(t *testing.T, doc *document) {
+		{"an agent's joined write and a human's typing in one settlement window", func(t *testing.T, doc *document) {
 			typist := connect(t, doc, humanPeer)
 			ctx := context.Background()
 			tx, err := doc.database.Pool.Begin(ctx)
@@ -742,7 +787,11 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := doc.documentService.Join(ctx, tx)
 			defer ledger.Discard()
-			if _, err := doc.documentService.ReplaceText(joined, doc.artifactID, "A revised spec", asker); err != nil {
+			base, err := replacementPrecondition(ctx, doc.documentService, doc.artifactID)
+			if err != nil {
+				t.Fatalf("read the document's token: %v", err)
+			}
+			if _, err := doc.documentService.ReplaceText(joined, doc.artifactID, "A revised spec", asker, base); err != nil {
 				t.Fatalf("the agent's joined write: %v", err)
 			}
 			if err := ledger.Commit(ctx); err != nil {
@@ -752,16 +801,16 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			typist.barrier(t)
 			typeNote(t, typist, "A note from bob.")
 		}, 2, bob, true},
-		{"a human's typing and then an agent's edit that versions both", time.Hour, func(t *testing.T, doc *document) {
+		{"a human's typing and then an agent's edit that versions both", func(t *testing.T, doc *document) {
 			typeNote(t, connect(t, doc, humanPeer), "A note from bob.")
 			edit(t, doc.handler, doc.artifactID, map[string]any{})
 		}, 2, asker, false},
-		{"the only connected peer types", time.Hour, func(t *testing.T, doc *document) {
+		{"the only connected peer types", func(t *testing.T, doc *document) {
 			typeNote(t, connect(t, doc, humanPeer), "A note from bob.")
 		}, 1, bob, true},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			doc := open(t, write.settle)
+			doc := open(t)
 			write.write(t, doc)
 			// The last peer to leave settles the room, which versions whatever the peers wrote.
 			for _, peer := range doc.peers {
@@ -822,7 +871,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 
 	t.Run("a write that versions nothing", func(t *testing.T) {
-		doc := open(t, time.Hour)
+		doc := open(t)
 		unchanged := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "replace", "find": "A spec", "with": "A spec"}},
 			"summary": "nothing", "actor": sessionActor(),
@@ -841,7 +890,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	t.Run("a version no writer is credited with", func(t *testing.T) {
 		// Settlement can version a change it credits to nobody, such as one written before a room
 		// reload; it is the actor of the moved approval event.
-		doc := open(t, time.Hour)
+		doc := open(t)
 		ctx := context.Background()
 		tx, err := doc.database.Pool.Begin(ctx)
 		if err != nil {
@@ -851,7 +900,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		joined, ledger := doc.documentService.Join(ctx, tx)
 		defer ledger.Discard()
 		edits := askEventCount(t, doc.database, doc.askID, "ask.edited")
-		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, ""); err != nil {
+		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, text.Origins{}); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
 		// The move queues its writes on the ledger and appends its event to it, as every document
@@ -874,14 +923,18 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 
 	// A further version of a request an earlier version already moved changes only the version it
 	// names, so it is recorded as a human's unnamed version is: on the issue's own topic with notify
-	// off, and on no follower's. Only the first move since the request was opened or handed back
-	// wakes anyone, so once the agent hands it back the next version's move wakes again.
+	// off, and on no follower's. The issue's own topic has two subjects, the key-only one and the
+	// project-keyed one, and each move reaches each exactly once. Only the first move since the
+	// request was opened or handed back wakes anyone, so once the agent hands it back the next
+	// version's move wakes again: those two moves, and no other, also reach the asking session's
+	// own topic, once each.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
-		doc := open(t, 50*time.Millisecond)
+		doc := open(t)
 		typist := connect(t, doc, humanPeer)
 		typeVersion := func(note string, version int) {
 			t.Helper()
 			typeNote(t, typist, note)
+			fireSettle(t, doc, fmt.Sprintf("the document's settlement for version %d", version))
 			waitForArtifactVersion(t, doc.handler, doc.artifactID, version)
 		}
 		typeVersion("A first note.", 2)
@@ -897,25 +950,32 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if len(deliveries) != 4 {
 			t.Fatalf("ask.edited events = %#v, want one move to each of versions 2 to 5", deliveries)
 		}
-		var wakes, routed []int
+		issueTopics := map[string]int{
+			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
+			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
+		}
+		askerTopic := contracts.LegacyAgentSubject(asker.ID)
+		wakingMoves := []int{0, 3}
+		var wakes []int
 		for move, delivery := range deliveries {
 			if delivery.Notify {
 				wakes = append(wakes, move)
 			}
-			issueTopics := 0
-			for _, topic := range delivery.Destinations {
-				if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-					routed = append(routed, move)
-				} else {
-					issueTopics++
-				}
+			want := maps.Clone(issueTopics)
+			if slices.Contains(wakingMoves, move) {
+				want[askerTopic] = 1
 			}
-			if issueTopics != 1 {
-				t.Fatalf("move %d reached %v, want the issue's own topic once", move, delivery.Destinations)
+			reached := map[string]int{}
+			for _, topic := range delivery.Destinations {
+				reached[topic]++
+			}
+			if !maps.Equal(reached, want) {
+				t.Fatalf("move %d reached %v, want %v and nothing else: the issue's own topic once in each of its two subjects, "+
+					"and the asking session's own topic once on moves %v only", move, delivery.Destinations, want, wakingMoves)
 			}
 		}
-		if want := []int{0, 3}; !slices.Equal(wakes, want) || !slices.Equal(routed, want) {
-			t.Fatalf("moves that woke anyone = %v and reached a session's topic = %v, want %v for both: the first move and the first after the hand-back", wakes, routed, want)
+		if !slices.Equal(wakes, wakingMoves) {
+			t.Fatalf("moves that woke anyone = %v, want %v: the first move and the first after the hand-back", wakes, wakingMoves)
 		}
 	})
 }
@@ -928,7 +988,9 @@ type eventDelivery struct {
 }
 
 // eventDeliveries runs the outbox until it has published every eventType event whose payload's id
-// is id (an ask's, or a comment's), and returns what each one reached, oldest first.
+// is id (an ask's, or a comment's), and returns what each one reached, oldest first. That wait's
+// one bound is the test binary's deadline (testwait.Until): an outbox a loaded machine runs late
+// still ends it, and its failure prints the counts last read.
 func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) []eventDelivery {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -946,24 +1008,17 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the outbox to stop", stopped)
 	}()
 	const about = `from events where type = $1 and payload->>'id' = $2`
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("the outbox to publish every %s event for %s (the count unpublished of the count in all)", eventType, id), func() (string, bool) {
 		var unpublished, total int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) filter (where published_at is null), count(*) `+about,
 			eventType, id).Scan(&unpublished, &total); err != nil {
 			t.Fatalf("count %s events for %s: %v", eventType, id, err)
 		}
-		if total > 0 && unpublished == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d of %d %s events for %s unpublished", unpublished, total, eventType, id)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d of %d unpublished", unpublished, total), total > 0 && unpublished == 0
+	})
 	rows, err := database.Pool.Query(context.Background(), `select notify, published_destinations `+about+` order by id`, eventType, id)
 	if err != nil {
 		t.Fatalf("read %s deliveries for %s: %v", eventType, id, err)

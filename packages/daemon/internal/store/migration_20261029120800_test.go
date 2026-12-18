@@ -9,8 +9,9 @@ import (
 // The daemon submits no merge and changes no merge setting, so the three outbox kinds of that
 // merge have no executor left and the notices only their rows wrote have no writer. A row of each
 // an older daemon queued is deleted at the upgrade rather than left to fail its decode for good,
-// every other row is kept, and the kind check then refuses the three.
+// and every other row is kept.
 func TestTheDaemonsMergeRowsAndNoticesAreDroppedAt20261029120800(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 20261029120700)
@@ -58,12 +59,6 @@ func TestTheDaemonsMergeRowsAndNoticesAreDroppedAt20261029120800(t *testing.T) {
 	want := []string{"notice:phase-finished", "dispatch_message:"}
 	if strings.Join(kinds, ",") != strings.Join(want, ",") {
 		t.Fatalf("the outbox after 20261029120800 holds %v, want only %v", kinds, want)
-	}
-	for _, kind := range []string{"ready_merge", "auto_merge_disable", "merge_queue_publish"} {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err == nil {
-			t.Fatalf("a %s row was accepted after 20261029120800, want the kind check to refuse it", kind)
-		}
 	}
 	var index bool
 	if err := store.Pool().QueryRow(ctx, `select exists (select 1 from pg_indexes

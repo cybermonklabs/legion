@@ -1,9 +1,9 @@
 /**
- * The one reader of production Dispatch that label-comments.ts and fetch-spec-sources.ts use. It
- * finds Dispatch as the calling session does, through @legion/envoy-client: the envoy.json that
- * `envoyConfigPath("command")` chooses, or DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE.
- * It sends GET requests only. HTTP and the wait between two tries are injected, so a test passes
- * fakes.
+ * A shared reader of Dispatch, production Dispatch's for label-comments.ts, fetch-spec-sources.ts
+ * and rebuild.ts. `resolveDispatch` finds Dispatch through @legion/envoy-client, as the calling
+ * session does: `envoyConfigPath("command")` chooses envoy.json, or the environment supplies
+ * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE. It sends GET requests only. HTTP and
+ * the wait between tries are injected for tests.
  *
  * It does not use DispatchClient (@legion/envoy-client/dispatch-http): that client gives all its
  * requests one 60-second deadline from its construction, has no unpaged issue list and no issue
@@ -20,6 +20,7 @@ import type {
   IssueSummary,
   MessageRead,
 } from "@legion/contracts";
+import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
@@ -65,17 +66,20 @@ export interface DispatchCredentials {
 /**
  * Dispatch as the calling session finds it (`dispatchSettings` over the envoy.json that
  * `envoyConfigPath("command", env)` chooses, and the checkout's `.envoy/envoy.json` under `cwd`).
- * Throws `Dispatch is not configured: <why>` when no server or no token resolves. The message
+ * Rejects `Dispatch is not configured: <why>` when no server or no token resolves. The message
  * names the file or the variable that is missing, never a token.
  */
-export function resolveDispatch(env: DispatchEnvironment, cwd: string): DispatchCredentials {
+export async function resolveDispatch(
+  env: DispatchEnvironment,
+  cwd: string
+): Promise<DispatchCredentials> {
   let file: string;
   try {
     file = envoyConfigPath("command", env);
   } catch (error) {
     throw new Error(`Dispatch is not configured: ${messageFor(error)}`);
   }
-  const resolution = dispatchSettings(env, readEnvoyConfig(file, env, { cwd }));
+  const resolution = await dispatchSettings(env, await readEnvoyConfig(file, env, { cwd }));
   if (!resolution.enabled) {
     throw new Error(`Dispatch is not configured: ${resolution.error ?? resolution.notice}`);
   }
@@ -85,30 +89,63 @@ export function resolveDispatch(env: DispatchEnvironment, cwd: string): Dispatch
 /** How many times one read is tried before it fails. */
 const READ_TRIES = 6;
 /** The longest one request may take. */
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 /** The wait before try `n + 1` (n from 1): 1 s, 2 s, 4 s, and so on, at most 30 s. */
 export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
-/** True for a status that can change when the same request goes again: a rate limit or a 5xx. */
-export function transient(status: number): boolean {
-  return status === 429 || status >= 500;
+/**
+ * One GET of `url` at Dispatch, the request every reader of it sends. One deadline holds the
+ * credential and the read (60 s unless the caller gives another), the credential waiting on all
+ * of it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a pod's
+ * missing registration stops there, and one that hands over its live token leaves the read that
+ * reserve. Redirects are returned without following them, which would send the credential's
+ * headers to another address. The caller reads the body on the same deadline.
+ */
+export async function dispatchGet(
+  credential: RequestCredential,
+  fetchImpl: Fetch,
+  url: string,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return fetchImpl(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      ...(await credential.headers("GET", url, undefined, credentialDeadline(deadline, timeoutMs))),
+    },
+    redirect: "manual",
+    signal: deadline,
+  });
 }
 
-/** A GET-only client of production Dispatch's API. */
+/** A GET-only client of Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
   readonly #credential: RequestCredential;
   readonly #fetch: Fetch;
   readonly #sleep: Sleep;
+  readonly #timeoutMs: number;
 
-  constructor(credentials: DispatchCredentials, fetchImpl: Fetch, sleep: Sleep) {
+  constructor(
+    credentials: DispatchCredentials,
+    fetchImpl: Fetch,
+    sleep: Sleep,
+    timeoutMs = REQUEST_TIMEOUT_MS
+  ) {
     this.#base = credentials.url.replace(/\/+$/, "");
     this.#credential = credentials.credential;
     this.#fetch = fetchImpl;
     this.#sleep = sleep;
+    this.#timeoutMs = timeoutMs;
+  }
+
+  /** Read an encoded path with its query, relative to the configured server. */
+  get<T>(route: string): Promise<T> {
+    return this.#get(route);
   }
 
   /** `GET /api/v1/issues` with no query: every issue of every project, closed issues too, in one
@@ -164,36 +201,36 @@ export class ProductionDispatch {
     return answer as T[];
   }
 
-  /** One GET, tried again after a 429, a 5xx or a failed connection, the body's arrival included:
-   * a connection that fails after the headers is a failed connection too. Its errors name the
-   * path and the query, never the server or the token. */
-  async #get<T>(segments: readonly string[], query?: Record<string, string>): Promise<T> {
-    const shown = describe(segments, query);
+  /** One GET, tried again after an outage (`outage`: a 5xx, a 408 or a 429) or a failed
+   * connection, the body's arrival included: a connection that fails after the headers is a failed
+   * connection too. Its errors name the path and the query, never the server or the token. */
+  async #get<T>(route: string | readonly string[], query?: Record<string, string>): Promise<T> {
+    const shown = typeof route === "string" ? route : describe(route, query);
+    if (!shown.startsWith("/")) throw new Error("Dispatch GET requires a path starting with /");
     const url = new URL(`${this.#base}${shown}`);
     let last = "";
     for (let attempt = 1; attempt <= READ_TRIES; attempt++) {
       if (attempt > 1) await this.#sleep(backoffMs(attempt - 1));
       let response: Response;
+      try {
+        response = await dispatchGet(
+          this.#credential,
+          this.#fetch,
+          url.toString(),
+          this.#timeoutMs
+        );
+      } catch (error) {
+        last = `failed: ${messageFor(error)}`;
+        continue;
+      }
+      const { status } = response;
+      if (status >= 300 && status < 400 && status !== 304) {
+        // A failed cancellation does not make a redirect eligible for retry.
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`GET ${shown} answered ${status}; redirects are not followed`);
+      }
       let text: string;
       try {
-        // One deadline for the credential and the read, 60 s, the credential waiting on all of
-        // it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a
-        // pod's missing registration stops there, and one that hands over its live token leaves
-        // the read that reserve.
-        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        response = await this.#fetch(url.toString(), {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-            ...(await this.#credential.headers(
-              "GET",
-              url.toString(),
-              undefined,
-              credentialDeadline(deadline, REQUEST_TIMEOUT_MS)
-            )),
-          },
-          signal: deadline,
-        });
         text = await response.text();
       } catch (error) {
         last = `failed: ${messageFor(error)}`;
@@ -206,7 +243,7 @@ export class ProductionDispatch {
           throw new Error(`GET ${shown} answered ${response.status} with a body that is not JSON`);
         }
       }
-      if (transient(response.status)) {
+      if (outage(response.status)) {
         last = `answered ${response.status}`;
         continue;
       }
@@ -268,7 +305,7 @@ export function resolveExisting(absolute: string): string {
 }
 
 /**
- * The refusal of an `--out` inside a checkout, or undefined when `out` is outside every checkout.
+ * The refusal of an output directory inside a checkout, or undefined when it is outside every checkout.
  * Text from production Dispatch must never reach a commit, and jj records every file of its
  * working copy (the rule of rig.sh's SKILL_SCENARIOS_WORK check, extended to any checkout).
  */
@@ -276,7 +313,7 @@ export function outRefusal(out: string): string | undefined {
   const resolved = resolveExisting(path.resolve(out));
   const checkout = checkoutAbove(resolved);
   if (checkout === undefined) return undefined;
-  return `--out ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
+  return `Output directory ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
 }
 
 const RFC3339 =

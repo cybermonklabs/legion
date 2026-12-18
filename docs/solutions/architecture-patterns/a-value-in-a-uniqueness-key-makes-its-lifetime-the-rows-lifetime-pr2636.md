@@ -42,8 +42,7 @@ left the old one, stranding every session that had outlived the restart — one 
 revoke for ever because `enroll.Revoke` answers `ErrNotEnrollingCredential` when the enrolling
 credential is not the caller's, another through externally enrolled boxes whose renewer treats
 the not-live code as terminal. The chosen fix kept the identity key on disk so the subject is
-stable again, on the strength of a recorded human decision about where that key may live rather
-than a fresh judgement.
+stable again.
 
 The same keying made every TypeScript trade leave a `launcher_credentials` row and an audit row
 that nothing deletes, because that client makes a key per process *and* per session — one for each

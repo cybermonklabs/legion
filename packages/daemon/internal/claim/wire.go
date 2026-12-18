@@ -3,7 +3,10 @@ package claim
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // RegisterRequest is the first call an agent makes: the Oh My Pi plugin reads the boot token off
@@ -20,11 +23,12 @@ type RegisterRequest struct {
 }
 
 // RegisterResponse is what the agent learns about itself: the claim it holds, where it holds it,
-// the secret its later calls authenticate with, and the task agents its role's prompts dispatch,
-// which its capability report measures (LEGION-663). The secret is minted per registration and the
-// capability hash is persisted before the response is written, so a daemon that restarts one
-// instruction later still recognises this agent. A session that registers with the controller
-// capability holds no claim and gets api.ControllerRegisterResponse instead.
+// the secret its later calls authenticate with, the task agents its role's prompts dispatch,
+// which its capability report measures (LEGION-663), and the session it replaces, if any. The
+// secret is minted per registration and the capability hash is persisted before the response is
+// written, so a daemon that restarts one instruction later still recognises this agent. A session
+// that registers with the controller capability holds no claim and gets
+// api.ControllerRegisterResponse instead.
 type RegisterResponse struct {
 	ClaimToken Token  `json:"claimToken"`
 	Tree       string `json:"tree"`
@@ -35,6 +39,13 @@ type RegisterResponse struct {
 	// PromptAgents is the sorted names of every task agent the role's prompts dispatch; never
 	// null on the wire, so a role whose prompts name none answers an empty list.
 	PromptAgents []string `json:"promptAgents"`
+	// Replaces is the session this registration's session replaces: the session the claim
+	// abandoned when it last forgot one, where that is not the session registering now, no
+	// operator's release has freed it, and it was not another agent's than the one the claim
+	// records now. The session names it as `previous_session_id` in its Envoy role claim, so the
+	// Envoy listener hands it the unread messages of the session it replaces. Absent when the claim
+	// replaces none.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // ReadyRequest says the agent has finished booting and can be prompted. It is a separate call
@@ -71,17 +82,18 @@ type CapabilityRow struct {
 // ReadyForUpdateRequest is the worker's answer to its update round's ask: it has pushed
 // everything it wants kept, and the process holding this claim may now be replaced. The daemon
 // opens an update round over a pod whose configuration has drifted, and asks every claim of the
-// round, on its own role topic, to push and answer here. The round replaces the pod once every
-// claim it asks has answered and no turn runs, or at its bound (pod_update_grace_minutes)
-// whatever the claims answered, so an answer only brings the replacement forward. A role's own
-// push is what keeps its work: the disk the replacement deletes takes all work not pushed before
-// the pod goes, which is why the round's ask tells the worker to push every commit it wants kept
-// and to put scratch evidence on Dispatch before it answers. `Round` is the round the worker
+// round, on its own role topic, to do the steps of its update message (supervise.UpdateTask) and
+// answer here. The round replaces the pod once every claim it asks has answered, no turn runs and
+// no claim's activity report holds it (internal/daemon's roundEnd.holding), or at its bound
+// (pod_update_grace_minutes) whatever the claims answered, so an answer only brings the
+// replacement forward. A role's own push is what keeps its work: the disk the replacement deletes
+// takes all work not pushed before the pod goes, which is why every step that pushes work comes
+// before the answer in the round's ask (supervise.UpdateTask). `Round` is the round the worker
 // answers for, as the ask it read named it: an answer counts only for the round whose ask the
 // worker has in front of it, so the daemon refuses one that names any other round
 // (supervise.ErrForeignUpdateRound). `Head` is the commit the worker
 // reports as the head of its issue branch at `origin`, empty when the branch is not there (a
-// planner before its first push).
+// planner step that runs before the branch's first push).
 // The daemon records the worker's word and verifies nothing, exactly as
 // `api.HandoffCompleteRequest.Commit` is the worker's report of the commit it completed at.
 type ReadyForUpdateRequest struct {
@@ -109,6 +121,11 @@ const (
 	TurnClean   = "clean"
 	TurnRefused = "refused"
 )
+
+// TurnCodeCyberPolicy is the one class of a refused turn the daemon reads off its report
+// (TurnOutcomeRequest.Code): OpenAI refused the session's content for cyber policy. It is Oh My
+// Pi's own word for the class, the `code` its prompt_result carries for the same refusal.
+const TurnCodeCyberPolicy = fault.CyberPolicy
 
 // TurnOutcomeCaller is one of the two identities a turn outcome is reported under, and the type
 // of whichever one its body named (TurnOutcomeRequest.Caller). They are two types rather than
@@ -151,6 +168,32 @@ func (c BootCaller) named() bool { return c.BootToken != "" }
 // own place, and the run of refused turns the daemon derives is the same either way. Message is
 // what the provider said about a refusal, and is left out of a clean turn.
 //
+// HTTPStatus is the HTTP status the provider answered a refused turn with, where the producer's
+// provider library gives one: Oh My Pi's `errorStatus` on the assistant message that ended the
+// turn, the same field its prompt_result's `httpStatus` is copied from, and Claude Code's
+// `api_error_status`. It is 0 (absent) for a clean turn and for a refusal whose status cannot be
+// read, such as a content filter's. The daemon reads no status out of Message, and it takes a
+// number outside 100 to 599 as no status, with a warning that names it (api's turnOutcome).
+//
+// Unprompted says the turn ran no prompt the daemon sent: the plugin started it itself (a phase
+// reminder), another extension did (an Envoy message), or the host did (a background job's
+// result). No prompt result comes for such a turn, so the daemon judges it from this report alone
+// (supervise's turnOutcome). A turn the daemon's prompt ran leaves it false, and so does every
+// producer from before the field: that turn's prompt result judges a refusal of it, so a refused
+// report without the mark is never judged a second time, whichever of the two arrives first. A
+// clean report, marked or not, ends the claim's run of provider-error turns when no later turn's
+// report has reached the daemon before it.
+//
+// Code is the class the producer gave a refused turn, where it gives one: TurnCodeCyberPolicy, set
+// by pi-legion from Oh My Pi's own classifier (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`,
+// the same reading that sets a prompt_result's `code`), and nothing for every other refusal and
+// every clean turn. A Claude Code producer sends none. The daemon reads it off an Unprompted
+// report alone, before the status: such a refusal fails nothing, whatever the status, and is
+// named in the claim's run of provider-error turns unless the clean report of a later turn reached
+// the daemon first (supervise's unpromptedTurnEnded, cleanTurnAfter, classifyProviderError), since
+// the plugin has moved the session to the next model of its chain.
+// It takes any other word as no code, with a warning that names it (api's turnOutcome).
+//
 // The caller is exactly one of AgentCaller and BootCaller, embedded so that each is a shape of
 // its own on the wire as well as in Go (@legion/contracts' LegionTurnOutcomeRequest is the same
 // union).
@@ -161,6 +204,9 @@ type TurnOutcomeRequest struct {
 	Sequence   uint64 `json:"sequence"`
 	Outcome    string `json:"outcome"`
 	Message    string `json:"message,omitempty"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	Unprompted bool   `json:"unprompted,omitempty"`
+	Code       string `json:"code,omitempty"`
 }
 
 // Caller is the identity the body named, and false when it named both or neither: each says who
@@ -176,10 +222,22 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 }
 
 // TurnOutcomeResponse is what the daemon made of the report: the run of refused turns the claim's
-// reports now end with (RefusedRun), and whether this report took that run to the launch failure
-// limit and failed the claim. A producer acts on neither — its turn is over — but a pane's log
-// saying the daemon has counted three refusals in a row is the one place an operator sees the
-// count that failed the claim being made.
+// reports now end with (RefusedRun), counted up to the launch failure limit, which the daemon
+// answers each report with and which decides nothing. A producer acts on neither field — its turn
+// is over — but a pane's log saying the daemon has counted three refusals in a row is the one
+// place an operator sees the count being made.
+//
+// Failed is whether this report failed the claim. A run of refused turns fails no claim
+// (dispatch://INFRA-4508), so only one kind of report does: that of a turn that ran no prompt of
+// the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
+// cannot clear, a 4xx other than 401, 403, 408 and 429, and that the producer did not class as
+// OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once, as such
+// a prompt's result does; the workflow decides how to handle the failure. A refusal with that class
+// fails nothing, whatever its status; a daemon before this one failed the claim for it under cause
+// cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
+// run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror
+// (LegionTurnOutcomeResponse in packages/contracts/src/legion-api.ts); every other reader of
+// Failed points here.
 type TurnOutcomeResponse struct {
 	RefusedRun int  `json:"refusedRun"`
 	Failed     bool `json:"failed"`
@@ -229,10 +287,12 @@ func (w BackgroundWork) KnownKinds() []string {
 	return known
 }
 
-// PhaseActivity is when the reminder armed for the session's phase is due; NextReminderAt is null
-// when no armed reminder is still live, which a session whose phase has closed always reports.
-// Whether the phase is open is the daemon's own reading of the record (workflow's idlePhaseOpen),
-// not the session's to state.
+// PhaseActivity is when the reminder armed in the session is due; NextReminderAt is null when no
+// armed reminder is still live. The session keeps no model of the phase: whether a past-due wake
+// holds the pod is the daemon's own reading of the record, whose idle release holds a pod for it
+// only of a claim whose phase is open (workflow's idlePhaseOpen) and that owes that phase by the
+// owed answer's rule (record.PhaseOwed, read in workflow's IdleRelease), and the reminder asks the
+// daemon what the claim owes when its timer is due.
 type PhaseActivity struct {
 	NextReminderAt *time.Time `json:"nextReminderAt"`
 }
@@ -250,6 +310,9 @@ type Refusal struct {
 }
 
 func (r Refusal) Error() string { return r.Message }
+
+// RetiredClaimCode identifies a report refused because its claim has retired.
+const RetiredClaimCode = "CLAIM_RETIRED"
 
 var (
 	// InvalidBootToken: the token on the pane is unknown, already spent on another session, or
@@ -309,6 +372,50 @@ func SessionNameTooLong(what string, bytes int) Refusal {
 func SessionFileNotClean(file string) Refusal {
 	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
 		"the session file %q is not a clean path; a session file is the path of the file the agent writes, as filepath.Clean writes it: no `.` part, no `..` part but at the start of a relative path, and no doubled or trailing `/`", file)}
+}
+
+// SessionFileOutsideThePanesData refuses a registration whose session file stands under none of
+// dirs, the directories the pane's own harness keeps its data in, under a deployment whose panes
+// run as a Unix user of their own (`runtime.tmux.pane_user`): that user's HOME, the
+// XDG_DATA_HOME the pane is given, and, for a Claude Code claim, that claim's own Claude Code
+// directory and no other claim's (supervise's checkSessionNames, over the directories the
+// runtime that launched the claim names). A pane registers the path of the file its own agent
+// writes, and that file stands where that agent keeps its data; a path anywhere else is a file
+// of the daemon's own that the pane named — its legion.yaml, its ~/.pgpass, its NATS seed —
+// which the claim's next launch would otherwise carry into the pane user's own sessions
+// directory for it to read. It is a 400: the request names a file no agent of this pane wrote.
+// Nothing of the registration is recorded, so the claim keeps the session it records and the
+// daemon's record of a file outside these directories stays what it was, one from before the
+// deployment named a pane user.
+func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"the session file %q stands under none of the directories this pane keeps its own data in (%s); a pane registers the session file its own agent wrote",
+		file, NamedDirs(dirs))}
+}
+
+// SessionFileUnnamed refuses a registration that names no session file at all, under a
+// deployment whose panes run as a Unix user of their own (SessionFileOutsideThePanesData names
+// the same directories). Every harness the daemon launches writes its session as a file and
+// registers that path, so a registration without one records a claim the daemon could later
+// resume only by searching for its session id — and under a pane user it is exactly a claim
+// recording an id and no file that the daemon takes for one recorded before the deployment
+// named that user, and searches its own panes' sessions directories for. It is a 400, as
+// SessionFileOutsideThePanesData is; the route refuses an empty `ompSessionFile` before this
+// (api's register, which requires the field), so this is the supervisor's own guarantee.
+func SessionFileUnnamed(dirs []string) Refusal {
+	return Refusal{Status: http.StatusBadRequest, Message: fmt.Sprintf(
+		"this registration names no session file; a pane registers the session file its own agent wrote, under %s", NamedDirs(dirs))}
+}
+
+// NamedDirs is how a refusal names a list of directories: each as it stands, in the order given,
+// the last joined with `or`. The refusals here name the directories a pane keeps its own data
+// in, and the launch's own refusal of a session it found in none of its sessions directories
+// (internal/runtime/tmux) names those, so both read one join.
+func NamedDirs(dirs []string) string {
+	if len(dirs) < 2 {
+		return strings.Join(dirs, "")
+	}
+	return strings.Join(dirs[:len(dirs)-1], ", ") + " or " + dirs[len(dirs)-1]
 }
 
 // SessionNameUnheldRefusal refuses a claim that records a session name the daemon cannot hold: one

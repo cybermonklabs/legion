@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,19 +18,23 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
-func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
+// loadAskEditsByAsk reads every rewording of each listed ask back from its ask.edited events,
+// oldest first, keyed by ask id; an ask never edited gets an empty slice. It reads the events
+// askEventsSource gives, so a read at a cut reads each ask's events through that ask's own index.
+func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
+	from, filter := askEventsSource(ctx)
 	rows, err := q.Query(ctx, `
-		select payload->>'id', payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = any($1::text[])
-		order by payload->>'id', id
+		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+		from `+from+`
+		where e.type = 'ask.edited' and `+filter+`
+		order by e.payload->>'id', e.id
 	`, askIDs)
 	if err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
+		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -36,22 +42,32 @@ func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []stri
 		var previous, editedBy []byte
 		var at time.Time
 		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan inbox ask edit: %w", err)
+			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit previous: %w", err)
+		edit, err := askEditOf(previous, editedBy, at)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
 		edits[askID] = append(edits[askID], edit)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
+		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	return edits, nil
+}
+
+// askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
+// replaced, who edited, and when.
+func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
+	var edit model.AskEdit
+	if err := json.Unmarshal(previous, &edit.Previous); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
+	}
+	if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)
+	}
+	edit.At = timestampValue(at)
+	return edit, nil
 }
 
 func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
@@ -90,14 +106,15 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // open ask and can have none, so a caller that does want them (an issue's ask list asked for a
 // thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
 // Inbox load scan `events` for answers that cannot exist. It reads on the pool, never inside a
-// transaction, because the reach read ends with a listener call (loadAskReaches).
-func (s *server) loadAskThreads(ctx context.Context, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+// transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
+// blocks are read for who.
+func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
 		threads[askID] = askThread{
 			Replies:   []shapedComment{},
 			Edits:     []askEditRead{},
-			Answers:   []model.AskAnswerWithTree{},
+			Answers:   []displaymodel.AskAnswerWithTree{},
 			Followers: []model.AskFollower{},
 		}
 	}
@@ -106,11 +123,11 @@ func (s *server) loadAskThreads(ctx context.Context, askIDs []string, reader *di
 	}
 
 	q := s.deps.Store.Pool
-	replies, err := s.loadInboxAskReplyChains(ctx, q, askIDs)
+	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
 	if err != nil {
 		return nil, err
 	}
-	edits, err := s.loadInboxAskEdits(ctx, q, askIDs)
+	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -145,10 +162,17 @@ func (s *server) loadAskThreads(ctx context.Context, askIDs []string, reader *di
 // with a null holder and never fails the read, since the ask itself was read. A route whose
 // holder has missed its heartbeats reads holder_unresponsive, naming that holder: the ask still
 // reaches it, since what is sent to it waits for it.
+//
+// A read at a cut, which ctx carries, reads the claimant and the route at the cut and no roster,
+// which keeps no past state: each reach holds no status and no holder, and the answer leaves both
+// out where the ask has a route (leaveOutRouteReach).
 func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[string]askReach, error) {
 	reaches, err := scanAskReaches(ctx, s.deps.Store.Pool, askIDs)
 	if err != nil {
 		return nil, err
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return reaches, nil
 	}
 	routed := false
 	for _, reach := range reaches {
@@ -200,8 +224,8 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 }
 
 // loadInboxAskReplyChains groups inboxAskReplyChainsQuery's rows by the ask each belongs to,
-// preserving the query's order within a thread.
-func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, askIDs []string) (map[string][]model.Comment, error) {
+// preserving the query's order within a thread, each reply's block read for who.
+func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
@@ -231,7 +255,7 @@ func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, askIDs 
 	for index := range comments {
 		unhydrated[index] = comments[index].comment
 	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, unhydrated)
+	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
 	}

@@ -44,36 +44,49 @@ var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscriptio
 // handler falls behind and drops none under any load the lane meets, while the buffer it may grow
 // to stays bounded. It connects as Connect does, as the NATS user, through the proxy and under the
 // remote-NATS rule the environment names, and it reconnects, re-subscribes and applies the limits
-// again on its own.
+// again on its own. options reach that connect: cmd/listener passes its start's credential wait
+// (WithCredentialWait), so the lane's connect waits out a refusal of the credential under the
+// listener's start bound, and each connect a refused queue group makes below takes it as well.
 //
 // It subscribes in the shared queue group RoleLaneQueue, so NATS hands each role message to one
 // listener of all of them. A server whose grant predates that group refuses the subscription,
 // before the flush's PONG, and nats.go records the refusal as the connection's last error: the lane
-// then logs it once and subscribes in its machine's group, ListenerQueue(machineID), on a new
-// connection, as listeners did before. It returns the client, once NATS has accepted the
-// subscription, and the queue group it subscribed in.
+// then logs it once, to the logger its client writes to (WithLogger), and subscribes in its
+// machine's group, ListenerQueue(machineID), on a new connection, as listeners did before. It
+// returns the client, once NATS has accepted the subscription, and the queue group it subscribed
+// in. The client's later sends of a refused subscription take the same order
+// (Client.ResendRefusedCore, coreQueues): the shared group, then the machine's, so a reload that
+// takes only the shared group's grant away leaves the lane in the machine's group, as a start
+// would.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
+	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
+	// The options are read once here: openRoleLane reads them again for the client it builds, and
+	// the refusal below is logged before there is a client to read a logger from.
+	logger := parseConnectOptions(options).logger
 	client, err := openRoleLane(urls, RoleLaneQueue, handler, options)
 	if err == nil {
+		client.coreQueues = queues
 		return client, RoleLaneQueue, nil
 	}
 	if !errors.Is(err, errRoleLaneRefused) {
 		return nil, "", err
 	}
 	queue := ListenerQueue(machineID)
-	slog.Warn("envoy role lane: the NATS user may not subscribe in the shared queue group; subscribing in the machine's",
+	logger.Warn("envoy role lane: the NATS user may not subscribe in the shared queue group; subscribing in the machine's",
 		slog.String("refused_queue", RoleLaneQueue),
 		slog.String("queue", queue),
 		slog.String("error", err.Error()))
 	if client, err = openRoleLane(urls, queue, handler, options); err != nil {
 		return nil, "", err
 	}
+	client.coreQueues = queues
 	return client, queue, nil
 }
 
 // openRoleLane connects a role-lane client and subscribes it in queue (ConnectRoleLane). A refusal
 // of that very subscription wraps errRoleLaneRefused; any other error the connection recorded by
-// the flush is returned as it is. The client is closed on every error.
+// the flush is returned as it is. The flush waits up to the client's request wait, nats.go's 10 s
+// for a client that set none (flushWithinRequestWait). The client is closed on every error.
 func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption) (*Client, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {
@@ -92,9 +105,9 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 		client.Close()
 		return nil, fmt.Errorf("subscribe: %w", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.flushWithinRequestWait(client.Conn, fmt.Sprintf("the role lane's subscription to %s in queue group %q", subject, queue)); err != nil {
 		client.Close()
-		return nil, fmt.Errorf("flush: %w", err)
+		return nil, err
 	}
 	if after := client.Conn.LastError(); !sameError(after, before) {
 		client.Close()

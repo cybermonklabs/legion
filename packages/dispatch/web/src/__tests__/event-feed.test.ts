@@ -1,23 +1,30 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
+import { subscribeReload } from "../api/event-compatibility";
 import {
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
   prependEventToLog,
+  useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
+import { issueMapQuery } from "../api/issue-map";
+import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
+  agentMessagesQuery,
   architectureSourcesQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
   issueQuery,
+  issueResultsQuery,
   issueStepsQuery,
+  listingFirstPageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -33,6 +40,7 @@ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/ty
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
   blockQuery,
@@ -42,12 +50,17 @@ import {
   messageQuery,
 } from "../features/refs/reference-target";
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 // The page every rule is read against: one read of each family a Dispatch tab holds, under the
 // key its own reader builds, for issue CORE-1 (child of CORE-0, grandchild of CORE-00) and for
 // what sits beside it. A rule is what an event marks stale here, through the real scheduler.
 const READS = {
-  // The work under one priority, as a scoped issues table reads it: the Priorities page's open
-  // row and the priority's own page.
+  // The work under one priority, as a scoped issues table reads it: the priority's own page.
   advancesWork: { key: advancesIssuesQuery({ advances: "linkage-closure" }, true).queryKey },
   // A fault list of the Priorities page: the work under any priority standing in backlog or
   // icebox, with its move there, as that page's Issues table reads it.
@@ -67,6 +80,9 @@ const READS = {
   // The work under another priority, which a delete of linkage-closure leaves where it is.
   otherAdvancesWork: { key: advancesIssuesQuery({ advances: "oss-verify" }, true).queryKey },
   agentsPicker: { key: ["agents", "issue-picker"] },
+  // The Agents page's conversation with session planner, which lists the issue messages aimed at
+  // it.
+  agentConversation: { key: agentMessagesQuery("planner").queryKey },
   answers: { key: ["me", "answers"] },
   architecture: { key: ["architecture", "CORE"] },
   ask: { key: askQuery("ask-1").queryKey },
@@ -92,6 +108,10 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
+  // The issue's decisions: its Decisions view reads them under this key with a query of its own
+  // (`DecisionsPanel.tsx`), and its outline, the margin beside its spec and the spec's marks
+  // through `issueDecisionsQuery`.
+  decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
     data: { edges: [], node: { id: "ask-7", kind: "ask" } },
@@ -113,6 +133,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
+  grandparentMap: { key: issueMapQuery("CORE-00").queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -122,6 +143,9 @@ const READS = {
   },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
+  // The map of CORE-1's tree, which its Children tab draws above its list of children: its cards
+  // are CORE-1's children and grandchildren, so an event of one of them moves it.
+  map: { key: issueMapQuery("CORE-1").queryKey },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
@@ -145,14 +169,25 @@ const READS = {
   otherIssueMessage: { key: messageQuery("CORE-9", "message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
-  // Another block of CORE-1's spec, which a link elsewhere on the page names.
+  // CORE-9's checks and results, which its Verification tab reads.
+  otherResults: { key: issueResultsQuery("CORE-9").queryKey },
+  // Another block of CORE-1's spec, which a link elsewhere on the page names. A block of a
+  // document belongs to it (`parent`), as the server answers every one.
   otherSpecBlock: {
-    data: { edges: [], node: { id: "CORE-1/spec#outro", kind: "block" } },
+    data: {
+      edges: [],
+      node: {
+        id: "CORE-1/spec#outro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-outro").queryKey,
   },
   // Another issue's step records, which the Steps tab of CORE-9 reads.
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
+  parentMap: { key: issueMapQuery("CORE-0").queryKey },
   // CORE-1 is CORE-0's child: CORE-0's panel lists the `child_of` edge from it.
   parentPanel: {
     data: {
@@ -170,24 +205,47 @@ const READS = {
   priorityHistory: { key: priorityHistoryQuery("linkage-closure").queryKey },
   prioritySummary: { key: prioritySummaryQuery().queryKey },
   projectDefaultAssignees: { key: projectDefaultAssigneesQuery().queryKey },
-  projectInbox: { key: ["inbox", "CORE"] },
   projectList: { key: projectIssuesQuery("CORE", []).queryKey },
   projects: { key: projectsQuery().queryKey },
-  referencePicker: { key: ["issues", "CORE"] },
+  // The names `referenceTargetsQuery` keeps under the set of references it was asked for.
+  referenceTargets: {
+    key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
+  },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
   replies: { key: myRepliesCountQuery().queryKey },
+  // CORE-1's checks and results, which its Verification tab reads.
+  results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
+  // An answer the search palette keeps under the words typed and the request it sent: the
+  // keystroke's keyword leg, with no chip set (`useTieredSearch.ts`, `SearchRequest`).
+  searchAnswer: { key: ["search", "zarquon", { keywords_only: true }] },
   // A block of CORE-1's spec, read by a link to it (its panel shares the key) and, pinned to
   // version 2, by another link.
   specBlock: {
-    data: { edges: [], node: { id: "CORE-1/spec#intro", kind: "block" } },
+    data: {
+      edges: [],
+      node: {
+        id: "CORE-1/spec#intro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-intro").queryKey,
   },
   specBlockPinned: {
-    data: { edges: [], node: { id: "CORE-1/spec#intro", kind: "block" } },
+    data: {
+      edges: [],
+      node: {
+        id: "CORE-1/spec#intro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-intro@v2").queryKey,
   },
+  // CORE-1's spec itself, as its document page reads it (`ProofDocument`).
+  specDocument: { key: ["artifact", "artifact-3"] },
   // CORE-1's spec, one document, opened on two spellings of its address.
   specPanel: {
     data: { edges: [], node: { id: "artifact-3", kind: "artifact" } },
@@ -201,7 +259,7 @@ const READS = {
   steps: { key: issueStepsQuery("CORE-1").queryKey },
   summary: { key: issueSummaryQuery("CORE-1").queryKey },
   // The Reply-thread card's reads (`askThreadQuery`, `GET /asks/{id}`), each cut to the fields
-  // the rules read: an open question on CORE-1 nobody handed on, one handed on, one answered, an
+  // the rules read: an open question on CORE-1 with no explicit recipient, one with one, one answered, an
   // open one on CORE-9, one on another project's issue, and one on a project document of CORE and
   // of another project.
   thread: {
@@ -251,6 +309,7 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
@@ -291,7 +350,7 @@ function dataFor(name: ReadName, page: PageOptions): unknown {
   if (name === "pinned") {
     return page.pinned ? [{ key: "CORE-1" }] : [{ key: "CORE-5" }];
   }
-  if (name === "inbox" || name === "projectInbox") {
+  if (name === "inbox") {
     if (page.inboxRows !== undefined) return page.inboxRows;
     return page.inboxHolds
       ? [
@@ -376,6 +435,8 @@ function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
     key: "CORE-1",
     parent: "CORE-0",
     priority: 1,
+    resolved_priority: 1,
+    priority_from: null,
     project: "CORE",
     status: "in_progress",
     title: "Ship the release",
@@ -384,6 +445,24 @@ function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 const documentOwner = { artifact_id: "artifact-1", issue_key: null, project: "CORE" } as const;
+
+/** The outbox's `role.undelivered` on one owner, CORE-1 unless `owner` names another: written as
+ *  a system actor, so it wakes nobody. */
+function roleUndelivered(owner: Partial<DispatchEvent> = {}): DispatchEvent {
+  return event(
+    "role.undelivered",
+    {
+      dropped_at: "2026-10-26T03:00:00Z",
+      event_id: 11,
+      event_type: "comment.created",
+      keeps: 3,
+      kept_at: "2026-10-26T02:00:00Z",
+      reason: "expired",
+      role: "reviewer",
+    },
+    { actor: { id: "dispatch-outbox", kind: "system" }, notify: false, ...owner }
+  );
+}
 
 interface Rule {
   readonly event: DispatchEvent;
@@ -405,11 +484,9 @@ const rules: Record<string, Rule> = {
         "projectList",
         "labelledProjectList",
         "summary",
-        "referencePicker",
         "agentsPicker",
         "pinned",
         "inbox",
-        "projectInbox",
         "parent",
         "grandparent",
         "referencesTab",
@@ -437,7 +514,7 @@ const rules: Record<string, Rule> = {
       event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
       page: { inboxHolds: false, pinned: false, threadsHold: false, treeLists: "nowhere" },
       refreshes: ["summary"],
-      spares: ["pinned", "inbox", "projectInbox", "inboxThreads", "architecture", "components"],
+      spares: ["pinned", "inbox", "inboxThreads", "architecture", "components"],
     },
   "a retitle refreshes the Architecture page that lists the issue as unassigned": {
     event: event("issue.updated", issue({ ancestors: [], changed: ["title"] })),
@@ -460,7 +537,6 @@ const rules: Record<string, Rule> = {
         "pinned",
         "components",
         "architecture",
-        "referencePicker",
         "agentsPicker",
         "priorities",
         "prioritySummary",
@@ -471,7 +547,6 @@ const rules: Record<string, Rule> = {
       ],
       spares: [
         "inbox",
-        "projectInbox",
         "projects",
         "unrelatedDetail",
         "replies",
@@ -500,11 +575,9 @@ const rules: Record<string, Rule> = {
       "summary",
       "pinned",
       "inbox",
-      "projectInbox",
       "projects",
       "components",
       "architecture",
-      "referencePicker",
       "agentsPicker",
     ],
     spares: ["unrelatedDetail", "replies", "parentPanel", "referencesTab", "parentSummary"],
@@ -523,7 +596,7 @@ const rules: Record<string, Rule> = {
     page: { inboxHolds: false },
     // The close is the merge's end, which the merge step's record comes with.
     refreshes: ["detail", "parent", "summary", "projects", "replies", "agentsPicker", "steps"],
-    spares: ["inbox", "projectInbox", "unrelatedDetail", "otherSteps"],
+    spares: ["inbox", "unrelatedDetail", "otherSteps"],
   },
   "a close that moves someone else's Replies leaves the viewer's alone": {
     event: event(
@@ -539,6 +612,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["inbox", "projects"],
     spares: ["replies"],
   },
+  // Moving CORE-1 can change its approval gate, and the Inbox caches its open ask.
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
     event: event(
       "issue.updated",
@@ -558,8 +632,9 @@ const rules: Record<string, Rule> = {
       "prioritySummary",
       "advancesWork",
       "parkedWork",
+      "inbox",
     ],
-    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "inbox", "pinned"],
+    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
@@ -572,7 +647,6 @@ const rules: Record<string, Rule> = {
       "detail",
       "unrelatedDetail",
       "summary",
-      "referencePicker",
       "agentsPicker",
       "pinned",
       "inbox",
@@ -596,12 +670,42 @@ const rules: Record<string, Rule> = {
         "projects",
         "grandparent",
         "unrelatedDetail",
-        "referencePicker",
         "agentsPicker",
         "components",
         "steps",
       ],
     },
+  "a resolved_priority-only issue event refreshes its detail, Inbox ask rows and Inbox thread rows":
+    {
+      event: event(
+        "issue.updated",
+        issue({
+          ancestors: ["CORE-0", "CORE-00"],
+          changed: ["resolved_priority"],
+          priority: null,
+          resolved_priority: 0,
+          priority_from: "CORE-0",
+        }),
+        { notify: false }
+      ),
+      refreshes: ["detail", "inbox", "inboxThreads"],
+      spares: ["unrelatedDetail", "otherProjectList"],
+    },
+  "a priority_from-only issue event refreshes the Inbox rows that name the new source": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: ["CORE-0", "CORE-00"],
+        changed: ["priority_from"],
+        priority: null,
+        resolved_priority: 0,
+        priority_from: "CORE-00",
+      }),
+      { notify: false }
+    ),
+    refreshes: ["detail", "inbox", "inboxThreads"],
+    spares: ["unrelatedDetail", "otherProjectList"],
+  },
   "a write of any field refreshes every ancestor's children, which show the subtree's newest activity":
     {
       event: event(
@@ -622,7 +726,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
-  // An assignee write moves the questions nobody has handed on from one person to another, and
+  // An assignee write moves the questions without explicit recipients from one person to another, and
   // every reader's Inbox read holds every open question of the issue, so a test against the rows
   // she holds finds every list it moves. An Inbox holding no row of the issue has nothing to move
   // whoever the event names - nobody, as a server mid-deploy writes it, or the reader herself -
@@ -631,7 +735,7 @@ const rules: Record<string, Rule> = {
     event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
     page: { inboxHolds: false },
     refreshes: ["detail", "replies"],
-    spares: ["inbox", "projectInbox", "summary", "pinned"],
+    spares: ["inbox", "summary", "pinned"],
   },
   "an assignee move naming the viewer leaves an Inbox that lists no row of the issue alone": {
     event: event(
@@ -640,7 +744,7 @@ const rules: Record<string, Rule> = {
     ),
     page: { inboxHolds: false },
     refreshes: ["detail", "replies"],
-    spares: ["inbox", "projectInbox", "summary", "pinned"],
+    spares: ["inbox", "summary", "pinned"],
   },
   "an assignee move between two other people leaves an Inbox that lists no row of the issue alone":
     {
@@ -650,7 +754,7 @@ const rules: Record<string, Rule> = {
       ),
       page: { inboxHolds: false, threadsHold: false },
       refreshes: ["detail"],
-      spares: ["inbox", "projectInbox", "replies", "inboxThreads"],
+      spares: ["inbox", "replies", "inboxThreads"],
     },
   "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
     {
@@ -676,7 +780,31 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail"],
     spares: ["advancesWork", "parkedWork", "priorities", "prioritySummary"],
   },
-  "a new issue refreshes its ancestors' rollups and the pickers, not every detail or the project counts":
+  // No rule reads the due date: its write refreshes what every write of the issue does - its own
+  // detail and its ancestors', and its project's lists - and nothing that draws no due date.
+  "an issue.updated whose changed names only due_date refreshes the issue and its project's lists and no Inbox row":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: ["CORE-0"], changed: ["due_date"], due_date: "2026-12-03" })
+      ),
+      refreshes: ["detail", "parent", "projectList", "labelledProjectList"],
+      spares: [
+        "inbox",
+        "inboxThreads",
+        "replies",
+        "unrelatedDetail",
+        "otherProjectList",
+        "summary",
+        "pinned",
+        "projects",
+        "agentsPicker",
+        "priorities",
+        "advancesWork",
+        "components",
+      ],
+    },
+  "a new issue refreshes its ancestors' rollups and the Agents page's issue picker, not every detail or the project counts":
     {
       event: event(
         "issue.created",
@@ -689,7 +817,6 @@ const rules: Record<string, Rule> = {
         "detail",
         "parent",
         "summary",
-        "referencePicker",
         "agentsPicker",
         "components",
         "architecture",
@@ -722,16 +849,27 @@ const rules: Record<string, Rule> = {
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
   },
-  "a claim refreshes the issue, its collaborators, its steps and its project list only": {
-    event: event("issue.claimed", {
-      claim: { actor: { id: "planner", kind: "session" }, at: "2026-10-26T00:00:00Z" },
-      key: "CORE-1",
-      reason: "claimed",
-      status: "in_progress",
-    }),
-    refreshes: ["collaborators", "detail", "log", "projectList", "steps"],
-    spares: ["summary", "pinned", "inbox", "referencePicker", "projects", "replies", "userState"],
-  },
+  "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
+    {
+      event: event("issue.claimed", {
+        ancestors: ["CORE-0", "CORE-00"],
+        claim: { actor: { id: "planner", kind: "session" }, at: "2026-10-26T00:00:00Z" },
+        key: "CORE-1",
+        reason: "claimed",
+        status: "in_progress",
+      }),
+      refreshes: [
+        "collaborators",
+        "detail",
+        "grandparentMap",
+        "log",
+        "map",
+        "parentMap",
+        "projectList",
+        "steps",
+      ],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedMap"],
+    },
   "a release refreshes the issue's steps, since a role's run ended": {
     event: event("issue.released", { claim: null, key: "CORE-1" }),
     refreshes: ["detail", "steps"],
@@ -742,6 +880,17 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log"],
     spares: ["steps", "collaborators"],
   },
+  "a change of the role holders refreshes the issue's log and its collaborators, and no step": {
+    event: event("issue.role_holders_changed", {
+      holders: [{ recorded_at: "2026-11-25T18:06:17Z", role: "architect", session: "session-b" }],
+      key: "CORE-1",
+      previous_holders: [
+        { recorded_at: "2026-11-25T00:34:14Z", role: "architect", session: "session-a" },
+      ],
+    }),
+    refreshes: ["collaborators", "detail", "log", "projectList"],
+    spares: ["steps", "summary", "pinned", "inbox", "projects"],
+  },
   "a person's edit notice refreshes the issue's log only, since each edit's version refreshed the rest":
     {
       event: event("artifact.human_edited", {
@@ -750,7 +899,7 @@ const rules: Record<string, Rule> = {
         to_version: 7,
       }),
       refreshes: ["detail", "log", "projectList"],
-      spares: ["summary", "pinned", "inbox", "referencePicker", "projects", "replies", "userState"],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState"],
     },
   "a recorded handoff refreshes the issue's handoff list, its steps and its log, and no rollup": {
     event: event("handoff.recorded", { handoff_id: "handoff-1", phase: "implement", version: 2 }),
@@ -773,6 +922,17 @@ const rules: Record<string, Rule> = {
     event: event("message.created", { id: "message-2", thread_logins: ["alice"] }),
     refreshes: ["detail", "log", "message", "rootMessage", "conversationMessages", "replies"],
     spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
+  },
+  "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
+    event: event("message.withdrawn", {
+      message_id: "message-2",
+      session_id: "planner",
+      target: "role:planner",
+      attempt: 2,
+      turn_id: "turn-1",
+    }),
+    refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
   },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
@@ -802,11 +962,11 @@ const rules: Record<string, Rule> = {
       thread_logins: [],
     }),
     refreshes: ["comment", "rootComment", "comments"],
-    spares: ["inbox", "projectInbox", "ask", "asks", "answers", "replies", "steps"],
+    spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
   },
-  "a reply on an ask refreshes the ask, its Inbox row and the answers page": {
+  "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
-    refreshes: ["ask", "inbox", "projectInbox", "asks", "answers"],
+    refreshes: ["ask", "inbox", "asks", "answers"],
     spares: ["projects", "pinned"],
   },
   "an ask opening refreshes the Inbox, the project counts and the pinned row": {
@@ -842,7 +1002,7 @@ const rules: Record<string, Rule> = {
     }),
     page: { inboxHolds: false },
     refreshes: ["otherAsk"],
-    spares: ["inbox", "projectInbox"],
+    spares: ["inbox"],
   },
   "a citation of a project document's ask refreshes that ask's panel": {
     event: event("comment.edited", {
@@ -918,7 +1078,9 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every count and every panel":
+  // A server written before `references_changed_truncated_kinds`, which came with the document
+  // and block kinds, counted issues and asks alone.
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
@@ -926,11 +1088,12 @@ const rules: Record<string, Rule> = {
         "parent",
         "issuePanel",
         "unrelatedPanel",
-        "documentPanel",
-        "specBlock",
+        "ask",
+        "otherAsk",
+        "askPanel",
         "inbox",
       ],
-      spares: ["projects"],
+      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -946,16 +1109,7 @@ const rules: Record<string, Rule> = {
       "unrelatedDetail",
       "unrelatedPanel",
     ],
-    spares: [
-      "parent",
-      "issuePanel",
-      "inbox",
-      "projectInbox",
-      "asks",
-      "askPanel",
-      "docAsks",
-      "specBlock",
-    ],
+    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
   },
   "an event that cut only issues refreshes every issue detail and issue panel": {
     event: event("message.created", {
@@ -980,34 +1134,36 @@ const rules: Record<string, Rule> = {
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["ask"],
     }),
-    refreshes: [
-      "ask",
-      "otherAsk",
-      "asks",
-      "docAsks",
-      "inbox",
-      "projectInbox",
-      "askPanel",
-      "docAskPanel",
-    ],
+    refreshes: ["ask", "otherAsk", "asks", "docAsks", "inbox", "askPanel", "docAskPanel"],
     spares: ["unrelatedDetail", "parent", "issuePanel", "documentPanel", "docBlocks", "specBlock"],
   },
-  "an event that cut only blocks refreshes every block read and every document panel": {
-    event: event("message.created", {
-      id: "message-2",
-      references_changed_truncated: true,
-      references_changed_truncated_kinds: ["block"],
-    }),
-    refreshes: ["specBlock", "specBlockPinned", "otherSpecBlock", "specPanel", "documentPanel"],
-    spares: ["unrelatedDetail", "issuePanel", "inbox", "askPanel", "docAsks", "docBlocks"],
-  },
+  "an event that cut only blocks refreshes every block read of a document and every document panel, and no block of a comment or message":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed_truncated: true,
+        references_changed_truncated_kinds: ["block"],
+      }),
+      refreshes: ["specBlock", "specBlockPinned", "otherSpecBlock", "specPanel", "documentPanel"],
+      spares: [
+        "unrelatedDetail",
+        "issuePanel",
+        "inbox",
+        "askPanel",
+        "docAsks",
+        "docBlocks",
+        "commentBlock",
+        "otherCommentBlock",
+        "messageBlock",
+      ],
+    },
   "an event that cut a kind this build does not know refreshes every count and every panel": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["component"],
     }),
-    refreshes: ["unrelatedDetail", "issuePanel", "documentPanel", "specBlock", "inbox"],
+    refreshes: ["unrelatedDetail", "ask", "issuePanel", "documentPanel", "specBlock", "inbox"],
     spares: ["projects"],
   },
   "the viewer's pin in another tab refreshes the pinned list": {
@@ -1017,7 +1173,7 @@ const rules: Record<string, Rule> = {
       { issue_key: null }
     ),
     refreshes: ["userState", "pinned"],
-    spares: ["inbox", "projectInbox", "detail"],
+    spares: ["inbox", "detail"],
   },
   "the viewer's read mark in another tab leaves the pinned list alone": {
     event: event(
@@ -1039,7 +1195,7 @@ const rules: Record<string, Rule> = {
       { changed: ["snoozed"], login: "alice" },
       { issue_key: null }
     ),
-    refreshes: ["userState", "inbox", "projectInbox"],
+    refreshes: ["userState", "inbox"],
     spares: ["pinned", "detail", "replies"],
   },
   "the viewer's snooze refreshes the Inbox reads whatever rows they hold": {
@@ -1049,13 +1205,13 @@ const rules: Record<string, Rule> = {
       { issue_key: null }
     ),
     page: { inboxHolds: false },
-    refreshes: ["userState", "inbox", "projectInbox"],
+    refreshes: ["userState", "inbox"],
     spares: ["pinned"],
   },
   "another person's snooze refreshes nothing": {
     event: event("user_state.updated", { changed: ["snoozed"], login: "bob" }, { issue_key: null }),
     refreshes: [],
-    spares: ["userState", "inbox", "projectInbox"],
+    spares: ["userState", "inbox"],
   },
   "another person's state write refreshes nothing": {
     event: event(
@@ -1070,6 +1226,13 @@ const rules: Record<string, Rule> = {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
     refreshes: ["summary", "detail"],
     spares: ["projects", "inbox", "docSummary", "parentSummary"],
+  },
+  "the upload of a document of the issue leaves the issue's decisions alone": {
+    event: event("artifact.created", {
+      artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
+    }),
+    refreshes: ["summary", "detail"],
+    spares: ["decisions"],
   },
   "a version of a project document refreshes that document's summary and page alone": {
     event: event("artifact.version", { artifact_id: "artifact-1", name: "Plan" }, documentOwner),
@@ -1087,6 +1250,11 @@ const rules: Record<string, Rule> = {
   },
   "an edit of a comment a project document owns refreshes that document's panel": {
     event: event("comment.edited", { anchor: null, ask_id: null, id: "comment-1" }, documentOwner),
+    refreshes: ["documentPanel", "comment"],
+    spares: ["specPanel", "issuePanel", "inbox"],
+  },
+  "a delete of a comment a project document owns refreshes that document's panel": {
+    event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }, documentOwner),
     refreshes: ["documentPanel", "comment"],
     spares: ["specPanel", "issuePanel", "inbox"],
   },
@@ -1148,14 +1316,82 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment"],
     spares: ["documentPanel"],
   },
-  "a repository mapping refreshes every issue detail": {
+  // A retained event no build writes now: a project's default repository is on the project, so an
+  // event an earlier build stored moves no read.
+  "a retained settings.repo_project.updated refreshes nothing": {
     event: event(
       "settings.repo_project.updated",
       { deleted: false, mapping: { default: true, project: "CORE", repo: "acme/widgets" } },
       { issue_key: null }
     ),
-    refreshes: ["detail", "unrelatedDetail", "projects", "projectList"],
-    spares: ["inbox", "pinned"],
+    refreshes: [],
+    spares: ["detail", "unrelatedDetail", "projects", "projectList", "inbox", "pinned"],
+  },
+  // The outbox's report that an event's copy for a role reached no session moves only its
+  // owner's log: an issue's, which the page reads; a project document's, which takes the
+  // document's path; and a project's, which no page reads.
+  "a role.undelivered on an issue refreshes its detail, its log and its project list alone": {
+    event: roleUndelivered(),
+    refreshes: ["detail", "log", "projectList"],
+    spares: [
+      "unrelatedDetail",
+      "parent",
+      "summary",
+      "projects",
+      "inbox",
+      "pinned",
+      "otherProjectList",
+      "steps",
+      "collaborators",
+      "referencesTab",
+    ],
+  },
+  "a role.undelivered on a project document refreshes that document's page and no issue read": {
+    event: roleUndelivered(documentOwner),
+    refreshes: ["documentPage"],
+    spares: [
+      "otherDocumentPage",
+      "docSummary",
+      "detail",
+      "log",
+      "projectList",
+      "inbox",
+      "projects",
+    ],
+  },
+  "a role.undelivered on a project refreshes nothing": {
+    event: roleUndelivered({ artifact_id: null, issue_key: null }),
+    refreshes: [],
+    spares: [
+      "detail",
+      "unrelatedDetail",
+      "log",
+      "projectList",
+      "projects",
+      "inbox",
+      "documentPage",
+    ],
+  },
+  // A session following or leaving a comment thread moves no read the dashboard draws: no read
+  // lists a thread's followers, so it is a line in its issue's log.
+  "a thread follower change on an issue refreshes its detail, its log and its project list alone": {
+    event: event("thread.follower_removed", {
+      by: { id: "planner", kind: "session" },
+      comment_id: "comment-1",
+      session_id: "planner",
+    }),
+    refreshes: ["detail", "log", "projectList"],
+    spares: [
+      "comment",
+      "unrelatedDetail",
+      "projects",
+      "inbox",
+      "pinned",
+      "otherProjectList",
+      "steps",
+      "collaborators",
+      "referencesTab",
+    ],
   },
   // The Inbox's thread rows, by the event that moves each of them.
   "an issue-less message.created naming the viewer refreshes the Inbox's Agent rows": {
@@ -1234,8 +1470,8 @@ const rules: Record<string, Rule> = {
   },
   // The Reply-thread card draws a question's Asked-of badge from its thread, which never goes
   // stale on its own: an assignee move reads again the thread of each open question of the issue
-  // nobody handed on, and no thread of another issue, a question handed on or one answered.
-  "an assignee move refreshes the Reply-thread reads of the issue's open questions nobody handed on":
+  // without an explicit recipient, and no thread of another issue, a named question or one answered.
+  "an assignee move refreshes the Reply-thread reads of the issue's open questions without explicit recipients":
     {
       event: event(
         "issue.updated",
@@ -1260,14 +1496,38 @@ const rules: Record<string, Rule> = {
         { assignee: "alice", project: "CORE", thread_logins: ["alice", "bob"] },
         { issue_key: null }
       ),
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox", "inboxThreads", "replies"],
+      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
+  // Review #4 of INFRA-8121: Done's answers read names who each answered ask waits on now, which
+  // its Assignee filter reads, so a move of either step of that chain reads it again.
+  "a project's default assignee moving refreshes Done's answers read": {
+    event: event(
+      "settings.project_default_assignee.updated",
+      { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+      { issue_key: null }
+    ),
+    refreshes: ["answers"],
+    spares: ["detail"],
+  },
+  "an issue's assignee moving refreshes Done's answers read": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
+    ),
+    refreshes: ["answers"],
+    spares: ["summary"],
+  },
+  "an issue write that moves no assignee leaves Done's answers read alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["detail"],
+    spares: ["answers"],
+  },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
-  // badge read. A question the default decides - nobody handed it on, and nobody holds its issue
+  // badge read. A question the default decides - no explicit recipient, and nobody holds its issue
   // or it is on a project document - changes person in her list too.
-  "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on an issue nobody holds":
+  "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question without an explicit recipient on an unassigned issue":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1285,7 +1545,7 @@ const rules: Record<string, Rule> = {
           },
         ],
       },
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox"],
+      refreshes: ["projectDefaultAssignees", "inbox"],
       spares: ["inboxThreads", "replies", "detail"],
     },
   "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on one of its documents":
@@ -1306,7 +1566,7 @@ const rules: Record<string, Rule> = {
           },
         ],
       },
-      refreshes: ["projectDefaultAssignees", "inbox", "projectInbox"],
+      refreshes: ["projectDefaultAssignees", "inbox"],
       spares: ["inboxThreads", "replies", "detail"],
     },
   // Every question here waits on a step above the default, or belongs to another project, so the
@@ -1358,13 +1618,13 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees"],
-      spares: ["inbox", "projectInbox", "inboxThreads", "replies", "detail"],
+      spares: ["inbox", "inboxThreads", "replies", "detail"],
     },
   // The issue page and the document page draw the same Asked-of badge from their own ask lists,
   // each row with the person the server resolved for it: a list of the project holding a
-  // question nobody handed on reads again. The document list's key and rows do not name its
-  // project, so it reads again whichever project's document it is.
-  "a project's default assignee moving refreshes the issue and document ask lists holding a question nobody handed on":
+  // question without an explicit recipient reads again. The document list's key and rows do not
+  // name its project, so it reads again whichever project's document it is.
+  "a project's default assignee moving refreshes the issue and document ask lists holding a question without an explicit recipient":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1375,7 +1635,7 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "asks", "askThreads", "docAsks"],
       spares: ["otherProjectAsks", "docBlocks", "ask", "detail", "inboxThreads"],
     },
-  "a project's default assignee moving leaves alone the ask lists whose every question was handed on":
+  "a project's default assignee moving leaves alone the ask lists whose questions all have explicit recipients":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1391,8 +1651,8 @@ const rules: Record<string, Rule> = {
       spares: ["asks", "askThreads", "docAsks", "otherProjectAsks"],
     },
   // An answered or closed question's card draws no Asked-of badge, so a list whose every question
-  // nobody handed on is answered holds nothing the move changes.
-  "a project's default assignee moving leaves alone the ask lists whose every question nobody handed on is answered":
+  // without an explicit recipient is answered holds nothing the move changes.
+  "a project's default assignee moving leaves alone the ask lists whose every question without an explicit recipient is answered":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1406,8 +1666,8 @@ const rules: Record<string, Rule> = {
       spares: ["asks", "askThreads", "docAsks", "otherProjectAsks"],
     },
   // The Inbox's Reply-thread card draws the same badge from the question's thread: a thread of
-  // the project's open question nobody handed on reads again, on an issue or on a project
-  // document, and a thread of another project's, of a question handed on or of one answered does
+  // the project's open question without an explicit recipient reads again, on an issue or on a project
+  // document, and a thread of another project's, of a named question or of one answered does
   // not. A thread does not say who holds its issue, so CORE-9's reads again too.
   "a project's default assignee moving refreshes the Reply-thread reads of the questions it carries and no other":
     {
@@ -1420,7 +1680,7 @@ const rules: Record<string, Rule> = {
       spares: ["threadHandedOn", "threadAnswered", "threadOnOtherProject", "threadOnOtherDocument"],
     },
   // The project list carries no default assignee, so a new project's is in the defaults read
-  // alone; an update of a project moves no default.
+  // alone; an update of a project moves no default assignee.
   "a new project refreshes the defaults read the Settings table reads its default from": {
     event: event(
       "project.created",
@@ -1430,14 +1690,61 @@ const rules: Record<string, Rule> = {
     refreshes: ["projects", "projectDefaultAssignees"],
     spares: ["inbox", "detail"],
   },
-  "a project's update leaves the defaults read alone": {
-    event: event(
-      "project.updated",
-      { created_at: "2026-10-26T00:00:00Z", key: "CORE", name: "Core" },
-      { issue_key: null }
-    ),
-    refreshes: ["projects"],
-    spares: ["projectDefaultAssignees", "inbox", "detail"],
+  // An update can move the project's default repository, which every issue of the project that
+  // names no repository resolves to: every loaded issue list and issue detail reads again.
+  // The project's gated steps can also change, and the Inbox caches rows of CORE.
+  "a project's update refreshes the project list and every issue list and detail, and leaves the defaults read alone":
+    {
+      event: event(
+        "project.updated",
+        {
+          created_at: "2026-10-26T00:00:00Z",
+          default_repo: "acme/widgets",
+          key: "CORE",
+          name: "Core",
+        },
+        { issue_key: null }
+      ),
+      refreshes: [
+        "projects",
+        "projectList",
+        "otherProjectList",
+        "labelledProjectList",
+        "pinned",
+        "detail",
+        "unrelatedDetail",
+        "inbox",
+      ],
+      spares: ["projectDefaultAssignees"],
+    },
+  // A message's correction names the logins with a row on its thread, as its create does: a
+  // viewer it does not name, and who did not write it, reads no thread row again.
+  "a correction of a message in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
+    {
+      event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
+      refreshes: ["conversationMessages", "messageBlock"],
+      spares: ["inboxThreads", "replies"],
+    },
+  // A comment's correction names them too (`commentCorrectionPayload` in the server's
+  // comment_projection.go), as its create does.
+  "a correction of a comment in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
+    {
+      event: event("comment.edited", {
+        anchor: null,
+        ask_id: null,
+        id: "comment-1",
+        reply_to: "root-1",
+        thread_logins: ["bob"],
+      }),
+      refreshes: ["comment", "rootComment", "comments"],
+      spares: ["inboxThreads", "replies"],
+    },
+  // Done's answers read lists the viewer's answers and replies on asks: a comment on no ask is
+  // none of them, and neither is the ask list or the Inbox row of an ask.
+  "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
+    event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
+    refreshes: ["comment", "comments"],
+    spares: ["answers", "asks", "inbox"],
   },
 };
 
@@ -1453,6 +1760,153 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
     expect({ read: name, refreshed: refreshed.includes(name) }).toEqual({
       read: name,
       refreshed: false,
+    });
+  }
+});
+
+test.each([
+  ["an issue root", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], false],
+  ["an issue reply", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], true],
+  ["a direct reply", null, "session:other", ["broadcast", "broadcast-1"], true],
+] as const)(
+  "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
+  (_name, issueKey, target, ownerRead, isReply) => {
+    const queryClient = new QueryClient();
+    const stopped = agentMessagesQuery("planner").queryKey;
+    const reviewer = agentMessagesQuery("reviewer").queryKey;
+    const root = { id: "message-1", target: "session:reviewer" };
+    const withdrawn = { id: "message-2", target };
+    const matching = isReply
+      ? [{ message: root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
+      : [{ message: withdrawn }];
+    const reads = [
+      { data: [], key: stopped, stale: true },
+      { data: matching, key: reviewer, stale: true },
+      {
+        data: [{ message: { id: "unrelated", target: "session:other" } }],
+        key: agentMessagesQuery("other").queryKey,
+        stale: false,
+      },
+      { data: matching, key: [...stopped, "page"], stale: false },
+      { data: matching, key: ["agents", "reviewer", "settings"], stale: false },
+      { data: [], key: ownerRead, stale: true },
+    ];
+    for (const { data, key } of reads) queryClient.setQueryData(key, data);
+
+    const incoming = event(
+      "message.withdrawn",
+      { attempt: 1, message_id: withdrawn.id, session_id: "planner", target, turn_id: "turn-1" },
+      { issue_key: issueKey }
+    );
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+
+    for (const { key, stale } of reads) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(stale);
+    }
+  }
+);
+
+type Correction = "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted";
+
+/** One edit and one delete of each kind of post of CORE-1: comment-1, a reply to root-1 in ask-1's
+ *  thread, anchored in CORE-1's spec; and message-0, a root aimed at session planner. Alice has a
+ *  row on both threads, and each correction names her in `thread_logins`, as the post's create
+ *  did. */
+const corrections: Record<Correction, DispatchEvent> = {
+  "comment.edited": event("comment.edited", {
+    anchor: { artifact_id: "artifact-3" },
+    ask_id: "ask-1",
+    id: "comment-1",
+    reply_to: "root-1",
+    thread_logins: ["alice"],
+  }),
+  "comment.deleted": event("comment.deleted", {
+    anchor: { artifact_id: "artifact-3" },
+    ask_id: "ask-1",
+    id: "comment-1",
+    reply_to: "root-1",
+    thread_logins: ["alice"],
+  }),
+  "message.edited": event("message.edited", {
+    id: "message-0",
+    target: "session:planner",
+    thread_logins: ["alice"],
+  }),
+  "message.deleted": event("message.deleted", {
+    id: "message-0",
+    target: "session:planner",
+    thread_logins: ["alice"],
+  }),
+};
+
+const commentCorrections: readonly Correction[] = ["comment.edited", "comment.deleted"];
+const messageCorrections: readonly Correction[] = ["message.edited", "message.deleted"];
+
+/** Each read that prints a post - its body, a part of it, or its edit and delete marks - with the
+ *  corrections of the posts it prints. The last row is two reads no create refreshes, and only a
+ *  correction does: the search palette's answers, every one of them (`POST_CORRECTIONS`), and
+ *  the reference-target names whose key names an address of the post's issue, here CORE-1's
+ *  comment-1 (`referenceNameTargets`, `api/event-refresh.ts`). */
+const correctedReads: readonly (readonly [string, readonly Correction[], readonly ReadName[]])[] = [
+  [
+    "the Inbox's thread rows and their count",
+    [...commentCorrections, ...messageCorrections],
+    ["inboxThreads", "replies"],
+  ],
+  ["the issue's References tab", [...commentCorrections, ...messageCorrections], ["referencesTab"]],
+  [
+    "the issue's comments, which the margin and the Conversation draw",
+    commentCorrections,
+    ["comments"],
+  ],
+  [
+    "the issue's ask lists and the Inbox rows of the ask the comment replies on",
+    commentCorrections,
+    ["asks", "askThreads", "inbox"],
+  ],
+  ["the document the comment is anchored in", commentCorrections, ["specDocument"]],
+  [
+    "the comment's read, its root's, and its ask's read and thread",
+    commentCorrections,
+    ["comment", "rootComment", "ask", "thread"],
+  ],
+  [
+    "every read of the comment's blocks",
+    commentCorrections,
+    ["commentBlock", "commentBlockPinned"],
+  ],
+  ["Done's answers read", commentCorrections, ["answers"]],
+  ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
+  [
+    "the Agents page's conversation the message is aimed at",
+    messageCorrections,
+    ["agentConversation"],
+  ],
+  [
+    "the issue's message reads, which the Conversation and every reference to a message draw",
+    messageCorrections,
+    ["conversationMessages", "message", "rootMessage"],
+  ],
+  [
+    "every answer the search palette keeps, and every set of reference-target names naming an address of the post's issue",
+    [...commentCorrections, ...messageCorrections],
+    ["searchAnswer", "referenceTargets"],
+  ],
+];
+
+// R2 and R3 of dispatch://INFRA-1523: a page open across a post's edit or delete marks the post
+// edited, or says it is deleted and prints no part of it, without a reload, so every read that
+// prints a post reads again on its corrections, whether or not its create refreshes it.
+test.each(
+  correctedReads.flatMap(([page, types, names]) =>
+    types.map((type) => [type, page, names] as const)
+  )
+)("%s refreshes %s", (type, _page, names) => {
+  const refreshed = refreshedReads(corrections[type]);
+  for (const name of names) {
+    expect({ read: name, refreshed: refreshed.includes(name) }).toEqual({
+      read: name,
+      refreshed: true,
     });
   }
 });
@@ -1485,6 +1939,20 @@ test("an architecture event refreshes the source lists and the project's model",
       ["architecture", "CORE"],
     ]);
   }
+});
+
+// No page reads a project's spec sources yet, so a write of one refreshes nothing.
+test("a spec-source event refreshes nothing", () => {
+  expect(
+    eventRefreshTargets(
+      event(
+        "settings.spec_source.updated",
+        { deleted: false, source: { project: "CORE", repo: "acme/app" } },
+        { issue_key: null }
+      ),
+      "alice"
+    )
+  ).toEqual([]);
 });
 
 // A recorded result moves two reads and no more: the results of the check's issue, where the
@@ -1525,6 +1993,31 @@ test("a recorded result refreshes the results of the check's issue and of the re
   ]);
 });
 
+test("a recorded deploy refreshes the receiving issue's verification results", () => {
+  const incoming = event("deploy.recorded", {
+    repo: "acme/widgets",
+    program: "worker",
+    commit: "c".repeat(40),
+    deployed_at: "2026-10-25T00:00:00Z",
+    source: "route",
+  });
+  expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+    ["issue", "CORE-1"],
+    ["events", "CORE-1"],
+    ["issues", "project", "CORE"],
+    ["issue", "CORE-1", "results"],
+  ]);
+});
+
+test("closing a pull request does not refresh verification results", () => {
+  const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
+  expect(targets).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { queryKey: ["events", "CORE-1"] },
+    { queryKey: ["issues", "project", "CORE"] },
+  ]);
+});
+
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
 // stays in both listings and stops counting as evidence there. A tab that did not refetch would
 // keep showing a retracted result as proof.
@@ -1562,9 +2055,10 @@ test("a document version refreshes the issue's coverage and its recorded results
 // The Collaborators tab's read, and the "Not running" options the composer draws from it, hang
 // under the issue's key, and every issue target is `exact`, so the key needs a rule of its own
 // (`changesCollaborators`). The rule is the server's own list of what makes a collaborator
-// (`collaboratorEventReasons`), plus an assignee move, which makes one with no write of its own.
-// Several branches return before the end of the target list - the claim's among them, and a claim
-// is how a Legion agent arrives on an issue - so the rule sits ahead of them.
+// (`collaboratorEventReasons`), plus a change of the role holders, which the server's view reads
+// its Legion agents from (`issueCollaboratorsOf`), and an assignee move, which makes one with no
+// write of its own. Several branches return before the end of the target list - the claim's among
+// them, and a claim is how a Legion agent arrives on an issue - so the rule sits ahead of them.
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
     eventRefreshTargets(incoming, "alice").some(
@@ -1580,6 +2074,8 @@ test("an event that makes a collaborator refreshes the issue's collaborators", (
   const reassigned = event("issue.updated", issue({ changed: ["assignee"] }));
   expect(refreshesCollaborators(reassigned)).toBe(true);
   expect(refreshesCollaborators(event("issue.claimed", { key: "CORE-1" }))).toBe(true);
+  // The server's view lists every session a set of the issue's role holders named.
+  expect(refreshesCollaborators(eventsByType["issue.role_holders_changed"])).toBe(true);
   // A write that makes nobody a collaborator: the priority moved, and the issue's people did not.
   const reprioritised = event("issue.updated", issue({ changed: ["priority"] }));
   expect(refreshesCollaborators(reprioritised)).toBe(false);
@@ -1594,10 +2090,10 @@ function priorityWrite(change: "created" | "updated" | "deleted"): DispatchEvent
   );
 }
 
-/** A page whose reads of CORE-1 - its issue read, a project's list, the pinned list, both pickers,
- *  the parked fault list and the work under linkage-closure - hold it advancing linkage-closure,
- *  beside an issue read, a project's list and the work under oss-verify that advance oss-verify
- *  alone. */
+/** A page whose reads of CORE-1 - its issue read, a project's list, the pinned list, the Agents
+ *  page's issue picker, the parked fault list and the work under linkage-closure - hold it
+ *  advancing linkage-closure, beside an issue read, a project's list and the work under
+ *  oss-verify that advance oss-verify alone. */
 const HOLDS_LINKAGE: NonNullable<PageOptions["advances"]> = {
   advancesWork: ["linkage-closure"],
   agentsPicker: ["linkage-closure"],
@@ -1607,7 +2103,6 @@ const HOLDS_LINKAGE: NonNullable<PageOptions["advances"]> = {
   parkedWork: ["linkage-closure"],
   pinned: ["linkage-closure"],
   projectList: ["linkage-closure"],
-  referencePicker: ["linkage-closure"],
   unrelatedDetail: ["oss-verify"],
 };
 
@@ -1615,18 +2110,18 @@ const HOLDS_LINKAGE: NonNullable<PageOptions["advances"]> = {
 // an issue row carries a priority by its id alone, so not one issue read refetches, even where
 // every row names the priority. The description autosaves as the person types, so each save
 // would otherwise refetch both fault lists on every open Priorities page.
-test.each([
-  "created",
-  "updated",
-] as const)("a priority.updated of a %s priority refreshes ['priorities'] and no issue read", (change) => {
-  const incoming = priorityWrite(change);
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([{ queryKey: ["priorities"] }]);
-  expect(refreshedReads(incoming, { advances: HOLDS_LINKAGE }).sort()).toEqual([
-    "priorities",
-    "priorityHistory",
-    "prioritySummary",
-  ]);
-});
+test.each(["created", "updated"] as const)(
+  "a priority.updated of a %s priority refreshes ['priorities'] and no issue read",
+  (change) => {
+    const incoming = priorityWrite(change);
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([{ queryKey: ["priorities"] }]);
+    expect(refreshedReads(incoming, { advances: HOLDS_LINKAGE }).sort()).toEqual([
+      "priorities",
+      "priorityHistory",
+      "prioritySummary",
+    ]);
+  }
+);
 
 // A delete takes the priority out of every relation and writes no issue event: the work under it
 // and the work under none read again whatever they hold, and every issue read and issue list
@@ -1654,7 +2149,6 @@ test("a priority.updated of a deleted priority refreshes its work, the work unde
     "priorityHistory",
     "prioritySummary",
     "projectList",
-    "referencePicker",
   ]);
 });
 
@@ -1667,7 +2161,6 @@ test("a priority.updated of a deleted priority refetches no issue read that does
     parkedWork: ["oss-verify"],
     pinned: ["oss-verify"],
     projectList: ["oss-verify"],
-    referencePicker: ["oss-verify"],
   };
   expect(refreshedReads(priorityWrite("deleted"), { advances: otherOnly }).sort()).toEqual([
     "advancesWork",
@@ -1676,6 +2169,81 @@ test("a priority.updated of a deleted priority refetches no issue read that does
     "priorityHistory",
     "prioritySummary",
   ]);
+});
+
+// A priority's page draws the first page of the work under it (`listingFirstPageQuery`), an
+// infinite read of that one page: a delete reads another priority's first page again where a row
+// of it advances the deleted priority, and spares it where none does.
+test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
+  const queryClient = new QueryClient();
+  const row = (key: string, ...advances: string[]) => ({
+    advances: advances.map((id) => ({ id, inherited: false })),
+    key,
+  });
+  const pageOf = (...issues: ReturnType<typeof row>[]) => ({
+    issues,
+    limit: 200,
+    offset: 0,
+    total: issues.length,
+  });
+  // The keys alone, untyped by the read's data: the rows hold only what the check reads.
+  const holds: QueryKey = listingFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
+  queryClient.setQueryData(holds, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-1", "oss-verify"), row("CORE-2", "oss-verify", "linkage-closure"))],
+  });
+  queryClient.setQueryData(spares, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-3", "rocq-lean"), row("CORE-4", "rocq-lean", "oss-verify"))],
+  });
+  refreshQueries(queryClient, eventRefreshTargets(priorityWrite("deleted"), "alice"));
+  expect({
+    holds: queryClient.getQueryState(holds)?.isInvalidated,
+    spares: queryClient.getQueryState(spares)?.isInvalidated,
+  }).toEqual({ holds: true, spares: false });
+});
+
+// No read of this page carries a project's owner, visibility or access list yet, and the one
+// family a change of them refreshes, every question-map read (`questionMapTargets` in
+// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
+// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
+test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
+  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+});
+
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
+test("references.published refreshes nothing and requests no reload", () => {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  const reloads: string[] = [];
+  const unsubscribe = subscribeReload((reason) => reloads.push(reason));
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    const incoming = eventsByType["references.published"];
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    act(() => onEvent(String(incoming.id), incoming));
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(reloads).toEqual([]);
+  } finally {
+    hook.unmount();
+    unsubscribe();
+    subscription.mockRestore();
+    client.clear();
+  }
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
@@ -1696,6 +2264,9 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "artifact.removed": event("artifact.removed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
   }),
+  "artifact.restored": event("artifact.restored", {
+    artifact: { id: "artifact-3", name: "Launch notes" },
+  }),
   "artifact.version": event("artifact.version", { artifact_id: "artifact-3" }),
   "artifact.human_edited": event("artifact.human_edited", {
     artifact_id: "artifact-3",
@@ -1708,11 +2279,18 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "ask.edited": event("ask.edited", { anchor: null, id: "ask-1" }),
   "ask.follower_added": event("ask.follower_added", { ask_id: "ask-1", session_id: "s1" }),
   "ask.follower_removed": event("ask.follower_removed", { ask_id: "ask-1", session_id: "s1" }),
+  "ask.rewriting": event("ask.rewriting", { id: "ask-1" }),
+  "ask.rewrite_failed": event("ask.rewrite_failed", { id: "ask-1" }),
   "ask.handed_back": event("ask.handed_back", { anchor: null, id: "ask-1" }),
   "ask.opened": event("ask.opened", { anchor: null, id: "ask-1" }),
   "ask.resolved": event("ask.resolved", { anchor: null, id: "ask-1" }),
   "block.invalid": event("block.invalid", { block_id: "b-1" }),
   "block.repaired": event("block.repaired", { block_id: "b-1" }),
+  "check.state_changed": event(
+    "check.state_changed",
+    { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
+    { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
@@ -1720,6 +2298,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "comment.answered": event("comment.answered", { anchor: null, id: "comment-1" }),
   "comment.created": event("comment.created", { anchor: null, id: "comment-1" }),
   "comment.delivery": event("comment.delivery", { comment_id: "comment-1" }),
+  "comment.deleted": event("comment.deleted", { anchor: null, id: "comment-1" }),
   "comment.edited": event("comment.edited", { anchor: null, id: "comment-1" }),
   "comment.reopened": event("comment.reopened", { anchor: null, id: "comment-1" }),
   "comment.resolved": event("comment.resolved", { anchor: null, id: "comment-1" }),
@@ -1728,6 +2307,20 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     block_id: "b-1",
     changed_version: 2,
   }),
+  "document.retired": event("document.retired", {
+    artifact_id: "artifact-3",
+    name: "decisions.md",
+    reason: "Converted to decision blocks.",
+    ref_key: "CORE-1/decisions-md",
+    role: "decisions",
+    superseded_approval: null,
+    versions_through: 2,
+  }),
+  "github_repository.invalidated": event(
+    "github_repository.invalidated",
+    { every_repository: false, repository_ids: ["3130"] },
+    { issue_key: null, project: "", seq: 0 }
+  ),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",
     phase: "implement",
@@ -1737,19 +2330,52 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
   "issue.deployed": event("issue.deployed", { number: 1, repo: "acme/widgets" }),
+  "deploy.recorded": event("deploy.recorded", {
+    repo: "acme/widgets",
+    program: "worker",
+    commit: "c".repeat(40),
+    deployed_at: "2026-10-25T00:00:00Z",
+    source: "route",
+  }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.role_holders_changed": event("issue.role_holders_changed", {
+    holders: [],
+    key: "CORE-1",
+    previous_holders: [],
+  }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),
   "message.answered": event("message.answered", { id: "message-2" }),
   "message.created": event("message.created", { id: "message-2" }),
+  "message.deleted": event("message.deleted", { id: "message-2" }),
+  "message.edited": event("message.edited", { id: "message-2" }),
   "message.delivery": event("message.delivery", { target: "session:planner" }),
+  "message.withdrawn": event("message.withdrawn", {
+    target: "session:planner",
+    session_id: "planner",
+  }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },
     { issue_key: null, project: undefined }
   ),
+  "project.access_changed": event(
+    "project.access_changed",
+    { change: "owner", project: "PROJ" },
+    { issue_key: null, project: "PROJ" }
+  ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
+    { issue_key: null, project: "PROJ" }
+  ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
+  "references.published": event(
+    "references.published",
+    { artifact_id: "artifact-3", version: 1, version_event_id: 7 },
+    { issue_key: null, project: undefined }
+  ),
   "result.recorded": event("result.recorded", {
     check_block_id: "k1",
     check_issue: "CORE-1",
@@ -1773,6 +2399,17 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     to: "CORE-2",
     source: "branch",
   }),
+  "issue.pull_request_closed": event("issue.pull_request_closed", {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-10-25T00:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  }),
+  "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
     "settings.architecture_source.updated",
     {},
@@ -1784,10 +2421,19 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null }
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
+  "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
   "suggestion.rejected": event("suggestion.rejected", { anchor: null, id: "comment-1" }),
+  "thread.follower_added": event("thread.follower_added", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
+  "thread.follower_removed": event("thread.follower_removed", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
   "user_agent_state.updated": event(
     "user_agent_state.updated",
     { login: "alice" },
@@ -1801,17 +2447,38 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
 };
 
+/**
+ * The types whose whole refresh is pinned: every read of the page the event marks stale, and no
+ * other. Each such type's case below holds it to this list as well as to the reads every issue
+ * event refreshes, so a type that falls to `ownerTargets`' last branch, which refreshes every
+ * issue read, the project counts and the Inbox, fails by its own name.
+ *
+ * A check's new state at a head moves the one read that shows it beyond those: the results of the
+ * check's issue, where the event sits, whose answer carries the state of each check at each head.
+ * The event names no other issue, so no other issue's results move.
+ */
+const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
+  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+};
+
 test.each(
   Object.entries(eventsByType).filter(
     ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
   )
-)("%s refreshes its issue's detail, its log and its project list, and no other issue's detail", (_type, incoming) => {
-  const refreshed = refreshedReads(incoming);
-  expect(refreshed).toContain("detail");
-  expect(refreshed).toContain("log");
-  expect(refreshed).toContain("projectList");
-  expect(refreshed).not.toContain("otherProjectList");
-});
+)(
+  "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
+  (type, incoming) => {
+    const refreshed = refreshedReads(incoming);
+    expect(refreshed).toContain("detail");
+    expect(refreshed).toContain("log");
+    expect(refreshed).toContain("projectList");
+    expect(refreshed).not.toContain("otherProjectList");
+    const whole = WHOLE_REFRESH[type as EventType];
+    if (whole !== undefined) {
+      expect([...refreshed].sort()).toEqual([...whole].sort());
+    }
+  }
+);
 
 test("a feed event prepends a newer event to the loaded log page", () => {
   const client = new QueryClient();
@@ -1959,11 +2626,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
     renderHook(
       () =>
         useAskAnswerForm({
-          answer: async () => row as Ask,
           ask: row,
-          createReply: async () => {
-            throw new Error("no reply in this test");
-          },
           getAskThread,
           initialThread: threadOf(row),
           initialThreadUpdatedAt: Date.now(),

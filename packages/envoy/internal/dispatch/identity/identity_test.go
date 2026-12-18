@@ -93,7 +93,7 @@ func (s *testPeopleStore) Record(_ context.Context, email string) error {
 	return nil
 }
 
-func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
@@ -102,7 +102,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
@@ -184,7 +184,7 @@ func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
 // and the person is recorded as having signed in, which is what makes them assignable.
 func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 	people := newTestPeopleStore(nil)
-	identity := HeaderIdentity{Header: "X-Dispatch-User", People: people}
+	identity := HeaderIdentity{People: people}
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("X-Dispatch-User", " Sami@Example.com ")
@@ -202,7 +202,7 @@ func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 
 func TestHeaderIdentityRejectsAMissingHeader(t *testing.T) {
 	people := newTestPeopleStore(nil)
-	identity := HeaderIdentity{Header: "X-Dispatch-User", People: people}
+	identity := HeaderIdentity{People: people}
 	for _, value := range []string{"", "   "} {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Header.Set("X-Dispatch-User", value)

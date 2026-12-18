@@ -55,7 +55,7 @@ func registerReady(t *testing.T, d *daemon, spec runtime.SpawnSpec) {
 	session := "ses_" + string(spec.Claim)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + string(spec.Claim) + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion,
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s at generation %d = %d; body %s", spec.Claim, spec.Generation, status, body)
@@ -139,6 +139,7 @@ func (r *clusterRoutedRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 // unfinished launch with its API unanswered, past a Deployment's progress deadline, and the claim
 // failed (LEGION-653).
 func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	token, _ := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	// One wait of the launcher bounds the boot: a boot that waits for the relaunch answers only
@@ -150,15 +151,18 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 	}
 	var record built
 
-	d := startDaemonWithin(t, cfg, fakeRuntime(rt, &record), quietLogger(), launcherWait)
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &record), quietLogger())
 
 	if failed := rt.timedOut.Load(); failed != 0 {
 		t.Fatalf("the daemon answered /healthz only after %d relaunch attempts timed out waiting for it", failed)
 	}
+	// The relaunch is reported once the daemon answers /healthz and its launch returns, which takes
+	// what the machine's load makes it take, so the wait has no span of its own: it ends at the
+	// report, or at its share of the test binary's deadline (testwait.Remaining).
 	var spec runtime.SpawnSpec
 	select {
 	case spec = <-rt.started:
-	case <-time.After(2 * launcherWait):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatalf("the unfinished launch was never relaunched; the runtime saw %v", rt.Methods())
 	}
 	if spec.Claim != token || spec.Generation != 2 {
@@ -175,17 +179,20 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 // coldStartRuntime is the fake runtime whose launches each wait in the runtime, as an Agent Sandbox
 // relaunch waits minutes for a cold pod (the previous pod to go, workspace-init, the new pod), until
 // the test lets them through by closing warm. Each launch reports its spec on entered as its wait
-// begins, boot token included, so the test can play the worker its launcher starts.
+// begins, boot token included, so the test can play the worker its launcher starts. left counts the
+// launches that left the runtime before warm, because their context ended.
 type coldStartRuntime struct {
 	*fake.Runtime
 	entered chan runtime.SpawnSpec
 	warm    chan struct{}
+	left    atomic.Int32
 }
 
 func (r *coldStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.entered <- spec
 	select {
 	case <-ctx.Done():
+		r.left.Add(1)
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, ctx.Err())
 	case <-r.warm:
 	}
@@ -199,6 +206,7 @@ func (r *coldStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (r
 // whole cold start, or its whole launch budget, to the time before the API answered, so two could
 // outlast a Deployment's progress deadline whatever worker_boot_timeout_seconds is (LEGION-653).
 func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	tokens := []claim.Token{}
 	for _, issue := range []string{"LEGION-3", "LEGION-4"} {
@@ -211,10 +219,15 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	t.Cleanup(letThrough)
 	var record built
 
-	d := startDaemonWithin(t, cfg, fakeRuntime(rt, &record), quietLogger(), 10*time.Second)
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &record), quietLogger())
 
 	waiting := map[claim.Token]runtime.SpawnSpec{}
-	deadline := time.After(10 * time.Second)
+	// Every relaunch waits in the runtime until the test lets them through, which it does only after
+	// this wait, so the wait has no span of its own: it ends once every relaunch has entered, or at
+	// its share of the test binary's deadline (testwait.Remaining). Relaunches run one after
+	// another still fail by name: the second enters only once the first's launch has ended and left
+	// the runtime (rt.left), or never.
+	deadline := time.After(testwait.Remaining(t))
 	for len(waiting) < len(tokens) {
 		select {
 		case spec := <-rt.entered:
@@ -224,8 +237,8 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 				len(waiting), len(tokens))
 		}
 	}
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
-		t.Fatalf("%d relaunches left the runtime before it let them through", len(spawns))
+	if left := rt.left.Load(); left != 0 {
+		t.Fatalf("%d relaunches left the runtime, their launch ended, before every relaunch waited in it: they are run one after another", left)
 	}
 	// The first relaunch's worker says hello while both relaunches still wait: its hello is not
 	// held behind the other's cold start.
@@ -269,19 +282,46 @@ func (r *stopsEarlierRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 
 // dialShimUntilAcked dials as worker-shim does, again after a refused hello until one is acked,
 // and returns the acknowledged connection: a claim's stream slot is free again once the listener
-// has read its previous connection's close.
+// has read its previous connection's close. It fails the test naming the boot token and the last
+// refusal once no hello is acked within 10 s (ackedHello).
 func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
+	return dialHelloUntilAcked(t, address, shimwire.Hello2{BootToken: bootToken})
+}
+
+// dialHelloUntilAcked dials the worker stream at address and sends hello, again after a refused
+// hello until one is acked, and returns the acknowledged connection (dialShimUntilAcked). It fails
+// the test naming the boot token and the last refusal (ackedHello).
+func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *shim {
+	t.Helper()
+	acked, err := ackedHello(t, address, hello)
+	if err != nil {
+		t.Fatalf("no hello with %s was acked: %v", hello.BootToken, err)
+	}
+	return acked
+}
+
+// ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
+// test, for a caller that can say more of why the daemon refused the boot token than the refusal
+// does: the worker stream closes a refused hello with no frame, which reads here as an EOF. It
+// dials the unix socket a tmux daemon binds, or the TCP address a Kubernetes daemon binds
+// (`tcp://<host>:<port>`, prepareSandbox), which a pod's launcher dials.
+func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
+	t.Helper()
+	network, target := "unix", strings.TrimPrefix(address, "unix://")
+	if bound, ok := strings.CutPrefix(address, "tcp://"); ok {
+		network, target = "tcp", bound
+	}
 	var last error
 	var acked *shim
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+		conn, err := net.Dial(network, target)
 		if err != nil {
 			last = err
 			return false
 		}
 		s := newTestShim(t, conn)
-		if err := s.writer.WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
+		if err := s.writer.WriteFrame(hello); err != nil {
 			conn.Close()
 			last = err
 			return false
@@ -300,9 +340,9 @@ func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
 		last = fmt.Errorf("hello refused: %v", err)
 		return false
 	}) {
-		t.Fatalf("no hello with %s was acked: %v", bootToken, last)
+		return nil, last
 	}
-	return acked
+	return acked, nil
 }
 
 // What restoration's gate keeps from a hello, the boot still keeps. A hello still waits until every
@@ -316,7 +356,9 @@ func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
 // The store refuses the release at first, which holds the window open: a successful boot
 // reconciliation, restoration closed, the release retried at each orphan sweep.
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}
@@ -327,7 +369,7 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 
 	old := dialShim(t, record.address, oldBootToken)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: oldBootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion,
+		BootToken: oldBootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
 		t.Fatalf("the pre-restart process's registration = %d %s, want a named 409", status, body)

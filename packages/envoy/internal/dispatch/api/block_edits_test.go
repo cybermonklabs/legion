@@ -3,25 +3,36 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The ids GET /blocks lists address delete and move; the edits land through the same
 // error mapping every other operation uses.
 func TestDocumentEditsAddressBlocksByID(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const ask = ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Block edits", "# Title\n\n"+ask+"\nContext ends with no drift.\n\n1. only\n")
+	// The asks member of the text an agent reads holds an ask block's state from its ask, which
+	// the settlement of the spec opens. So the edits wait for it, and the read after them shows
+	// the ask open wherever its block moved, its markdown carrying no state.
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport?")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 	var listID string
 	for _, block := range blocks {
@@ -42,11 +53,9 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":2`) {
 		t.Fatalf("block edits: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text := decodeBody[struct {
-		Markdown string `json:"markdown"`
-	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
-	if want := "# Title\n\nContext ends with no drift.\n\n" + ask; text.Markdown != want {
-		t.Fatalf("after block edits = %q, want %q", text.Markdown, want)
+	const served = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n"
+	if text, want := agentText(t, handler, issue.PrimaryArtifactID), "# Title\n\nContext ends with no drift.\n\n"+served+"\nasks:\n#decision state=\"open\"\n"; text != want {
+		t.Fatalf("after block edits = %q, want %q", text, want)
 	}
 
 	for _, test := range []struct {
@@ -70,20 +79,30 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	}
 }
 
-// A replace is refused only when it makes the block it lands in unreadable. A document that
-// already holds a block the parser refuses, as a delete can leave one, still takes replaces
-// elsewhere and inside that block.
+// A document that already holds a block the parser refuses, as a browser edit can leave one,
+// still takes replaces elsewhere and inside that block. An edit cannot introduce another
+// unreadable block, beside that block or inside a block that holds it
+// (TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged).
 func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Unreadable block", "Intro.\n\nfoo <div>x</div> bar\n\nOther text.\n")
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Unreadable block", "Intro.\n\nfoo <div>x</div> bar\n\nOther text.\n\nqux <p>y</p> end\n")
 	edit := func(op map[string]any) *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]any{op},
-		}, "alice")
+		return editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{op}})
 	}
-	if deleted := edit(map[string]any{"op": "delete", "find": "foo "}); deleted.Code != http.StatusOK {
-		t.Fatalf("delete: status=%d body=%s", deleted.Code, deleted.Body.String())
+	refusedAsBlockHTML := func(what string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code == http.StatusOK {
+			stored, readErr := documentService.Text(context.Background(), issue.PrimaryArtifactID)
+			_, uploadErr := pmdoc.ParseForWrite(stored, nil)
+			t.Fatalf("%s: edit stored %q (read error %v); an upload returns %v; want 400 INVALID_OP, got %s",
+				what, stored, readErr, uploadErr, response.Body.String())
+		}
+		requireRefusal(t, what, response, "INVALID_OP",
+			"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof")
 	}
+	refusedAsBlockHTML("delete leaving block HTML", edit(map[string]any{"op": "delete", "find": "foo "}))
+	replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
 	for _, op := range []map[string]any{
 		{"op": "replace", "find": "Other text.", "with": "Changed."},
 		{"op": "replace", "find": "bar", "with": "baz"},
@@ -92,11 +111,259 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 			t.Fatalf("replace %v: status=%d body=%s", op, replaced.Code, replaced.Body.String())
 		}
 	}
+	refusedAsBlockHTML("delete leaving a second unreadable block", edit(map[string]any{"op": "delete", "find": "qux "}))
+}
+
+// A peer can add a block with no id whose rendering is already unreadable or misread.
+// Editing elsewhere before settlement stamps it must compare against the same minted ids.
+func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		// damage leaves the parsed block reading back otherwise, as a browser edit can.
+		damage func(*testing.T, *pmdoc.Node)
+	}{
+		{"block HTML", "foo <div>x</div> bar\n", func(t *testing.T, added *pmdoc.Node) {
+			if !replaceInTextRun(added, "foo ", "") {
+				t.Fatal("the browser's paragraph has no lead to remove")
+			}
+		}},
+		{"stale spread", "- one\n- two\n", func(_ *testing.T, added *pmdoc.Node) {
+			item := added.Children[0].Children[1]
+			attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			attrs.Spread = pmdoc.Some(true)
+			item.Attrs.Core = attrs
+		}},
+	} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
+				documentService, handler, _ := browserDocumentService(t)
+				issue := createInteractionIssue(t, handler, "TEST", "Unstamped browser block", "Intro.\n\nOther text.\n")
+				added, err := pmdoc.Parse(test.markdown)
+				if err != nil {
+					t.Fatal(err)
+				}
+				test.damage(t, added)
+				pmdoc.Walk(added, func(node *pmdoc.Node) bool {
+					node.Attrs.BlockID = pmdoc.Attr[string]{}
+					return true
+				})
+				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+				testcleanup.Add(t, peer.close)
+				peer.edit(t, func(tree *pmdoc.Node) error {
+					tree.Children = append(tree.Children, added.Children...)
+					return nil
+				})
+				peer.barrier(t)
+				browserTree, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if block := browserTree.Children[len(browserTree.Children)-1]; block.ID() != "" {
+					t.Fatalf("the browser-added block already has id %q; the test must run before settlement", block.ID())
+				}
+				before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
+					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
+				}
+				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Other text.", "with": "Changed."}}}
+				if conditional {
+					body["precondition"] = map[string]any{"document": token}
+				}
+				replaced := editDocument(t, handler, issue.PrimaryArtifactID, body)
+				if replaced.Code != http.StatusOK {
+					t.Fatalf("edit beside the id-less browser block: status=%d body=%s, want 200 before settlement", replaced.Code, replaced.Body.String())
+				}
+				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Other text.", "Changed.", 1) {
+					t.Fatalf("the edit stored %q, want only the other block changed in %q", stored, before)
+				}
+			})
+		}
+	}
+}
+
+// An old block-HTML refusal excuses that block, not a new mismatch in a separate task item.
+func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
+			documentService, handler, _ := browserDocumentService(t)
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div>x</div> bar\n\n- [ ] Done\n")
+			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}}}
+			if conditional {
+				body["precondition"] = map[string]any{"document": token}
+			}
+			emptied := editDocument(t, handler, issue.PrimaryArtifactID, body)
+			requireRefusal(t, "emptying a task beside old block HTML", emptied, "INVALID_OP",
+				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+				t.Fatalf("the refused edit left %q, want %q", after, before)
+			}
+		})
+	}
+}
+
+// An old block-HTML refusal inside a list excuses only the textblock the parser refuses alone:
+// every other part of the list is judged, on both edit paths. Emptying a task item of that list is
+// refused as reading back otherwise, deleting the lead of a third item's inline HTML is refused as
+// a new unreadable block, and an edit that leaves the list reading back as written is stored.
+func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
+			documentService, handler, _ := browserDocumentService(t)
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div>x</div> bar\n- [ ] Done\n- baz <p>y</p> end\n")
+			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+				t.Fatalf("the browser's text %q has no refused block", before)
+			}
+			edit := func(op map[string]any) *httptest.ResponseRecorder {
+				body := map[string]any{"ops": []map[string]any{op}}
+				if conditional {
+					body["precondition"] = map[string]any{"document": token}
+				}
+				return editDocument(t, handler, issue.PrimaryArtifactID, body)
+			}
+			for _, refused := range []struct {
+				what, message string
+				op            map[string]any
+			}{
+				{"emptying a task in the list holding old block HTML",
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)",
+					map[string]any{"op": "replace", "find": "Done", "with": ""}},
+				{"block HTML in another item of that list",
+					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof",
+					map[string]any{"op": "delete", "find": "baz "}},
+			} {
+				requireRefusal(t, refused.what, edit(refused.op), "INVALID_OP", refused.message)
+				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+					t.Fatalf("%s left %q, want %q", refused.what, after, before)
+				}
+			}
+			if renamed := edit(map[string]any{"op": "replace", "find": "Done", "with": "Finished"}); renamed.Code != http.StatusOK {
+				t.Fatalf("renaming the task in the list holding old block HTML: status=%d body=%s, want 200", renamed.Code, renamed.Body.String())
+			}
+			if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
+				t.Fatalf("the rename stored %q, want only the task renamed in %q", stored, before)
+			}
+		})
+	}
+}
+
+// A code language refused by the parser is removed only from the temporary placeholder, so it
+// cannot keep a whole list unjudged and hide a new mismatch in its task item.
+func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) {
+	t.Parallel()
+	for _, language := range []string{`a\*`, "a&#42;"} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", language, conditional), func(t *testing.T) {
+				documentService, handler, _ := browserDocumentService(t)
+				issue := createInteractionIssue(t, handler, "TEST", "Refused code language", "Intro.\n\n- [ ] Done\n- Code:\n\n  ```go\n  value\n  ```\n")
+				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+				testcleanup.Add(t, peer.close)
+				peer.edit(t, func(tree *pmdoc.Node) error {
+					found := false
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						if node.Type == "code_block" {
+							node.Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some(language)}
+							found = true
+							return false
+						}
+						return true
+					})
+					if !found {
+						return fmt.Errorf("the browser's list has no code block")
+					}
+					return nil
+				})
+				peer.barrier(t)
+				before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
+					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
+				}
+				edit := func(with string) *httptest.ResponseRecorder {
+					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": with}}}
+					if conditional {
+						body["precondition"] = map[string]any{"document": token}
+					}
+					return editDocument(t, handler, issue.PrimaryArtifactID, body)
+				}
+				requireRefusal(t, "emptying a task beside a refused code language", edit(""), "INVALID_OP",
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+					t.Fatalf("the refused task edit left %q, want %q", after, before)
+				}
+				if renamed := edit("Finished"); renamed.Code != http.StatusOK {
+					t.Fatalf("renaming a task beside a refused code language: status=%d body=%s, want 200", renamed.Code, renamed.Body.String())
+				}
+				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
+					t.Fatalf("the accepted edit stored %q, want only the task renamed", stored)
+				}
+			})
+		}
+	}
+}
+
+// Cell paragraphs keep their table context while an old block-HTML paragraph in the same list
+// or quote is excused. Inline HTML in either a header or a body cell is a valid edit.
+func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+	}{
+		{"list", "Intro.\n\n- foo <div>x</div> bar\n\n  | Key | Value |\n  | --- | --- |\n  | A | Cell. |\n"},
+		{"quote", "Intro.\n\n> foo <div>x</div> bar\n>\n> | Key | Value |\n> | --- | --- |\n> | A | Cell. |\n"},
+	} {
+		for _, target := range []string{"Key", "Cell."} {
+			for _, conditional := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/conditional=%v", test.name, target, conditional), func(t *testing.T) {
+					documentService, handler, _ := browserDocumentService(t)
+					issue := createInteractionIssue(t, handler, "TEST", "Cell HTML beside an old refusal", test.markdown)
+					replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+					before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
+					}
+					const with = "<div>x</div>"
+					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": target, "with": with}}}
+					if conditional {
+						body["precondition"] = map[string]any{"document": token}
+					}
+					replaced := editDocument(t, handler, issue.PrimaryArtifactID, body)
+					if replaced.Code != http.StatusOK {
+						t.Fatalf("inline HTML in a table cell beside old block HTML: status=%d body=%s, want 200", replaced.Code, replaced.Body.String())
+					}
+					if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, target, with, 1) {
+						t.Fatalf("the cell edit stored %q, want only %q replaced by %q", stored, target, with)
+					}
+				})
+			}
+		}
+	}
 }
 
 // A replace that leaves its block unreadable is refused with advice for its cause: HTML that
 // opens a block keeps to a line. The refusal names no Go type.
 func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TA", "block HTML", "Intro.\n\nBody.\n")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -120,6 +387,7 @@ func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T)
 // them so - by deleting or emptying what stood between them, inserting a list beside one, or
 // accepting a list beside one - is stored as the two lists it made, not one.
 func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	for index, test := range []struct {
 		name, spec, want string
@@ -195,6 +463,7 @@ func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
 // parser reads it, and so does a list item whose first block is an emptied paragraph. An ask's
 // only option emptied is refused, since an option needs a label.
 func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	for index, test := range []struct{ name, spec string }{
 		{"a list item", "- Body.\n- two\n"},
@@ -238,41 +507,176 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 
 // A list item whose first paragraph is empty is written with its next block on the marker's line,
 // so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
-// item and the list around it would be lost, here and in the browser editor. A task item's emptied
-// first paragraph beside another block is refused, since the browser editor reads no form of that
-// item as a task: the marker's line would carry the next block as the task's text.
+// item and the list around it would be lost, here and in the browser editor. An edit that empties
+// a task item's first paragraph beside another block is taken, checked or not, the item written as
+// the plain item: the same list with the emptied item's box removed. The room's live tree holds
+// that plain item too, so a browser holds the list items the stored text reads back as, and every
+// other item, under the emptied one or beside it, keeps the box it had before the edit. An edit
+// that empties a task item holding no other block is still refused as reading back otherwise, and
+// the document is stored as it was.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
-	handler := newTestHandler(t)
-	for index, test := range []struct{ name, spec, with, want string }{
-		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n"},
-		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n"},
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
+	for index, test := range []struct {
+		name, spec, with, want string
+		// items is each list item the edit leaves, in document order, as listItemBoxes writes it.
+		items []string
+	}{
+		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n", []string{"", "two"}},
+		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n", []string{""}},
+		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- - sub\n", []string{"", "sub"}},
+		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- ```\n  code\n  ```\n", []string{""}},
+		{"a checked task over a sublist", "- [x] Body.\n  - [ ] sub\n", "", "- - [ ] sub\n", []string{"", "[ ] sub"}},
+		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- - [x] sub\n- [x] Sibling\n",
+			[]string{"", "[x] sub", "[x] Sibling"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
-			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+			testcleanup.Add(t, peer.close)
+			response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": test.with}},
-			}, "alice")
+			})
 			if response.Code != http.StatusOK {
 				t.Fatalf("replace: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); markdown != test.want {
+			markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+			if markdown != test.want {
 				t.Fatalf("stored %q, want %q", markdown, test.want)
+			}
+			stored, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("stored %q does not read back: %v", markdown, err)
+			}
+			peer.barrier(t)
+			live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+			if err != nil {
+				t.Fatalf("read the browser peer's tree: %v", err)
+			}
+			for name, tree := range map[string]*pmdoc.Node{"the stored text": stored, "the live tree": live} {
+				if items := listItemBoxes(tree); !slices.Equal(items, test.items) {
+					t.Errorf("%s holds the list items %q, want %q", name, items, test.items)
+				}
+			}
+			storedRendering, storedErr := pmdoc.Render(stored)
+			liveRendering, liveErr := pmdoc.Render(live)
+			if storedErr != nil || liveErr != nil || liveRendering != storedRendering {
+				t.Errorf("the live tree renders as %q (%v), the stored text's tree as %q (%v)", liveRendering, liveErr, storedRendering, storedErr)
 			}
 		})
 	}
-	for index, spec := range []string{"- [ ] Body.\n  - sub\n", "- [ ] Body.\n\n  ```\n  code\n  ```\n"} {
-		issue := createInteractionIssue(t, handler, "LT"+string(rune('A'+index)), "a task item", spec)
-		before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
-		}, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), "task") {
-			t.Fatalf("emptying a task item's first paragraph in %q: status=%d body=%s", spec, response.Code, response.Body.String())
-		}
-		if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
-			t.Fatalf("a refused replace changed the document: %q, was %q", after, before)
-		}
+	issue := createInteractionIssue(t, handler, "LZ", "a task holding no other block", "- [ ] Body.\n- [x] two\n")
+	before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+	emptied := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
+	})
+	requireRefusal(t, "emptying a task holding no other block", emptied, "INVALID_OP",
+		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+		t.Fatalf("the refused edit left %q, want %q", after, before)
 	}
+}
+
+// A task item a browser emptied above a list of its own keeps the box the browser left on it when
+// an edit changes another item of its list. The edit changes the list's document-level block but
+// not that item, whose plain read-back its stored text already had, so the edit is taken and the
+// room's live tree keeps the item as the browser holds it.
+func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "LS", "a sibling of an emptied task", "- [ ] Task\n  - sub\n- [x] Body.\n")
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	const emptiedWords = "Task"
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, emptiedWords, "") {
+			return fmt.Errorf("no text run of the browser peer's document holds %q", emptiedWords)
+		}
+		return nil
+	})
+	peer.barrier(t)
+	const emptied = "- - sub\n"
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), emptied+"- [x] Body.\n"; stored != want {
+		t.Fatalf("after the browser emptied the task the document reads %q, want %q", stored, want)
+	}
+	response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "Changed."}},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("replace beside the emptied task: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), emptied+"- [x] Changed.\n"; stored != want {
+		t.Fatalf("the edit stored %q, want %q", stored, want)
+	}
+	peer.barrier(t)
+	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	if items, want := listItemBoxes(live), []string{"[ ] ", "sub", "[x] Changed."}; !slices.Equal(items, want) {
+		t.Errorf("the live tree holds the list items %q, want %q", items, want)
+	}
+}
+
+// A document whose stored tree already holds a task item emptied above a list of its own, as the
+// test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
+// stored as it was, the plain item over the task under it, and the room's live tree keeps both
+// items' boxes, the emptied item's included.
+func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, browserPeers: true})
+	documentService := deps.Docs.(*docs.Service)
+	issue := createInteractionIssue(t, handler, "TEST", "A stored emptied task", "Intro.\n")
+	hook := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/_test/emptied-task"
+	if injected := dispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
+		t.Fatalf("the emptied-task hook: status=%d body=%s, want 204", injected.Code, injected.Body.String())
+	}
+	const list = "- - [ ] B\n"
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
+		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
+	}
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	edited := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Intro.", "with": "Changed."}},
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("replace beside the stored emptied task: status=%d body=%s, want 200", edited.Code, edited.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Changed.\n\n"+list; stored != want {
+		t.Fatalf("the edit stored %q, want %q", stored, want)
+	}
+	peer.barrier(t)
+	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	if items, want := listItemBoxes(live), []string{"[ ] ", "[ ] B"}; !slices.Equal(items, want) {
+		t.Errorf("the live tree holds the list items %q, want %q", items, want)
+	}
+}
+
+// listItemBoxes is each list item of tree in document order: its box, `[ ] ` or `[x] `, where it
+// is a task item, then its first paragraph's text.
+func listItemBoxes(tree *pmdoc.Node) []string {
+	var items []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "list_item" {
+			return true
+		}
+		item := pmdoc.TextContent(node.Children[0])
+		attrs, _ := node.Attrs.Core.(pmdoc.ListItemAttrs)
+		if checked, task := attrs.Checked.Get(); task {
+			box := "[ ] "
+			if checked {
+				box = "[x] "
+			}
+			item = box + item
+		}
+		items = append(items, item)
+		return true
+	})
+	return items
 }
 
 // The browser editor's parser ends a typed block at a line of at least its fence's colons starting
@@ -286,10 +690,11 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 // engine (pmdoc.TestTypedFencesReadTheSameInTheEngineAndHere holds the engine's reading of each
 // shape).
 func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -383,13 +788,15 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 // where the rest of its block stands without it. Where the text lands at the document's start, a
 // closed front-matter block that opens it is front matter. What the live document holds after a
 // non-empty accept is what its markdown reads back as: the token of a document seeded with the
-// stored markdown is the accepted document's, so two paragraphs in a tight list item leave the
-// item spread, and a block over an item's text leaves no empty paragraph before its nested list.
+// stored markdown, uploaded under the same issue (docs' SeedText seeds an upload as it seeds a
+// spec), is the accepted document's, so two paragraphs in a tight list item leave the item spread,
+// and a block over an item's text leaves no empty paragraph before its nested list.
 func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -410,7 +817,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		}
 		return markdown
 	}
-	suggest := func(t *testing.T, key, spec, with string) (string, model.Comment) {
+	suggest := func(t *testing.T, key, spec, with string) (issueKey, artifactID string, comment model.Comment) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, key, "accept "+with, spec)
 		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -420,7 +827,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
 		}
-		return issue.PrimaryArtifactID, decodeBody[model.Comment](t, created)
+		return issue.Key, issue.PrimaryArtifactID, decodeBody[model.Comment](t, created)
 	}
 	for index, test := range []struct{ name, spec, with, want string }{
 		{"text", paragraph, "Changed.", "Intro.\n\nChanged.\n\nAfter.\n"},
@@ -476,7 +883,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		{"nothing over a document's only paragraph", "Body.\n", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			artifactID, comment := suggest(t, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
+			issueKey, artifactID, comment := suggest(t, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
 			if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
@@ -491,8 +898,8 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			seeded := createInteractionIssue(t, handler, "S"+string(rune('A'+index/26))+string(rune('A'+index%26)), "seeded "+test.name, test.want)
-			if _, readBack, err := documentService.TextWithToken(context.Background(), seeded.PrimaryArtifactID); err != nil || readBack != token {
+			seeded := seedUploadedDocument(t, handler, issueKey, "seeded.md", test.want)
+			if _, readBack, err := documentService.TextWithToken(context.Background(), seeded); err != nil || readBack != token {
 				t.Fatalf("the accepted document's token = %s, but its markdown reads back as %s (%v)", token, readBack, err)
 			}
 		})
@@ -500,7 +907,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	// An unclosed `---` that opens the document is a rule there, as `***` is.
 	opening := map[string]string{}
 	for index, with := range []string{"---", "***"} {
-		artifactID, comment := suggest(t, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
+		_, artifactID, comment := suggest(t, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
 		if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 			t.Fatalf("accept %q: status=%d body=%s", with, accepted.Code, accepted.Body.String())
 		}
@@ -511,26 +918,22 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	}
 }
 
-// acceptCase is a suggestion of with over quote in a document seeded with spec, after replacing
-// emptied's text with refill through the edit route (as an edit can leave a document that already
-// reads back otherwise), and what accepting it does: refused naming says, or stored as want.
+// acceptCase is a suggestion of with over quote in a document seeded with spec,
+// after a browser replaces emptied's text with refill and can leave a stale misread.
+// Accepting it is refused naming says, or stored as want.
 type acceptCase struct{ name, spec, quote, with, emptied, refill, says, want string }
 
 // checkAccept accepts test's suggestion and checks the outcome. A refusal is 400 INVALID_OP naming
 // test.says, with the document unchanged and the suggestion open. A stored accept reads back as
-// the live document: a document seeded with the stored markdown holds the accepted one's token,
-// except after an empty replacement, whose emptied paragraph stays in the live document, and in a
-// document the edit left reading back otherwise already.
+// the live document: a document seeded with the stored markdown, uploaded under the same issue
+// (docs' SeedText seeds an upload as it seeds a spec), holds the accepted one's token, except
+// after an empty replacement, whose emptied paragraph stays in the live document, and in a
+// document the browser left reading back otherwise already.
 func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Service, key string, test acceptCase) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, key, test.name, test.spec)
 	if test.emptied != "" {
-		edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]any{{"op": "replace", "find": test.emptied, "with": test.refill}},
-		}, "alice")
-		if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"changed":true`) {
-			t.Fatalf("empty %q: status=%d body=%s", test.emptied, edited.Code, edited.Body.String())
-		}
+		replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, test.emptied, test.refill)
 	}
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "suggest", "anchor": map[string]any{"artifact": "spec", "quote": test.quote},
@@ -571,8 +974,8 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 	if test.with == "" || test.emptied != "" {
 		return
 	}
-	seeded := createInteractionIssue(t, handler, "S"+key, "seeded "+test.name, stored)
-	if _, readBack, err := documentService.TextWithToken(context.Background(), seeded.PrimaryArtifactID); err != nil || readBack != token {
+	seeded := seedUploadedDocument(t, handler, issue.Key, "seeded.md", stored)
+	if _, readBack, err := documentService.TextWithToken(context.Background(), seeded); err != nil || readBack != token {
 		t.Fatalf("the accepted document's token = %s, but its markdown reads back as %s (%v)", token, readBack, err)
 	}
 }
@@ -586,16 +989,18 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 // a paragraph ending in a hard break that reads back with a literal backslash. Text elsewhere, or
 // beside it in the same block, is stored, and a second task item emptied is still refused.
 func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
+	t.Parallel()
+	documentService, handler, _ := browserDocumentService(t)
 	const (
 		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
 		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item); reject the suggestion"
 	)
+	unchecked := createInteractionIssue(t, handler, "LR", "an edit emptying a task item", "- [ ] Done\n\nBody.\n")
+	emptied := editDocument(t, handler, unchecked.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}},
+	})
+	requireRefusal(t, "empty Done", emptied, "INVALID_OP",
+		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
 	for index, test := range []acceptCase{
 		{name: "a list before a list", spec: "Intro.\n\nBody.\n\n- y\n", quote: "Body.", with: "- x", want: "Intro.\n\n- x\n\n* y\n"},
 		{name: "a list after a list", spec: "Intro.\n\n- y\n\nBody.\n", quote: "Body.", with: "- x", want: "Intro.\n\n- y\n\n* x\n"},
@@ -626,7 +1031,7 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "text from code into a table cell", spec: "Intro.\n\n```\nabc\n```\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "X", want: "Intro.\n\n```\nX\n```\n\n|  | b |\n| :--- | :--- |\n| c | d |\n"},
 		{name: "text from a paragraph into a table cell", spec: "Intro abc\n\n| Next | b |\n| :--- | :--- |\n| c | d |\n", quote: "abc Next", with: "x", want: "Intro x\n\n|  | b |\n| :--- | :--- |\n| c | d |\n"},
 		{name: "text from code in a callout into a table after the callout", spec: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc\n```\n:::\n\n| Next | b |\n| :--- | :--- |\n| x | y |\n", quote: "abc Next", with: "x", want: ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nx\n```\n:::\n\n|  | b |\n| :--- | :--- |\n| x | y |\n"},
-		{name: "text from code emptying the next task item ahead of its nested list", spec: "```\nabc\n```\n\n- [ ] Next\n  - child\n", quote: "abc Next", with: "x", says: "changes how the bullet list reads back"},
+		{name: "text from code emptying the next task item ahead of its nested list", spec: "```\nabc\n```\n\n- [ ] Next\n  - child\n", quote: "abc Next", with: "x", says: task},
 		{name: "text from one table through the next table's header row", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DDD EEE FFF", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "text from one table's cell into the next table's body", spec: "| AAA | BBB |\n| :--- | :--- |\n| CCC | DDD |\n\n| EEE | FFF |\n| :--- | :--- |\n| GGG | HHH |\n", quote: "DD EEE FFF GG", with: "x", says: "leaves text the document reads back as another block where it lands"},
 		{name: "text from one one-column table into the next", spec: "| AA |\n| :--- |\n| BB |\n\n| CC |\n| :--- |\n| DD |\n", quote: "BB CC", with: "x", says: "leaves text the document reads back as another block where it lands"},
@@ -658,14 +1063,52 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	}
 }
 
+// A suggestion's replacement is markdown, and blocks in it take the quoted text's place. Over a
+// heading's whole text they stand where the heading stood, in the order written, so a section
+// suggested above another is its heading and paragraph followed by the other's heading, each
+// heading written with its #s. A line the replacement writes without #s is a paragraph: the
+// heading it replaced does not stay a heading. The section's blocks are then emptied where they
+// stood, each by a suggestion of its own text replaced with nothing: the heading stays as its #s
+// alone, and the paragraph stays as an empty paragraph. These are the steps dispatch_suggest's
+// replace_with describes for moving a section.
+func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
+	t.Parallel()
+	var documentService *docs.Service
+	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		return documentService
+	})
+	const (
+		spec     = "# Back-links in issue specs\n\n## Summary\n\nEach spec shows a link back.\n\n## Back-link\n\nPart of DEMO-3. Parent: none.\n"
+		backLink = "## Back-link\n\nPart of DEMO-3. Parent: none.\n\n"
+		rest     = "\n\nEach spec shows a link back.\n\n## Back-link\n\nPart of DEMO-3. Parent: none.\n"
+	)
+	for index, test := range []acceptCase{
+		{name: "a section above a heading, each heading written with its #s", spec: spec, quote: "Summary", with: backLink + "## Summary",
+			want: "# Back-links in issue specs\n\n" + backLink + "## Summary" + rest},
+		{name: "the heading's text written without its #s, as a paragraph", spec: spec, quote: "Summary", with: backLink + "Summary",
+			want: "# Back-links in issue specs\n\n" + backLink + "Summary" + rest},
+		{name: "the moved heading emptied where it stood, which stays as its #s alone", spec: spec, quote: "## Back-link", with: "",
+			want: "# Back-links in issue specs\n\n## Summary\n\nEach spec shows a link back.\n\n## \n\nPart of DEMO-3. Parent: none.\n"},
+		{name: "the moved paragraph emptied where it stood", spec: spec, quote: "Part of DEMO-3. Parent: none.", with: "",
+			want: "# Back-links in issue specs\n\n## Summary\n\nEach spec shows a link back.\n\n## Back-link\n\n\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkAccept(t, handler, documentService, "M"+string(rune('A'+index)), test)
+		})
+	}
+}
+
 // An empty accept inside a typed block stores the block holding the one empty paragraph it reads
 // back holding, in a list item written as its fence pair alone, and is refused for an ask, whose
 // question paragraph+ bullet_list? cannot be empty.
 func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {
@@ -723,10 +1166,11 @@ func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 // puts where the typed block stood are stored beside it, an empty callout in a list item as its
 // fence pair alone.
 func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -752,10 +1196,11 @@ func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 // its edges, markdown syntax, a reference, a tab - through the edits route and through an
 // accepted suggestion alike.
 func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {
@@ -802,6 +1247,7 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 // A table is one addressable block. Deleting its header promotes the first body
 // row so the table keeps its identity and remains valid Markdown.
 func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table row edit", "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
@@ -842,6 +1288,7 @@ func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
 }
 
 func TestDocumentEditsRejectInvalidTableIndicesWithoutChangingDocument(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const markdown = "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Table index edit", markdown)
@@ -900,6 +1347,7 @@ func TestDocumentEditsRejectInvalidTableIndicesWithoutChangingDocument(t *testin
 }
 
 func TestDocumentEditsDeleteTableColumnInPlace(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table column edit", "| Key | Value | Notes |\n| --- | --- | --- |\n| A10 | old | first |\n| A11 | new | second |\n")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
@@ -940,6 +1388,7 @@ func TestDocumentEditsDeleteTableColumnInPlace(t *testing.T) {
 }
 
 func TestDocumentEditsCanonicalizeRaggedTableBeforeColumnDeletion(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ragged table column edit", "| One | Two | Three |\n| --- | --- | --- |\n| first | second | third |\n| only |\n")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
@@ -970,17 +1419,19 @@ func TestDocumentEditsCanonicalizeRaggedTableBeforeColumnDeletion(t *testing.T) 
 }
 
 func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
 	for _, test := range []struct {
-		name  string
-		op    string
-		index int
+		name    string
+		project string
+		op      string
+		index   int
 	}{
-		{name: "row", op: "delete_row", index: 1},
-		{name: "column", op: "delete_column", index: 0},
+		{name: "row", project: "TR", op: "delete_row", index: 1},
+		{name: "column", project: "TC", op: "delete_column", index: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			handler := newTestHandler(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Last table "+test.name+" edit", "| Key |\n| --- |\n| A10 |\n")
+			issue := createInteractionIssue(t, handler, test.project, "Last table "+test.name+" edit", "| Key |\n| --- |\n| A10 |\n")
 			blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 			var tableID string
 			for _, block := range blocks {
@@ -1016,6 +1467,7 @@ func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
 }
 
 func TestDocumentEditsExplainCascadedBlockInAtomicBatch(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const markdown = "- Parent\n  - Child\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Cascaded block edit", markdown)
@@ -1059,6 +1511,7 @@ func TestDocumentEditsExplainCascadedBlockInAtomicBatch(t *testing.T) {
 }
 
 func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const markdown = "| Key | Status | Keep |\n| --- | --- | --- |\n| A10 | blocked | first |\n| A11 | later | second |\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Table anchors", markdown)
@@ -1159,6 +1612,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 }
 
 func TestDocumentEditsExplainCascadedTableInAtomicBatch(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const markdown = "| Key |\n| --- |\n| A10 |\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Cascaded table edit", markdown)
@@ -1195,6 +1649,8 @@ func TestDocumentEditsExplainCascadedTableInAtomicBatch(t *testing.T) {
 }
 
 func TestDocumentEditsRefuseCumulativeTablePadding(t *testing.T) {
+	// Not parallel: it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc)
+	// around its request, which every goroutine's allocations move.
 	const maximumAllocation = 128 << 20
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Cumulative table padding", "Before.\n")
@@ -1228,9 +1684,11 @@ func TestDocumentEditsRefuseCumulativeTablePadding(t *testing.T) {
 
 // A batch that deletes a table row under a document precondition runs three times - against the
 // anchors, to verify them, and to apply - so each run reads its markdown once, with a budget of its
-// own: a row deletion beside an insert whose table adds 4,160 cells, under the limit, is stored,
-// and the refusal of a larger one names the table the request wrote and the cells it adds.
+// own: a row deletion beside an insert whose table adds 3,422 cells, under the limit once and past
+// it three times over (10,266), is stored, and the refusal of a larger one names the table the
+// request wrote and the cells it adds.
 func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Conditional table padding", "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
 	var tableID string
@@ -1251,8 +1709,8 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	if refused := edit(101); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "table 1 writes 202 cells") || !strings.Contains(refused.Body.String(), "would add 10100 cells (limit 10000)") {
 		t.Fatalf("conditional batch padding 10,100 cells: status=%d body=%s, want table 1 refused at 10,100 cells", refused.Code, refused.Body.String())
 	}
-	if stored := edit(65); stored.Code != http.StatusOK {
-		t.Fatalf("conditional batch padding 4,160 cells: status=%d body=%s, want it stored", stored.Code, stored.Body.String())
+	if stored := edit(59); stored.Code != http.StatusOK {
+		t.Fatalf("conditional batch padding 3,422 cells: status=%d body=%s, want it stored", stored.Code, stored.Body.String())
 	}
 }
 
@@ -1262,6 +1720,8 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 // header narrower than its delimiter row opens no table at all, as the browser editor's parser
 // reads it (pmdoc, findTableRows), so the table that charges the budget is one both parsers read.
 func TestDocumentEditsRefuseAPaddedTableBeforeItsCells(t *testing.T) {
+	// Not parallel: it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc)
+	// around its request, which every goroutine's allocations move.
 	const maximumAllocation = 64 << 20
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table padding", "Before.\n")

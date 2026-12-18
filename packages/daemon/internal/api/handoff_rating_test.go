@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -129,7 +131,7 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 	}
 }
 
-// A report on a look of a closed issue's production check ends no phase, so the route refuses a
+// A report on a look of an issue's production check ends no phase, so the route refuses a
 // rating on it PLAN_RATING_UNEXPECTED, whatever the rating's form, before anything is read or
 // recorded, and the same report without the rating is taken.
 func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
@@ -143,7 +145,7 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 		reason *string
 	}{{rating: new(3), reason: new("The plan fit the work.")}, {reason: new("")}} {
 		message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass",
-			PlanRating: named.rating, PlanReason: named.reason}), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED")
+			PlanRating: named.rating, PlanReason: named.reason, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED")
 		for _, want := range []string{"this report on look 2 of LEGION-208's production check", "only the completion that ends the retro rates the plan", "nothing was recorded"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("the refusal = %q, want it to say %q", message, want)
@@ -157,27 +159,28 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 		t.Fatalf("GitHub was asked for %v before the refusals, want nothing: the rating is refused before any read", served)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass"}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
 	got := facts.recorded()
 	if report, ok := got[len(got)-1].(intake.CheckReport); len(got) != 1 || !ok || report.Claim != worker.token {
 		t.Fatalf("facts after the report without the rating = %#v, want %s's one report", got, worker.token)
 	}
 }
 
-// The architect ends no phase: phase.Of names none for it outside admitted and accepting, and the
-// route falls back to the issue's phase only to read the handoff record. So an architect's
-// completion while its issue stands in retro is not the retro's, though the phase it falls back to
-// is, and the workflow refuses it of its own accord (ACCEPTANCE_IS_SIGN_OFF), rated or not: that
-// refusal comes before any rule of the rating. The issue stays in retro either way. That refusal
-// is recorded under the completion's key, which leaves the rating out, so the unrated completion
+// The architect ends no phase: the phase its completion is of is the phase of the run its claim
+// last ran (record.Run.Phase), the owner's acceptance before the retro, and the route falls
+// back to the issue's phase only to read the handoff record. So an architect's completion while
+// its issue stands in retro is not the retro's, though the phase it falls back to is, and the
+// workflow refuses it of its own accord (ACCEPTANCE_IS_SIGN_OFF), rated or not: that refusal
+// comes before any rule of the rating. The issue stays in retro either way. That refusal is
+// recorded under the completion's key, which leaves the rating out, so the unrated completion
 // names a commit of its own.
 func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
-	if of := phase.Of(claim.RoleArchitect, phase.Retro); of != "" {
-		t.Fatalf("the architect's completion at retro is of %q, want none: this case proves nothing", of)
-	}
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	if of, ran := runPhaseOf(t, h, "LEGION-208", architect.token); !ran || of == phase.Retro {
+		t.Fatalf("the architect's completion at retro is of %q (a run of its claim: %t), want the phase of a run before the retro: this case proves nothing", of, ran)
+	}
 	if got := pluginContractOf(t, h, architect.token); got < PlanRatingContract {
 		t.Fatalf("the architect's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
@@ -253,12 +256,12 @@ func TestARatingIsOneToFiveWithAReason(t *testing.T) {
 // wherever the completion stands, since which completion ends the retro is the workflow's to judge
 // (TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn). So a completion carrying it, or
 // either member alone, is refused PLAN_RATING_INPUT for the member it lacks, outside the retro and
-// in it, from a plugin at PlanRatingContract and from one before it alike, rather than told it
-// carries no rating or taken unrated; and with a rating it is refused as blank. A member written
-// null names nothing: it decodes to nil and reads as left out, so the completion outside the retro
-// that writes both members null is taken, and its fact carries no rating. That body alone is
-// written by hand, since HandoffCompleteRequest leaves a nil member out rather than writing it
-// null. A refusal records nothing, and the completion each case corrects to is taken.
+// in it, from a plugin at PlanRatingContract or later and from one before it alike, rather than
+// told it carries no rating or taken unrated; and with a rating it is refused as blank. A member
+// written null names nothing: it decodes to nil and reads as left out, so the completion outside
+// the retro that writes both members null is taken, and its fact carries no rating. That body
+// alone is written by hand, since HandoffCompleteRequest leaves a nil member out rather than
+// writing it null. A refusal records nothing, and the completion each case corrects to is taken.
 func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 	type rating struct {
 		rating *int
@@ -299,17 +302,19 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 		// taken is the rating of the completion the claim's plugin is taken with.
 		taken rating
 	}{
-		{name: "a plugin at PlanRatingContract", contract: PlanRatingContract, taken: rating{rating: new(4), reason: new("fit")}},
+		{name: "a plugin at PlanRatingContract or later", contract: DaemonAPIVersion(), taken: rating{rating: new(4), reason: new("fit")}},
 		{name: "a plugin before it", contract: PlanRatingContract - 1},
 	} {
 		t.Run("the retro of "+band.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", phase.Retro)
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-			// A stale claim is served in its turn (staleClaim), and its grants are minted first, as
+			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
+			// band at any other is put there as a stale claim, which is served in its turn
+			// (staleClaim), and its grants are minted first, as
 			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			grants := []string{implementer.grant(t), implementer.grant(t), implementer.grant(t)}
-			if band.contract != PlanRatingContract {
+			if band.contract != DaemonAPIVersion() {
 				h.makeStale(t, implementer.token, implementer.session, implementer.secret, band.contract)
 			}
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != band.contract {
@@ -335,11 +340,12 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 	}
 }
 
-// A planReason that holds a NUL character (a JSON body carries it as \u0000) is a reason nothing
-// can store: PostgreSQL's jsonb, where the daemon's outbox row holds the rating, and its text,
-// where Dispatch's record holds it, both refuse it. The decoder of the body refuses it before the
-// route reads it, as it refuses a NUL in any string of any body (decodeJSON): 400 naming planReason
-// and where in it the NUL stands, with nothing recorded, so the agent sends it again corrected.
+// A planReason that holds a NUL character (a JSON body carries it as \u0000) is a reason
+// PostgreSQL cannot hold: its jsonb, where the daemon's outbox row holds the rating, and its text,
+// where Dispatch's record holds it, both refuse it, and the daemon's store would keep U+FFFD in its
+// place unseen by the agent. The decoder of the body refuses it before the route reads it, as it
+// refuses a NUL in any string of any body (decodeJSON): 400 naming planReason and where in it the
+// NUL stands, with nothing recorded, so the agent sends it again corrected.
 func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -347,7 +353,7 @@ func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
 
 	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee",
 		PlanRating: new(4), PlanReason: new("The plan fit\x00 the work.")}), http.StatusBadRequest,
-		"invalid request body: planReason holds a NUL character (U+0000) at character 13, which the daemon cannot store")
+		"invalid request body: "+nulError("planReason", 13))
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts after the refusal = %#v, want none applied", got)
 	}
@@ -389,8 +395,8 @@ func TestANewPluginMustRate(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	if got := pluginContractOf(t, h, implementer.token); got != PlanRatingContract {
-		t.Fatalf("the implementer's plugin declared contract %d, want PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
+	if got := pluginContractOf(t, h, implementer.token); got < PlanRatingContract {
+		t.Fatalf("the implementer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
 
 	message := mustRate(t, h, implementer.grant(t), implementer.grant(t), 5, "The plan fit the work.")
@@ -402,17 +408,17 @@ func TestANewPluginMustRate(t *testing.T) {
 }
 
 // "PlanRatingContract or later" holds above the contract too, where TestANewPluginMustRate's claim
-// cannot reach: every claim the harness registers declares this daemon's own contract, which is
-// PlanRatingContract. The claim here records a later one and the daemon still serves it, a claim
-// in its turn (staleClaim), as after a later release rolled back to this daemon while its worker
-// was in the retro's turn. Its retro's completion with no rating is refused PLAN_RATING_REQUIRED
-// with nothing recorded, and the same completion with a rating is taken (mustRate).
+// cannot reach: every claim the harness registers declares this daemon's own contract. The claim
+// here records a later one and the daemon still serves it, a claim in its turn (staleClaim), as
+// after a later release rolled back to this daemon while its worker was in the retro's turn. Its
+// retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing recorded, and
+// the same completion with a rating is taken (mustRate).
 func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grants := []string{implementer.grant(t), implementer.grant(t)}
-	later := PlanRatingContract + 1
+	later := DaemonAPIVersion() + 1
 	h.makeStale(t, implementer.token, implementer.session, implementer.secret, later)
 	if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != later {
 		t.Fatalf("the claim is %s in round %q at contract %d, want working in no round at %d: this case proves nothing",
@@ -420,6 +426,28 @@ func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 	}
 
 	mustRate(t, h, grants[0], grants[1], 2, "The plan left out a step the tester needed.")
+}
+
+// A plugin at PlanRatingContract itself must rate: the boundary of the rule (the completion's
+// MustRate, `c.PluginContract >= PlanRatingContract`). Once this daemon's own contract is above
+// PlanRatingContract, no other case here posts at it: the harness's claims declare the daemon's
+// contract (TestANewPluginMustRate) and the case above records the one after. The claim here
+// records PlanRatingContract itself, which a daemon of a later contract serves in its turn
+// (staleClaim). Its retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing
+// recorded, and the same completion with a rating is taken (mustRate); the rule read as `>` fails
+// it.
+func TestAPluginAtTheRatingContractMustRate(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	grants := []string{implementer.grant(t), implementer.grant(t)}
+	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract)
+	if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != PlanRatingContract {
+		t.Fatalf("the claim is %s in round %q at contract %d, want working in no round at %d: this case proves nothing",
+			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract)
+	}
+
+	mustRate(t, h, grants[0], grants[1], 4, "The plan fit the work.")
 }
 
 // stepRecordPayloads is the text of every step record row key's outbox holds, in the order they
@@ -440,8 +468,9 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 
 // The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
 // and writes its rating on the retro's record. The same completion sent again from there is still
-// the retro's, the late retro's (phase.Of), so the workflow decides it: the implementer's retro
-// already stands, so the first retry, rated otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
+// the retro's, the late retro's (record.Run.Phase, the phase of the retro's run that ended),
+// so the workflow decides it: the implementer's retro already stands, so the first retry, rated
+// otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
 // that refusal is recorded under the completion's key. The rating is left out of the key, as the
 // summary is, so each later retry at the same commit, with the first rating and reason, another
 // rating or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The
@@ -564,10 +593,10 @@ type planRatingCase struct {
 // again in TypeScript, where blank is Go's set written out by hand: goBlankPattern, whose comment
 // in `packages/contracts/src/go-blank.ts` names the characters JavaScript's trim and Go's
 // strings.TrimSpace part on. So the cases a rule of the scale, of the pair, of blank or of length
-// can part on are a golden. Each is posted as its raw body, from a plugin at PlanRatingContract, to
-// the completion that ends the retro of an issue of its own: the workflow moves an issue on to
-// merging at the first completion of its retro it takes, so each case is that first completion.
-// The route's answer is the verdict Go writes (`-update`), never one typed here;
+// can part on are a golden. Each is posted as its raw body, from a plugin at PlanRatingContract or
+// later, to the completion that ends the retro of an issue of its own: the workflow moves an issue
+// on to merging at the first completion of its retro it takes, so each case is that first
+// completion. The route's answer is the verdict Go writes (`-update`), never one typed here;
 // `packages/contracts` and the plugin hold their own verdicts to the file. An answer that is
 // neither a 200 nor a 400 of the rating fails the test, so no trouble of the harness is written
 // down as a verdict, and an accepted case's fact is its issue's and carries the rating and the
@@ -648,19 +677,24 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 
 // unholding is a handler the harness runs ahead of the workflow. For a completion of an issue it
 // names that stands held, it gives the issue back the phase it was held from inside the fact's own
-// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase): the retry
-// committing after the completion route read the issue held and before the fact took the lock
-// every fact applies under. So the route reads one phase and the workflow another.
+// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; recordtest.SeedAt,
+// which releases its task there): the retry committing after the completion route read the issue
+// held and before the fact took the lock every fact applies under. So the route reads one phase
+// and the workflow another.
 type unholding map[string]bool
 
 func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if completion, ok := fact.(intake.HandoffComplete); ok && u[completion.Issue] {
-		if _, err := tx.Exec(ctx, "update issues set phase = held_from, held_from = null, hold_reason = null where key = $1 and phase = $2",
-			completion.Issue, string(phase.Held)); err != nil {
-			return intake.Result{}, err
-		}
+	completion, ok := fact.(intake.HandoffComplete)
+	if !ok || !u[completion.Issue] {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, nil
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, completion.Issue)
+	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+		return intake.Result{}, err
+	}
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+	return intake.Result{}, err
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -737,28 +771,30 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		ratedRecords int
 	}{
 		{name: "a rated completion from a plugin that must rate, its hold retried after the route read it", at: phase.Retro, stands: retried,
-			contract: PlanRatingContract, request: retroDone, rated: true, status: http.StatusOK, standAt: phase.Merging, ratedRecords: 1},
-		{name: "its unrated twin", at: phase.Retro, stands: retried, contract: PlanRatingContract, request: retroDone,
+			contract: DaemonAPIVersion(), request: retroDone, rated: true, status: http.StatusOK, standAt: phase.Merging, ratedRecords: 1},
+		{name: "its unrated twin", at: phase.Retro, stands: retried, contract: DaemonAPIVersion(), request: retroDone,
 			status: http.StatusBadRequest, code: "PLAN_RATING_REQUIRED", says: "this completion of phase retro of %s carries no rating of the plan", standAt: phase.Retro},
-		{name: "a rated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: PlanRatingContract, request: retroDone, rated: true,
+		{name: "a rated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: DaemonAPIVersion(), request: retroDone, rated: true,
 			status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE", standAt: phase.Held},
-		{name: "an unrated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: PlanRatingContract, request: retroDone,
+		{name: "an unrated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: DaemonAPIVersion(), request: retroDone,
 			status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE", standAt: phase.Held},
 		{name: "an unrated completion from a plugin before the rating, in retro", at: phase.Retro, stands: inPhase, contract: PlanRatingContract - 1, request: retroDone,
 			status: http.StatusOK, standAt: phase.Merging},
 		{name: "a rated completion judged in implementing, its hold retried after the route read it", at: phase.Implementing, stands: retried,
-			contract: PlanRatingContract, request: implemented, rated: true, status: http.StatusBadRequest, code: "PLAN_RATING_UNEXPECTED",
+			contract: DaemonAPIVersion(), request: implemented, rated: true, status: http.StatusBadRequest, code: "PLAN_RATING_UNEXPECTED",
 			says: "this completion of phase implementing of %s names planRating or planReason", standAt: phase.Implementing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 400+i)
 			seedIssueAt(t, h, key, row.at)
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-			// A stale claim is served in its turn (staleClaim), and its grant is minted first, as
+			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
+			// row at any other is put there as a stale claim, which is served in its turn
+			// (staleClaim), and its grant is minted first, as
 			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			req := row.request(implementer)
 			req.GrantID = implementer.grant(t)
-			if row.contract != PlanRatingContract {
+			if row.contract != DaemonAPIVersion() {
 				h.makeStale(t, implementer.token, implementer.session, implementer.secret, row.contract)
 			}
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != row.contract {
@@ -811,16 +847,19 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 
 // A completion ends the retro only while its role works the retro. The reviewer's own approval
 // moves the issue on before the reviewer's completion lands (the review event takes reviewing to
-// accepting), and the architect's sign-off takes it on to retro, so the reviewer's late completion
-// of reviewing finds the issue in retro and is recorded on its own row (workflow's leftItsPhase),
-// ending nothing. From a plugin that must rate, it is not asked for a rating; carrying one, it is
-// refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing recorded. The same completion
-// without the rating is then taken on the reviewer's row, and the issue stays in retro unrated.
+// its task's next step, accepting in the default steps this issue walks), and the architect's
+// sign-off takes it on to retro, since the acceptance is the task's last step there, so the
+// reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
+// (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not asked for a
+// rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
+// recorded. The same completion without the rating is then taken on the reviewer's row, and the
+// issue stays in retro unrated.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
 	if got := pluginContractOf(t, h, reviewer.token); got < PlanRatingContract {
 		t.Fatalf("the reviewer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
@@ -845,4 +884,29 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	if got := ratedStepRecords(t, h, "LEGION-208"); got != 0 {
 		t.Fatalf("LEGION-208 has %d rated step records after the reviewer's late completion, want none", got)
 	}
+}
+
+// runPhaseOf is the phase a completion of token on key is of as the record reads it now: the
+// phase (record.Run.Phase) of the run token runs, or last ran, at the issue's generation
+// (record.Store.RunOfClaim), and whether it runs or ran one there whose phase is known.
+func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.Phase, bool) {
+	t.Helper()
+	var at phase.Phase
+	var ran bool
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, found, err := records.RunOfClaim(ctx, tx, key, issue.Generation, token)
+		if err != nil || !found {
+			return err
+		}
+		at, ran = run.Phase()
+		return nil
+	}); err != nil {
+		t.Fatalf("read the phase of %s's run on %s: %v", token, key, err)
+	}
+	return at, ran
 }

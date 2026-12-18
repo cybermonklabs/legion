@@ -1,16 +1,13 @@
 // The backstop under every rule of `log-text.ts`: the secrets this process holds, and the scrub the
 // clients pass their printed surfaces through (each client's changelog names which: envoy-client's
 // error and reason texts, pi-envoy's logger, notices and tool answers, claude-envoy's process
-// streams, broker-client's refusal text). The rules name nothing a peer or a setting wrote; the
+// streams, cipher-client's refusal text). The rules name nothing a peer or a setting wrote; the
 // scrub catches what a rule let through anyway, such as a server at the wrong URL that echoes the
 // bearer it was sent inside a refusal the client prints as guidance. A line that holds no held
 // secret comes back as the same string, byte for byte.
 
-/** What stands in for each held secret, or part of one, the scrub finds. */
 export const WITHHELD = "<withheld>";
 
-/** The shortest run of a held secret the scrub takes out: 10 characters. A held value is
- *  scrubbed where it stands whole, and every run of 10 or more of its characters is too. */
 export const SCRUB_RUN = 10;
 
 /** The shortest value held: a shorter one cannot be told from ordinary words of a line, and the
@@ -24,13 +21,10 @@ const SHORTEST_HELD = SCRUB_RUN;
 export const HELD_PAST_LAPSE_MS = 60 * 60_000;
 
 interface Held {
-  /** Each held value. */
   readonly values: Set<string>;
   /** Every run of {@link SCRUB_RUN} characters of every held value: a run of 10 or more of a held
    *  value's characters stands in a line only where one of these does. */
   readonly windows: Set<string>;
-  /** When each value held with a lapse is forgotten: {@link HELD_PAST_LAPSE_MS} past its lapse,
-   *  in epoch milliseconds. A value not here is held for the process's life. */
   readonly forgets: Map<string, number>;
 }
 
@@ -43,7 +37,6 @@ function held(): Held {
   return global[KEY];
 }
 
-/** Puts every run of {@link SCRUB_RUN} characters of `value` in `windows`. */
 function addWindows(windows: Set<string>, value: string): void {
   for (let at = 0; at + SCRUB_RUN <= value.length; at += 1) {
     windows.add(value.slice(at, at + SCRUB_RUN));
@@ -95,7 +88,6 @@ export function holdSecret(value: string, lapsesAt?: Date | number): string {
   return value;
 }
 
-/** `text` percent-decoded, or as written where it does not decode. */
 function decoded(text: string): string {
   try {
     return decodeURIComponent(text);
@@ -128,7 +120,6 @@ export function holdUrlUserinfo(url: string): string {
   return url;
 }
 
-/** Forgets every held secret: for a test, which holds its own from nothing. */
 export function forgetHeldSecrets(): void {
   const registry = held();
   registry.values.clear();
@@ -165,7 +156,6 @@ export function scrub(text: string): string {
   return out + text.slice(from);
 }
 
-/** How deep {@link scrubError} follows an error's causes and fields. */
 const SCRUB_DEPTH = 8;
 
 /**
@@ -193,8 +183,6 @@ function scrubErrorIn(error: unknown, seen: WeakSet<object>, depth: number): voi
   scrubErrorIn(error.cause, seen, depth + 1);
 }
 
-/** Each string field of `value`'s own scrubbed in place, and each error, plain object or array it
- *  holds followed; an error's message, stack and cause are its caller's. */
 function scrubFields(value: object, seen: WeakSet<object>, depth: number): void {
   if (depth >= SCRUB_DEPTH) return;
   const isError = value instanceof Error;

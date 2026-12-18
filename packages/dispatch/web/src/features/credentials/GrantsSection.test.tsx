@@ -21,8 +21,8 @@ const operated: ApproverGrantResp = {
 };
 
 /** A grant that belongs to no person: the policy gave it without asking, so it has no approver,
- *  and a pod acts for nobody, so its enrollment has no operator. The broker refuses every
- *  signed-in person's revoke of it. */
+ *  and a service's pod acts for nobody, so its enrollment has no operator. The broker refuses
+ *  every signed-in person's revoke of it. */
 function nobodys(operator: string): ApproverGrantResp {
   return {
     approver: null,
@@ -92,9 +92,9 @@ test("a judged grant is granted by the judge, a person's own by that person, and
   }
 });
 
-// A grant with neither an approver nor an operator is on every signed-in person's page so that
-// what a pod took is visible, and RevokeByApprover's mayRevoke refuses all of them for it. A
-// Revoke button there could only fail, so the row is read-only and says what does end it.
+// An older broker can still list a grant with neither an approver nor an operator, and
+// RevokeByApprover's mayRevoke refuses every revoke of it. A Revoke button there could only
+// fail, so the row is read-only and says what does end it.
 //
 // The operator is a plain Go string end to end - `record.Enrollment.Operator`, the
 // `wire.RecordEnrollmentResp` the broker writes from it, and the bytes Dispatch relays unparsed

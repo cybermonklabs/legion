@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A closed issue still takes a comment, so its document still takes that comment's anchor under
@@ -80,9 +81,9 @@ func closeIssueAgo(t *testing.T, database *store.Store, issueKey string, ago tim
 // recovered. The settlement is held as it starts until the test has read the row the comment's
 // write left, so the row's going is the settlement's doing.
 func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	service, artifactID := newTestService(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
 	settle := 50 * time.Millisecond
 	service.settle = settle
 	var failed atomic.Bool
@@ -96,7 +97,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	letSettle := func() { release.Do(func() { close(proceed) }) }
 	// Registered after the service's shutdown, so it runs before it: a test that fails while the
 	// settlement is held still lets it finish.
-	t.Cleanup(letSettle)
+	testcleanup.Add(t, letSettle)
 	service.beforeSettleStart = func(string) {
 		if hold.CompareAndSwap(true, false) {
 			close(started)
@@ -184,6 +185,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 // store holds, the room's own update is left for the append that closes the room for its issue
 // (refuseClosedIssueAppend), and the comment is written.
 func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpdate(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
 	service, held := closedIssueRoomService(t, database, artifactID)
@@ -236,6 +238,7 @@ func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpda
 // version is taken from the stored document instead (closedIssueCommentVersion), as a version of
 // a room behind the head is, and stores nothing of the room.
 func TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUnstoredUpdate(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
 	service, held := closedIssueRoomService(t, database, artifactID)
@@ -321,7 +324,7 @@ func browserCommentMark(t *testing.T, service *Service, artifactID, markID, text
 			paragraph := tree.Children[0]
 			paragraph.Children = append(paragraph.Children, &pmdoc.Node{
 				Type: "text", Text: text,
-				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": markID, "by": "user:alice"}}},
+				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice")}}}},
 			})
 			return tree
 		})
@@ -366,6 +369,7 @@ func storedVersions(t *testing.T, database *store.Store, artifactID string) int 
 // room holds is no anchor: ErrAnchorMissing, which the API answers 409 ANCHOR_MISSING and the
 // browser's margin recovers from, and no version is written behind it.
 func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
 	service, held := closedIssueRoomService(t, database, artifactID)
@@ -423,6 +427,7 @@ func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 // anchor is read is the same case a moment earlier: VerifyMark's wait ends in one last read, of
 // the store it lands in.
 func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
 	service, held := closedIssueRoomService(t, database, artifactID)
@@ -469,15 +474,15 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 	}
 	service := New(Deps{
 		Store: database, Persistence: held, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	t.Cleanup(held.let)
+	testcleanup.Add(t, held.let)
 	return service, held
 }
 
@@ -488,9 +493,5 @@ func holdOneRoomUpdate(t *testing.T, held *heldStore, write func()) {
 	t.Helper()
 	held.armed.Store(true)
 	write()
-	select {
-	case <-held.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's own append of the browser's update never reached the store")
-	}
+	testwait.Receive(t, "the room's own append of the browser's update to reach the store", held.entered)
 }

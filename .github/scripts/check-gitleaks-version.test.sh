@@ -7,7 +7,7 @@
 # script into it, so the script under test is the file CI runs.
 #
 # Run from anywhere: .github/scripts/check-gitleaks-version.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_gitleaks_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -19,8 +19,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree that passes — a go.mod requiring gitleaks 8.30.1 and a release script
-# fetching that release's Linux asset. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then

@@ -7,8 +7,6 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-// browserSpreadAttr carries a list's or a list item's spread, as the browser editor's parser reads
-// it, on the goldmark node, where browserListSpacing computed it for parseList.
 var browserSpreadAttr = []byte("pmdoc-browser-spread")
 
 // browserListSpacing records on every list and every list item the spread the browser editor's
@@ -158,9 +156,6 @@ func heldCodeLines(root ast.Node, lines sourceLines) map[int]bool {
 	return held
 }
 
-// startsContainer reports whether block opens a container the browser editor's parser keeps open
-// across lines by their prefix - a quote, a list, a list item or a footnote definition - rather
-// than flow content.
 func startsContainer(block ast.Node) bool {
 	switch block.(type) {
 	case *ast.Blockquote, *ast.List, *ast.ListItem, *extensionast.Footnote:
@@ -177,7 +172,6 @@ func isParagraph(block ast.Node) bool {
 	return false
 }
 
-// ancestor is node's nearest ancestor of type T.
 func ancestor[T ast.Node](node ast.Node) (T, bool) {
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
 		if found, ok := parent.(T); ok {
@@ -197,8 +191,6 @@ func isAncestor(ancestor, node ast.Node) bool {
 	return false
 }
 
-// nextBlock is the block that follows node's last line in the document, or nil at its end: node's
-// next sibling, or that of its nearest ancestor that has one.
 func nextBlock(node ast.Node) ast.Node {
 	for ; node != nil; node = node.Parent() {
 		if next := node.NextSibling(); next != nil {

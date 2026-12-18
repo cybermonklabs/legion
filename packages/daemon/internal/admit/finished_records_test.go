@@ -45,14 +45,16 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		put := func(issue record.Issue, waits ...string) {
 			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project, issue.Title = "acme/widgets", "main", "acme/widgets", testProject, issue.Key
 			issue.Generation, issue.Rank, issue.HandedOver = 1, "M", true
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedPut(ctx, tx, records, issue); err != nil {
 				t.Fatalf("record %s: %v", issue.Key, err)
 			}
-			if err := records.PutDispatchIssue(ctx, tx, record.DispatchIssueRow{Key: issue.Key, Project: testProject, Status: issue.Status, Blockers: waits, Seq: 1}); err != nil {
+			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
+				Status: record.Carry(issue.Status), Parent: record.Carry(""), Blockers: record.Carry(waits)}); err != nil {
 				t.Fatalf("mirror %s: %v", issue.Key, err)
 			}
 		}
-		if err := records.PutDispatchIssue(ctx, tx, record.DispatchIssueRow{Key: waitedOn, Project: testProject, Status: "todo", Seq: 1}); err != nil {
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: waitedOn, Project: testProject, Seq: 1,
+			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("mirror %s: %v", waitedOn, err)
 		}
 		for i := range runningTrees {
@@ -94,13 +96,15 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 }
 
 // A project keeps the record of every issue it ever finished, and its mirror row, for good, while
-// what it runs at once is bounded by admission's cap. Every fact runs admission under the one fact
-// lock, so a fact that read every record would cost more with each tree the project finishes, until
-// the consumers fall behind Dispatch and GitHub. Each kind of fact the daemon applies all day — a
-// pull request opened, pushed to, settled and reviewed, an observation of a running root, one of an
-// issue nobody handed to Legion (which asks whether a slot stands free), and the controller tick —
-// reads the same statements and the same rows with 10,000 finished records as with none.
+// what it runs at once is bounded by admission's cap. Every pass (the pass rule, Admission.Apply)
+// runs admission under the one fact lock, so a pass that read every record would cost more with
+// each tree the project finishes, until the consumers fall behind Dispatch and GitHub. Each kind
+// of fact the daemon applies all day — a pull request opened, pushed to, settled and reviewed, an
+// observation of a running root, one of an issue nobody handed to Legion (which asks whether a
+// slot stands free), and the controller tick — reads the same statements and the same rows with
+// 10,000 finished records as with none.
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
+	t.Parallel()
 	branch := "legion/" + runningChild(0)
 	facts := []struct {
 		name, source string
@@ -133,9 +137,12 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			if _, err := intake.ApplyFact(context.Background(), counted, tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
+			// A fact that owes its pass (Apply's pass rule) is counted with the owed pass, which
+			// runs on the same counted pool.
+			settleOwedPasses(t, counted, admission)
 			costs[i] = cost{counter.sent.Load(), counter.rows.Load()}
 		}
 		return costs, pool

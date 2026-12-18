@@ -30,6 +30,8 @@ import (
 // the tiny allocator, so AllocsPerRun would count those allocations as HoldsSeed's. Its cost
 // counterpart, TestHoldsSeedCostIsLinear, still runs there.
 func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
+	// Not parallel: it counts every allocation of the process (testing.AllocsPerRun), which a
+	// test beside it would be counted into.
 	if os.Getenv(allocsChildEnv) == "" {
 		child := exec.Command(os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.count=1", "-test.v")
 		child.Env = append(os.Environ(), allocsChildEnv+"=1")
@@ -46,6 +48,7 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	}{
 		{"a percent sign nested 1,024 times", "%" + fill("25", 2048), 3},
 		{"windows that start like a seed", fill("SUA", 1<<16), 0},
+		{"windows that start like a post-quantum seed", fill("SUPQ2A", 1<<16), 0},
 		{"ordinary text", fill("the quick brown fox jumps over the lazy dog. ", 1<<16), 0},
 		{"a letter percent-encoded three times", "%252553", 3},
 	} {

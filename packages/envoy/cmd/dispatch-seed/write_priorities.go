@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // priorityPlan is one priority: the id every address of it carries, the three attributes a person
@@ -41,21 +42,12 @@ const advancesPerIssue = 2
 // The two status groupings the faults of GET /api/v1/priorities read, as the SQL literal lists
 // this command's own statements splice. They are model.IssueStatusesInFlight and
 // model.IssueStatusesParked, the lists the route itself reads (api/priority_queries.go), so the
-// report's own reading of the two faults (reportDistributions) asks what the route asks.
+// report's own reading of the two faults (reportDistributions) asks what the route asks. They
+// are the lifecycle's own words and never a value from outside the binary.
 var (
-	priorityInFlightStatuses = sqlStatusList(model.IssueStatusesInFlight)
-	priorityParkedStatuses   = sqlStatusList(model.IssueStatusesParked)
+	priorityInFlightStatuses = store.QuoteLiterals(model.IssueStatusesInFlight)
+	priorityBacklogStatuses  = store.QuoteLiterals(model.IssueStatusesParked)
 )
-
-// sqlStatusList writes statuses as the literal list an `in` clause takes. Its callers pass the
-// lifecycle's own words and never a value from outside the binary.
-func sqlStatusList(statuses []string) string {
-	quoted := make([]string, len(statuses))
-	for index, status := range statuses {
-		quoted[index] = "'" + status + "'"
-	}
-	return strings.Join(quoted, ", ")
-}
 
 // priorityMemberTerms are the issues that advance each priority, as the route resolves them: the
 // relations stated now, and every issue below one of those, since a child inherits the priorities
@@ -64,11 +56,12 @@ func sqlStatusList(statuses []string) string {
 // parentChainCap, the deepest chain this command writes, rather than by the server's
 // parentDepthCap: a descendant below that bound is one the seeded corpus does not hold.
 //
-// `stated` is the route's own reading of the log (priorityRelationsQuery): the newest tuple of
-// each (issue, priority) pair, read by prioritystore.AdvancesTupleRead, kept when it asserts the
-// relation and its priority is live. Taking every asserted tuple instead would count a relation
-// a later tuple retracted, and a relation to a deleted priority, both of which the route answers
-// as none, so the report and the route would disagree on any corpus that holds either.
+// `stated` is the route's own reading of the log (members_seed of priorityMemberTerms): the
+// newest tuple of each (issue, priority) pair, read by prioritystore.AdvancesTupleRead, kept when
+// it asserts the relation and its priority is live. Taking every asserted tuple instead would
+// count a relation a later tuple retracted, and a relation to a deleted priority, both of which
+// the route answers as none, so the report and the route would disagree on any corpus that holds
+// either.
 //
 // It is the terms of a `with recursive`, so a reading of it begins `with recursive ` and ends
 // with its own select.
@@ -119,11 +112,11 @@ func (r *seedRun) writePriorities(ctx context.Context) error {
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				priority := priorities[index]
-				if err := prioritystore.Create(ctx, tx, priority.ID, map[string]string{
-					prioritystore.AttributeTitle:       priority.Title,
-					prioritystore.AttributeDescription: priority.Description,
-					prioritystore.AttributeOwner:       priority.Owner,
-					prioritystore.AttributeRank:        priority.Rank,
+				if err := prioritystore.Create(ctx, tx, priority.ID, prioritystore.Attributes{
+					Title:       priority.Title,
+					Description: priority.Description,
+					Owner:       priority.Owner,
+					Rank:        priority.Rank,
 				}, seedAuthor, priority.MadeAt); err != nil {
 					return err
 				}

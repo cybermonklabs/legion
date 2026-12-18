@@ -22,6 +22,7 @@ var liveStates = []ClaimState{StateLaunching, StateShimConnected, StateRegistere
 // "none recorded" value, and a daemon that compared every claim against it would call every one
 // stale.
 func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
+	t.Parallel()
 	base := func() Deps {
 		h := newBareHarness(t)
 		return h.deps
@@ -49,6 +50,7 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 }
 
 func TestSpawnPersistsTheBootTokenHashBeforeItLaunches(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var spawnsAtPut []int
 	h.store.onPut = func(Claim) { spawnsAtPut = append(spawnsAtPut, len(h.rt.CallsOf("Spawn"))) }
@@ -84,6 +86,7 @@ func TestSpawnPersistsTheBootTokenHashBeforeItLaunches(t *testing.T) {
 }
 
 func TestEveryLaunchMintsItsOwnBootToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	first := h.claim().BootTokenHash
@@ -99,11 +102,13 @@ func TestEveryLaunchMintsItsOwnBootToken(t *testing.T) {
 }
 
 func TestHelloConnectsTheShim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateShimConnected)
 }
 
 func TestRegisterRecordsTheAgentBeforeItReturns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateShimConnected)
 
@@ -121,6 +126,7 @@ func TestRegisterRecordsTheAgentBeforeItReturns(t *testing.T) {
 // hello reaches the machine through the stream's channel and the registration through HTTP, so
 // the registration can arrive first.
 func TestARegistrationThatOvertakesTheHelloStillRegisters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 
@@ -131,6 +137,7 @@ func TestARegistrationThatOvertakesTheHelloStillRegisters(t *testing.T) {
 }
 
 func TestARegistrationThatCannotBePersistedFails(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateShimConnected)
 	h.store.fail("PutClaim", errBoom)
@@ -142,6 +149,7 @@ func TestARegistrationThatCannotBePersistedFails(t *testing.T) {
 }
 
 func TestTheRecordedSessionMayRegisterAgain(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -162,6 +170,7 @@ func TestTheRecordedSessionMayRegisterAgain(t *testing.T) {
 }
 
 func TestAnotherSessionIsRefusedTheClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.observe(runtime.Gone) // relaunch: the same session is expected back
@@ -182,7 +191,37 @@ func TestAnotherSessionIsRefusedTheClaim(t *testing.T) {
 	h.wantState(StateRegistered)
 }
 
+// A daemon-launched controller whose Oh My Pi session changed (`/new`) registers the new session
+// with the daemon, and the fence refuses it (SameAgentRefusal, answered 409): the claim keeps its
+// recorded session and its state. The controller then exits (pi-legion's claimOnce), and the daemon
+// relaunches it on the session it recorded, which registers. So a session change never leaves a
+// ready controller registered under a session the daemon does not know, waiting on a role claim.
+// The control is the fence's session check taken out, which lets the new session register.
+func TestAControllersSessionChangeIsRefusedAndItIsRelaunchedOnItsRecordedSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+
+	err := h.handle(RequestRegister{Claim: testToken, Generation: h.generation(), Session: "ses_after_new", SessionFile: "/after-new.jsonl"})
+	if !errors.Is(err, claim.SameAgentRefusal) {
+		t.Fatalf("register as the session after /new returned %v, want the same-agent refusal", err)
+	}
+	if got := h.store.load(testToken).Session; got != session {
+		t.Fatalf("stored session %q after the refusal, want the recorded %q", got, session)
+	}
+	h.wantState(StateReady)
+
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
+	if got := h.claim().Session; got != session {
+		t.Fatalf("relaunched on session %q, want the recorded %q", got, session)
+	}
+	h.register()
+	h.wantState(StateRegistered)
+}
+
 func TestAStaleGenerationIsFenced(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.observe(runtime.Gone)
@@ -207,6 +246,7 @@ func TestAStaleGenerationIsFenced(t *testing.T) {
 }
 
 func TestReadyResetsTheLaunchBudget(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.observe(runtime.Gone)
@@ -226,6 +266,7 @@ func TestReadyResetsTheLaunchBudget(t *testing.T) {
 
 // The plugin calls ready again whenever it regains its Envoy role; that is not a transition.
 func TestARepeatedReadyIsAcceptedWithoutMovingTheClaim(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -237,6 +278,7 @@ func TestARepeatedReadyIsAcceptedWithoutMovingTheClaim(t *testing.T) {
 }
 
 func TestABootIntervalWithALiveProcessChangesNothing(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateLaunching, StateShimConnected} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -253,6 +295,7 @@ func TestABootIntervalWithALiveProcessChangesNothing(t *testing.T) {
 }
 
 func TestABootIntervalWithADeadProcessCountsOneLaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -279,6 +322,7 @@ func deathCharged(state ClaimState) Budgets {
 }
 
 func TestAProcessFoundGoneIsRelaunchedAsTheSameSession(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
 		for _, state := range liveStates {
 			t.Run(string(kind)+"/"+string(state), func(t *testing.T) {
@@ -306,6 +350,7 @@ func TestAProcessFoundGoneIsRelaunchedAsTheSameSession(t *testing.T) {
 }
 
 func TestAClosedStreamIsJudgedByAProbe(t *testing.T) {
+	t.Parallel()
 	for _, state := range liveStates {
 		t.Run(string(state)+"/gone", func(t *testing.T) {
 			h := newHarness(t)
@@ -334,6 +379,7 @@ func TestAClosedStreamIsJudgedByAProbe(t *testing.T) {
 }
 
 func TestUncertainIsNeitherAliveNorGone(t *testing.T) {
+	t.Parallel()
 	for _, state := range liveStates {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -370,6 +416,7 @@ func TestUncertainIsNeitherAliveNorGone(t *testing.T) {
 }
 
 func TestAProbeTheRuntimeCannotAnswerIsRetriedWithoutAVerdict(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.ScriptProbe(fake.ProbeResult{Err: errBoom})
@@ -389,6 +436,7 @@ func TestAProbeTheRuntimeCannotAnswerIsRetriedWithoutAVerdict(t *testing.T) {
 }
 
 func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -426,6 +474,7 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 }
 
 func TestASuspendThatFailsChangesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	loc := h.locator()
@@ -444,6 +493,7 @@ func TestASuspendThatFailsChangesNothing(t *testing.T) {
 }
 
 func TestSuspendingASuspendedClaimIsANoOp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateSuspended)
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
@@ -451,12 +501,13 @@ func TestSuspendingASuspendedClaimIsANoOp(t *testing.T) {
 }
 
 func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	suspended := h.locator()
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
 
-	h.must(RequestResume{Claim: testToken})
+	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous == nil || *resume.Previous != suspended || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
@@ -471,11 +522,12 @@ func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T
 // A restart forgets the suspended incarnation; by the time a claim is suspended its process was
 // stopped, so the resume has nothing to wait out and says so with no previous locator (nil).
 func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateSuspended)
 	h.restart()
 
-	h.must(RequestResume{Claim: testToken})
+	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous != nil || resume.Spec.ResumeSessionFile != sessionFile {
@@ -484,6 +536,7 @@ func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 }
 
 func TestADeliveryToASuspendedClaimResumesIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	// The agent's session reports at its turn's end that nothing of its own runs, as Oh My Pi's
 	// does, so the suspension ends no work and the task goes as it was queued (recordEnd).
@@ -506,13 +559,14 @@ func TestADeliveryToASuspendedClaimResumesIt(t *testing.T) {
 // runs, and with none when nothing does: under a sandbox a claim with no process still has objects
 // the release deletes by the claim's name.
 func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
+	t.Parallel()
 	for _, state := range liveStates {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
 			loc := h.locator()
 
-			h.must(RequestStop{Claim: testToken})
+			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 
 			wantReleasedAt(t, h, testToken, loc)
 			h.wantState(StateRetired)
@@ -525,7 +579,7 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
-			h.must(RequestStop{Claim: testToken})
+			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 			wantReleasedWithNoLocator(t, h, testToken)
 			h.wantState(StateRetired)
 		})
@@ -537,14 +591,14 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			t.Fatalf("spawn returned %v", err)
 		}
 		h.wantState(StateFailed)
-		h.must(RequestStop{Claim: testToken})
+		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 		wantReleasedWithNoLocator(t, h, testToken)
 		h.wantState(StateRetired)
 	})
 	t.Run("retired", func(t *testing.T) {
 		h := newHarness(t)
-		h.must(RequestStop{Claim: testToken})
-		h.must(RequestStop{Claim: testToken})
+		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 		h.wantCalls("Release", 1)
 		h.wantState(StateRetired)
 	})
@@ -569,10 +623,11 @@ func wantReleasedWithNoLocator(t *testing.T, h *harness, token claim.Token) {
 }
 
 func TestAStopThatFailsChangesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.FailRelease(errBoom)
-	if err := h.handle(RequestStop{Claim: testToken}); !errors.Is(err, errBoom) {
+	if err := h.handle(RequestStop{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, errBoom) {
 		t.Fatalf("stop returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateReady)
@@ -582,6 +637,7 @@ func TestAStopThatFailsChangesNothing(t *testing.T) {
 // pane still verified as the agent's is stopped, under a sandbox the claim's objects are deleted
 // rather than left for the orphan sweep.
 func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -609,6 +665,7 @@ func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
 // the claim's next decision, before anything could hand it to the resumed agent, across a restart
 // too.
 func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		c       Claim
@@ -646,7 +703,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 			if tc.restart {
 				h.restart()
 			}
-			h.must(RequestResume{Claim: h.token})
+			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 			if d, ok := h.store.delivery(h.token); ok {
 				t.Errorf("stored delivery %+v after the resume, want the finished phase's task retired", d)
 			}
@@ -660,6 +717,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 // ended, so its claim never stays live. A stop whose release fails keeps the claim, so the stop can
 // be asked again (TestAStopThatFailsChangesNothing).
 func TestAWorkerExitWhoseReleaseFailsStillRetiresIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.rt.FailRelease(errBoom)
@@ -678,12 +736,13 @@ func TestAWorkerExitWhoseReleaseFailsStillRetiresIt(t *testing.T) {
 // The agent of a claim the daemon suspended, stopped, or gave up on reports its own end as it
 // goes; that report is the expected echo of the daemon's own act.
 func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
+	t.Parallel()
 	for _, end := range []struct {
 		state ClaimState
 		ended func(*harness)
 	}{
 		{StateSuspended, func(h *harness) { h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
-		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken}) }},
+		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken, By: SuspendedByOperator}) }},
 		{StateFailed, func(h *harness) {
 			for range 3 {
 				h.observe(runtime.Gone)
@@ -709,6 +768,7 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 // turn start and delivery persistence; a `failed` claim stays failed across a restart)".
 
 func TestAstraStaleIncarnationAfterAGenerationChange(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	old := h.locator()
@@ -735,6 +795,7 @@ func TestAstraStaleIncarnationAfterAGenerationChange(t *testing.T) {
 }
 
 func TestAstraSuspensionNotYetComplete(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -785,6 +846,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 }
 
 func TestAstraDuplicateObservations(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	dead := h.locator()
@@ -808,38 +870,67 @@ func TestAstraDuplicateObservations(t *testing.T) {
 
 // The daemon sent the task, the agent acknowledged it and started the turn, and the daemon went
 // down before it recorded the turn. After the restart the delivery reads as sent and unconfirmed;
-// the agent reporting a turn in flight confirms it, and nothing is sent twice.
+// the agent reporting a turn in flight confirms it, and nothing is sent twice. That confirmation
+// rests on the agent's word alone, and the turn may be another input's, so its end retires the
+// delivery only once the task's own result came; with none, after the bound a prompt of the task
+// goes out again.
 func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	sent := h.wantPrompts(1)[0]
-	if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
+	t.Parallel()
+	crash := func(t *testing.T) (*harness, fake.Prompt) {
+		t.Helper()
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+		sent := h.wantPrompts(1)[0]
+		if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
+		}
+
+		h.restart()
+		h.conn.SetStreaming(true)
+		h.connect()
+
+		h.wantState(StateWorking)
+		h.wantPrompts(1)
+		if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
+			t.Errorf("pending %+v, want the sent delivery confirmed", p)
+		}
+		if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
+			t.Error("the confirmation was not persisted")
+		}
+		h.conn.SetStreaming(false)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.wantState(StateIdle)
+		if _, ok := h.store.delivery(testToken); !ok {
+			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
+		}
+		return h, sent
 	}
 
-	h.restart()
-	h.conn.SetStreaming(true)
-	h.connect()
+	t.Run("its result retires the delivery", func(t *testing.T) {
+		h, sent := crash(t)
+		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
+		if _, ok := h.store.delivery(testToken); ok {
+			t.Error("the delivery outlived its result")
+		}
+		h.advance(pastARestartsBound)
+		h.wantPrompts(1)
+	})
 
-	h.wantState(StateWorking)
-	h.wantPrompts(1)
-	if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
-		t.Errorf("pending %+v, want the sent delivery confirmed", p)
-	}
-	if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
-		t.Error("the confirmation was not persisted")
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantState(StateIdle)
-	if _, ok := h.store.delivery(testToken); ok {
-		t.Error("the delivery outlived its turn")
-	}
+	t.Run("with no result a prompt of the task goes out after the bound", func(t *testing.T) {
+		h, sent := crash(t)
+		h.advance(pastARestartsBound)
+		again := h.wantPrompts(2)[1]
+		if stored, ok := h.store.delivery(testToken); again.DeliveryID == sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
+			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under the new id it is stored under", again, stored, ok)
+		}
+	})
 }
 
 // The same crash with an agent that is not streaming: the delivery is sent again under the same
 // id, which the shim answers without a second turn if it already had it.
 func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -856,6 +947,7 @@ func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
 }
 
 func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	last := h.locator()
@@ -878,7 +970,7 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	}
 	for _, ev := range []Event{
 		RequestSpawn{Claim: testToken},
-		RequestResume{Claim: testToken},
+		RequestResume{Claim: testToken, By: SuspendedByOperator},
 		RequestDeliver{Claim: testToken, Task: "try again"},
 		RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile},
 	} {
@@ -901,6 +993,7 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 // daemon restart hands the next reader what it had rather than a claim that looks as if it had
 // never worked.
 func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -935,6 +1028,7 @@ func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
 }
 
 func TestTerminalCallbackRunsOnlyAfterReadyAndFailurePersist(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var observed []ClaimState
 	h.m.OnDurableState(func(c Claim, state ClaimState) {
@@ -960,6 +1054,7 @@ func TestTerminalCallbackRunsOnlyAfterReadyAndFailurePersist(t *testing.T) {
 // never reach a first turn and the daemon would call the pod stuck and then strand its claim
 // (INFRA-945 R5). The state is reported after the claim's write, as ready and failed are.
 func TestATurnStartReportsTheWorkingClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var observed []ClaimState
 	h.m.OnDurableState(func(c Claim, state ClaimState) {

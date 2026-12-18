@@ -15,7 +15,9 @@ import (
 // It removes a false positive: a slow fact's repeated preparation work. A fact that outlived its
 // AckWait was delivered again and prepared again — a Dispatch read, a GitHub read, another wait on
 // the fact lock — before ApplyFact found it already processed, and that repeated work read in the
-// log as trouble when the fact was only slow.
+// log as trouble when the fact was only slow. A copy of the fact on another message, such as the
+// second of the two Dispatch publishes of each issue event, is dropped before its preparation
+// once the store holds the fact as applied (consumerRun.appliedCopy in copies.go).
 //
 // It also quiets a true failure. A wedged handler does not show as that repeated preparation
 // while it holds, and does not raise the delivered count in the consumer-lag warning
@@ -54,9 +56,9 @@ import (
 // interval was 276.8 ms.
 //
 // jetstream.ErrMsgAlreadyAckd ends the keeper with no line at all. nats.go never marks a message
-// acknowledged for a progress signal (nats.go v1.53.1's (*jetStreamMsg).ackReply, which sets ackd
-// for every acknowledgement type but ackProgress), so that error can only mean the handler
-// already ended the message, which is the moment the keeper has nothing left to do.
+// acknowledged for a progress signal (nats.go v1.55.0's jetstream/message.go:411-464
+// `(*jetStreamMsg).ackReply`, which sends a progress signal without setting ackd; other
+// acknowledgement types set it), so that error can only mean the handler has already ended the message, which is the moment the keeper has nothing left to do.
 //
 // Every other error is tolerated and logged once per message, at debug. The signal is a
 // fire-and-forget publish (the same ackReply, which publishes rather than requests for a caller

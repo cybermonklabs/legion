@@ -1,0 +1,57 @@
+# Contributing to Legion
+
+`README.md` has the commands that build and test the repository.
+The `AGENTS.md` at the root and beside most packages holds the rules for working in that part.
+
+## Pull requests and merging
+
+- Write the pull request's title as a conventional commit subject:
+  `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
+
+- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
+  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
+  A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it; the tag alone places the test, and no step holds the tag to the table.
+  A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
+  Labels do not change what runs.
+
+- Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
+  To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
+  For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
+
+- Open a pull request as a draft, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+  Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
+  A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
+
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
+  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
+  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
+  On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
+  No ruleset requires that check, and a pull request from a fork gets none.
+  [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
+
+- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
+  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
+  After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
+
+- A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
+  a release renders the fragments into its notes.
+
+- A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
+  `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
+  Then `go test ./internal/api -update`, run in `packages/daemon`, writes the entry's fixture, `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+  A build's contract number is 275 plus its count of entries, and an entry's number is 275 plus its place in the order in which `main` merged the entries, an order the release and worker-image builds write into `legion`.
+  `legion version --contracts` prints each entry's number in the build it runs from.
+  So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
+  A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
+  An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
+
+- Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
+
+- After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

@@ -20,6 +20,7 @@ import (
 // project first, arrives over core NATS on that name's exceptions subject, and the subscription
 // hears it there and queues the notice again, as it does a report on the old form.
 func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
@@ -61,11 +62,41 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 // Negative control, run when this was written: drop the project check from exceptionNotice; the
 // rows under OTHER and under _ queue the notice.
 func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
+	t.Parallel()
 	notice := record.Notice{Kind: "pr-blocked", Role: "architect", Reason: "review_round_cap"}
 	for _, topic := range []string{
 		"notifications.role.OTHER.legion-legion-legion-1-architect",
 		"notifications.role._.legion-legion-legion-1-architect",
 		"notifications.role.LEGION.legion-other-legion-1-architect",
+	} {
+		t.Run(topic, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+			report := laneReport{"evt-exception", "delivery_failed", topic, "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+				t.Fatalf("rehold: %v", err)
+			}
+			if got := queuedNotices(t, pool); len(got) != 0 {
+				t.Fatalf("queued %v, want nothing", got)
+			}
+		})
+	}
+}
+
+// A report on the lane of a role whose name ends in `-architect`, as a role of an owner's plan may
+// be named, is no architect's in either form of the lane's name: its token ends as an architect's
+// does, but the agent it names is `x-architect` (claim.Token.Cut), so the report changes nothing.
+//
+// Negative control, run when this was written: read the token as an architect's by its last word,
+// `-architect`, in exceptionNotice; both rows queue the notice again.
+func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T) {
+	t.Parallel()
+	notice := record.Notice{Kind: "pr-blocked", Role: "architect", Reason: "review_round_cap"}
+	for _, topic := range []string{
+		"notifications.role.LEGION.legion-legion-legion-1-x-architect",
+		"notifications.role.legion-legion-legion-1-x-architect",
 	} {
 		t.Run(topic, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

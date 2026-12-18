@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,6 +38,7 @@ func putDefaultAssignee(t *testing.T, handler http.Handler, project string, assi
 // The PUT sets and changes a project's default, answering {project, assignee} each time, and
 // refuses to clear it: a project always names the person its unowned work lands on.
 func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 
@@ -66,6 +68,7 @@ func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 // An unknown project is a 404, and a login nobody has signed in as is refused before anything is
 // stored.
 func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 
@@ -91,6 +94,7 @@ func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 // always names the person its unowned work lands on, so neither a PUT of `{}` nor one of
 // `{"assignee": null}` may wipe it.
 func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 	putDefaultAssignee(t, handler, "CORE", "bob")
@@ -111,6 +115,7 @@ func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
 // names one, the person who created it until somebody moves it — and an empty list, never null,
 // where there is no project at all.
 func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 
 	empty := dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/project-default-assignees", nil, "alice")
@@ -138,17 +143,18 @@ func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 // deployment configured rather than a person is turned away, and a person's own token sets and
 // reads the default as their browser does.
 func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 
 	listed := agentRequest(t, handler, http.MethodGet, "/api/v1/settings/project-default-assignees", nil, "agent-token")
-	if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists defaults: status=%d body=%s, want 403 %s", listed.Code, listed.Body.String(), codeScopeRequired)
+	if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token lists defaults: status=%d body=%s, want 403 %s", listed.Code, listed.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	put := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
 		map[string]any{"assignee": "bob", "actor": sessionActor()}, "agent-token")
-	if put.Code != http.StatusForbidden || !strings.Contains(put.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token sets a default: status=%d body=%s, want 403 %s", put.Code, put.Body.String(), codeScopeRequired)
+	if put.Code != http.StatusForbidden || !strings.Contains(put.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token sets a default: status=%d body=%s, want 403 %s", put.Code, put.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	token := personalTokenHolding(t, database, model.ScopePerson)
@@ -168,6 +174,7 @@ func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
 
 // The PUT appends one quiet event on the project: settings, retained and streamed, waking nobody.
 func TestPutProjectDefaultAssigneeAppendsAQuietEvent(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 	putDefaultAssignee(t, handler, "CORE", "bob")
@@ -187,12 +194,13 @@ func TestPutProjectDefaultAssigneeAppendsAQuietEvent(t *testing.T) {
 
 // The event names both people the move carried rows between: the default the project named
 // before the write and the one it names after it, sorted and each named once, as a hand-on
-// names its pair (api/ask_asked_of.go). Every question on an issue nobody holds reaches the
-// project's default, so this write moves every one of them from one Inbox to the other, and a
+// names its pair (api/ask_asked_of.go). A question without an explicit recipient on an unassigned
+// issue follows the project's default, so this write moves it between Inboxes, and a
 // reader who refreshes only the new default's list leaves the old one holding rows the server
 // no longer gives them. A PUT naming the person the project already defaults to moves nobody
 // and says so, as the one login it names once.
 func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 

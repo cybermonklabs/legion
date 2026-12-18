@@ -13,16 +13,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ControllerStore is the project's controller record: the capability `legion controller start`
 // was last issued, and the session that registered with it (`store.Store`).
 type ControllerStore interface {
-	MintController(ctx context.Context, project string, capabilityHash []byte) (uint64, error)
+	MintControllerThen(ctx context.Context, project string, capabilityHash []byte, onCommit func(generation uint64)) (uint64, error)
 	Controller(ctx context.Context, project string) (controller.Record, bool, error)
 	RegisterController(ctx context.Context, project string, generation uint64, session string, secretHash []byte, at time.Time, pluginContract int) (bool, error)
 }
@@ -36,17 +38,74 @@ type ControllerSecretRequest struct {
 }
 
 // ControllerSecretResponse is `POST /legion/v1/controller/secret`'s answer: the capability the
-// controller's Oh My Pi registers with, and the design-gate steps the project gates
+// controller's Oh My Pi registers with, the design-gate steps the project gates
 // (`gates.design`), in the order it gates them, which `legion controller start` tells the
 // controller so its take comment promises a design approval only where the deployment gates a
-// step. The list is empty for a deployment that gates none and is never absent: `legion
-// controller start` refuses an answer that omits it, which is a daemon from before contract 55.
+// step, and the watched workflows, which this daemon answers as the empty list, since it sends
+// each failed run of the project's `watched_workflows` to its alert route itself
+// (watchedWorkflowsAlertRouteContract). `legion controller start` refuses an answer that omits
+// the steps, which is a daemon from before contract 55.
 // `legion controller start` reads it; the plugin never does.
 type ControllerSecretResponse struct {
 	Secret string `json:"secret"`
 	// DesignGateSteps is the deployment's list, never nil, so a deployment that gates no step
 	// answers `[]` and only a daemon that does not know the field answers nothing at all.
 	DesignGateSteps []record.DesignStep `json:"designGateSteps"`
+	// WatchedWorkflows is the empty list, never nil, whatever the project names: the daemon tells
+	// no controller a watched workflow (watchedWorkflowsAlertRouteContract). The key stays as the
+	// watched-workflows entry (watchedWorkflowsContract) declared it, never absent:
+	// watchedWorkflowsAlertRouteContract changes its value, not its shape.
+	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
+	// RoleProfile records the rebuilt catalog for clients of the existing controller-secret API.
+	RoleProfile string `json:"roleProfile,omitempty"`
+	// RepositoryRole is the controller's repository role file (Options.ControllerRepository),
+	// front matter included. The CLI reads it as the daemon does (prompts.ParseRepositoryRole)
+	// to compose the controller's role text (runtime.PromptParts.RepositoryRole).
+	// It is absent when no default repository or role file exists, or an older daemon omits it.
+	RepositoryRole string `json:"repositoryRole,omitempty"`
+	// RepositorySkills are the files of the skill directories of the same repository at the same
+	// commit (Options.ControllerRepository), which `legion controller start` writes where the
+	// controller's Oh My Pi finds a repository's skills, so that the controller, which works no
+	// checkout, is offered them. Absent when no default repository or skill files exist.
+	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
+}
+
+// RepositorySkillFile is one file of a skill the controller's project's default repository holds
+// for an agent's harness, `.omp/skills/<skill>/...` or `.claude/skills/<skill>/...`, read at the
+// commit the controller's repository role file was read at: its path in the repository, its bytes,
+// base64 in JSON, and whether git holds it executable. A skill's `SKILL.md` comes with every other
+// file of its directory, so a reference it names is there to read.
+type RepositorySkillFile struct {
+	Path       string `json:"path"`
+	Content    []byte `json:"content"`
+	Executable bool   `json:"executable,omitempty"`
+}
+
+// RepositorySkillDirs are the directories of a repository, each relative to its root with `/`
+// between its elements, under which an agent's harness on a checkout finds the repository's
+// skills: Oh My Pi's own and Claude Code's. Each RepositorySkillFile's path is under one of them.
+var RepositorySkillDirs = [...]string{".omp/skills", ".claude/skills"}
+
+// ControllerRepository is what the daemon read for the controller of its project's default
+// repository, at the commit that repository's default branch stood at: the controller's repository
+// role file, front matter included, "" for none, and the files of the repository's skill
+// directories (RepositorySkillFile), none for none.
+type ControllerRepository struct {
+	Role   string
+	Skills []RepositorySkillFile
+}
+
+// WatchedWorkflow is an entry of the `watchedWorkflows` the controller's registration and the
+// controller secret's answer declare (watchedWorkflowsContract): the owner, the repository and the
+// workflow file, each as the project's `watched_workflows` spells it, and the trigger events whose
+// completed runs on that repository's default branch count, in the entry's order, never empty.
+// This daemon writes none (watchedWorkflowsAlertRouteContract): the secret's list is empty and the
+// registration leaves the key out.
+type WatchedWorkflow struct {
+	Owner    string   `json:"owner"`
+	Repo     string   `json:"repo"`
+	Workflow string   `json:"workflow"`
+	Events   []string `json:"events"`
 }
 
 // ControllerCredentialRequest is `POST /legion/v1/controller/github-credential`'s body: the
@@ -104,8 +163,9 @@ type ControllerRename struct {
 
 // ControllerRegisterResponse is `POST /legion/v1/claims/register`'s answer to a session that
 // registered as the project's controller: the project's controller role token
-// (claim.ControllerToken), the role claim.RoleController, a generation, and the secret its
-// controller grants authenticate with. It has no tree and no issue; a claim's registration is
+// (claim.ControllerToken), the role claim.RoleController, a generation, the secret its
+// controller grants authenticate with, the session it replaces, if any, and the daemon's own
+// controller's repository skills. It has no tree and no issue; a claim's registration is
 // claim.RegisterResponse.
 type ControllerRegisterResponse struct {
 	ClaimToken claim.Token `json:"claimToken"`
@@ -115,6 +175,22 @@ type ControllerRegisterResponse struct {
 	// that registered, which its agent names on `claims/ready`.
 	Generation uint64 `json:"generation"`
 	Secret     string `json:"secret"`
+	// Replaces is the session this registration's session replaces, as
+	// claim.RegisterResponse.Replaces says, which the session names as `previous_session_id` in
+	// its Envoy role claim. Only the daemon's own controller has a claim that abandons a session
+	// (replacedSession); the operator's controller registers on no claim and is answered none.
+	Replaces string `json:"replaces,omitempty"`
+	// WatchedWorkflows remains an optional declared key for the frozen records from
+	// watchedWorkflowsContract onward. Both registration routes leave it unset because intake
+	// handles the alerts (watchedWorkflowsAlertRouteContract).
+	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows,omitempty"`
+	// RepositorySkills are the files of the skill directories of the project's default
+	// repository that the daemon read with the launch's repository role file, at the same commit
+	// (Options.ControllerSkills, repositoryRoleContract), which the controller's plugin writes
+	// where it offers the session its skills. Only the daemon's own controller is answered them:
+	// the operator's registers once its Oh My Pi has found its skills, and `legion controller
+	// start` wrote those from the controller secret's answer. Absent where there are none.
+	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
 }
 
 // controllerSecret is `legion controller start`'s one daemon call: the operator's bearer, compared
@@ -125,53 +201,76 @@ type ControllerRegisterResponse struct {
 // at registration, so minting for it would only cut the running controller off (a `legion` binary
 // replaced before its daemon restarted, or the other way round). A daemon that launches its own
 // controller (`controller: daemon`) refuses every request, since a mint would cut that controller
-// off for a second one. Every refusal is one log line and mints nothing.
+// off for a second one. The controller's repository role file and its repository's skills are
+// read before the mint (controllerRepository), and a read that fails,
+// which happens only when the daemon holds no earlier copy of them, refuses the request, naming
+// the repository and the role, since the controller would start without the rules its repository
+// gives it. Every refusal is one log line and mints nothing.
 func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 	if !s.operatorAuthorized(r) {
 		s.log.Warn("api: refused a controller secret: no operator bearer, or the wrong one")
-		writeJSON(w, http.StatusForbidden, errorBody(invalidOperatorToken))
+		s.refuse(w, r, http.StatusForbidden, invalidOperatorToken)
 		return
 	}
 	if s.controllerLaunched {
 		s.log.Warn("api: refused a controller secret: this daemon launches the project's controller itself")
-		writeJSON(w, http.StatusConflict, errorBody(
-			"this daemon launches the project's controller itself (controller: daemon), so legion controller start has none to start"))
+		s.refuse(w, r, http.StatusConflict,
+			"this daemon launches the project's controller itself (controller: daemon), so legion controller start has none to start")
 		return
 	}
 	var req ControllerSecretRequest
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion {
+	if req.PluginContract != DaemonAPIVersion() {
 		s.log.Warn("api: refused a controller secret: legion controller start holds the plugin to another daemon API contract",
-			"pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion)
+			"pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
 		named := "names no daemon API contract"
 		if req.PluginContract != 0 {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
-		writeJSON(w, http.StatusConflict, errorBody(fmt.Sprintf(
+		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
 			"legion controller start %s; this daemon requires %d: run the legion built with this daemon",
-			named, DaemonAPIVersion)))
+			named, DaemonAPIVersion()))
 		return
+	}
+	var repository ControllerRepository
+	if s.controllerRepository != nil {
+		read, err := s.controllerRepository(r.Context())
+		if err != nil {
+			s.log.Warn("api: refused a controller secret: the controller's repository role file or its skills could not be read", "error", err)
+			s.refuse(w, r, http.StatusServiceUnavailable, "controller secret failed: "+err.Error())
+			return
+		}
+		repository = read
 	}
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	generation, err := s.controller.MintController(context.WithoutCancel(r.Context()), s.project, capabilityHash(secret))
-	if err != nil {
+	// The controller store runs the revocation as the mint's commit hook, fenced by the generation
+	// it confirms: a lost reply whose commit landed still revokes replaced grants once the store
+	// says so, and an older confirmation leaves a newer mint's grants standing.
+	if _, err := s.controller.MintControllerThen(context.WithoutCancel(r.Context()), s.project, capabilityHash(secret), s.revokeReplacedControllers); err != nil {
 		s.log.Error("api: mint a controller capability", "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody("controller secret failed: the daemon could not record it"))
+		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.grants.RevokeControllers()
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
+		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
+}
+
+// revokeReplacedControllers is a controller mint's commit hook: it ends every controller grant of
+// a generation below the one the mint committed, and says so.
+func (s *server) revokeReplacedControllers(generation uint64) {
+	s.grants.RevokeControllersBelow(generation)
 	s.log.Info("api: minted a controller capability; the previous controller's registration and grants are revoked", "generation", generation)
-	writeJSON(w, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps})
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens for every owner that App
-// is installed on, each reaching every repository its own installation holds
-// (appauth.ControllerCredential), each rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens of the project's
+// repositories (Options.ProjectRepositories), one directory for each owner of one that App is
+// installed on, each lease naming that owner's repositories (appauth.ControllerCredential), each
+// rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -189,10 +288,17 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 // it has and tries again at its next tick, since the owner is reached again the moment the
 // account grants the App those permissions. A caller that names no owner is answered from the
 // owners the mint did reach, so this is the recorded default's case alone.
+//
+// A bundle with no directory at all (runtime.ErrNoGitHubOwner) — the review App installed on no
+// account, or on none of the accounts the project's repositories are of — leaves the controller no
+// GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
+// configuration names an owner: a `legion controller start` already deployed reads that code as a
+// daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
+// client must still read the answer.
 func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Request) {
 	if s.controllerLaunched {
 		s.log.Warn("api: refused a controller GitHub credential: this daemon launches the project's controller itself")
-		writeFailure(w, http.StatusConflict, "CONTROLLER_LAUNCHED",
+		s.writeFailure(w, r, http.StatusConflict, "CONTROLLER_LAUNCHED",
 			"this daemon launches the project's controller itself (controller: daemon), so legion controller start has none to start")
 		return
 	}
@@ -200,27 +306,27 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	if !requireFailureFields(w, field{"secret", req.Secret}) {
+	if !s.requireFailureFields(w, r, field{"secret", req.Secret}) {
 		return
 	}
 	matched, err := s.controllerCapabilityCurrent(r, req.Secret)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the controller record for a GitHub credential")
-		writeFailure(w, http.StatusInternalServerError, "CONTROLLER_RECORD_UNREADABLE", "could not read the controller record")
+		s.writeFailure(w, r, http.StatusInternalServerError, "CONTROLLER_RECORD_UNREADABLE", "could not read the controller record")
 		return
 	}
 	if !matched {
 		s.log.Warn("api: refused a controller GitHub credential: INVALID_CONTROLLER_CAPABILITY")
-		writeFailure(w, http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY",
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY",
 			"the controller capability is not the current one: a later legion controller start replaced it")
 		return
 	}
 	if req.Default != "" && !ghconfig.IsOwner(strings.ToLower(req.Default)) {
-		writeFailure(w, http.StatusBadRequest, "INVALID_DEFAULT_OWNER", "default is not a GitHub login")
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DEFAULT_OWNER", "default is not a GitHub login")
 		return
 	}
 	if s.tokens == nil {
-		writeFailure(w, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return
 	}
 	// The owners this build reads the review App installed on are kept for the answer
@@ -230,25 +336,31 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	// and reaches a `legion controller start` that rewrites its own gh directory every minute,
 	// so no pod's fixed projection is ever compared against it.
 	read := appauth.NewInstalled()
-	bundle, err := appauth.ControllerCredential(s.tokens, s.githubRepositories, s.renames, read, nil, s.log)(r.Context(), req.Default)
+	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.projectRepositories, s.log)(r.Context(), req.Default)
 	switch {
 	case errors.Is(err, runtime.ErrNoGitHubOwner):
-		writeFailure(w, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "no repository owner is configured for GitHub App tokens")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner")
 		return
 	case errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
 		s.log.Warn("api: refused a controller GitHub credential: DEFAULT_OWNER_NOT_INSTALLED", "default", strings.ToLower(req.Default))
-		writeFailure(w, http.StatusBadRequest, "DEFAULT_OWNER_NOT_INSTALLED", err.Error())
+		s.writeFailure(w, r, http.StatusBadRequest, "DEFAULT_OWNER_NOT_INSTALLED", err.Error())
 		return
 	case appauth.NarrowingRefused(err):
 		s.log.Warn("api: refused a controller GitHub credential: DEFAULT_OWNER_UNREACHABLE", "default", strings.ToLower(req.Default), "error", err)
-		writeFailure(w, http.StatusInternalServerError, "DEFAULT_OWNER_UNREACHABLE", err.Error())
+		s.writeFailure(w, r, http.StatusInternalServerError, "DEFAULT_OWNER_UNREACHABLE", err.Error())
 		return
 	case err != nil:
 		s.logRequestFailure(r, err, "api: mint the controller's GitHub App tokens")
-		writeFailure(w, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", "GitHub token exchange failed")
+		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", "GitHub token exchange failed")
 		return
 	}
-	installed, _ := read.Owners(appauth.AppRoleFor(claim.RoleController))
+	app, err := appauth.AppRoleFor(claim.RoleController, nil, appauth.Planned{})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: the controller's GitHub App")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", err.Error())
+		return
+	}
+	installed, _ := read.Owners(app)
 	if installed == nil {
 		installed = []string{}
 	}
@@ -270,7 +382,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	}
 	answer.ExpiresAt = soonest.UTC().Format(timeFormat)
 	s.log.Info("api: controller github credential served", "app", answer.App, "expiresAt", soonest, "owners", bundle.DirNames(), "installed", installed)
-	writeJSON(w, http.StatusOK, answer)
+	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
 }
 
 // controllerCapabilityCurrent compares secret against the project's current controller
@@ -292,7 +404,8 @@ func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bo
 // checks the operator's Oh My Pi — the daemon gates only the panes it launches — so a controller
 // whose plugin speaks another daemon API contract is refused here, naming both, and nothing is
 // recorded. The registration is issued a secret of its own, persisted by its hash before this
-// answers, which the session's controller grants authenticate with.
+// answers, which the session's controller grants authenticate with. It answers no `replaces`:
+// the operator's controller holds no claim, so no forget records a session it left behind.
 func (s *server) registerController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest) {
 	ctx := context.WithoutCancel(r.Context())
 	s.controllerMu.Lock()
@@ -300,35 +413,35 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	stored, found, err := s.controller.Controller(ctx, s.project)
 	if err != nil {
 		s.log.Error("api: read the controller record for a registration", "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody("register failed: the daemon could not read its controller record"))
+		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read its controller record")
 		return
 	}
 	if !found || subtle.ConstantTimeCompare(stored.CapabilityHash, capabilityHash(req.BootToken)) != 1 {
-		writeJSON(w, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion {
+	if req.PluginContract != DaemonAPIVersion() {
 		s.log.Warn("api: refused a controller registration: its plugin speaks another daemon API contract",
-			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion)
-		writeJSON(w, http.StatusConflict, errorBody(fmt.Sprintf(
-			"pi-legion speaks daemon API contract %d; this daemon requires %d", req.PluginContract, DaemonAPIVersion)))
+			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
+		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+			"pi-legion speaks daemon API contract %d; this daemon requires %d", req.PluginContract, DaemonAPIVersion()))
 		return
 	}
 	secret := rand.Text()
 	registered, err := s.controller.RegisterController(ctx, s.project, stored.Generation, req.SessionID, capabilityHash(secret), time.Now().UTC(), req.PluginContract)
 	if err != nil {
 		s.log.Error("api: record a controller registration", "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody("register failed: the daemon could not record it"))
+		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record it")
 		return
 	}
 	if !registered {
-		writeJSON(w, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
 	token := claim.ControllerToken(s.project)
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
-	writeJSON(w, http.StatusOK, ControllerRegisterResponse{
+	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,
 		Generation: stored.Generation,
@@ -346,71 +459,101 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // state read — under controller.UnheldCapability, which revokes every earlier controller's grants
 // and keeps the boot token out of the record, whose invariant that function's doc states. The
 // answer is the operator's controller's registration, its generation the launch's, which the
-// agent's ready names.
+// agent's ready names, with the session the controller's claim abandoned as `replaces`
+// (replacedSession), read from the claim the machine's acceptance left, and the skills of the
+// project's default repository that the daemon read with this launch's repository role file
+// (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	if err := m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	}); err != nil {
-		s.claimFailure(w, "register", launch.Claim, err)
+	})
+	if !ended {
 		return
 	}
-	generation, err := s.controller.MintController(ctx, s.project, controller.UnheldCapability())
+	defer decided()
+	if err != nil {
+		s.claimFailure(w, r, "register", launch.Claim, err)
+		return
+	}
+	replaced := replacedSession(m.Claim(), req.SessionID)
+	generation, err := s.controller.MintControllerThen(ctx, s.project, controller.UnheldCapability(), s.revokeReplacedControllers)
 	if err != nil {
 		s.logFailure("api: record the launched controller's capability", "claim", launch.Claim, "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody("register failed: the daemon could not record its controller"))
+		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record its controller")
 		return
 	}
-	s.grants.RevokeControllers()
 	registered, err := s.controller.RegisterController(ctx, s.project, generation, req.SessionID, capabilityHash(secret), time.Now().UTC(), req.PluginContract)
 	if err != nil || !registered {
 		s.logFailure("api: record the launched controller's registration", "claim", launch.Claim, "registered", registered, "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody("register failed: the daemon could not record its controller"))
+		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record its controller")
 		return
 	}
 	s.log.Info("api: launched controller registered", "claim", launch.Claim, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-	writeJSON(w, http.StatusOK, ControllerRegisterResponse{
-		ClaimToken: launch.Claim,
-		Role:       claim.RoleController,
-		Generation: launch.Generation,
-		Secret:     secret,
+	var skills []RepositorySkillFile
+	if s.controllerSkills != nil {
+		skills = s.controllerSkills()
+	}
+	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
+		ClaimToken:       launch.Claim,
+		Role:             claim.RoleController,
+		Generation:       launch.Generation,
+		Secret:           secret,
+		Replaces:         replaced,
+		RepositorySkills: skills,
 	})
 }
 
 // controllerSessionGrant is the grants route's controller-session form: the session registered
 // with the current capability, proving the secret its registration was issued, mints a controller
-// grant. Anything else answers the claim form's refusal.
+// grant that names that session (credential.Grant.Session). Anything else answers the claim form's
+// refusal.
 func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
 	stored, found, err := s.controller.Controller(r.Context(), s.project)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the controller record for a grant")
-		writeFailure(w, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
 		return
 	}
 	if !found || !controllerSessionRegistered(stored, req.SessionID, req.Secret) {
-		writeFailure(w, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}
 	if s.refuseIfStaleController(w, r, stored) {
 		return
 	}
-	s.mintControllerGrant(w)
+	grant, err := s.grants.MintController(req.SessionID, stored.Generation)
+	if errors.Is(err, credential.ErrReplaced) {
+		// A mint confirmed since the read above replaced the session's capability: the session
+		// is no longer registered, as the next read of the record says.
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
+		return
+	}
+	s.writeControllerGrant(w, r, grant, err)
 }
 
 // controllerSessionRegistered is the one authentication of a controller session against its
-// record: the current capability's registration, naming this session, whose secret hashes to the
-// recorded one. controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it.
+// record: the controller's secret (controllerSecretHeld), held by the session the record names.
+// controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it. The record
+// holds the session as the store keeps it, so the caller's is compared as the store would keep it
+// (storetext.Text).
 func controllerSessionRegistered(stored controller.Record, session, secret string) bool {
-	return stored.Registered() && stored.Session == session &&
-		subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
+	return controllerSecretHeld(stored, secret) && stored.Session == storetext.Text(session)
+}
+
+// controllerSecretHeld is the one check of a secret against the controller's record: the current
+// capability's registration, whose secret hashes to the recorded one. controllerSessionRegistered
+// adds the session to it, and a state read presenting the controller token in Legion-Claim
+// (readsState) checks the bearer by it alone.
+func controllerSecretHeld(stored controller.Record, secret string) bool {
+	return stored.Registered() && subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
@@ -423,12 +566,12 @@ func controllerSessionRegistered(stored controller.Record, session, secret strin
 // whenever its recorded contract differs at all.
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
 	if !s.controllerLaunched {
-		if stored.PluginContract == DaemonAPIVersion {
+		if stored.PluginContract == DaemonAPIVersion() {
 			return false
 		}
 		s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
-		refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion)
-		writeFailure(w, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
+		refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
+		s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 		return true
 	}
 	m, found := s.supervisor.Machine(claim.ControllerToken(s.project))
@@ -436,13 +579,13 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	got, stale := s.staleClaim(c)
+	got, stale := s.staleClaim(r.Context(), c)
 	if !stale {
 		return false
 	}
 	s.logStaleRefusal(r, "session", stored.Session, got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion)
-	writeFailure(w, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
+	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
+	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
 }
 
@@ -459,13 +602,14 @@ func (s *server) refuseIfStaleControllerSession(w http.ResponseWriter, r *http.R
 	return s.refuseIfStaleController(w, r, record)
 }
 
-// mintControllerGrant answers a controller grant for a caller its route has authorised.
-func (s *server) mintControllerGrant(w http.ResponseWriter) {
-	grant, err := s.grants.MintController()
+// writeControllerGrant answers the controller grant a route minted for a caller it has authorised:
+// the operator's bearer (grant's empty form) or the registered controller session
+// (controllerSessionGrant), or the failure of that mint.
+func (s *server) writeControllerGrant(w http.ResponseWriter, r *http.Request, grant credential.Grant, err error) {
 	if err != nil {
 		s.log.Error("api: mint controller grant", "error", err)
-		writeFailure(w, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
 		return
 	}
-	writeJSON(w, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
+	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }

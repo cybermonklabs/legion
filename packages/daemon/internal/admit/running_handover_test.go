@@ -22,6 +22,7 @@ import (
 //
 // The promotion clears the mark, so the record says the tree is open and this is a running root.
 func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 
@@ -43,10 +44,10 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	if holders := slots(t, pool); len(holders) != 0 {
 		t.Fatalf("slots = %#v, want none: the fixture seeds no row, and the pass promotes nothing that would take one for a running root", holders)
 	}
-	// The repair of a worker with no task reaches an issue standing past its review, which holds
-	// no row of the cap's (record.PastReview, admit's resumeSlottedWorkers), so this root's
-	// merger is started again. What a second promotion would write is the architect's own start,
-	// and that is what must not be here.
+	// The repair of a worker with no task reaches issues in accepting, retro or merging with
+	// no live binding, since they hold no row of the cap's (record.SlotRule.InSlotlessPhase,
+	// admit's resumeSlottedWorkers). The repair starts this root's merger again. A second
+	// promotion would write the architect's own start, which must not be here.
 	for _, started := range startsOf(t, pool, root) {
 		if started.role != claim.RoleMerger {
 			t.Fatalf("a %s of %s was started, want the merger alone: nothing of a running root is promoted again", started.role, root)
@@ -58,6 +59,7 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 // still read as one: the same record, with no tree lifecycle open, stands in the line as a root
 // whose tree has not been opened and is promoted once.
 func TestAHandedOverRootWhoseTreeIsNotOpenIsStillPromoted(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 

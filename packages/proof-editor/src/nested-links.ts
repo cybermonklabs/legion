@@ -29,10 +29,6 @@
  * registering it on the editor's shared remark processor cannot change what the editor writes.
  */
 
-import { $remark } from '@milkdown/kit/utils';
-import type { Root } from '@milkdown/kit/transformer';
-import type { Transformer } from 'unified';
-
 type MdastNode = {
   type: string;
   url?: string;
@@ -49,9 +45,8 @@ interface Piece {
   node: MdastNode;
 }
 
-/** The outer link again over `children`: its own properties are `url` and `title`. */
 function linkOver(link: MdastNode, children: MdastNode[]): MdastNode {
-  return { type: 'link', url: link.url, title: link.title ?? null, children };
+  return { type: "link", url: link.url, title: link.title ?? null, children };
 }
 
 /**
@@ -64,7 +59,7 @@ function linkOver(link: MdastNode, children: MdastNode[]): MdastNode {
 function holdsLink(node: MdastNode): node is MdastNode & { children: MdastNode[] } {
   if (node.children === undefined) return false;
   for (const child of node.children) {
-    if (child.type === 'link' || holdsLink(child)) return true;
+    if (child.type === "link" || holdsLink(child)) return true;
   }
   return false;
 }
@@ -98,16 +93,8 @@ function regroup<T>(
   return grouped;
 }
 
-/**
- * The siblings that replace `link`: the link itself when its label holds no link (`holdsLink`,
- * asked first so such a label allocates nothing), else its label's parts grouped (`regroup`),
- * with each run of label content wrapped in a copy of the link and each hoisted part standing on
- * its own.
- */
 function splitLink(link: MdastNode): MdastNode[] {
   if (!holdsLink(link)) return [link];
-  // Past `holdsLink` a piece is always hoisted: a label child that is a link is a hoisted piece,
-  // and a child holding one is split into parts of which at least one is hoisted.
   return regroup(
     link.children.flatMap(splitInLabel),
     (run) => linkOver(link, run),
@@ -122,7 +109,7 @@ function splitLink(link: MdastNode): MdastNode[] {
  * keeps it too. A node holding no link is one part, untouched and shared rather than copied.
  */
 function splitInLabel(node: MdastNode): Piece[] {
-  if (node.type === 'link') {
+  if (node.type === "link") {
     return splitLink(node).map((sibling) => ({ hoisted: true, node: sibling }));
   }
   if (node.children === undefined) return [{ hoisted: false, node }];
@@ -135,7 +122,6 @@ function splitInLabel(node: MdastNode): Piece[] {
   );
 }
 
-/** Replaces every link of the tree with its own siblings; `splitLink` reaches inside each one. */
 function hoist(node: MdastNode): void {
   const original = node.children;
   if (original === undefined) return;
@@ -144,7 +130,7 @@ function hoist(node: MdastNode): void {
   let children: MdastNode[] | null = null;
   for (let index = 0; index < original.length; index += 1) {
     const child = original[index];
-    if (child.type !== 'link') {
+    if (child.type !== "link") {
       hoist(child);
       children?.push(child);
       continue;
@@ -161,14 +147,10 @@ function hoist(node: MdastNode): void {
   if (children !== null) node.children = children;
 }
 
-/** remark transformer — every parse seam registers it; `stringify` never runs it. */
+/** remark transformer — every parse registers it, through the parse list (./remark-plugins.ts);
+ *  `stringify` never runs it. */
 export function remarkHoistNestedLinks() {
   return (tree: MdastNode) => {
     hoist(tree);
   };
 }
-
-export const libraryRemarkNestedLinksPlugin = $remark(
-  'remarkHoistNestedLinks',
-  () => remarkHoistNestedLinks as () => Transformer<Root, Root>,
-);

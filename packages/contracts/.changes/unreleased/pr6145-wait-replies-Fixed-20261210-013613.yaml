@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Validate wait reply identifiers without treating optional diagnostic fields
+    as client requirements. Register the wait and wait-news response fixtures
+    for the shared daemon API checks.
+time: 2026-12-10T01:36:13Z
+custom:
+    Issue: pr6145

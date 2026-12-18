@@ -13,7 +13,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 		return r.blanksAfterDefinitionItem(last, next), true
 	}
 	spaced, spacing := r.spacingAfterList(list, next)
-	if spaced != nil && spaced.Attrs["spread"] == true {
+	if spaced != nil && listSpread(spaced).Value() {
 		return spacing, true
 	}
 	// next can open on the list's next line: a list opens there whatever its first item, and so
@@ -28,7 +28,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	// (emptyItemEndsOuterItem).
 	frame := r.scope()
 	blankWouldSpread := spaced != nil && spacing == 1 ||
-		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && spacedAfter(list, false).Attrs["spread"] != true ||
+		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && !listSpread(spacedAfter(list, false)).Value() ||
 		frame.items > 0 && endsInEmptyItem(list)
 	if opensOnNextLine && blankWouldSpread {
 		return 0, true
@@ -36,16 +36,16 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	return 1, false
 }
 
-// blanksAfterDefinitionItem is how many blank lines follow item, in a list in a quote, where it
-// ends in a footnote definition, before next, the next item or the block after the list: those
-// lines are the definition's, as the reader's port reads them (the footnote definition's
-// continuation in lineMachine.continueContainer, read by readSpreads), so an item spread by none of its own
-// lines takes what spreads it (definitionSpreadBlanks), and none spreads the list. Otherwise it
-// takes none before a quote, a list or a definition and before the next item, and one before
-// anything else, which would continue the definition's paragraph - except after a definition
-// ending in a list no line continues (endsInClosedList), where it takes none.
+// blanksAfterDefinitionItem is how many blank lines are written after item, in a list in a quote,
+// where it ends in a footnote definition, before next, the next item or the block after the list:
+// those lines are the definition's, as the reader's port reads them (the footnote definition's
+// continuation in lineMachine.continueContainer, read by readSpreads), so an item spread by none
+// of its own lines takes as many as spread it (definitionSpreadBlanks), and none spreads the list.
+// Otherwise none is written before a quote, a list or a definition and before the next item, and
+// one before anything else, which would continue the definition's paragraph - except after a
+// definition ending in a list no line continues (endsInClosedList), where none is.
 func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
-	if item.Attrs["spread"] == true && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
+	if listSpread(item).Value() && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
 		return definitionSpreadBlanks(next)
 	}
 	if next != nil && quoteListOrDefinition(next) || next == nil || next.Type == "list_item" || endsInClosedList(item.Children[len(item.Children)-1]) {
@@ -54,17 +54,15 @@ func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
 	return 1
 }
 
-// definitionEndsItem reports whether item ends in a footnote definition whose blank lines after it
-// are the definition's: in a quote, outside a footnote definition (blanksAfterDefinitionItem).
 func (r *renderer) definitionEndsItem(item *Node) bool {
 	return r.scope().quotes > 0 && !r.inFootnote() && item.Children[len(item.Children)-1].Type == "footnote_definition"
 }
 
-// definitionSpreadBlanks is how many blank lines after a footnote definition in a quote spread the
-// list item holding it, before next, as the browser editor's parser counts them there, where they
-// are the definition's (lineMachine.continueContainer's definition continuation, read by
-// readSpreads): one before a quote, a
-// list or a definition, and two before anything else, the next item and the quote's end included.
+// definitionSpreadBlanks is how many blank lines, written after a footnote definition in a quote,
+// spread the list item holding it, before next, as the browser editor's parser counts them there,
+// where they are the definition's (lineMachine.continueContainer's definition continuation, read
+// by readSpreads): one before a quote, a list or a definition, and two before anything else, the
+// next item and the quote's end included.
 func definitionSpreadBlanks(next *Node) int {
 	if next != nil && quoteListOrDefinition(next) {
 		return 1
@@ -131,22 +129,13 @@ func (r *renderer) spacingAfterList(list, next *Node) (*Node, int) {
 	return spaced, blanks
 }
 
-// inQuotedTypedBlock reports whether the blocks being written stand in a quote and in a typed block
-// that stands inside a quote, whether their own quote holds the typed block or stands inside it.
 func (r *renderer) inQuotedTypedBlock() bool {
 	frame := r.scope()
 	return frame.quotes > 0 && frame.typed != nil && frame.typed.quotes > 0
 }
 
-// spreadByItsOwnLines reports whether a spread list or list item is written spread without a blank
-// line after it: an item by a blank line between two of the blocks it writes, which an empty first
-// paragraph is not (opensWithUnwrittenParagraph), or, where the one block it writes is a footnote
-// definition, by one the definition writes between its blocks after a block that is neither a list
-// nor a definition (spreadElsewhere); and a list in a quote outside footnote definitions (quoted)
-// by one after an item that neither ends in a list nor, in a list item (nested), is empty
-// (writesBlankAfterItem).
 func spreadByItsOwnLines(spaced *Node, quoted, nested bool) bool {
-	if spaced.Attrs["spread"] != true {
+	if !listSpread(spaced).Value() {
 		return false
 	}
 	if spaced.Type == "list_item" {
@@ -198,7 +187,7 @@ func (r *renderer) blanksEndingQuotedList(blocks []*Node, prefix string, atFence
 	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
 		return
 	}
-	if spaced := spacedAfter(last, true); spaced.Attrs["spread"] == true && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
+	if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
 		blanks := 2
 		if item := spaced.Children[len(spaced.Children)-1]; atFence && r.inQuotedTypedBlock() && item.Children[len(item.Children)-1].Type == "blockquote" {
 			blanks = 3
@@ -237,8 +226,6 @@ func endsInParagraph(list *Node) bool {
 	return blockEndsInParagraph(last.Children[len(last.Children)-1])
 }
 
-// blockEndsInParagraph reports whether block is a paragraph holding text, or a list or quote whose
-// last block ends in one.
 func blockEndsInParagraph(block *Node) bool {
 	switch {
 	case isList(block):
@@ -250,7 +237,6 @@ func blockEndsInParagraph(block *Node) bool {
 	}
 }
 
-// endsInEmptyItem reports whether list's last item holds only an empty paragraph.
 func endsInEmptyItem(list *Node) bool {
 	return holdsOnlyAnEmptyParagraph(list.Children[len(list.Children)-1])
 }
@@ -275,7 +261,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 	case "heading":
 		return !holdsHardBreak(block.Children)
 	case "bullet_list", "ordered_list":
-		if block.Type == "ordered_list" && int(num(block.Attrs["order"], 1)) != 1 {
+		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
 		return !holdsOnlyAnEmptyParagraph(block.Children[0])
@@ -319,16 +305,13 @@ func continuesTable(block *Node) bool {
 	case "paragraph", "table":
 		return true
 	case "heading":
-		return holdsHardBreak(block.Children) && int(num(block.Attrs["level"], 1)) <= 2
+		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
-		return int(num(block.Attrs["order"], 1)) != 1
+		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}
 	return false
 }
 
-// opensWithListThatCannotInterrupt reports whether block is a quote whose first block, or the
-// first block of a quote it opens with, is a list whose first item cannot interrupt a paragraph
-// (opensAfterParagraphAlone).
 func opensWithListThatCannotInterrupt(block *Node) bool {
 	for block.Type == "blockquote" && len(block.Children) > 0 {
 		block = block.Children[0]
@@ -339,42 +322,54 @@ func opensWithListThatCannotInterrupt(block *Node) bool {
 	return false
 }
 
-// writesBlankAfterItem reports whether blank lines follow item, before the next item of list. The
-// browser editor's parser reads them as spreading the list, except where the lines carry a quote's
-// or a footnote definition's prefix: in a footnote definition, a quote around it or inside it
-// included, they spread the item, and are written only where its own lines do not already
-// (spreadByItsOwnLines); in a quote blank lines after an item that ends in a list are that list's,
-// two of them spreading the list it ends in (spacedAfter).
-func (r *renderer) writesBlankAfterItem(list, item *Node) bool {
+// blanksAfterItem is how many blank lines are written after item, before the next item of list.
+// The browser editor's parser reads them as spreading the list, so one is written where the list
+// is spread and none where it is tight, except where the lines carry a quote's or a footnote
+// definition's prefix, and after an empty item at a blank line after which goldmark ends the item
+// around the list. In a footnote definition, a quote around it or inside it included, one spreads
+// the item, and is written only where its own lines do not already (spreadByItsOwnLines). In a
+// quote the blank lines after an item that ends in a list are that list's, and two of them spread
+// what that list's blank lines space (spacedAfter): two are written where that is spread - outside
+// a footnote definition, only where its own lines do not spread it already - and none otherwise.
+func (r *renderer) blanksAfterItem(list, item *Node) int {
 	quoted := r.scope().quotes > 0
 	switch last := item.Children[len(item.Children)-1]; {
 	case r.inFootnote() && quoted && isList(last):
 		// The blank lines are the list's, spacing what they would after its last item there.
-		return spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes).Attrs["spread"] == true
+		if listSpread(spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes)).Value() {
+			return 2
+		}
+		return 0
 	case r.inFootnote():
-		return item.Attrs["spread"] == true && !spreadByItsOwnLines(item, false, false)
+		if listSpread(item).Value() && !spreadByItsOwnLines(item, false, false) {
+			return 1
+		}
+		return 0
 	case quoted && isList(last):
-		// A list spread by its own lines needs none.
-		spaced := spacedAfter(last, true)
-		return spaced.Attrs["spread"] == true && !spreadByItsOwnLines(spaced, true, true)
+		if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, true) {
+			return 2
+		}
+		return 0
 	case quoted && r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item):
 		// Goldmark ends the list item around this list at a blank line after an empty item
 		// (emptyItemEndsOuterItem); in a quote, blank lines after another item or after the list
 		// spread it instead (spreadByItsOwnLines).
-		return false
+		return 0
 	case r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item) && spreadAtAnotherItem(list):
 		// Goldmark ends the list item around this list at a blank line after an empty item
 		// (emptyItemEndsOuterItem), and one after another item spreads the list as well.
-		return false
+		return 0
+	case listSpread(list).Value():
+		return 1
 	default:
-		return list.Attrs["spread"] == true
+		return 0
 	}
 }
 
 // spreadAtAnotherItem reports whether list is spread and one of its items but the last is neither
 // empty nor ends in a list, so that blank lines after it spread the list.
 func spreadAtAnotherItem(list *Node) bool {
-	if list.Attrs["spread"] != true {
+	if !listSpread(list).Value() {
 		return false
 	}
 	for _, item := range list.Children[:len(list.Children)-1] {

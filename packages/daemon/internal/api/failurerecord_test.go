@@ -216,6 +216,12 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")
 	retired := retiredAfterFailure(t, h, failureLingeringIssue, "ses_implementer_221")
+	if _, err := h.store.Pool().Exec(h.ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+		values ($1, $1, $2, 'lingering', 'done', 1, 'done', '1', 0, now() + interval '1 hour')`,
+		failureLingeringIssue, testDispatchProject); err != nil {
+		t.Fatal(err)
+	}
 	state := failureRecordState(t, failed, retired, limits)
 
 	t.Run("GET /legion/v1/state", func(t *testing.T) {
@@ -280,7 +286,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	// record one contract below the declared number reads a body with neither key, because its
 	// plugin's schema names neither and a strict reader before the contract refuses the whole
 	// body for one key it does not know. The caller's own recorded claim contract is what decides
-	// this (podContract), never the declared constant, which is why this row names
+	// this (podContracts), never the declared constant, which is why this row names
 	// recordFieldsContract rather than DaemonAPIVersion.
 	t.Run("GET /legion/v1/state, a pod one contract behind", func(t *testing.T) {
 		body := stateFrom(t, state, statePodAddr+":41000", podClaims(recordFieldsContract-1))
@@ -409,7 +415,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		grant := controllerGrant(t, statuses)
 
 		got := statuses.request(http.MethodPost, "/legion/v1/issues/status",
-			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo"}, nil)
+			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo", ExpectedSequence: 4}, nil)
 		if got.Code != http.StatusOK {
 			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
 		}

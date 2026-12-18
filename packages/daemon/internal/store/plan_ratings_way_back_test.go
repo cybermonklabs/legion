@@ -12,16 +12,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// planRecordKindVersion is the version of 20261117023932_outbox_kinds_with_the_plan_record, whose
+// header carries the way back of the release that rates each plan, which this file runs.
+const planRecordKindVersion = 20261117023932
+
 // planRatingsRelease names the release whose way back the header of planRecordKindVersion
 // (20261117023932_outbox_kinds_with_the_plan_record) carries, as a failure to read that block
-// names it. docs/kubernetes.md carries the same block under "Rolling back the release that rates
-// each plan", and internal/textcheck's TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide
-// holds the two to one text. This file reads the header alone, so the guide stays out of this
-// package's CI filter: a test that read the guide would start the whole daemon Go lane on an edit
-// of the guide alone.
+// names it.
 const planRatingsRelease = "the release that rates each plan"
 
 // rollingBackProject is what the way back's two deletes name the project that rolls back by, and
@@ -41,8 +42,8 @@ func planRatingsWayBackFor(t *testing.T, project string) string {
 
 // stepRecordBeforeTheRating is record.StepRecord as the release that records each step declares
 // it (commit aa36bcbe4e), the release this rollback goes back to: every field of this release's
-// shape but PlanRating. It is a copy because that release's type is not in the tree.
-// That release decodes a step_record row strictly (record.DecodeOutboxPayload,
+// shape but PlanRating and StepExperiment. It is a copy because that release's type is not in the
+// tree. That release decodes a step_record row strictly (record.DecodeOutboxPayload,
 // DisallowUnknownFields), so a row this shape refuses is a row it fails at every attempt.
 type stepRecordBeforeTheRating struct {
 	ID         string     `json:"id"`
@@ -71,12 +72,14 @@ func decodedBeforeTheRating(payload []byte) error {
 	return decoder.Decode(&value)
 }
 
-// writeOf is how the daemon names a write of payload in the error of a run that failed (its
-// executors: "write the plan record %s of %s", "write the step record %s of %s" and "write the
-// rating of the step record %s of %s"), and the Dispatch route the write goes to, under
-// /api/v1/issues/{key}/, as the daemon's client sends it (dispatch's PutPlan, PutStep and
-// PutStepRating): a plan on its own id, a step record on its own, and a step record carrying a
-// rating on that record's rating route.
+// writeOf is how the daemon names a write of payload in the error of a run that failed, for the
+// three writes this test's rows make (its executors: "write the plan record %s of %s", "write the
+// step record %s of %s" and "write the rating of the step record %s of %s"), and the Dispatch route
+// the write goes to, under /api/v1/issues/{key}/, as the daemon's client sends it (dispatch's
+// PutPlan, PutStep and PutStepRating): a plan on its own id, a step record on its own, and a step
+// record carrying a rating on that record's rating route. No row here names a variant, so none
+// makes the fourth write, "write the variant of the step record %s of %s", on the record's
+// experiment route.
 func writeOf(payload record.OutboxPayload) (what, route string) {
 	switch write := payload.(type) {
 	case record.PlanRecord:
@@ -102,7 +105,7 @@ func writeOf(payload record.OutboxPayload) (what, route string) {
 // end and its rating, whose record id is the end's. Of a second issue, whose run starts at that
 // moment: its plan and a status write. Each row queued before the stop waits to retry, as that
 // Dispatch's NOT_FOUND leaves a row (the daemon's RetryOutbox): attempts counted, the last error
-// kept and the retry time its backoff (record.RetryBackoff) set, at most 64 seconds after the
+// kept and the retry time its backoff (fault.Backoff) set, at most 64 seconds after the
 // stop. The rows of the stop's own moment have not run. The block runs as the migration's header
 // carries it, as one exec (the simple protocol a psql run uses). Then the plans and the ratings
 // are gone, waiting or not, and every other row is still there with its payload and its retry
@@ -117,6 +120,7 @@ func writeOf(payload record.OutboxPayload) (what, route string) {
 // What this cannot show is the earlier daemon running: its binary is not here, so its decode is
 // the copy above (stepRecordBeforeTheRating).
 func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
@@ -146,11 +150,11 @@ func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	defaultSteps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 	// retried is the attempts and the next due time the daemon's outbox leaves a row queued at
 	// queued with, once the daemon stops at stopped: the row ran each time it came due before then,
-	// each run met the wait and added its backoff (record.RetryBackoff, which the daemon's outbox
+	// each run met the wait and added its backoff (fault.Backoff, which the daemon's outbox
 	// reads), and a row queued as the daemon stops has not run.
 	retried := func(queued time.Time) (attempts int, nextAt time.Time) {
 		for nextAt = queued; nextAt.Before(stopped); attempts++ {
-			nextAt = nextAt.Add(record.RetryBackoff(attempts))
+			nextAt = nextAt.Add(fault.Backoff(attempts))
 		}
 		return attempts, nextAt
 	}
@@ -297,15 +301,6 @@ func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if len(left) != len(wantLeft) {
 		t.Errorf("the outbox holds %d rows after the way back, want the %d rows %v", len(left), len(wantLeft), wantLeft)
 	}
-	// The way back restores no kind check: the rollback keeps this release's, which must take every
-	// kind the release before writes, its list (20261117000528's) whole, or that release's first
-	// write of a kind left out fails its transaction.
-	for _, kind := range stepRecordReleaseKinds {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-209', '{}', 0, now(), '')`, kind); err != nil {
-			t.Errorf("the release before queues a %s row after the way back: %v", kind, err)
-		}
-	}
 }
 
 // The way back deletes the plans and the ratings of the project that rolls back, and no other
@@ -319,6 +314,7 @@ func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 // The control runs the same block with the project's predicate cut out of both deletes, over the
 // same rows queued again: it leaves none of OTHER's rows, so the predicate is what keeps them.
 func TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 	steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}

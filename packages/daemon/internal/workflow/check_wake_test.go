@@ -44,11 +44,11 @@ func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 
 // The checking agent names its own next look: a pending report carries the time, the check
 // records it, and one check_wake row is due at that moment and at no earlier one — the only other
-// row that could start a look is the check's own bound, two days out. The look ends as every
-// pending does: the tester suspended with its session kept and the issue's pod released
-// (issue_suspend). When the row's fact arrives the next look starts, woken by what the report
-// said. A wake three hours out and one an hour out each start their look at their own time.
+// row that could start a look is the check's own bound, two days out. The tester remains live
+// between looks, and ordinary idle release decides its pod. When the row's fact arrives the
+// next look starts, woken by the report. Both a three-hour and a one-hour wake keep their time.
 func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T) {
+	t.Parallel()
 	for _, ahead := range []time.Duration{3 * time.Hour, time.Hour} {
 		t.Run(ahead.String(), func(t *testing.T) {
 			rig := childCheckRig(t)
@@ -73,11 +73,11 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 				t.Fatalf("check_bound rows = %+v, want the check's own bound, due after the named wake: nothing starts a look before it", bounds)
 			}
 			suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
-			if len(suspends) != 1 || suspends[0].Role != claim.RoleTester {
-				t.Fatalf("suspend rows = %+v, want the tester's alone, its session kept", suspends)
+			if len(suspends) != 0 {
+				t.Fatalf("suspend rows = %+v, want none: an inter-look wait stays messageable", suspends)
 			}
-			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 {
-				t.Fatalf("issue suspensions = %+v, want the one that releases the issue's pod", got)
+			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
+				t.Fatalf("issue suspensions = %+v, want none: ordinary idle release decides the pod", got)
 			}
 
 			rig.clock.now = wake
@@ -102,6 +102,7 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 // the bound row already stands and starts the check's last look, and a wake row beside it would
 // start an ordinary look after the last one.
 func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -136,6 +137,7 @@ func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.
 // so a report naming its own moment, or one already past, starts its next look a minute after the
 // report and no sooner.
 func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -171,6 +173,7 @@ func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T
 // as its reason, and that row starts it. Nothing else would: no boot and no deploy event reads
 // production.
 func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		end  intake.Fact
@@ -215,6 +218,7 @@ func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) 
 // The same three ends on the check's last look close the check as not run, as a pending of that
 // look does: no look follows the bound's, so no wake is named and no row is left behind.
 func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		end  intake.Fact
@@ -255,8 +259,9 @@ func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 // queued again a look bound later rather than dropped, so a check whose issue re-entered the
 // workflow and closed again on the same merge still holds its agent's wake.
 func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *testing.T) {
+	t.Parallel()
 	rig := rootCheckRig(t)
-	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
 	suspends := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
@@ -303,6 +308,7 @@ func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *test
 // the check has left, and a row whose look is already open. Without these the queue a running
 // issue's wake takes would make an orphan row immortal.
 func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("a closed check", func(t *testing.T) {
 		rig := childCheckRig(t)
 		rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "driven in production"})
@@ -322,6 +328,8 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 			})
 		})
 		rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+		// A person closes the merged child, which opens its check of the later merge.
+		rig.closeChild()
 		rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge",
 			WakeAt: new(checkOpened.Add(time.Hour))})
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: first, Reason: "the first check's wake"})

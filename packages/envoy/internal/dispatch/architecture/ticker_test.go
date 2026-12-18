@@ -2,6 +2,7 @@ package architecture
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,6 +25,7 @@ import (
 // import fails - here the second of CORE's, before OPS's - records its failure and leaves the
 // sources after it to import.
 func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles(), repos: map[string]*fakeRepo{
 		"acme/broken": {commit: commitAcmeBroken, branchMissing: true},
@@ -75,11 +78,13 @@ var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\
 // touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
-// The import timer stays, because GitHub has no feed of a source's branch head, so a pass over
-// heads that have not moved must stay cheap: it fetches no tree and no blob, appends no event, and
-// writes each source's freshness stamp once (touch) and nothing else - here over three sources of
-// two projects, read through a pool of its own whose every statement is recorded.
+// The import timer stays, because it repairs a push that never arrived, and most of its passes
+// find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
+// appends no event, and writes each source's freshness stamp once (touch) and nothing else - here
+// over three sources of two projects, read through a pool of its own whose every statement is
+// recorded.
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles(), repos: map[string]*fakeRepo{
 		"acme/infra": {commit: commitInfraOne, files: map[string]string{"infra.md": "---\ntitle: Infrastructure\n---\nClusters.\n"}},
@@ -138,6 +143,155 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	}
 }
 
+// pushImport hands importer a push of CORE's source's branch, as the delivery intake does, and
+// returns once the import it started has answered.
+func pushImport(t *testing.T, importer *Importer) {
+	t.Helper()
+	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	waitForPushWorkers(t, importer)
+}
+
+// ageSync moves every source's last sync, and the success recorded with it, back by age, a
+// PostgreSQL interval: each source then reads as synced that long ago.
+func ageSync(t *testing.T, database *store.Store, age string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update architecture_sources
+		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval
+	`, age); err != nil {
+		t.Fatalf("age the sources' syncs by %s: %v", age, err)
+	}
+}
+
+// holdPushIntake writes the delivery intake's hold (delivery.PushIntakeHold) as the process that
+// delivers from the intake's durable keeps it, live for a minute, or, where lapsed, as a stopped or
+// dead holder leaves it, lapsed a second ago.
+func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
+	t.Helper()
+	expires := "now() + interval '1 minute'"
+	if lapsed {
+		expires = "now() - interval '1 second'"
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into duty_holds (name, holder, expires_at) values ($1, gen_random_uuid(), `+expires+`)
+	`, delivery.PushIntakeHold()); err != nil {
+		t.Fatalf("write the delivery intake's hold: %v", err)
+	}
+}
+
+// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
+// started it - the pass itself, a Refresh that found the head unchanged, or a push - while a
+// process's delivery intake holds its durable, since a push of the branch would have imported it
+// since. It reads as before a source synced 61 minutes ago, one whose latest import failed, one a
+// person saved again since its sync, and one never synced, and a source synced 10 minutes ago
+// where no intake holds its durable live, which no push then reaches: none ever took the hold, or
+// its holder stopped and the hold lapsed. Each row has a database and a fake GitHub of its own,
+// and counts the pass's requests at the fake's installation and head lookups, the two a sync sends
+// first.
+func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// intake is the delivery intake's hold the row leaves: held live where empty, "lapsed", or
+		// "none" where no process ever took it.
+		intake string
+		// arrange leaves CORE's source as the row names it.
+		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
+		read    bool
+	}{{
+		name: "a source the pass imported 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source whose unchanged head a Refresh found 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			if _, err := importer.Sync(context.Background(), "CORE", archRepo); err != nil {
+				t.Fatalf("import the source: %v", err)
+			}
+			if results, err := importer.SyncProject(context.Background(), "CORE"); err != nil || len(results) != 1 || results[0].Err != nil {
+				t.Fatalf("refresh the source: %+v, %v", results, err)
+			}
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source a push imported 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			pushImport(t, importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source the pass imported 61 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "61 minutes")
+		},
+		read: true,
+	}, {
+		name: "a source whose latest import failed",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			// No request to the fake is in flight once the pass has returned.
+			fake.branchMissing = true
+			pushImport(t, importer)
+		},
+		read: true,
+	}, {
+		name: "a source a person saved again after a sync",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			reSaveSource(t, importer)
+		},
+		read: true,
+	}, {
+		name:    "a source never synced",
+		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
+		read:    true,
+	}, {
+		name:   "a source the pass imported 10 minutes ago, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
+	}, {
+		name:   "a source the pass imported 10 minutes ago, after the delivery intake's hold lapsed",
+		intake: "lapsed",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			if row.intake != "none" {
+				holdPushIntake(t, database, row.intake == "lapsed")
+			}
+			row.arrange(t, fake, importer, database)
+			installations, heads := fake.lookups()
+
+			syncAll(context.Background(), importer)
+
+			moreInstallations, moreHeads := fake.lookups()
+			want := 0
+			if row.read {
+				want = 1
+			}
+			if moreInstallations-installations != want || moreHeads-heads != want {
+				t.Fatalf("the pass looked up %d installations and %d heads; want %d of each",
+					moreInstallations-installations, moreHeads-heads, want)
+			}
+		})
+	}
+}
+
 // readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
 // passes recorded them, so a test reads what a pass gave GET /healthz to answer.
 type readRecorder struct {
@@ -189,6 +343,7 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 // next pass, which GitHub answered, records succeeded; and a pass with no enabled source, which
 // asks GitHub nothing, records nothing at all.
 func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// The first request of a sync looks the installation of the source's repository up.
 	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusServiceUnavailable}
@@ -230,12 +385,13 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 // the client leaves to its caller and notes nothing of -- a 404 on the installation lookup, a
 // missing Contents permission, a 422 for the branch's head, the directory or a file -- so in each
 // failed row only the sync's own note can make the record say so, and its cause names what
-// failed. A directory GitHub answers 404 for is an empty model (Dir), and notes that do not parse
-// and a note over notes.MaxFileSize, which DirFiles refuses by its listed size before any blob
-// read, are the source's content, which last_error records: none is a read of GitHub that failed,
-// and each records succeeded, the pass having sent the installation, token, head and directory
-// reads.
+// failed. A directory GitHub answers 404 for is an empty model (Dir), and notes that do not parse,
+// a note over notes.MaxFileSize and a listing over notes.MaxFiles, which DirFiles refuses by the
+// listing before any blob read, are the source's content, which last_error records: none is a
+// read of GitHub that failed, and each records succeeded, the pass having sent the installation,
+// token, head and directory reads.
 func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// arrange sets GitHub's answers before the pass.
@@ -246,6 +402,8 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		// lastError is whether the sync records a failure on the source row: every row but the
 		// empty directory's, since notes that do not parse fail the sync without failing a read.
 		lastError bool
+		// lastErrorHas is what a recorded last_error must name, where the row names one.
+		lastErrorHas string
 	}{{
 		name: "a source whose repository the App is not installed on",
 		// GitHub answers the installation lookup of a repository the App is not installed on 404.
@@ -283,6 +441,16 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		succeeded: true,
 		lastError: true,
 	}, {
+		name: "a source whose listing names more notes than a set holds",
+		arrange: func(fake *fakeSource) {
+			for i := range notes.MaxFiles {
+				fake.files[fmt.Sprintf("extra-%04d.md", i)] = "# Extra\n"
+			}
+		},
+		succeeded:    true,
+		lastError:    true,
+		lastErrorHas: notes.ErrSetTooLarge.Error(),
+	}, {
 		name: "a source whose notes do not parse",
 		arrange: func(fake *fakeSource) {
 			fake.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
@@ -305,6 +473,9 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 			}
 			if (lastError != "") != row.lastError {
 				t.Fatalf("the source's last_error after the pass = %q, want one recorded: %t", lastError, row.lastError)
+			}
+			if !strings.Contains(lastError, row.lastErrorHas) {
+				t.Fatalf("the source's last_error after the pass = %q, want it to name %q", lastError, row.lastErrorHas)
 			}
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.ArchitectureImport {

@@ -22,8 +22,6 @@ export const recordedRounds = fixtureJson as unknown as {
   }>;
 };
 
-/** The events an approval round is read from, as contracts' `DispatchEvent` types them, so the
- * type checker holds every test event to the shape Dispatch records. */
 export type ApprovalHistoryEvent = Extract<
   DispatchEvent,
   {
@@ -53,7 +51,6 @@ const OPTIONS: AskOption[] = [
   { label: "Request changes", description: "Say what must change before it can be approved." },
 ];
 
-/** When the event numbered `seq` was recorded: one minute after 10:00 per number. */
 export function recordedAt(seq: number): string {
   return new Date(Date.UTC(2026, 9, 1, 10, seq)).toISOString();
 }
@@ -105,7 +102,7 @@ export function approvalAsk(version: number, requestedVersion: number, summary =
   } satisfies Ask;
 }
 
-function recorded(seq: number, actor: ApprovalHistoryEvent["actor"]) {
+export function recorded(seq: number, actor: ApprovalHistoryEvent["actor"]) {
   return {
     id: seq,
     issue_key: ISSUE,
@@ -117,7 +114,6 @@ function recorded(seq: number, actor: ApprovalHistoryEvent["actor"]) {
   };
 }
 
-/** The agent's first request, at `version`. */
 export function opened(seq: number, version: number): ApprovalHistoryEvent {
   return {
     ...recorded(seq, agent),
@@ -156,7 +152,6 @@ export function edited(
   };
 }
 
-/** The agent hands the request back to the human at `version`. */
 export function handedBack(seq: number, version: number, summary = SUMMARY): ApprovalHistoryEvent {
   return {
     ...recorded(seq, agent),
@@ -165,8 +160,6 @@ export function handedBack(seq: number, version: number, summary = SUMMARY): App
   };
 }
 
-/** A reply in `ask`'s thread, the approval request's unless named: a human's hands the turn to the
- * agent; a session's, by default, to the human. */
 export function reply(
   seq: number,
   author: "human" | "agent",
@@ -215,7 +208,6 @@ export function followed(seq: number): ApprovalHistoryEvent {
   };
 }
 
-/** The human approves `version` from the request: its `ask.answered` and `artifact.approved`. */
 export function approved(seq: number, version: number): ApprovalHistoryEvent[] {
   const answered = { user: human.id, selected: ["Approve"], text: null, at: recordedAt(seq) };
   return [
@@ -270,7 +262,6 @@ export function blockAsk(block: string, artifact = ARTIFACT) {
   } satisfies Ask;
 }
 
-/** The human answers the decision block `block` in the request's document. */
 export function blockAnswered(seq: number, block: string): ApprovalHistoryEvent {
   const answered = { user: human.id, selected: ["Nightly"], text: null, at: recordedAt(seq) };
   return {

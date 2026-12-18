@@ -9,8 +9,13 @@ import (
 // Rename is one configured pair: the repository as it was, and the one it moved to.
 type Rename struct{ From, To Repository }
 
-// describe is the pair as a refusal names it, `<from> -> <to>`.
-func (r Rename) describe() string { return r.From.String() + " -> " + r.To.String() }
+// side is the pair's from where from is true, and its to otherwise.
+func (r Rename) side(from bool) Repository {
+	if from {
+		return r.From
+	}
+	return r.To
+}
 
 // Renames is the equivalence a deployment configures (`repository_renames`): the pairs it treats
 // as one repository wherever a name is compared, because the repository moved and GitHub's events
@@ -18,9 +23,15 @@ func (r Rename) describe() string { return r.From.String() + " -> " + r.To.Strin
 // and answers exactly as strings.EqualFold does, so a deployment that configures no rename reads
 // exactly as one with no equivalence at all.
 //
-// The equivalence is read-side only: nothing it answers rewrites a record, so a tree keeps the
-// repository name it was recorded under for its whole life, and the pair must stay configured for
-// as long as any record names the old repository.
+// The equivalence is read-side only: nothing it answers rewrites a record, and the pair must stay
+// configured for as long as any record names the old repository. This release's one exception is
+// a one-time pass at the daemon's boot and at the end of an issue's pod (the daemon's renamePass,
+// through record.RenameIssueRepository), which writes each pair's `to`, in GitHub's spelling, over
+// its `from` on the stored records once GitHub shows the transfer — both role Apps installed on
+// the `to` and neither on the `from`, each name read under its own name — while no pod of the
+// issue is live (dispatch://INFRA-4401 A10), and logs, for each table, the rows still on each
+// `from`: once none is, no record names the old repository and the pair can go.
+// dispatch://INFRA-3532's own change removes the pass.
 type Renames struct {
 	// pairs are the configured pairs, in configured order.
 	pairs []Rename
@@ -40,7 +51,8 @@ type Renames struct {
 // a chain, where one pair's to is another's from, and one owner's repositories moved to two
 // owners. The map holds one pair per repository, a flat equivalence of two names, so `Same` and
 // `Partner` answer the same from either side. No pair may carry the zero Repository, since that
-// names no repository at all.
+// names no repository at all. A refusal names each repository and owner as written
+// (NewRenamesNamed).
 //
 // The last refusal is the one rule about owners rather than names, and it is here because this is
 // the only place that holds every pair. `OwnerAliases` is keyed by the owner a pair moved a
@@ -48,12 +60,34 @@ type Renames struct {
 // and the last would win, silently: a role's gh bundle holds one directory per owner, so that
 // owner's directory would carry a token minted for whichever pair the map happened to keep, and
 // the other pair's repository would be unreachable from it with nothing said. Which repository a
-// recorded name resolves to no longer turns on that map — `Serving` reads the pair itself and the
-// repositories Dispatch maps to the project — so this refusal guards the alias map alone.
+// recorded name resolves to no longer turns on that map — `Serving` reads the pair itself and
+// whether both role Apps answered installed on each of its two names — so this refusal guards the
+// alias map alone.
 // Several pairs out of one owner to that one owner are a transfer of several repositories, which
 // is configured as it is, and several owners moving to one owner key one alias each, so only
 // this shape is refused.
 func NewRenames(pairs []Rename) (Renames, error) {
+	return NewRenamesNamed(pairs, func(index int, from bool) (string, string) {
+		side := pairs[index].side(from)
+		return side.String(), side.Owner()
+	})
+}
+
+// NewRenamesNamed is NewRenames, whose refusal names each repository it names, and each owner, as
+// named answers for the side it belongs to: the pair at index, its from where from is true and its
+// to otherwise. A caller whose refusal may not print a repository as written (a configuration's,
+// where a token can be pasted in a repository's place) names it by its place instead.
+func NewRenamesNamed(pairs []Rename, named func(index int, from bool) (repository, owner string)) (Renames, error) {
+	repository := func(index int, from bool) string {
+		name, _ := named(index, from)
+		return name
+	}
+	owner := func(index int, from bool) string {
+		_, name := named(index, from)
+		return name
+	}
+	// describe is the pair at index as a refusal names it, `<from> -> <to>`.
+	describe := func(index int) string { return repository(index, true) + " -> " + repository(index, false) }
 	for index, pair := range pairs {
 		switch {
 		case pair.From.IsZero():
@@ -61,20 +95,20 @@ func NewRenames(pairs []Rename) (Renames, error) {
 		case pair.To.IsZero():
 			return Renames{}, fmt.Errorf("rename %d names no repository in to: a rename is the repository as it was and the one it moved to", index)
 		case strings.EqualFold(pair.From.String(), pair.To.String()):
-			return Renames{}, fmt.Errorf("rename %d (%s) renames a repository to itself: from and to name two repositories, compared without case", index, pair.describe())
+			return Renames{}, fmt.Errorf("rename %d (%s) renames a repository to itself: from and to name two repositories, compared without case", index, describe(index))
 		}
 		for seen, earlier := range pairs[:index] {
 			switch {
 			case strings.EqualFold(pair.From.String(), earlier.From.String()):
-				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) both rename %s: a repository moved to one name", index, pair.describe(), seen, earlier.describe(), pair.From)
+				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) both rename %s: a repository moved to one name", index, describe(index), seen, describe(seen), repository(index, true))
 			case strings.EqualFold(pair.To.String(), earlier.To.String()):
-				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) both name %s as the repository moved to: a repository moved from one name", index, pair.describe(), seen, earlier.describe(), pair.To)
+				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) both name %s as the repository moved to: a repository moved from one name", index, describe(index), seen, describe(seen), repository(index, false))
 			case strings.EqualFold(pair.From.String(), earlier.To.String()):
-				return Renames{}, fmt.Errorf("rename %d (%s) chains onto rename %d (%s) through %s: a rename pairs two names, never a chain of three", index, pair.describe(), seen, earlier.describe(), pair.From)
+				return Renames{}, fmt.Errorf("rename %d (%s) chains onto rename %d (%s) through %s: a rename pairs two names, never a chain of three", index, describe(index), seen, describe(seen), repository(index, true))
 			case strings.EqualFold(pair.To.String(), earlier.From.String()):
-				return Renames{}, fmt.Errorf("rename %d (%s) chains onto rename %d (%s) through %s: a rename pairs two names, never a chain of three", index, pair.describe(), seen, earlier.describe(), pair.To)
+				return Renames{}, fmt.Errorf("rename %d (%s) chains onto rename %d (%s) through %s: a rename pairs two names, never a chain of three", index, describe(index), seen, describe(seen), repository(index, false))
 			case strings.EqualFold(pair.From.Owner(), earlier.From.Owner()) && !strings.EqualFold(pair.To.Owner(), earlier.To.Owner()):
-				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) move repositories of %s to two owners, %s and %s: an owner's repositories moved to one owner, since the daemon keys the owner a pair moved a repository away from to the owner it moved to, one key per owner, so the second pair would overwrite the first with nothing said", index, pair.describe(), seen, earlier.describe(), pair.From.Owner(), pair.To.Owner(), earlier.To.Owner())
+				return Renames{}, fmt.Errorf("rename %d (%s) and rename %d (%s) move repositories of %s to two owners, %s and %s: an owner's repositories moved to one owner, since the daemon keys the owner a pair moved a repository away from to the owner it moved to, one key per owner, so the second pair would overwrite the first with nothing said", index, describe(index), seen, describe(seen), owner(index, true), owner(index, false), owner(seen, false))
 			}
 		}
 	}
@@ -110,6 +144,17 @@ func (r Renames) Same(a, b string) bool {
 	return found && strings.EqualFold(partner.String(), b)
 }
 
+// Left is whether an issue whose record names now has left the repository from: both names are
+// there and they are not one repository (Same). An empty name is one nothing recorded, and an
+// unknown is never a statement that the issue has left anything, so either name empty answers
+// false. It is the one rule every reader of whether an issue has left a repository decides by: a
+// pod built from from against the record that names now (the daemon's repositoryDrift), and a
+// record that names from against now, the repository Dispatch resolves its issue to, before a
+// preparation reads the correction (the daemon's correctionMoves).
+func (r Renames) Left(from, now string) bool {
+	return from != "" && now != "" && !r.Same(from, now)
+}
+
 // Partner is the other name of name's pair, and whether a pair names it. It answers from either
 // side: the repository as it was answers the one it moved to, and the other way round.
 func (r Renames) Partner(name string) (Repository, bool) {
@@ -143,8 +188,9 @@ func (r Renames) MovedTo(recorded Repository) (Repository, bool) {
 // Under runs read for name and, when it answers the zero value with no error, again for the other
 // name of name's configured pair. It is the one place the order of a read keyed by a repository is
 // written: the name the fact carries, as the fact spells it, and then the pair's other name, since
-// a record keeps the repository it was written under for its whole life while the facts that
-// arrive after a transfer name the one it moved to. It is a lookup order, not an equality — `Same`
+// a record keeps the repository it was written under until the daemon's one-time rename pass writes
+// the pair's `to` over it, while the facts that arrive after a transfer name the one it moved to. It
+// is a lookup order, not an equality — `Same`
 // answers whether two names are one repository, while this reads what may be held under either.
 //
 // The zero value of T is what read answers when it finds nothing: a nil *record.PullRequest, a
@@ -215,30 +261,32 @@ func (r Renames) OwnerAliases(served func(Repository) bool) map[string]string {
 }
 
 // Serving is the repository GitHub holds `recorded` under now: the other name of `recorded`'s
-// configured pair exactly when `recorded` is that pair's `from`, the project serves the pair's
-// `to`, and the project does not serve the pair's `from`. Every other recorded name, the pair's
-// `to` and a name no pair holds included, is answered unchanged.
+// configured pair exactly when `recorded` is that pair's `from`, the pair's `to` is served, and the
+// pair's `from` is not. Every other recorded name, the pair's `to` and a name no pair holds
+// included, is answered unchanged.
 //
-// A record keeps the repository it was written under for its whole life, so every GitHub call the
-// daemon makes for a tree opened before a transfer starts from a name whose owner's installation
-// no longer covers the repository. The token is what that costs: GitHub answers the old address
-// itself (a REST call to it redirects, and a GraphQL query resolves the repository), while no
-// token of the old owner reaches it. This is the one place a recorded name is mapped to the one
+// A record keeps the repository it was written under until the daemon's one-time rename pass
+// writes the pair's `to` over it, so every GitHub call the daemon makes for a tree opened before a
+// transfer, until then, starts from a name whose owner's installation no longer covers the
+// repository. The token is what that costs: GitHub answers the old address itself (a REST call to
+// it redirects, and a GraphQL query resolves the repository), while no token of the old owner
+// reaches it. This is the one place a recorded name is turned into the one
 // GitHub holds, and callers take both halves of the answer: its owner, which is the half they
 // cannot do without, and its name, which keeps a write off a redirect and names the repository
 // GitHub holds in whatever the caller writes down.
 //
-// The rule reads the repositories Dispatch maps to the project, one at a time, and never the set
-// of owners those repositories have. The owner is the wrong question to ask: a project that
-// serves one more repository of the old owner serves no more of the moved one, yet an owner test
-// reads that as the old owner being the project's own and stops resolving the pair. That is the
-// production failure this rule replaces — one repository added to a project's mapping turned a
-// live pair off and left 47 trees unable to push for 42 minutes.
+// `served` is the set of names both role Apps answered installed on, from the daemon's repository
+// state (internal/daemon's repositories.servesRepository), and the rule asks it of one repository
+// at a time, never of the set of owners those repositories have. The owner is the wrong question
+// to ask: one more served repository of the old owner serves no more of the moved one, yet an
+// owner test reads that as the old owner being the project's own and stops resolving the pair.
+// That is the production failure this rule replaces — one more repository of the old owner served
+// to the project turned a live pair off and left 47 trees unable to push for 42 minutes.
 //
 // The rule is directional, and each of its clauses earns its keep. A record naming the pair's
 // `to` is never answered with the `from`: the `to` is the name GitHub has, so that record needs
 // no resolution, and answering the other name would address the repository the transfer moved it
-// away from, this failure in reverse. And when the project serves both names, each is a
+// away from, this failure in reverse. And when both names are served, each is a
 // repository of its own — somebody made a repository at the old location, which deletes GitHub's
 // redirect — so each is addressed under the name it was recorded with.
 //

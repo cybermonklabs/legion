@@ -26,6 +26,7 @@ const productionCheckRoleAndWakeVersion = 20261105231916
 // row would refuse this release's boot; the check's other rows, check_bound and check_look, are
 // left where they are, since their executors are still there.
 func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, productionCheckRoleAndWakeVersion-1)
@@ -65,15 +66,6 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 		if err := queue(row.kind, row.issue); err != nil {
 			t.Fatalf("queue a %s row of %s before the migration: %v", row.kind, row.issue, err)
 		}
-	}
-	// check_wake is admitted before this migration, and deliberately: this release's own
-	// 20261105081500 names it beside the compare kind, so that a database which ran this
-	// migration first and queued such a row survives that lower version applying late
-	// (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan). What this migration adds
-	// is the check's role and its wake, read below; the kind it names is settled, for both
-	// orders, by 20261107095842.
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row before the migration: %v", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -134,13 +126,6 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 			t.Errorf("%s has %d %s rows after the migration, want the one it was queued with", kept.issue, rows, kept.kind)
 		}
 	}
-
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row after the migration: %v", err)
-	}
-	if err := queue("check_compare", "LEGION-208"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a check_compare row after the migration = %v, want the kind constraint to refuse it", err)
-	}
 }
 
 // The same migration gives the claim and its delivery the production check look the worker took:
@@ -153,6 +138,7 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 // check instance beside the look, since a later merge of the same issue replaces the check and
 // counts its looks from one again.
 func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, productionCheckRoleAndWakeVersion-1)

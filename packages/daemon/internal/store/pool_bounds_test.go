@@ -20,6 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
+const (
+	idleBoundParam = "idle_in_transaction_session_timeout"
+	idleBound      = 30 * time.Second
+)
+
 // storeWith is emptyStore with query written into the DSN: a database of this test's own, opened
 // through Open itself, with the pool parameters or connection settings the test needs. Open takes
 // nothing but a DSN, so the DSN is where a test says what it wants.
@@ -27,7 +32,8 @@ func storeWith(t *testing.T, query map[string]string) *Store {
 	t.Helper()
 	dsn, err := url.Parse(testdb.Database(t, "legion_store_bounds_test"))
 	if err != nil {
-		t.Fatalf("parse the test database's DSN: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's DSN does not parse")
 	}
 	values := dsn.Query()
 	for key, value := range query {
@@ -66,12 +72,14 @@ func requireSetting(t *testing.T, store *Store, setting string, want time.Durati
 // Every connection the daemon hands out carries the idle bound, because Open sets it on the pool
 // and no call site can forget it.
 func TestThePooledConnectionCarriesTheIdleBound(t *testing.T) {
+	t.Parallel()
 	requireSetting(t, emptyStore(t), idleBoundParam, idleBound)
 }
 
 // A deployment that wants another bound writes it into its DSN and keeps it, so raising it takes
 // no release of the daemon.
 func TestADsnThatNamesTheIdleBoundKeepsItsValue(t *testing.T) {
+	t.Parallel()
 	const named = 5 * time.Second
 	store := storeWith(t, map[string]string{idleBoundParam: "5s"})
 	requireSetting(t, store, idleBoundParam, named)
@@ -87,9 +95,10 @@ func TestADsnThatNamesTheIdleBoundKeepsItsValue(t *testing.T) {
 // the bound ends is the only connection there is and the read at the end cannot be served by
 // another.
 func TestTheIdleBoundEndsAStalledTransactionAndFreesTheConnection(t *testing.T) {
+	t.Parallel()
 	store := storeWith(t, map[string]string{idleBoundParam: "1s", "pool_max_conns": "1"})
 	ctx := context.Background()
-	tx, err := store.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the transaction that stalls: %v", err)
 	}
@@ -126,9 +135,10 @@ func TestTheIdleBoundEndsAStalledTransactionAndFreesTheConnection(t *testing.T) 
 // bounding a statement is a statement_timeout's job and set where one statement's length is known
 // (the state route's own, internal/api).
 func TestALongStatementSurvivesTheIdleBound(t *testing.T) {
+	t.Parallel()
 	store := storeWith(t, map[string]string{idleBoundParam: "1s"})
 	ctx := context.Background()
-	tx, err := store.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the transaction with the long statement: %v", err)
 	}

@@ -1,8 +1,37 @@
 // Oh My Pi in `--mode rpc`, as a Legion pane runs it, for the dispatch-session-settings driver:
 // one process per `Omp`, its RPC requests by id, and what an `/effort` prompt prints.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import type { FileSink, Subprocess } from "bun";
+import { ownGroup } from "./own-group";
 import { fail, type Rig, sleep, until } from "./session-settings-common";
+
+/** The run's mark, LEGION_E2E_RUN, which dispatch-session-settings.sh exports before it starts
+ *  this driver, and which every Oh My Pi the driver starts carries. It throws when the driver was
+ *  started without it: an Oh My Pi given an empty mark carries none, and the rig's stop_omp, which
+ *  signals a pid only while it carries the run's mark, would leave it running. */
+function runMark(): string {
+  const mark = process.env.LEGION_E2E_RUN ?? "";
+  if (mark === "") {
+    throw new Error(
+      "LEGION_E2E_RUN is not set: dispatch-session-settings.sh exports it before it starts this driver, and the rig stops only an Oh My Pi that carries it"
+    );
+  }
+  return mark;
+}
+
+/** PID's start time (stat field 22, past the last `) ` of the whole file), or "" once it has gone:
+ *  the rig's cleanup holds each signal to it (record_start and stop_pid, lib/process-tree.sh). */
+function startOf(pid: number): string {
+  try {
+    return (
+      readFileSync(`/proc/${pid}/stat`, "utf8")
+        .replace(/^[\s\S]*\) /, "")
+        .split(" ")[19] ?? ""
+    );
+  } catch {
+    return "";
+  }
+}
 
 export interface RpcEvent {
   readonly type?: string;
@@ -37,6 +66,22 @@ export function concrete(effort: Effort): string[] {
     : effort.available.filter((level) => level !== "off" && level !== "auto");
 }
 
+type OmpRig = Pick<
+  Rig,
+  | "agentDir"
+  | "dispatchTokenFile"
+  | "dispatchUrl"
+  | "envoyTokenFile"
+  | "envoyUrl"
+  | "evidence"
+  | "home"
+  | "natsUrl"
+  | "omp"
+  | "pidFile"
+  | "sessionCwd"
+  | "tmp"
+>;
+
 /** One Oh My Pi process in `--mode rpc`: its requests by id, its `command_output` lines, and every
  *  event it printed, kept in the evidence directory. */
 export class Omp {
@@ -55,7 +100,7 @@ export class Omp {
   sessionFile: string | undefined;
 
   private constructor(
-    rig: Rig,
+    rig: OmpRig,
     keys: Readonly<Record<string, string>>,
     label: string,
     argv: readonly string[]
@@ -71,11 +116,18 @@ export class Omp {
       ENVOY_TOKEN_FILE: rig.envoyTokenFile,
       ENVOY_URL: rig.envoyUrl,
       HOME: rig.home,
+      // The run's mark, which the rig's teardown checks a pid for before it signals it (stop_omp,
+      // dispatch-session-settings.sh; run_marks, lib/process-tree.sh).
+      LEGION_E2E_RUN: runMark(),
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       PI_CODING_AGENT_DIR: rig.agentDir,
       TMPDIR: rig.tmp,
     };
-    this.#proc = Bun.spawn([rig.omp, ...argv], {
+    // A process group of its own (ownGroup, lib/own-group.ts): a check stops this process with
+    // SIGSTOP and the rig's cleanup stops it before it ends it, and a stopped member of the rig's
+    // own group hangs up the rig and its callers where that group is orphaned, as in a Legion pod.
+    // perl execs Oh My Pi in place, so the pid is Oh My Pi's own.
+    this.#proc = Bun.spawn(ownGroup([rig.omp, ...argv]), {
       cwd: rig.sessionCwd,
       env,
       stderr: Bun.file(`${rig.evidence}/logs/omp-${label}.stderr.log`),
@@ -83,7 +135,8 @@ export class Omp {
       stdout: "pipe",
     });
     this.pid = this.#proc.pid;
-    appendFileSync(rig.pidFile, `${this.pid}\n`);
+    // Its pid and its start, read now, while it is this driver's child and not yet waited for.
+    appendFileSync(rig.pidFile, `${this.pid} ${startOf(this.pid)}\n`);
     void this.#proc.exited.then(() => {
       this.#exited = true;
     });
@@ -93,7 +146,7 @@ export class Omp {
   /** Starts Oh My Pi with the caller's provider `keys` in its environment, `extension` loaded
    *  (none for a bare session) and `extra` arguments, and waits for its `ready` line. */
   static async start(
-    rig: Rig,
+    rig: OmpRig,
     keys: Readonly<Record<string, string>>,
     label: string,
     extension: string | null,
@@ -245,6 +298,15 @@ export class Omp {
 
   signal(name: "SIGSTOP" | "SIGCONT"): void {
     process.kill(this.pid, name);
+  }
+
+  /** Kills this host without clean deregistration, then waits for its actual process exit. */
+  async killAndWait(): Promise<number> {
+    if (this.#exited) fail(`Oh My Pi ${this.label} exited before SIGKILL`);
+    this.#proc.kill("SIGKILL");
+    const status = await this.#proc.exited;
+    this.#exited = true;
+    return status;
   }
 
   /** Ends the process as a closed terminal ends it, and waits for it to go. */

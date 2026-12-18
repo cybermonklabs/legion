@@ -15,11 +15,11 @@ import (
 // The architect-stalled wake is a controller notice and no architect's. The architect is the
 // role a notice would otherwise go to, and every arm of the wake is a reading that it did not
 // take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
-// validation takes it in a ControllerNotice and refuses it in a Notice, which is what that split
-// of the two notice-kind lists means.
+// validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
+// Notice, which is what that split of the two notice-kind lists means.
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
-	if !controllerOnlyNoticeKind(ArchitectStalledNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", ArchitectStalledNotice)
+	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
 	if validNoticeKind(ArchitectStalledNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
@@ -78,7 +78,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)
 	nextRun := stall(ArchitectTookNothing, root.Generation+1, at)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		untold, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took})
 		must(t, err)
 		if !untold {
@@ -110,11 +110,12 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	})
 }
 
-// The batched read of the phases rows carries the moment each entry was raised and whether its
-// task is one to send as written beside its number: the admission pass weighs the number, reads
-// how long the role has been owed its work from the moment, and reads the mark to tell which roots
-// past admitted its architect reach keeps, in the one statement it makes for the whole pass. A row
-// no entry has been raised on reads as the zero entry at the zero moment, unmarked.
+// The batched read of the architects' phases rows carries the moment each entry was raised and
+// whether a resume raised it beside its number (ArchitectEntries): the admission pass weighs the
+// number, reads how long the architect has been owed its work from the moment, and reads whether a
+// resume raised it to tell which roots past admitted its architect reach keeps, in the one
+// statement it makes for the whole pass. A row no entry has been raised on reads as the zero entry
+// at the zero moment, no resume's.
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -127,27 +128,28 @@ func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 	resumed.Parent = nil
 	at := time.Date(2026, 11, 12, 8, 30, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, raised))
-		must(t, records.PutIssue(ctx, tx, unraised))
-		must(t, records.PutIssue(ctx, tx, resumed))
+		seedAt(t, tx, raised, raised.Phase)
+		seedAt(t, tx, unraised, unraised.Phase)
+		seedAt(t, tx, resumed, resumed.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: raised.Key, Role: claim.RoleArchitect, Claim: "architect",
 			Entry: 4, EntryTask: "Carry the tree on.", EntryRaisedAt: at}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: unraised.Key, Role: claim.RoleArchitect, Claim: "architect"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: resumed.Key, Role: claim.RoleArchitect, Claim: "architect",
-			Entry: 5, EntryTask: "A person answered your ask ask-q; read it.", EntryVerbatim: true, EntryRaisedAt: at}))
+			Entry: 5, EntryTask: "A person answered your ask ask-q; read it.", EntryRaisedAt: at,
+			EntryAwaiting: &Awaiting{Ask: "ask-q", AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}}}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		entries, err := records.PhaseEntries(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
+		entries, err := records.ArchitectEntries(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
 		must(t, err)
-		got := entries[PhaseRole{Issue: raised.Key, Role: claim.RoleArchitect}]
-		if got.Entry != 4 || !got.RaisedAt.Equal(at) || got.Verbatim {
-			t.Fatalf("the architect's entry of %s = %+v, want entry 4 raised at %s, not marked to be sent as written", raised.Key, got, at)
+		got := entries[raised.Key]
+		if got.Entry != 4 || !got.RaisedAt.Equal(at) || got.Resumed {
+			t.Fatalf("the architect's entry of %s = %+v, want entry 4 raised at %s, no resume's", raised.Key, got, at)
 		}
-		if empty := entries[PhaseRole{Issue: unraised.Key, Role: claim.RoleArchitect}]; empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Verbatim {
-			t.Fatalf("the architect's entry of the row nothing raised = %+v, want the zero entry at the zero moment, unmarked", empty)
+		if empty := entries[unraised.Key]; empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Resumed {
+			t.Fatalf("the architect's entry of the row nothing raised = %+v, want the zero entry at the zero moment, no resume's", empty)
 		}
-		if mark := entries[PhaseRole{Issue: resumed.Key, Role: claim.RoleArchitect}]; mark.Entry != 5 || !mark.Verbatim {
-			t.Fatalf("the architect's entry of %s = %+v, want entry 5 marked to be sent as written, as a resume raises it", resumed.Key, mark)
+		if mark := entries[resumed.Key]; mark.Entry != 5 || !mark.Resumed {
+			t.Fatalf("the architect's entry of %s = %+v, want entry 5 read as a resume's, as the resume raises it", resumed.Key, mark)
 		}
 	})
 }

@@ -43,6 +43,8 @@ interface UnwrittenCard extends Unwritten {
   /** What it is handed as: a card the host withdrew unwritten is handed again as it was. */
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
+  /** The Dispatch message the card delivers to the session, if it delivers one. */
+  readonly dispatchMessageId: string | undefined;
   /**
    * The host moments counted when it was handed (`handBackWithdrawn`); undefined for an inert
    * card held, never handed, which the next settled moment hands.
@@ -58,7 +60,7 @@ interface UnwrittenTurn extends Unwritten {
    * `pi.sendUserMessage` turn's at the send, a typed input's once `pi.sendUserInput` answers that
    * it submitted a message; undefined until then.
    */
-  readonly handedAt: number | undefined;
+  handedAt: number | undefined;
 }
 
 /** A person's turn as `UnwrittenFrames.awaitTurn` takes it. */
@@ -103,11 +105,13 @@ export interface UnwrittenFramesHost {
    *  once it is not the one this process writes its transcript to, so the caller makes no
    *  session test of its own. */
   recordDelivered(sessionID: string, identity: DedupeIdentity): Promise<void>;
-  /** Hands the host a card (`pi.sendMessage`); a throw means it was not handed. */
+  /** Hands the host a card (`pi.sendMessage`); a throw means it was not handed. `dispatchMessageId`
+   *  is the Dispatch message the card delivers to the session, which its `details` name. */
   handCard(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined
+    identity: DedupeIdentity | undefined,
+    dispatchMessageId: string | undefined
   ): void;
   /** A card for a session the host does not have open was handed to nobody, and its claim went
    *  back with nothing recorded (`sendCard`). */
@@ -156,11 +160,12 @@ export function unwrittenCardKeys(identity: {
  * host and not yet written (`Unwritten`), and the inert cards held until the host is settled,
  * each under the claim of its frame. This owns each claim from the hand-off on: the claim
  * settles, and the replay ledger records the frame, once the host writes it (`written`,
- * `turnHandled`, `textTurnsEnded`), or at once for a frame nothing waits on (`sendCard`,
- * `awaitTurn`); it is released, recording nothing, when the card was for a session the host does
- * not have open, or the host refused the card, or an inert card held had nothing to wait under
- * (`sendCard`), or the host dropped the frame unwritten (a session change,
- * `releaseOtherSessions`; a person's turn an interrupt withdrew,
+ * `turnHandled`, `textTurnsEnded`) or Stop commits a withdrawal after abort returns
+ * (`turnWithdrawn`, `withdrawUnhanded`), or at once for a frame nothing waits on (`sendCard`, `awaitTurn`).
+ * It is released, recording nothing,
+ * when the card was for a session the host does not have open, or the host refused the card, or
+ * an inert card held had nothing to wait under (`sendCard`), or the host dropped the frame
+ * unwritten (a session change, `releaseOtherSessions`; a person's turn Escape withdrew,
  * `handBackWithdrawn`), so the frame is answered no `done` and the stream keeps its copy.
  *
  * It also holds the replay notices (`sendNotice`) sent while the host is not settled, in order,
@@ -190,11 +195,12 @@ export class UnwrittenFrames {
 
   /**
    * Hands the host a card for `session`, for the frame `identity` under `claim`: one that shows
-   * it, or a failure notice naming it. `queued`: the card is shown only once the host writes it
-   * (`written`), and the claim, when there is one, waits until then. `shown`: a card of a frame
-   * the ledger keeps nothing of, which nothing waits on, so its claim settles at once. A send
-   * that throws leaves nothing waiting and releases the claim, so the listener sends the frame
-   * again.
+   * it, or a failure notice naming it. `dispatchMessageId` is the Dispatch message the card
+   * delivers to the session, when it delivers one (`UnwrittenFramesHost.handCard`). `queued`: the
+   * card is shown only once the host writes it (`written`), and the claim, when there is one,
+   * waits until then. `shown`: a card of a frame the ledger keeps nothing of, which nothing waits
+   * on, so its claim settles at once. A send that throws leaves nothing waiting and releases the
+   * claim, so the listener sends the frame again.
    *
    * `closed`: the host is not on `session` (`UnwrittenFramesHost.hostIsOn`), so nothing is handed
    * and nothing is marked shown - the host writes what it is handed in the conversation it has,
@@ -215,7 +221,8 @@ export class UnwrittenFrames {
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    claim: DeliveryClaim | undefined
+    claim: DeliveryClaim | undefined,
+    dispatchMessageId?: string
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -234,6 +241,7 @@ export class UnwrittenFrames {
             keys,
             content,
             deliverAs,
+            dispatchMessageId,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -242,7 +250,7 @@ export class UnwrittenFrames {
       return "queued";
     }
     try {
-      this.#host.handCard(content, deliverAs, identity);
+      this.#host.handCard(content, deliverAs, identity, dispatchMessageId);
     } catch (error) {
       if (card !== undefined) this.#stopAwaitingWrite(card);
       claim?.release();
@@ -325,11 +333,19 @@ export class UnwrittenFrames {
     });
   }
 
-  /** The host answered that typed input `messageID` submitted a message: it is in the host's
-   *  queue from now on, unless its message was written already. */
+  /** The typed turns still waiting for this session, in handoff order, answered or not. */
+  typedTurns(sessionID: string): string[] {
+    const turns: string[] = [];
+    for (const [messageID, turn] of this.#turns) {
+      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+    }
+    return turns;
+  }
+
+  /** The host answered that typed input submitted a message. */
   turnSubmitted(messageID: string): void {
-    const waiting = this.#turns.get(messageID);
-    if (waiting !== undefined) this.#turns.set(messageID, { ...waiting, handedAt: this.#moments });
+    const turn = this.#turns.get(messageID);
+    if (turn !== undefined) turn.handedAt = this.#moments;
   }
 
   /** A person's turn the host wrote, or answered that it submitted no message for: done waiting. */
@@ -338,6 +354,34 @@ export class UnwrittenFrames {
     if (turn === undefined) return;
     this.#turns.delete(messageID);
     await this.#recordWritten(turn);
+  }
+
+  /** Stop removed this input from the host before abort. Once abort returns successfully,
+   *  record and settle it so no replay runs or shows it. */
+  async turnWithdrawn(messageID: string): Promise<void> {
+    const turn = this.#turns.get(messageID);
+    if (turn === undefined) return;
+    this.#turns.delete(messageID);
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
+    await this.#recordWritten(turn);
+  }
+
+  /** Commit a Stop withdrawal for an accepted turn never handed to the host or held here.
+   *  The caller cancels its preparation before abort and calls this only after abort returns. */
+  async withdrawUnhanded(messageID: string, turn: Omit<HandedTurn, "via">): Promise<void> {
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
+    if (turn.identity === undefined) turn.claim?.settle();
+    else await this.#recordWritten({ ...turn, identity: turn.identity });
+  }
+
+  /** Host removal succeeded but abort threw: release the turn with no ledger record,
+   *  as after Escape, so the listener can redeliver it. */
+  releaseTurn(messageID: string): void {
+    const turn = this.#turns.get(messageID);
+    if (turn === undefined) return;
+    this.#turns.delete(messageID);
+    this.#host.turnWithdrawn(turn.sessionID, messageID);
+    turn.claim?.release();
   }
 
   /**
@@ -408,6 +452,9 @@ export class UnwrittenFrames {
    * shown, since the host keeps no mark that would tell a withdrawn one from a written one: the
    * stream's copy of such a turn is never shown again, and only the person who interrupted got
    * it back.
+   *
+   * Stop in Dispatch removes named inputs before abort, then commits them with `turnWithdrawn`
+   * once abort returns. A synchronous abort failure releases them with no ledger record instead.
    */
   handBackWithdrawn(): void {
     const since = this.#moments;
@@ -421,7 +468,7 @@ export class UnwrittenFrames {
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
       try {
-        this.#host.handCard(card.content, card.deliverAs, card.identity);
+        this.#host.handCard(card.content, card.deliverAs, card.identity, card.dispatchMessageId);
       } catch (error) {
         // Still waiting as it was: the next settled moment hands it.
         this.#stopAwaitingWrite(again);
@@ -433,9 +480,7 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      this.#turns.delete(messageID);
-      this.#host.turnWithdrawn(turn.sessionID, messageID);
-      turn.claim?.release();
+      this.releaseTurn(messageID);
     }
   }
 
@@ -449,10 +494,10 @@ export class UnwrittenFrames {
    * once the host is back on that session holds it again (`requeueNotices`).
    */
   releaseOtherSessions(sessionID: string): void {
-    for (const waiting of [this.#cards, this.#turns]) {
-      for (const [key, frame] of waiting) {
+    for (const pending of [this.#cards, this.#turns]) {
+      for (const [key, frame] of pending) {
         if (frame.sessionID === sessionID) continue;
-        waiting.delete(key);
+        pending.delete(key);
         frame.claim?.release();
       }
     }

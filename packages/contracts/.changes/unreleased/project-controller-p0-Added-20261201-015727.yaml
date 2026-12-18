@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch describes the project controller registration and the controller's exception to the
+  `p0` scope in its API. Issue events can carry `p0_role: controller`. The change is optional so
+  clients still accept events from earlier Dispatch releases.
+time: 2026-12-01T01:57:27Z
+custom:
+    Issue: project-controller-p0

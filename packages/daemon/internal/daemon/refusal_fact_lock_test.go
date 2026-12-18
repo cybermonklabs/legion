@@ -12,20 +12,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused row's finish takes the lock every fact applies under (intake.SerializeFacts) only
-// when it drops a hand-over's fence, an input of the end of a merge's run that its transaction
-// settles as a fact's does (settling). Every other refused row writes nothing a fact reads, so it
-// finishes while a fact holds the lock: here an ordinary status row Dispatch refused for good
-// finishes within seconds, its notice queued and its row gone. The control is the hand-over's
-// refusal, on the same pool and under the same held lock: it waits on the lock, has not finished
-// while the lock is held, and finishes and drops its fence once the lock is free.
-func TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock(t *testing.T) {
+// A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
+// because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
+// settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
+// so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued
+// and its row gone. The control is the hand-over's refusal, on the same pool and under the same
+// held lock: it waits on the lock, has not finished while the lock is held, and finishes and drops
+// its fence once the lock is free.
+func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -90,6 +92,7 @@ func TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock(t *testing.T) {
 // (settling), so it waits on the lock, has not answered while the lock is held, and answers that
 // the hand-over no longer holds, its fence dropped, once the lock is free.
 func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -172,7 +175,7 @@ func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, m
 	putOutboxIssue(t, pool, records, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &root, Project: "LEGION", Title: "member", Phase: phase.Testing, Generation: 1,
 		Status: "testing", Rank: "V", LastDispatchSeq: 1})
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: member, Tree: root, Generation: 1}); err != nil {
 			return err
 		}
@@ -189,7 +192,7 @@ func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, m
 // long fact holds it, and rolls that transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
-	fact, err := pool.Begin(context.Background())
+	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}
@@ -204,7 +207,12 @@ func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 // advisory lock: the fact lock is the only one the outbox takes, so a waiter is an outbox
 // transaction queued behind the fact that holds it.
 func factLockWaited(pool *store.Pool) bool {
-	return testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+	return factLockWaitedWithin(pool, 10*time.Second)
+}
+
+// factLockWaitedWithin is factLockWaited within bound.
+func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
+	return testwait.Holds(bound, 10*time.Millisecond, func() bool {
 		var waiting int
 		err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 			where locktype = 'advisory' and not granted
@@ -217,7 +225,7 @@ func factLockWaited(pool *store.Pool) bool {
 func fenceOf(t *testing.T, pool *store.Pool, records record.Store, issue string) *record.Handover {
 	t.Helper()
 	var fence *record.Handover
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		fence, err = records.Handover(context.Background(), tx, issue)
 		return err

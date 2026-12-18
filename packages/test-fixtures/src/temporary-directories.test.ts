@@ -6,13 +6,15 @@ import {
   mkdirSync,
   realpathSync,
   rmSync,
+  statfsSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { temporaryDirectories, temporaryDirectory } from "./temporary-directories";
+import { ROW_MARGIN_MS, spawnWithin } from "./row-clock";
+import { memoryRoot, temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 const makeDirectory = temporaryDirectories("test-fixtures-per-test");
 
@@ -82,6 +84,30 @@ test("prints the parent of each reserved path", () => {
   expect(run.exitCode).toBe(0);
 });
 
+// Catches: a removal at remove-trees.ts's top level, which an import of it runs over the
+// importer's own command line, deleting each path the importer was given.
+test("an import of remove-trees.ts removes nothing; a run of it removes what it is given", () => {
+  const root = makeDirectory("remove-trees-import");
+  const kept = join(root, "kept");
+  const removed = join(root, "removed");
+  mkdirSync(kept);
+  mkdirSync(removed);
+  const importer = join(root, "importer.ts");
+  writeFileSync(importer, `import ${JSON.stringify(join(import.meta.dir, "remove-trees.ts"))};\n`);
+  const imported = spawnWithin({ part: "bun importer.ts", boundMs: 60_000 }, [
+    process.execPath,
+    importer,
+    kept,
+  ]);
+  expect({ code: imported.exitCode, kept: existsSync(kept) }).toEqual({ code: 0, kept: true });
+  const ran = spawnWithin({ part: "bun remove-trees.ts", boundMs: 60_000 }, [
+    process.execPath,
+    join(import.meta.dir, "remove-trees.ts"),
+    removed,
+  ]);
+  expect({ code: ran.exitCode, removed: existsSync(removed) }).toEqual({ code: 0, removed: false });
+});
+
 describe("a one-shot directory a whole describe shares", () => {
   const one = temporaryDirectory("test-fixtures-one-shot");
   // Read in the describe's body, where the call was: the path is reserved there and the directory
@@ -106,6 +132,107 @@ test("removed the one-shot directory when its suite ended", () => {
   expect(fromTheOneShot).not.toBe("");
   expect(existsSync(fromTheOneShot)).toBe(false);
 });
+
+let fromTheGivenRoot = "";
+
+// The root is itself a one-shot directory, made by the outer `beforeAll` before the inner one
+// makes the directory under it and removed after the inner `afterAll`, so the row between the two
+// reads the inner directory gone from a root that is still there.
+describe("a one-shot directory under a root it is given", () => {
+  const root = temporaryDirectory("test-fixtures-given-root");
+
+  describe("the directory reserved under that root", () => {
+    const under = temporaryDirectory("test-fixtures-under-root", { root });
+
+    test("makes its directory under the root it is given", () => {
+      fromTheGivenRoot = under;
+      expect(existsSync(under)).toBe(true);
+      expect(dirname(under)).toBe(root);
+      expect(basename(under)).toStartWith("test-fixtures-under-root-");
+    });
+  });
+
+  test("removed the directory under the given root when its suite ended", () => {
+    expect(fromTheGivenRoot).not.toBe("");
+    expect(existsSync(root)).toBe(true);
+    expect(existsSync(fromTheGivenRoot)).toBe(false);
+  });
+});
+
+function mountinfo(...mounts: string[]): string {
+  const file = join(makeDirectory("mountinfo"), "mountinfo");
+  const lines = ["26 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw", ...mounts];
+  writeFileSync(file, lines.map((line) => `${line}\n`).join(""));
+  return file;
+}
+
+/** A line of `/proc/self/mountinfo` that mounts a filesystem of `type` at `at` with `options`;
+ *  `id` orders two mounts at one path. */
+function mountAt(at: string, options: string, type = "tmpfs", id = 32): string {
+  return `${id} 28 0:26 / ${at} ${options} shared:3 - ${type} ${type} rw`;
+}
+
+// Each row stands a directory of its own in for /dev/shm (`at`), so the room and the permissions it
+// reads are the row's, whatever the host's /dev/shm holds.
+
+test("names /dev/shm where it is a writable tmpfs that allows exec", () => {
+  const at = makeDirectory("mount");
+  expect({
+    alone: memoryRoot({ mountinfo: mountinfo(mountAt(at, "rw,nosuid,nodev")), at }),
+    // The last mount at a path is the one a process sees.
+    overNoexec: memoryRoot({
+      mountinfo: mountinfo(mountAt(at, "rw,noexec"), mountAt(at, "rw,nosuid,nodev", "tmpfs", 40)),
+      at,
+    }),
+    withRoom: memoryRoot({ need: 1, mountinfo: mountinfo(mountAt(at, "rw")), at }),
+    // A mount with no optional fields before the separator.
+    noOptionalFields: memoryRoot({
+      mountinfo: mountinfo(`32 28 0:26 / ${at} rw,relatime - tmpfs tmpfs rw`),
+      at,
+    }),
+  }).toEqual({ alone: at, overNoexec: at, withRoom: at, noOptionalFields: at });
+});
+
+test("names tmpdir() where /dev/shm is noexec, read-only, not a tmpfs or not mounted", () => {
+  const at = makeDirectory("mount");
+  const cases = {
+    noexec: mountinfo(mountAt(at, "rw,noexec")),
+    readOnly: mountinfo(mountAt(at, "ro,nosuid,nodev")),
+    notTmpfs: mountinfo(mountAt(at, "rw,relatime", "ext4")),
+    notMounted: mountinfo(),
+    noexecOverWritable: mountinfo(mountAt(at, "rw"), mountAt(at, "rw,noexec", "tmpfs", 40)),
+    unreadable: join(makeDirectory("no-mountinfo"), "mountinfo"),
+  };
+  expect(
+    Object.fromEntries(
+      Object.entries(cases).map(([name, file]) => [name, memoryRoot({ mountinfo: file, at })])
+    )
+  ).toEqual(Object.fromEntries(Object.keys(cases).map((name) => [name, tmpdir()])));
+});
+
+test("names tmpdir() where the tmpfs has less room than the caller needs", () => {
+  const at = makeDirectory("mount");
+  const { blocks, bsize } = statfsSync(at);
+  // More than the whole filesystem holds, so more than it has free whatever else writes there.
+  const need = blocks * bsize + 1;
+  expect(memoryRoot({ need, mountinfo: mountinfo(mountAt(at, "rw")), at })).toBe(tmpdir());
+});
+
+// Root may write in and search any directory whatever its mode, so as root the row proves nothing.
+test.skipIf(process.getuid?.() === 0)(
+  "names tmpdir() where this process may not write in or search the tmpfs",
+  () => {
+    const unwritable = makeDirectory("unwritable");
+    chmodSync(unwritable, 0o555);
+    const unsearchable = makeDirectory("unsearchable");
+    chmodSync(unsearchable, 0o666);
+    const judged = (at: string) => memoryRoot({ mountinfo: mountinfo(mountAt(at, "rw")), at });
+    expect({ unwritable: judged(unwritable), unsearchable: judged(unsearchable) }).toEqual({
+      unwritable: tmpdir(),
+      unsearchable: tmpdir(),
+    });
+  }
+);
 
 /** The path the skipped describe below reserved, which no hook of that describe ever makes. */
 let fromTheSkippedDescribe = "";
@@ -178,7 +305,7 @@ describe("a pathological prefix", () => {
     const made = trimmed();
     expect(basename(made)).toStartWith("prefix-");
     expect(basename(made)).not.toContain("--");
-  }, 5_000);
+  });
 });
 
 /**
@@ -190,7 +317,6 @@ describe("a pathological prefix", () => {
 describe("the removal", () => {
   const makeDirectory = temporaryDirectories("test-fixtures-removal");
   const outside = temporaryDirectory("test-fixtures-outside");
-  /** The read-only tree the first row makes, which the second finds gone. */
   let readOnlyTree = "";
   /**
    * The tree holding a symlink out of itself, the file that symlink points into, and a read-only
@@ -330,4 +456,185 @@ test("makes three and seals the root", () => {
     }
     expect(run.exitCode).not.toBe(0);
   });
+});
+
+/** The path of the row clock, which the child files below mock before they import the fixture. */
+const clockModule = JSON.stringify(join(import.meta.dir, "row-clock"));
+/** The path of the fixture, which those child files import after their mocks. */
+const fixtureModule = JSON.stringify(join(import.meta.dir, "temporary-directories"));
+
+/** How long each disk call of the fixture's three hooks takes in the held child below. */
+const HOLD_MS = 5_500;
+
+/**
+ * A busy disk can hold a hook's disk work past Bun's 5 s hook limit, and the row whose directory
+ * it is must not fail for it: the fixture's hooks take no limit of Bun's. This reads a `bun test`
+ * of its own, in which every disk call of the fixture's three hooks takes HOLD_MS: the child slows
+ * `node:fs`'s `mkdirSync` of the one-shot directory, which the beforeAll makes in the process, and
+ * starts each removal's process HOLD_MS late through a `spawnWithin` of the row clock that waits
+ * first, both with `mock.module` before it imports the fixture. The hold is a wait on the real
+ * clock, since what the row reads is Bun's own hook timer, which no fake clock drives. With Bun's
+ * 5 s each hook fails its row: "a beforeEach/afterEach hook timed out for this test".
+ *
+ * The child's bound is its three holds and 5 s for the start of each of its three bun processes
+ * (the child and its two removals): the child of this row's first form, with its removals in its
+ * own process, ended within 0.4 s of its holds at 1-minute loads of up to 563. Past the bound the
+ * child is killed and the row fails naming it. The row's limit is that bound and 5 s for the row's
+ * reads.
+ */
+const HELD_CHILD_BOUND_MS = 3 * HOLD_MS + 3 * 5_000;
+describe("a removal a busy disk holds", () => {
+  const makeDirectory = temporaryDirectories("test-fixtures-held");
+
+  test(
+    "past 5 s fails no row, in the afterEach, the beforeAll or the afterAll",
+    () => {
+      const work = makeDirectory("run");
+      writeFileSync(
+        join(work, "held.test.ts"),
+        `import { describe, expect, mock, test } from "bun:test";
+import * as fs from "node:fs";
+import { basename } from "node:path";
+
+const { mkdirSync } = fs;
+mock.module("node:fs", () => ({
+  ...fs,
+  mkdirSync: (...args: Parameters<typeof mkdirSync>) => {
+    if (basename(String(args[0])).startsWith("held-one-shot-")) Bun.sleepSync(${HOLD_MS});
+    return mkdirSync(...args);
+  },
+}));
+// Each removal's process waits HOLD_MS, then runs the removal: \`sh\` execs it, so the process the
+// clock would kill is the removal itself.
+const clock = await import(${clockModule});
+const { spawnWithin } = clock;
+mock.module(${clockModule}, () => ({
+  ...clock,
+  spawnWithin: (wait: unknown, command: string[], options: unknown) =>
+    spawnWithin(wait, ["sh", "-c", 'sleep ${HOLD_MS / 1000} && exec "$0" "$@"', ...command], options),
+}));
+// Imported after the mocks: a static import runs before this file's body, so the fixture would
+// bind the real modules.
+const { temporaryDirectories, temporaryDirectory } = await import(${fixtureModule});
+const make = temporaryDirectories("held-per-test");
+
+test("a row whose directory the afterEach removes", () => {
+  console.log(\`made \${make()}\`);
+});
+
+describe("a describe whose directory the beforeAll makes and the afterAll removes", () => {
+  const one = temporaryDirectory("held-one-shot");
+  test("reads it", () => {
+    expect(fs.existsSync(one)).toBe(true);
+    console.log(\`made \${one}\`);
+  });
+});
+`
+      );
+      const child = spawnWithin(
+        { part: "the child bun test", boundMs: HELD_CHILD_BOUND_MS },
+        [process.execPath, "test", "./held.test.ts"],
+        { cwd: work }
+      );
+      const code = child.exitCode;
+      const stdout = child.stdout.toString();
+      const stderr = child.stderr.toString();
+      const output = `${stdout}${stderr}`;
+      const made = [...stdout.matchAll(/^made (.+)$/gm)].map((line) => line[1] ?? "");
+
+      expect(output).not.toContain("timed out");
+      expect(output).toMatch(/^ 2 pass$/m);
+      expect(made.map((path) => basename(path).replace(/-[^-]+$/, ""))).toEqual([
+        "held-per-test",
+        "held-one-shot",
+      ]);
+      expect(made.filter((path) => existsSync(path))).toEqual([]);
+      expect(code).toBe(0);
+    },
+    HELD_CHILD_BOUND_MS + ROW_MARGIN_MS
+  );
+});
+
+/** The limit the hung child below states through the row clock. */
+const HUNG_LIMIT_MS = 10_000;
+
+/**
+ * A removal that never ends fails its hook within the file's limit, naming the directory it was
+ * removing. This reads a `bun test` of its own that states HUNG_LIMIT_MS through the row clock's
+ * `fileLimit` and whose removals never end: its `spawnWithin` starts `sleep 3600` in place of each
+ * removal. Each is killed where the file's limit, on a clock of the hook's own, leaves it, and its
+ * hook fails naming the directory; Bun's own timer, which the fixture's hooks do not set, never
+ * fires. The directories the child made are under its own TMPDIR, inside this row's folder, so
+ * this row's removal takes them.
+ *
+ * The child's bound is the file's limit for each of its two hooks that remove and 5 s for its
+ * start; the row's limit is that bound and 5 s for the row's reads.
+ */
+const HUNG_CHILD_BOUND_MS = 2 * HUNG_LIMIT_MS + 5_000;
+describe("a removal that never ends", () => {
+  const makeDirectory = temporaryDirectories("test-fixtures-hung");
+
+  test(
+    "fails its hook within the file's limit, naming the directory, in the afterEach and the afterAll",
+    () => {
+      const work = makeDirectory("run");
+      const childTmp = join(work, "tmp");
+      mkdirSync(childTmp);
+      writeFileSync(
+        join(work, "hung.test.ts"),
+        `import { describe, mock, setDefaultTimeout, test } from "bun:test";
+
+const clock = await import(${clockModule});
+const { spawnWithinAsync } = clock;
+mock.module(${clockModule}, () => ({
+  ...clock,
+  spawnWithinAsync: (wait: unknown, _command: string[], options: unknown) =>
+    spawnWithinAsync(wait, ["sleep", "3600"], options),
+}));
+setDefaultTimeout(clock.fileLimit(${HUNG_LIMIT_MS}));
+// Imported after the mock: a static import runs before this file's body, so the fixture would
+// bind the real row clock.
+const { temporaryDirectories, temporaryDirectory } = await import(${fixtureModule});
+const make = temporaryDirectories("hung-per-test");
+
+test("a row whose directory the afterEach removes", () => {
+  console.log(\`made \${make()}\`);
+});
+
+describe("a describe whose directory the afterAll removes", () => {
+  const one = temporaryDirectory("hung-one-shot");
+  test("reads it", () => {
+    console.log(\`made \${one}\`);
+  });
+});
+`
+      );
+      // Under GITHUB_ACTIONS, bun prints each failure a second time as a GitHub annotation, so
+      // the child runs without it and names each failed hook once, as it does on a machine.
+      const { GITHUB_ACTIONS: _annotations, ...environment } = process.env;
+      const child = spawnWithin(
+        { part: "the child bun test", boundMs: HUNG_CHILD_BOUND_MS },
+        [process.execPath, "test", "./hung.test.ts"],
+        { cwd: work, env: { ...environment, TMPDIR: childTmp } }
+      );
+      const stdout = child.stdout.toString();
+      const output = `${stdout}${child.stderr.toString()}`;
+      const made = [...stdout.matchAll(/^made (.+)$/gm)].map((line) => line[1] ?? "");
+
+      expect(made.map((path) => basename(path).replace(/-[^-]+$/, ""))).toEqual([
+        "hung-per-test",
+        "hung-one-shot",
+      ]);
+      for (const path of made) {
+        expect(output).toContain(`the removal of ${path} did not end within the `);
+      }
+      const killed = output.match(
+        new RegExp(`within the \\d+ ms the file's limit of ${HUNG_LIMIT_MS} ms left it`, "g")
+      );
+      expect(killed?.length).toBe(2);
+      expect(output).not.toContain("timed out");
+      expect(child.exitCode).not.toBe(0);
+    },
+    HUNG_CHILD_BOUND_MS + ROW_MARGIN_MS
+  );
 });

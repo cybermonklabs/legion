@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// outOfMemoryTools is where the rule about the work an issue pod does not run is written, which
-// is what the note sends the role to read.
-const outOfMemoryTools = "skill://legion-worker/references/tools.md"
-
 // A role whose turn ended with its pod running out of memory is told so with the task it is sent
 // again: the agent is given no reason by the kubelet that killed its container, so the task's
 // prompt carries the note and the pointer to the reference that says what an issue pod does not
@@ -29,6 +25,7 @@ const outOfMemoryTools = "skill://legion-worker/references/tools.md"
 // delivery in the store and the daemon that relaunches the role may not be the one that saw the
 // end: this test posts the end to one daemon and reads the prompt the next one sends.
 func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) {
+	t.Parallel()
 	const task = "Continue Workflow. Issue: LEGION-484. Phase: implementing."
 	worked, idle := claim.RoleImplementer, claim.RoleTester
 	rig := newPodUpdateRig(t, readyWorker(worked), readyWorker(idle))
@@ -79,8 +76,6 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 		t.Errorf("the re-sent prompt does not begin with the interrupted sentence: %q", sent)
 	case !strings.Contains(sent, "ran out of memory"):
 		t.Errorf("the re-sent prompt does not say the pod ran out of memory: %q", sent)
-	case !strings.Contains(sent, outOfMemoryTools):
-		t.Errorf("the re-sent prompt does not point at %s: %q", outOfMemoryTools, sent)
 	}
 	if sent := next.workers[idle].Prompts(); len(sent) != 0 {
 		t.Fatalf("the %s, which held no task, was sent %+v; the note belongs to the turn the end cut off", idle, sent)

@@ -13,7 +13,6 @@ import (
 // as the JSON encoder writes it as U+FFFD; utf8.DecodeRuneInString reads it as U+FFFD, and never
 // a surrogate, so utf16.RuneLen counts every character it reads.
 
-// UTF16Offset is byteOffset, a byte offset into body, as a count of UTF-16 code units.
 func UTF16Offset(body string, byteOffset int) (int, error) {
 	if byteOffset < 0 || byteOffset > len(body) {
 		return 0, fmt.Errorf("byte offset %d is outside the body of %d bytes", byteOffset, len(body))
@@ -31,7 +30,6 @@ func UTF16Offset(body string, byteOffset int) (int, error) {
 	return units, nil
 }
 
-// ByteOffset is offset, a count of UTF-16 code units into body, as a byte offset.
 func ByteOffset(body string, offset int) (int, error) {
 	if offset < 0 {
 		return 0, fmt.Errorf("offset %d is outside the body", offset)

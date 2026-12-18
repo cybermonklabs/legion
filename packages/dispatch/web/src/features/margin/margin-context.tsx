@@ -1,4 +1,4 @@
-import { hashKey, type MutationKey, partialMatchKey, useQueryClient } from "@tanstack/react-query";
+import { type MutationKey, partialMatchKey, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -10,9 +10,13 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
+import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
+import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
-import type { HeldSend } from "../conversation/held-sends";
+import { composerNameOf } from "../conversation/composer-names";
+import type { HeldSend, HeldSends } from "../conversation/held-sends";
 import { heldSends } from "../conversation/held-sends";
+import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
   RecordMarkPlacement,
   RemarkOutcome,
@@ -21,6 +25,8 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
+import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
+import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
 export interface DocumentBridge {
@@ -167,14 +173,23 @@ interface MarkComposeRequest {
   kind: ComposerKind;
 }
 
-type PendingCompose = MarkComposeRequest & { seq: number };
+/** The compose of one document (`MarginContextValue.composes`): the number the newest compose on
+ *  it opened under, and that compose while the reader has it open and has not sent it. The number
+ *  is kept past that compose's Send and its cancel: a held send's composer is the compose that
+ *  sent it, by that number (`MarginSheet` keys the composer by it). */
+export interface DocumentCompose {
+  readonly open: MarkComposeRequest | undefined;
+  readonly seq: number;
+}
 
 /** A compose the margin shows the reader: a new one, or one whose document a newer selection-bar
  *  action had to wait on (`turnedAway`), or one held for the document the reader came back to.
- *  `seq` tells two showings of one document apart. */
+ * `seq` tells two showings of one document apart; `source` distinguishes a new reader request
+ * from the return of a compose already held for the document. */
 export interface ShownCompose {
   artifact: string;
   seq: number;
+  source: "reader" | "stored";
   turnedAway: boolean;
 }
 
@@ -189,6 +204,18 @@ export function marginComposeSendKey(artifactId: string): MutationKey {
   return [...MARGIN_COMPOSER_SEND_KEY, artifactId];
 }
 
+/** Where the stopped send of a compose on the document `artifactId` waits, unchanged, once a newer
+ *  compose on that document took its place: no composer sends under this name, so the newer one
+ *  offers it beside itself, still saying it may have been delivered, and only the reader's Use my
+ *  draft carries it into that compose (`HeldSends.carryInto`). With no compose open for the
+ *  document, as after a sign-in that drew the margin again, the margin's arrival there puts it
+ *  back under `marginComposeSendKey`, unchanged, and shows it (`useMarginSheet`). Beneath
+ *  `MARGIN_COMPOSER_SEND_KEY`, so dropping it takes its mark out as dropping any compose's refusal
+ *  does. */
+export function marginComposeKeptKey(artifactId: string): MutationKey {
+  return [...MARGIN_COMPOSER_SEND_KEY, artifactId, "kept"];
+}
+
 /** The name every margin thread's reply send sits beneath. */
 export const MARGIN_REPLY_SEND_KEY: MutationKey = ["margin-thread-reply"];
 
@@ -198,11 +225,16 @@ export function marginReplySendKey(key: string): MutationKey {
   return [...MARGIN_REPLY_SEND_KEY, key];
 }
 
-/** The open mark composer: what it is about, and the editor's promise it settles. */
-interface OpenCompose {
+/** A mark compose the reader has open on one document: what it is about, and the editor's
+ *  promise it settles. */
+interface OpenCompose extends MarkComposeRequest {
   reject(reason: Error): void;
-  request: PendingCompose;
   resolve(): void;
+}
+
+/** The compose of one document as the margin holds it: the open one with the editor's promise. */
+interface HeldCompose extends DocumentCompose {
+  readonly open: OpenCompose | undefined;
 }
 
 interface MarginContextValue {
@@ -214,22 +246,26 @@ interface MarginContextValue {
   anchorRefusal: AnchorRefusal | undefined;
   blockFilterId: string | undefined;
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
-  /** Ends the open compose `seq` unsaved, if it is still the open one: its mark leaves the
-   *  document and the editor's promise rejects. */
-  cancelCompose(seq: number): void;
+  /** Ends the compose `seq` on the document `artifact`, unsaved, if it is still open there: its
+   *  mark leaves the document and the editor's promise rejects. */
+  cancelCompose(artifact: string, seq: number): void;
   clearBlockFilter(): void;
   composeForMark(request: MarkComposeRequest): Promise<void>;
+  /** The compose of each document the reader has composed on, by its artifact, one at most per
+   *  document (`DocumentCompose`). */
+  composes: ReadonlyMap<string, DocumentCompose>;
   documentBridge: DocumentBridge | undefined;
   filterToBlock(blockId: string): void;
   focusBlock(blockId: string): void;
   focusItemForMark(markId: string): void;
   focusRequest: { markId: string; seq: number } | undefined;
+  /** Grants the kept composer's first autofocus for an explicit reader opening, without revealing
+   *  the compose or renewing an automatic arrival. */
+  grantComposeFocus(artifact: string): void;
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
-  /** The compose the reader has open and has not sent. */
-  pendingCompose: PendingCompose | undefined;
   /** Whether the registered document has reported its layout: it says so by publishing
    *  placements, and the answer resets whenever a document registers or unregisters, or the
    *  registered document withdraws a hidden layout. An empty map is still an answer - a document
@@ -238,10 +274,10 @@ interface MarginContextValue {
   registerDocument(bridge: DocumentBridge | undefined): void;
   /** Shows the compose held for `artifact`, which the reader just came back to. */
   revealCompose(artifact: string): void;
-  /** The kind switch of the composer on the open document: retypes its mark and moves the compose
-   *  - the open one, or a refused one the store holds - to the new mark, or answers why the switch
-   *  was refused, for the composer to show. */
-  retypeCompose(kind: ComposerKind): string | undefined;
+  /** The kind switch of the composer on the document `artifact`: retypes its mark and moves the
+   *  compose - the open one, or a refused one the store holds - to the new mark, or answers why
+   *  the switch was refused, for the composer to show. */
+  retypeCompose(artifact: string, kind: ComposerKind): string | undefined;
   selectItem(id: string): void;
   selectedItemId: string | undefined;
   setBlockPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
@@ -249,6 +285,8 @@ interface MarginContextValue {
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
   setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
   shownCompose: ShownCompose | undefined;
+  /** The last compose opening's one focus landing, kept apart from its stored draft. */
+  composeFocus: { readonly artifact: string; readonly take: () => boolean } | undefined;
   /** Takes back the registered document's layout while it is hidden and has no layout to report. */
   withdrawPlacements(): void;
 }
@@ -264,16 +302,17 @@ const MarginContext = createContext<MarginContextValue>({
   cancelCompose: unavailableMargin,
   clearBlockFilter: unavailableMargin,
   composeForMark: unavailableMargin,
+  composes: new Map(),
   documentBridge: undefined,
   filterToBlock: unavailableMargin,
   focusBlock: unavailableMargin,
   focusItemForMark: unavailableMargin,
   focusRequest: undefined,
+  grantComposeFocus: unavailableMargin,
   hoverItemForMark: unavailableMargin,
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
   markPlacements: new Map(),
-  pendingCompose: undefined,
   placementsReported: false,
   registerDocument: unavailableMargin,
   revealCompose: unavailableMargin,
@@ -285,6 +324,7 @@ const MarginContext = createContext<MarginContextValue>({
   setMarkItemIds: unavailableMargin,
   setMarkPlacements: unavailableMargin,
   shownCompose: undefined,
+  composeFocus: undefined,
   withdrawPlacements: unavailableMargin,
 });
 
@@ -300,22 +340,75 @@ const ComposerRegistry = createContext<(composer: ComposerBridge) => () => void>
   () => () => {}
 );
 
+/** Where a card stack listens for the editor's placement reports, apart from the margin's own
+ *  value: this never changes, so a reader of it draws nothing again on margin state. A stack
+ *  places each card where the page draws its block or mark now, against where the stack's region
+ *  starts (`useCardStack`), and either can move while every placement stays the same: a region
+ *  opens above the stack, or content above the editor moves it down the page. A report that
+ *  repeats the placements the margin holds changes none of the margin's state (`samePlacements`),
+ *  so only this tells the stacks to measure again. */
+const PlacementReports = createContext<(listener: () => void) => () => void>(
+  // A stack outside a margin - a test's bare list - listens to nobody, and measures again only
+  // as its own inputs and its cards' sizes change.
+  () => () => {}
+);
+
+/**
+ * What a margin compose's refusal becomes once a newer compose on its document takes its place,
+ * which is the host's move for it and carries nothing. A send the reader stopped may have been
+ * delivered, so it is not reduced to a draft: it waits under `aside` unchanged, its mark with it
+ * (`HeldSends.setAside`), for the newer compose to offer (`stoppedOfferOf`). Any other refusal
+ * goes, its mark with it, and its draft is kept under the compose's name for the words it was
+ * written about and in the kind it was written as (`awayDraftOf`), where the compose keeps a draft
+ * by address (`keptNames`' `awayName`) and the newer compose offers it (`keptForOtherWords`).
+ */
+function giveWay(
+  refused: HeldSend & { readonly status: "refused" },
+  aside: MutationKey,
+  store: HeldSends,
+  unsent: UnsentDrafts
+): void {
+  if (refused.refusal instanceof SendStoppedError) {
+    store.setAside(refused.mutationKey, aside);
+    return;
+  }
+  unsent.keepAway(composerNameOf(refused.mutationKey), awayDraftOf(refused));
+  store.discard(refused.mutationKey);
+}
+
+/** The one empty placement map the margin holds, so a withdraw that repeats changes no state. */
+const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
+
+/** Whether `held` and `next` hold the same placements in the same order: the same ids, each at
+ *  the same `pos` and `top`. */
+function samePlacements(
+  held: ReadonlyMap<string, MarkPlacement>,
+  next: ReadonlyMap<string, MarkPlacement>
+): boolean {
+  if (held.size !== next.size) return false;
+  const nextEntries = next.entries();
+  for (const [id, { pos, top }] of held) {
+    const entry = nextEntries.next();
+    if (entry.done) return false;
+    const [nextId, placement] = entry.value;
+    if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+  }
+  return true;
+}
+
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
   const store = heldSends(queryClient);
+  const unsent = unsentDraftsOf(queryClient);
   const [blockFilterId, setBlockFilterId] = useState<string>();
-  const [blockPlacements, setBlockPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [blockPlacements, setBlockPlacements] = useState(NO_PLACEMENTS);
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
-  const [markPlacements, setMarkPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [markPlacements, setMarkPlacements] = useState(NO_PLACEMENTS);
   const [placementsReported, setPlacementsReported] = useState(false);
-  const [pendingCompose, setPendingCompose] = useState<PendingCompose>();
+  const [composes, setComposes] = useState<ReadonlyMap<string, DocumentCompose>>(() => new Map());
   const [shownCompose, setShownCompose] = useState<ShownCompose>();
   const [selectedItemId, setSelectedItemId] = useState<string>();
   const [anchorRefusal, setAnchorRefusal] = useState<AnchorRefusal>();
@@ -330,24 +423,88 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // and a second recovery for it would write a second mark once the bridge binds - one of the
   // two left in the shared document with no record of its own (dispatch://INFRA-727).
   const recovering = useRef(new Set<string>());
-  // Mirrors of the open compose and `documentBridge` for the compose callbacks, which stay stable
-  // (the editor holds `composeForMark` for the document's lifetime).
-  const openCompose = useRef<OpenCompose | undefined>(undefined);
+  // The composes, one per document by its artifact, for the compose callbacks, which stay stable
+  // (the editor holds `composeForMark` for the document's lifetime); `composes` is the same map,
+  // for the sheet to render. A compose on one document leaves another's open, so the reader finds
+  // it and its text again on going back there.
+  const heldComposes = useRef<ReadonlyMap<string, HeldCompose>>(new Map());
   const bridgeRef = useRef<DocumentBridge | undefined>(undefined);
   // Who waits for the next document to bind its bridge: a refused send whose document is still
   // loading (`whenBridgeBinds`). A wait only ever drops itself, which Set iteration allows.
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
-  const show = useCallback((artifact: string, turnedAway: boolean) => {
-    sequence.current += 1;
-    setShownCompose({ artifact, seq: sequence.current, turnedAway });
+  // Who measures again at each placement report: the card stacks on screen (`PlacementReports`).
+  const reportListeners = useRef(new Set<() => void>());
+  const focusGrant = useFocusGrant();
+  const [composeFocus, setComposeFocus] = useState<MarginContextValue["composeFocus"]>();
+  const grantComposeFocus = useCallback(
+    (artifact: string) => {
+      let source = document.activeElement;
+      focusGrant.grant((into) => {
+        // Accept only the opening dialog and its initial stop, not later moves within it.
+        // See the module doc of components/focus-place.ts.
+        if (source !== null && !source.isConnected && !causedByReader(source)) return false;
+        if (!(into instanceof HTMLElement)) return false;
+        if (detailsDialogOpeningFocus(into)) {
+          source = into;
+          return true;
+        }
+        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
+        const openingStop =
+          into.matches('[data-testid="details-close"]') ||
+          (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));
+        if (openingStop) source = into;
+        return openingStop;
+      });
+      setComposeFocus({
+        artifact,
+        take: () => {
+          // A loss can send no focus event. The reader's own removal still belongs to this open.
+          // See the module doc of components/focus-place.ts.
+          const lost =
+            source !== null && source !== document.body && focusLost() && !causedByReader(source);
+          return focusGrant.take() && !lost;
+        },
+      });
+    },
+    [focusGrant]
+  );
+  const show = useCallback(
+    (artifact: string, turnedAway: boolean, source: ShownCompose["source"]) => {
+      sequence.current += 1;
+      grantComposeFocus(artifact);
+      setShownCompose({ artifact, seq: sequence.current, source, turnedAway });
+    },
+    [grantComposeFocus]
+  );
+  // Every change to a document's compose goes through here: the ref the callbacks read, and the
+  // same map for the sheet to render. The number a compose opened under is kept past its Send,
+  // which hands it to its held send: the composer the reader wrote in stays theirs through it,
+  // and a newer compose on the document draws a composer of its own (`MarginSheet`'s key).
+  const publishCompose = useCallback((artifact: string, compose: HeldCompose) => {
+    const next = new Map(heldComposes.current).set(artifact, compose);
+    heldComposes.current = next;
+    setComposes(next);
   }, []);
-  // Every change to the open compose goes through here: the ref the callbacks read, and the state
-  // the sheet renders.
-  const publishCompose = useCallback((next: OpenCompose | undefined) => {
-    openCompose.current = next;
-    setPendingCompose(next?.request);
+  // The provisional marks the margin took out of a document while no bridge of that document was
+  // registered, by its artifact. `useMarginSheet` shows a document's compose as soon as the route
+  // names the document, while its editor may still be binding, so the reader can close that
+  // compose, or the issue's closing cancel it, before the document can be reached; the marks go
+  // as the document binds its bridge (`registerDocument`), rather than waiting for the server's
+  // sweep of marks no row records.
+  const unboundRemovals = useRef(new Map<string, Set<string>>());
+  // A compose's provisional mark is in its own document, so the margin takes it out only through
+  // that document's bridge: the one on screen, or the next one that document registers. Another
+  // document's editor holds no such mark, and is never asked to remove one.
+  const removeMarkOf = useCallback((artifact: string, markId: string) => {
+    const bridge = bridgeRef.current;
+    if (bridge?.artifactId === artifact) {
+      bridge.removeMark(markId);
+      return;
+    }
+    const marks = unboundRemovals.current.get(artifact) ?? new Set<string>();
+    unboundRemovals.current.set(artifact, marks.add(markId));
   }, []);
   // The bridge of the document on screen, waiting while no document has registered one at all:
   // the reader may be on the very document a refused send is anchored to, with its editor still
@@ -429,7 +586,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         // has typed there only a short wait after each keystroke (`KEEP_DRAFT_MS`): words typed
         // while the margin waited would go nowhere, and the landed send would then clear the
         // composer they are in. So the composer writes its draft now, before the retry takes it.
-        composers.current.get(hashKey(held.mutationKey))?.keepDraft();
+        composers.current.get(composerNameOf(held.mutationKey))?.keepDraft();
         store.retry(held.mutationKey);
       } finally {
         // The next refusal of this mark is the reader's to recover from again: a recovery that
@@ -443,12 +600,15 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // From Send on, the compose is its send's: the held-send store keeps its draft, its refusal and
   // the mark it names, whatever unmounts its composer, until the send lands or the reader discards
   // the refusal. So the open compose ends there - the editor's promise resolves, keeping the mark -
-  // and a refusal the reader drops takes the mark out of the document.
+  // and a refusal the reader drops takes the mark out of the document. Each document's compose has
+  // a send name of its own, so a send on one ends that document's compose alone.
   useEffect(() => {
     const unsubscribe = store.subscribe(() => {
-      const open = openCompose.current;
-      if (open !== undefined && store.get(marginComposeSendKey(open.request.anchor.artifact))) {
-        publishCompose(undefined);
+      for (const [artifact, { open, seq }] of heldComposes.current) {
+        if (open === undefined || store.get(marginComposeSendKey(artifact)) === undefined) {
+          continue;
+        }
+        publishCompose(artifact, { open: undefined, seq });
         open.resolve();
       }
     });
@@ -460,7 +620,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (kind !== "refused") {
         remarked.current.delete(markId);
         setAnchorRefusal((shown) => (shown?.markId === markId ? undefined : shown));
-        if (kind === "discarded") bridgeRef.current?.removeMark(markId);
+        if (kind === "discarded" && send.request.anchor !== undefined) {
+          removeMarkOf(send.request.anchor.artifact, markId);
+        }
         return;
       }
       if (
@@ -482,78 +644,108 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       unsubscribe();
       unlisten();
     };
-  }, [publishCompose, reanchor, store]);
+  }, [publishCompose, reanchor, removeMarkOf, store]);
 
   // The margin owns the provisional mark a compose request names: it leaves the document when the
-  // composer ends unsaved - cancelled, or replaced by a newer composer - and it changes kind with
-  // the composer (`retypeCompose`). The editor's own catch (`runAction` in
+  // composer ends unsaved - cancelled, or replaced by a newer composer on its document - and it
+  // changes kind with the composer (`retypeCompose`). The editor's own catch (`runAction` in
   // @legion/proof-editor's dispatch-action-bar.ts) still removes the mark it created, which is a
-  // no-op by then, and cannot know a retyped mark's id. A newer selection-bar action on a document
-  // whose compose's send is out is refused, and the margin takes back the mark that action wrote,
-  // as it does a replaced one - that catch cannot see a provisional comment, whose body is empty
-  // (`removeRecordMark` in @legion/proof-editor says why). The send's outcome is the compose's:
-  // moving it to the newer selection would hand that outcome to the newer one - a success closing
-  // it, a refusal's Retry posting to its mark. The refused action shows the reader why nothing
-  // opened: the margin brings that compose on screen saying its send is still out. A refused send
-  // gives way: the newer compose takes the composer the reader has there, which keeps its draft,
-  // and the refusal and its mark go. A compose that names its text by quote (a closed issue's
-  // document) holds no mark, so it has none to take back.
+  // no-op by then, and cannot know a retyped mark's id. One compose is open per document: a newer
+  // selection-bar action replaces only the compose of its own document, so a compose open on
+  // another document stays open, with its text, for the reader's return; its mark stays while
+  // the reader's browser is on that document, and once the server has swept it the compose's
+  // Send finds its words again (`reanchor`). A newer action on a document whose compose's send is
+  // out is refused, and the margin takes back the mark that action wrote, as it does a replaced
+  // one - that catch cannot see a provisional comment, whose body is empty (`removeRecordMark` in
+  // @legion/proof-editor says why). The send's outcome is the compose's: moving it to the newer
+  // selection would hand that outcome to the newer one - a success closing it, a refusal's Retry
+  // posting to its mark. The refused action shows the reader why nothing opened: the margin
+  // brings that compose on screen saying its send is still out. A refused send gives way
+  // (`giveWay`): the refusal and its mark go, and its draft - what the composer on screen holds,
+  // written into the send first - is kept for the words it was written about (`AwayDraft.anchor`)
+  // and the kind it was written as, which the newer compose offers beside itself and never puts
+  // in its own field (`useKeptDrafts`'s `offered`). A send the reader stopped may have been
+  // delivered, so it is not reduced to a draft: it waits aside, unchanged, its mark with it
+  // (`marginComposeKeptKey`), and the newer compose offers it saying so; Use my draft carries it
+  // there as the reader's own move carries a stopped send, saying the same until that compose
+  // sends it or the reader discards it (`SendMovedError`). Either offer stays in front of the
+  // reader until they take it or drop it: the newer compose's Close and Escape ask `Discard
+  // draft?` over it, and its Discard drops it. A compose that names its text by quote (a closed
+  // issue's document) holds no mark, so it has none to take back.
   const composeForMark = useCallback(
     (request: MarkComposeRequest): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         const { artifact, mark_id: markId } = request.anchor;
-        const held = store.get(marginComposeSendKey(artifact));
+        const sendKey = marginComposeSendKey(artifact);
+        const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
-          if (markId !== undefined) bridgeRef.current?.removeMark(markId);
-          show(artifact, true);
+          if (markId !== undefined) removeMarkOf(artifact, markId);
+          show(artifact, true, "reader");
           reject(new Error("the open composer's send is out"));
           return;
         }
-        if (held !== undefined) store.discard(held.mutationKey);
-        const open = openCompose.current;
+        if (held !== undefined) {
+          // The composer on screen writes what the reader typed over the refusal into it first,
+          // so what gives way is the draft in front of them.
+          composers.current.get(composerNameOf(sendKey))?.keepDraft();
+          const typedOver = store.get(sendKey);
+          giveWay(
+            typedOver?.status === "refused" ? typedOver : held,
+            marginComposeKeptKey(artifact),
+            store,
+            unsent
+          );
+        }
+        const open = heldComposes.current.get(artifact)?.open;
         if (open !== undefined) {
-          const openMarkId = open.request.anchor.mark_id;
-          if (openMarkId !== undefined) bridgeRef.current?.removeMark(openMarkId);
+          const openMarkId = open.anchor.mark_id;
+          if (openMarkId !== undefined) removeMarkOf(artifact, openMarkId);
           open.reject(new Error("replaced by a newer composer"));
         }
         sequence.current += 1;
-        publishCompose({ reject, request: { ...request, seq: sequence.current }, resolve });
-        show(artifact, false);
+        publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
+        show(artifact, false, "reader");
       }),
-    [publishCompose, show, store]
+    [publishCompose, removeMarkOf, show, store, unsent]
   );
   const cancelCompose = useCallback(
-    (seq: number) => {
-      const open = openCompose.current;
-      if (open === undefined || open.request.seq !== seq) return;
-      const markId = open.request.anchor.mark_id;
-      if (markId !== undefined) bridgeRef.current?.removeMark(markId);
-      publishCompose(undefined);
+    (artifact: string, seq: number) => {
+      const compose = heldComposes.current.get(artifact);
+      const open = compose?.open;
+      if (open === undefined || compose?.seq !== seq) return;
+      const markId = open.anchor.mark_id;
+      if (markId !== undefined) removeMarkOf(artifact, markId);
+      publishCompose(artifact, { open: undefined, seq });
       open.reject(new Error("composer closed"));
     },
-    [publishCompose]
+    [publishCompose, removeMarkOf]
   );
-  const revealCompose = useCallback((artifact: string) => show(artifact, false), [show]);
+  const revealCompose = useCallback((artifact: string) => show(artifact, false, "stored"), [show]);
   const retypeCompose = useCallback(
-    (kind: ComposerKind): string | undefined => {
-      const open = openCompose.current;
-      const bridge = bridgeRef.current;
-      const held =
-        open === undefined && bridge !== undefined
-          ? store.get(marginComposeSendKey(bridge.artifactId))
-          : undefined;
-      const anchor = open?.request.anchor ?? held?.request.anchor;
-      const current = open?.request.kind ?? held?.request.kind;
+    (artifact: string, kind: ComposerKind): string | undefined => {
+      const compose = heldComposes.current.get(artifact);
+      const open = compose?.open;
+      const held = open === undefined ? store.get(marginComposeSendKey(artifact)) : undefined;
+      const anchor = open?.anchor ?? held?.request.anchor;
+      const current = open?.kind ?? held?.request.kind;
       if (anchor === undefined || current === kind) return undefined;
       if (anchor.mark_id === undefined) return QUOTE_KIND_SWITCH_REFUSAL;
-      // No open document means no mark to retype: the same words as a mark that is gone.
-      const outcome = bridge?.retypeMark(anchor.mark_id, kind) ?? { refused: "missing" as const };
+      // Only the compose's own document holds its mark. With none open, or another document's
+      // registered, there is no mark here to retype: the same words as a mark that is gone.
+      const bridge = bridgeRef.current;
+      const outcome =
+        bridge?.artifactId === artifact
+          ? bridge.retypeMark(anchor.mark_id, kind)
+          : { refused: "missing" as const };
       if ("refused" in outcome) {
         return KIND_SWITCH_REFUSALS[outcome.refused];
       }
       const retyped = anchorAt(anchor, outcome);
-      if (open !== undefined) {
-        publishCompose({ ...open, request: { ...open.request, anchor: retyped, kind } });
+      if (compose?.open !== undefined) {
+        publishCompose(artifact, {
+          open: { ...compose.open, anchor: retyped, kind },
+          seq: compose.seq,
+        });
       } else if (held !== undefined) {
         store.readdress(held.mutationKey, { ...held.request, anchor: retyped, kind });
       }
@@ -583,8 +775,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     markItemIds.current = nextMarkItemIds;
   }, []);
   const withdrawPlacements = useCallback(() => {
-    setBlockPlacements(new Map());
-    setMarkPlacements(new Map());
+    setBlockPlacements(NO_PLACEMENTS);
+    setMarkPlacements(NO_PLACEMENTS);
     setPlacementsReported(false);
   }, []);
   // Placements describe the registered document, so each registration - the next document, or
@@ -599,6 +791,10 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       // A document that has just bound its editor answers whoever waited for one; an
       // unregistration answers nobody - the next document, or the wait's own bound, does.
       if (bridge !== undefined) {
+        // The marks taken out of this document while it was still binding go now (`removeMarkOf`).
+        const marks = unboundRemovals.current.get(bridge.artifactId);
+        unboundRemovals.current.delete(bridge.artifactId);
+        for (const markId of marks ?? []) bridge.removeMark(markId);
         for (const waiter of bridgeWaiters.current) waiter(bridge);
       }
     },
@@ -608,18 +804,31 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // mounts next under the same name is this map's then. A send whose composer registered
   // nothing - no composer is on screen for it - is sent again with the draft the store holds.
   const registerComposer = useCallback((composer: ComposerBridge) => {
-    const name = hashKey(composer.mutationKey);
+    const name = composerNameOf(composer.mutationKey);
     composers.current.set(name, composer);
     return () => {
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
+  const listenToReports = useCallback((listener: () => void) => {
+    reportListeners.current.add(listener);
+    return () => {
+      reportListeners.current.delete(listener);
+    };
+  }, []);
+  // The editor reports after any DOM change that could move a block, so a report can repeat the
+  // placements the margin holds; the held map is kept then, which changes no state. A new map at
+  // each report would draw `ProofDocument`, which reads the margin, again, and with it the
+  // decision cards inside the editor, whose redraw changes the editor's DOM and so makes another
+  // report. The editor publishes block placements last in each report, so the block publish is
+  // the one that has each card stack on screen measure again (`PlacementReports`).
   const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setBlockPlacements(placements);
+    setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
+    for (const listener of reportListeners.current) listener();
   }, []);
   const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setMarkPlacements(placements);
+    setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
@@ -636,16 +845,18 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       cancelCompose,
       clearBlockFilter,
       composeForMark,
+      composeFocus,
+      composes,
       documentBridge,
       filterToBlock,
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
-      pendingCompose,
       placementsReported,
       registerDocument,
       revealCompose,
@@ -665,17 +876,19 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeFocus,
       composeForMark,
+      composes,
       documentBridge,
       filterToBlock,
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
-      pendingCompose,
       placementsReported,
       publishBlockPlacements,
       publishMarkPlacements,
@@ -692,7 +905,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
-      <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      <PlacementReports.Provider value={listenToReports}>
+        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      </PlacementReports.Provider>
     </ComposerRegistry.Provider>
   );
 }
@@ -706,4 +921,10 @@ export function useMargin(): MarginContextValue {
  *  again for what the reader has typed since the refusal (`reanchor`). */
 export function useComposerRegistry(): (composer: ComposerBridge) => () => void {
   return useContext(ComposerRegistry);
+}
+
+/** Takes a listener for each of the editor's placement reports, for as long as its caller holds
+ *  it, and answers what takes it back. A card stack measures again at each (`useCardStack`). */
+export function usePlacementReports(): (listener: () => void) => () => void {
+  return useContext(PlacementReports);
 }

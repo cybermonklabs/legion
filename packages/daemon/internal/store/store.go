@@ -10,50 +10,24 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
-	"net/url"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/pgdsn"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// migrateLock is the advisory lock two daemons migrating the same database take
-// turns on. The number is arbitrary and fixed: only agreement matters.
-const migrateLock int64 = 1208001
-
 // sessionResetBound bounds each step that ends apply's hold on a migration's connection: the reset
 // of the connection's session, and the close of a connection whose reset failed
-// (releaseMigrationConn). Five seconds, as for the state route's rollback (internal/api,
-// stateRollbackBound). Each step is one or two round trips to a server that has just answered. So
-// the bound stops only a wait for a server that no longer answers, and a longer bound would only
-// hold the boot.
+// (releaseMigrationConn). Five seconds. Each step is one or two round trips to a server that has
+// just answered. So the bound stops only a wait for a server that no longer answers, and a longer
+// bound would only hold the boot.
 const sessionResetBound = 5 * time.Second
-
-// idleBoundParam is the PostgreSQL setting that ends a connection sitting inside an open
-// transaction with no statement running, and idleBound the value this pool's connections carry
-// (Open). It is set once, on the pool, because the invariant is the pool's and not any one call
-// site's: no transaction of this daemon idles on purpose, so one setting enforces it and no
-// caller can forget it. The measured failure it answers is INFRA-3169, where all 32 connections
-// of the production pool sat `idle in transaction` and every claim write and state read timed
-// out behind them.
-//
-// Thirty seconds, because inside a healthy transaction of this daemon the gap between two
-// statements is the Go work between them — milliseconds in the state projection's per-issue loop
-// — so the bound is three orders of magnitude above the gap it must never cut, and far below the
-// hour a stalled connection would otherwise be held. It bounds the gap between statements and
-// nothing else: a statement that runs long, a lock wait included, is a statement_timeout's to
-// bound, and the state route sets that one on its own transaction (internal/api's stateRoute).
-const (
-	idleBoundParam = "idle_in_transaction_session_timeout"
-	idleBound      = 30 * time.Second
-)
 
 // Store is the daemon's handle on its database. The pool is the guarded one (Pool): the pgx pool
 // it wraps is this package's alone, so no caller can ask for a connection past the refusal a
@@ -63,52 +37,45 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
+	controllerPublish atomic.Pointer[controllerPublication]
+	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
+	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
+	// none of it.
+	idleRecords atomic.Pointer[IdleRecords]
+	// leftSessionsQueued is ReleaseLeftSessionClaims' wake, read at each claim write. It is nil
+	// until the daemon turns the release on, and while it is nil no claim write queues one.
+	leftSessionsQueued atomic.Pointer[func(issue string)]
+	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
+	// turns the state events on, and while it is nil no claim write queues one.
+	stateQueued atomic.Pointer[statePublication]
+	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
+	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
+	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
+	// between that read and the record it writes.
+	afterConfirmationClaims func(ctx context.Context)
 }
 
-// Open connects to dsn and waits for the server to answer, so a daemon that
-// gets a Store has a database and one that does not is told where it failed.
-// Every connection of the pool carries the idle bound (idleBound) unless dsn names a value of
-// its own, so a deployment can raise or lower it without a release.
-//
-// "Names a value of its own" is what pgx reads out of the DSN: pgconn.ParseConfig puts every key
-// it does not know itself — pool_max_conns and the rest of pgxpool's own keys aside, which
-// pgxpool.ParseConfig takes out — into Config.RuntimeParams under that key, so a DSN written
-// `?idle_in_transaction_session_timeout=5s` arrives here as that entry and is kept. A value
-// written as `options=-c%20idle_in_transaction_session_timeout%3D5s` does not: pgx parses no
-// `options` string, so it arrives as one RuntimeParams entry under `options` and this check does
-// not see it. Such a DSN gets the daemon's value set beside it in the startup packet, and the
-// startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
-// 2026-11-12). A deployment that wants another value writes it as its own DSN key.
+// Open connects to dsn and waits for the server to answer.
+// The Postgres layer sets the idle transaction bound and applies the store's text rule.
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	config, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, ConnectError(dsn, err)
-	}
-	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
-		// Milliseconds with no unit, which is the unit this setting counts in: the one spelling
-		// the server reads the same whatever its own unit display is.
-		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
-	}
-	raw, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, ConnectError(dsn, err)
-	}
-	pool := NewPool(raw)
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, ConnectError(dsn, err)
-	}
-	return &Store{pool: pool}, nil
+	return OpenTraced(ctx, dsn, nil)
 }
 
-// ConnectError is a failure to reach the Postgres dsn names as an operator reads it: the address
-// it points at and the driver's detail, never dsn's password (connectError). Every connection Legion
-// opens reports its refusal this way, the daemon's own and Oh My Pi's session database's
-// (internal/ompsessions).
-func ConnectError(dsn string, err error) error {
-	address, password := target(dsn)
-	return &connectError{address: address, password: password, err: err}
+// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
+// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
+// and the daemon's own store, which opens with none.
+func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
+	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer))
+	if err != nil {
+		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
+	}
+	return &Store{pool: wrapPool(pool)}, nil
 }
+
+// DSNSetting names the setting the daemon's own DSN comes from, as Open's refusal of a DSN pgx
+// cannot parse names it (pgdsn.ConnectError).
+const DSNSetting = "postgres_dsn (or LEGION_POSTGRES_DSN)"
 
 // Close releases the pool's connections.
 func (s *Store) Close() {
@@ -124,18 +91,6 @@ func (s *Store) Pool() *Pool {
 	return s.pool
 }
 
-// Tx runs fn inside one transaction: committed when fn returns nil, rolled back
-// when it does not, and fn's own error is what the caller gets back.
-func (s *Store) Tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.pool, fn)
-}
-
-// BeginTx begins a caller-owned transaction. The API uses it for its one read-only state
-// projection transaction; workflow intake uses Tx for its commit-or-rollback boundary.
-func (s *Store) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return s.pool.BeginTx(ctx, options)
-}
-
 // Migrate applies every embedded migration this database has not recorded, in
 // version order, and reports how many it applied. A migration and its
 // schema_version row commit together, so a half-applied schema is not a state
@@ -148,13 +103,31 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	return s.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set of migrations, so a test can take a
-// database through the same transactions, lock and version rows with a set it
-// crafts — a migration merged out of order, say — rather than only the set the
-// binary embeds.
+// migrate is Migrate over a given set of migrations, so a test can take a database through the
+// same read, transactions, lock and version rows with a set it crafts — a migration merged out of
+// order, say — rather than only the set the binary embeds.
+//
+// It reads every version schema_version records once, in one read-only transaction
+// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
+// database that records every migration therefore opens that one transaction and none for any
+// migration. An apply for each migration would spend a connection, a transaction, the lock and a
+// session reset on each of them. The read is part of boot, so a row an operator deleted before
+// boot, as a migration's way back does to re-arm it
+// (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
+// A migration the read shows missing still goes through apply, which takes the lock and checks
+// the version inside its own transaction: when two daemons boot beside each other and both read a
+// migration as missing, the one that takes the lock second finds the version recorded, so no
+// migration is applied twice.
 func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
+	if err != nil {
+		return 0, err
+	}
 	applied := 0
 	for _, migration := range all {
+		if recorded[migration.Version] {
+			continue
+		}
 		ran, err := s.apply(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
@@ -166,11 +139,36 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 	return applied, nil
 }
 
+// recordedVersions is every version schema_version records: the set migrate reads once, before
+// it applies anything. A database without the schema_version table records none: migration 1 is
+// what creates it. The cast holds the result at bigint whichever type the column has, as
+// schemaVersion's does, so a connection that read the versions before a timestamped migration
+// widened the column is not left with a cached plan whose result type changed.
+func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
+	exists, err := schemaVersionExists(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, "select version::bigint from schema_version")
+	if err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	recorded := map[int]bool{}
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	return recorded, nil
+}
+
 // SchemaVersion is the highest migration version this database has recorded —
 // one of the numbered migrations, or the 14-digit UTC timestamp of a migration
 // added since — and 0 for a database no daemon has migrated yet.
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
-	return schemaVersion(ctx, s.pool)
+	return ReadOnly(ctx, s.pool, "read schema_version", schemaVersion)
 }
 
 // SchemaVersionTx reads the schema version through the caller's transaction.
@@ -178,8 +176,8 @@ func (s *Store) SchemaVersionTx(ctx context.Context, tx pgx.Tx) (int, error) {
 	return schemaVersion(ctx, tx)
 }
 
-func schemaVersion(ctx context.Context, db queryRower) (int, error) {
-	recorded, err := schemaVersionExists(ctx, db)
+func schemaVersion(ctx context.Context, tx pgx.Tx) (int, error) {
+	recorded, err := schemaVersionExists(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
@@ -190,35 +188,84 @@ func schemaVersion(ctx context.Context, db queryRower) (int, error) {
 	// has, so a connection that read the version before a timestamped migration
 	// widened it is not left with a cached plan whose result type changed.
 	var version int
-	if err := db.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_version").Scan(&version); err != nil {
+	if err := tx.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_version").Scan(&version); err != nil {
 		return 0, fmt.Errorf("read schema_version: %w", err)
 	}
 	return version, nil
 }
 
-// RecordBoot writes the row that says this daemon started and returns its id.
-// The daemon holds the id for the life of the process and stamps it on the way
-// out; a row with no stopped_at is a boot that never shut down.
+// RecordBoot writes the row that says this daemon started and returns its id: the
+// boot of a daemon without the workflow, which records it once it is ready. The
+// daemon holds the id for the life of the process and stamps it on the way out
+// (StopBoot), as it stamps a boot RecordWorkflowBoot recorded on each return
+// after that record; a row with no stopped_at is a boot that never shut down.
+// It writes no row of design_gate_verdict_boots: a daemon without the workflow
+// runs no reset of its project's design gates, so the next boot with the
+// workflow reads this one as it reads an earlier release's boot, and resets.
 func (s *Store) RecordBoot(ctx context.Context, project string, at time.Time) (int64, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx,
-		"insert into daemon_boot (project, started_at) values ($1, $2) returning id",
-		project, at,
-	).Scan(&id)
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = insertBoot(ctx, tx, project, at)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("record the boot of %s: %w", project, err)
 	}
 	return id, nil
 }
 
+// RecordWorkflowBoot writes the boot of a daemon with the workflow, which
+// records it before it applies any fact (the daemon's openWorkflow), and returns
+// its id, as RecordBoot does. reset runs first in the transaction: the boot's
+// reset after an earlier release's boot (record.ResetGatesAfterEarlierRelease),
+// which reads the newest daemon_boot row of the project before this boot's, and
+// whose writes commit with the boot or not at all. Then the transaction writes
+// the boot's daemon_boot row and its row of design_gate_verdict_boots, the
+// marker, which says the boot ran that reset. So a daemon_boot row with no
+// marker is a boot that ran none: an earlier release's, which knows nothing of
+// the hash gate's columns, or a boot of this release without the workflow
+// (RecordBoot).
+func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, reset func(context.Context, pgx.Tx) error) (int64, error) {
+	var id int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := reset(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		if id, err = insertBoot(ctx, tx, project, at); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "insert into design_gate_verdict_boots (boot) values ($1)", id)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("record the boot of %s: %w", project, err)
+	}
+	return id, nil
+}
+
+// insertBoot writes the daemon_boot row of a boot of project that started at at,
+// in tx, and returns its id.
+func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)
+	return id, err
+}
+
 // StopBoot stamps the end of one boot. An id no row carries is refused rather
 // than ignored: the caller is stamping a boot that was never recorded.
 func (s *Store) StopBoot(ctx context.Context, id int64, at time.Time) error {
-	tag, err := s.pool.Exec(ctx, "update daemon_boot set stopped_at = $2 where id = $1", id, at)
+	var found bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "update daemon_boot set stopped_at = $2 where id = $1", id, at)
+		found = tag.RowsAffected() != 0
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("stop boot %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 0 {
+	if !found {
 		return fmt.Errorf("stop boot %d: no boot has that id", id)
 	}
 	return nil
@@ -228,7 +275,15 @@ func (s *Store) StopBoot(ctx context.Context, id int64, at time.Time) error {
 // them — the two durable facts a restart is proved by. A project that never
 // booted reads 0 and the zero time.
 func (s *Store) Boots(ctx context.Context, project string) (int, time.Time, error) {
-	return boots(ctx, s.pool, project)
+	type counted struct {
+		count int
+		first time.Time
+	}
+	read, err := ReadOnly(ctx, s.pool, "read the boots of "+project, func(ctx context.Context, tx pgx.Tx) (counted, error) {
+		count, first, err := boots(ctx, tx, project)
+		return counted{count: count, first: first}, err
+	})
+	return read.count, read.first, err
 }
 
 // BootsTx reads boot history through the caller's transaction.
@@ -236,10 +291,10 @@ func (s *Store) BootsTx(ctx context.Context, tx pgx.Tx, project string) (int, ti
 	return boots(ctx, tx, project)
 }
 
-func boots(ctx context.Context, db queryRower, project string) (int, time.Time, error) {
+func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, error) {
 	var count int
 	var firstBootAt *time.Time
-	err := db.QueryRow(ctx,
+	err := tx.QueryRow(ctx,
 		"select count(*), min(started_at) from daemon_boot where project = $1", project,
 	).Scan(&count, &firstBootAt)
 	if err != nil {
@@ -259,7 +314,8 @@ func boots(ctx context.Context, db queryRower, project string) (int, time.Time, 
 // because apply resets the connection's session before the connection returns to the pool.
 // releaseMigrationConn says why, and what a failed reset changes.
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
-	conn, unmark, err := s.pool.acquire(ctx)
+	// The migrator's connection counts in the boot class, whatever class its caller names.
+	conn, unmark, err := s.pool.acquire(pg.InClass(ctx, pg.ClassBoot))
 	if err != nil {
 		return false, err
 	}
@@ -271,7 +327,7 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 	}()
 	ran := false
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
+		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
@@ -349,8 +405,15 @@ func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn, migration str
 	}
 	slog.Warn("legion: the session reset of a migration's connection failed, so the connection is closed and not returned to the pool",
 		"migration", migration, "error", err)
-	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancelClose()
+	closeHijacked(ctx, conn)
+}
+
+// closeHijacked removes conn from the pool (Hijack) and closes it, on a context that a cancelled
+// ctx does not cancel, bounded by sessionResetBound: the server ends the session the connection
+// held, and the connection never returns to the pool.
+func closeHijacked(ctx context.Context, conn *pgxpool.Conn) {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
+	defer cancel()
 	_ = conn.Hijack().Close(closeCtx)
 }
 
@@ -399,71 +462,10 @@ func versionRecorded(ctx context.Context, tx pgx.Tx, version int) (bool, error) 
 	return recorded, nil
 }
 
-// queryRower is the part of a pool and of a transaction this package reads
-// through.
-type queryRower interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-// rowsQuerier is the part of a pool and of a transaction this package reads many rows through.
-// It is its own interface rather than queryRower, which carries QueryRow alone and so cannot
-// carry a read of more than one row; every read of rows in this package — claims, pod resumes —
-// takes this one, because the shape is the same wherever the rows come from.
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-// execer is the part of a pool and of a transaction this package writes through.
-type execer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-func schemaVersionExists(ctx context.Context, db queryRower) (bool, error) {
+func schemaVersionExists(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var exists bool
-	if err := db.QueryRow(ctx, "select to_regclass('schema_version') is not null").Scan(&exists); err != nil {
+	if err := tx.QueryRow(ctx, "select to_regclass('schema_version') is not null").Scan(&exists); err != nil {
 		return false, fmt.Errorf("look for schema_version: %w", err)
 	}
 	return exists, nil
-}
-
-// connectError says where the daemon could not reach Postgres without saying
-// how it would have got in: an operator reads this in a boot refusal, and a
-// DSN's password has no business in a log line.
-type connectError struct {
-	address  string
-	password string
-	err      error
-}
-
-func (e *connectError) Error() string {
-	return fmt.Sprintf("connect to Postgres at %s: %s", e.address, redactPassword(e.err.Error(), e.password))
-}
-
-// redactPassword hides a password where a driver would print one: after the
-// password= of a keyword DSN, and between the : and @ of a URL. Only in those
-// positions — a password equal to the user or the database name is the
-// ordinary devbox DSN (postgres://legion:legion@…), and blanking every
-// occurrence would hide the fields an operator reads to diagnose a refusal.
-func redactPassword(detail, password string) string {
-	if password == "" {
-		return detail
-	}
-	detail = strings.ReplaceAll(detail, "password="+password, "password=xxxxx")
-	return strings.ReplaceAll(detail, ":"+password+"@", ":xxxxx@")
-}
-
-func (e *connectError) Unwrap() error { return e.err }
-
-// target reads the address a DSN points at and the password it carries. pgx
-// understands both the URL and the keyword/value forms; url.Parse answers for a
-// DSN pgx itself rejects, so even then the operator learns the host.
-func target(dsn string) (string, string) {
-	if config, err := pgconn.ParseConfig(dsn); err == nil && config.Host != "" {
-		return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))), config.Password
-	}
-	if parsed, err := url.Parse(dsn); err == nil && parsed.Host != "" {
-		password, _ := parsed.User.Password()
-		return parsed.Host, password
-	}
-	return "the configured Postgres", ""
 }

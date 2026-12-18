@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -69,8 +73,8 @@ func newDomainMembershipRig(t *testing.T) *membershipRig {
 func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, claims map[string]any, subject string) *membershipRig {
 	t.Helper()
 	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret")
-	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain)
+	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", memberRedirect)
+	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	issuer.SignInAs(claims)
 	authURL, err := flow.AuthURL(context.Background(), memberRedirect, "state", "nonce")
 	if err != nil {
@@ -89,9 +93,9 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		now:      time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC),
 	}
 	// rig.now is the people store's clock, which stands in for the database's: it dates each
-	// confirmation and measures its age, and Membership reads no clock of its own.
+	// confirmation and measures its age. The refresh bound does not use this clock.
 	rig.people.now = func() time.Time { return rig.now }
-	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken); err != nil {
+	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
 	rig.membership = &Membership{
@@ -99,6 +103,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		Sessions: rig.sessions,
 		SignIn:   flow,
 		Rule:     rule,
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	return rig
 }
@@ -152,6 +157,56 @@ func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(
 		}
 		assertSessionEnded(t, rig)
 	})
+}
+
+// slowAnswer is how long the slow token endpoint below waits on the fake clock before each answer.
+// One answer fits both the membership and token request bounds. Two answers do not fit the
+// membership bound.
+const slowAnswer = 7600 * time.Millisecond
+
+// A refresh Google refuses from a slow token endpoint still ends the sign-in after a restart.
+// The fresh code flow must use the authentication style in discovery on its first request. A
+// guessing client asks by HTTP Basic, then retries in the form after the refusal. The test moves
+// one clock for the issuer and both bounds: one answer fits, but a retry runs out of time.
+func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *testing.T) {
+	if slowAnswer >= oidc.TokenTimeout || slowAnswer >= refreshTimeout || 2*slowAnswer <= refreshTimeout {
+		t.Fatalf("slowAnswer is %s, refreshTimeout %s and oidc.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, oidc.TokenTimeout)
+	}
+	rig := newDomainMembershipRig(t)
+	start := rig.now
+	fake := clocktest.New(start)
+	rig.membership.SignIn = oidc.NewCodeFlowOn(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain, fake)
+	rig.membership.Clock = fake
+	rig.issuer.RevokeGrants()
+	rig.issuer.DelayTokenOn(fake, slowAnswer)
+	t.Cleanup(func() {
+		// Release any held request before the issuer closes, even if an arm never appeared.
+		fake.Advance(2 * slowAnswer)
+	})
+	rig.now = rig.now.Add(2 * time.Hour)
+	before := len(rig.issuer.TokenRequests())
+	result := make(chan error, 1)
+	go func() { result <- rig.membership.Confirm(t.Context(), memberEmail) }()
+	fake.AwaitArmedAt(t, "the membership refresh bound", start.Add(refreshTimeout))
+	fake.AwaitArmedAt(t, "the token request bound", start.Add(oidc.TokenTimeout))
+	fake.AwaitArmedAt(t, "the issuer's answer", start.Add(slowAnswer))
+	fake.Advance(slowAnswer)
+
+	requests := testwait.Until(t, "Confirm to return or a second token request to arrive", func() ([]string, bool) {
+		got := rig.issuer.TokenRequests()[before:]
+		return got, len(result) != 0 || len(got) > 1
+	})
+	if len(requests) > 1 {
+		// Reach the refresh bound without releasing the second answer. The retry must time out.
+		fake.Advance(refreshTimeout - slowAnswer)
+	}
+	if err := testwait.Receive(t, "Confirm's result", result); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("Confirm: err = %v (token requests %q), want ErrNoIdentity", err, rig.issuer.TokenRequests()[before:])
+	}
+	if got := rig.issuer.TokenRequests()[before:]; !slices.Equal(got, []string{"client_secret_basic"}) {
+		t.Fatalf("the refused refresh's token requests = %q, want one, by HTTP Basic", got)
+	}
+	assertSessionEnded(t, rig)
 }
 
 // A row whose refresh token no domain sign-in recorded holds no subject to compare: the domain rule
@@ -345,7 +400,7 @@ func TestMembershipRefreshesOnceForConcurrentRequests(t *testing.T) {
 	for range 16 {
 		wg.Go(func() { errs <- rig.membership.Confirm(context.Background(), memberEmail) })
 	}
-	wg.Wait()
+	testwait.Returns(t, "all concurrent Confirm calls to return", wg.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -390,7 +445,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	rig.now = rig.now.Add(2 * time.Hour)
 	var newGeneration int64
 	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
-		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B"); err != nil {
+		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
 			t.Errorf("the new account's sign-in: %v", err)
 		}
 		generation, err := rig.sessions.EnsureSession(ctx, memberEmail)

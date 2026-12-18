@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   checkoutAbove,
@@ -15,6 +16,12 @@ import {
   parseWindow,
   resolveDispatch,
 } from "./production-dispatch";
+import { fileRowLimit } from "./test-limit";
+
+// Each row reads and writes its files in this process, against a fake Dispatch, which a loaded
+// machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
+// what they wait for.
+setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("production-dispatch");
 
@@ -64,34 +71,39 @@ const presented = (found: DispatchCredentials) => ({
 const presentedCredentials = { url: "http://dispatch.test", token: DISPATCH_TOKEN };
 const noSleep = async () => {};
 
-test("DISPATCH_URL with DISPATCH_TOKEN gives the server and the token", () => {
+test("DISPATCH_URL with DISPATCH_TOKEN gives the server and the token", async () => {
   const home = dir("home-variables");
   expect(
     presented(
-      resolveDispatch({ HOME: home, DISPATCH_URL: "http://dispatch.test/", DISPATCH_TOKEN }, home)
+      await resolveDispatch(
+        { HOME: home, DISPATCH_URL: "http://dispatch.test/", DISPATCH_TOKEN },
+        home
+      )
     )
   ).toEqual(presentedCredentials);
 });
 
-test("the envoy.json ENVOY_CONFIG_FILE names gives the server and the token", () => {
+test("the envoy.json ENVOY_CONFIG_FILE names gives the server and the token", async () => {
   const home = dir("home-file");
   const file = path.join(home, "envoy.json");
   writeFileSync(
     file,
     JSON.stringify({ dispatch: { serverUrl: "http://dispatch.test", token: DISPATCH_TOKEN } })
   );
-  expect(presented(resolveDispatch({ HOME: home, ENVOY_CONFIG_FILE: file }, home))).toEqual(
+  expect(presented(await resolveDispatch({ HOME: home, ENVOY_CONFIG_FILE: file }, home))).toEqual(
     presentedCredentials
   );
 });
 
-test("no Dispatch configuration stops the run and names what is missing", () => {
+test("no Dispatch configuration stops the run and names what is missing", async () => {
   const home = dir("home-empty");
   const file = path.join(home, ".config", "legion", "envoy.json");
-  expect(() => resolveDispatch({ HOME: home }, home)).toThrow(
+  await expect(resolveDispatch({ HOME: home }, home)).rejects.toThrow(
     `Dispatch is not configured: no envoy.json at ${file}: Dispatch is off`
   );
-  expect(() => resolveDispatch({ HOME: home, DISPATCH_URL: "http://dispatch.test" }, home)).toThrow(
+  await expect(
+    resolveDispatch({ HOME: home, DISPATCH_URL: "http://dispatch.test" }, home)
+  ).rejects.toThrow(
     "DISPATCH_URL is set and no token is: set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE"
   );
 });
@@ -104,6 +116,7 @@ test("a read is one GET with the bearer and nothing else", async () => {
   expect(sent[0]?.url.toString()).toBe("http://dispatch.test/api/v1/issues/ACME-1/comments");
   expect(sent[0]?.init.method).toBe("GET");
   expect(sent[0]?.init.body).toBeUndefined();
+  expect(sent[0]?.init.redirect).toBe("manual");
   expect(sent[0]?.init.headers).toEqual({
     Accept: "application/json",
     Authorization: `Bearer ${DISPATCH_TOKEN}`,
@@ -150,6 +163,79 @@ test("a 429 or a 5xx is read again, and another status fails naming the read", a
   await expect(missing.issue("ACME-9")).rejects.toThrow(
     "GET /api/v1/issues/ACME-9 answered 404 NOT_FOUND: issue not found"
   );
+});
+
+test("a redirect is refused once without sending a request to its destination", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      requests.push(pathname);
+      if (pathname === "/redirected") return json([]);
+      return Response.redirect(new URL("/redirected", request.url).toString(), 302);
+    },
+  });
+  const waits: number[] = [];
+  try {
+    const dispatch = new ProductionDispatch(
+      { ...credentials, url: server.url.origin },
+      fetch,
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    const refusal = await dispatch.issues().catch((error: unknown) => error);
+    expect(requests).toEqual(["/api/v1/issues"]);
+    expect(waits).toEqual([]);
+    expect(refusal).toEqual(
+      new Error("GET /api/v1/issues answered 302; redirects are not followed")
+    );
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a redirect body is cancelled without reading or retrying it", async () => {
+  let cancelled = false;
+  let read = false;
+  const body = new ReadableStream(
+    {
+      pull(controller) {
+        read = true;
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const { fetch, sent } = fakeFetch(() => new Response(body, { status: 307 }));
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  await expect(dispatch.issues()).rejects.toThrow(
+    "GET /api/v1/issues answered 307; redirects are not followed"
+  );
+  expect(cancelled).toBe(true);
+  expect(read).toBe(false);
+  expect(sent).toHaveLength(1);
+});
+
+// An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:
+// Dispatch, or a hop in front of it, may answer the same read the next time.
+test.each([408, 429, 500, 501, 503])("a read answered %i is read again", async (status) => {
+  let reads = 0;
+  const { fetch, sent } = fakeFetch(() =>
+    ++reads === 1 ? new Response("busy", { status }) : json({ markdown: "x", version: 1 })
+  );
+  const waits: number[] = [];
+  const dispatch = new ProductionDispatch(credentials, fetch, async (ms) => {
+    waits.push(ms);
+  });
+  expect((await dispatch.artifactText("art-1")).markdown).toBe("x");
+  expect(sent).toHaveLength(2);
+  expect(waits).toEqual([1000]);
 });
 
 /** A 200 whose body fails while it arrives: the connection closes after the headers. */

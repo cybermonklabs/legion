@@ -9,23 +9,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // relayProxy relays NATS connections to a server, so a test can act on the link between a client
-// and the server. With delay set it holds each new connection that long before it dials the
-// server, which is how a slow dial looks, and with refuse set it closes the connection after the
-// delay instead, which is how a dial to a NATS that is gone looks. Once armed, it forwards nothing
-// more the client sends on the connections it relays at that moment, as a failing link loses a
-// request in flight; drop closes every connection it relays, so nats.go reconnects in place,
-// through a relay that forwards again.
+// and the server. Once hold is called it holds each new connection before it dials the server,
+// reporting it on held: the client's dial has connected and waits for the server's INFO, which is
+// how a dial to a server that has not answered yet looks. open relays the connections held and
+// every later one; those still held when the proxy closes are closed. With delay set it holds each
+// new connection that long before it dials the server, reporting it on held too, which is how a
+// slow dial looks. With refuse set it closes each new connection instead of dialling the server,
+// after the hold or the delay when there is one, which is how a dial to a NATS that is gone looks.
+// Once armed, it forwards nothing more the client sends on the connections it relays at that
+// moment, as a failing link loses a request in flight; drop closes every connection it relays, so
+// nats.go reconnects in place, through a relay that forwards again.
 type relayProxy struct {
 	listener net.Listener
 	target   string
 	relayed  string
+	holding  atomic.Bool
 	delay    atomic.Int64
 	refuse   atomic.Bool
-	// held receives once for each connection the delay holds.
-	held chan struct{}
+	// held receives once for each connection the relay holds or delays.
+	held   chan struct{}
+	opened chan struct{}
+	open   func()
+	// done is closed when the proxy closes, which ends every hold.
+	done chan struct{}
 	// swallowed receives once what an armed connection held back carries the trigger arm named.
 	swallowed chan struct{}
 
@@ -40,11 +51,11 @@ type relayLink struct {
 	swallow        atomic.Bool
 }
 
-// startRelayProxy relays to the server uri names, from loopback. Its url is uri pointed at the
-// proxy.
+// startRelayProxy relays to the server uri names, from a loopback address of its own
+// (testport.LoopbackIP). Its url is uri pointed at the proxy.
 func startRelayProxy(t *testing.T, uri string) *relayProxy {
 	t.Helper()
-	return startRelayProxyFrom(t, "127.0.0.1", uri)
+	return startRelayProxyFrom(t, testport.LoopbackIP().String(), uri)
 }
 
 // startRelayProxyFrom relays to the server uri names from a port it holds on host, so a test that
@@ -62,11 +73,15 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 	}
 	relayed := *server
 	relayed.Host = listener.Addr().String()
+	opened := make(chan struct{})
 	p := &relayProxy{
 		listener:  listener,
 		target:    server.Host,
 		relayed:   relayed.String(),
 		held:      make(chan struct{}, 16),
+		opened:    opened,
+		open:      sync.OnceFunc(func() { close(opened) }),
+		done:      make(chan struct{}),
 		swallowed: make(chan struct{}, 1),
 	}
 	t.Cleanup(p.close)
@@ -75,6 +90,9 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 }
 
 func (p *relayProxy) url() string { return p.relayed }
+
+// hold holds each connection made from now on until open.
+func (p *relayProxy) hold() { p.holding.Store(true) }
 
 func (p *relayProxy) serve() {
 	for {
@@ -91,9 +109,33 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.mu.Lock()
 	p.links = append(p.links, link)
 	p.mu.Unlock()
+	if p.holding.Load() {
+		select {
+		case p.held <- struct{}{}:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+		select {
+		case <-p.opened:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+	}
 	if delay := time.Duration(p.delay.Load()); delay > 0 {
-		p.held <- struct{}{}
-		time.Sleep(delay)
+		select {
+		case p.held <- struct{}{}:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+		select {
+		case <-time.After(delay):
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
 	}
 	if p.refuse.Load() {
 		_ = client.Close()
@@ -172,5 +214,6 @@ func (p *relayProxy) drop() {
 
 func (p *relayProxy) close() {
 	_ = p.listener.Close()
+	close(p.done)
 	p.drop()
 }

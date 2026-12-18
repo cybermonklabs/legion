@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command gets `dispatch delivery-rank --project <KEY>`, which reads a
+  project's delivery rank without changing Dispatch, and the Codex plugin's `dispatch` tool runs it.
+time: 2026-12-09T18:51:16Z
+custom:
+    Issue: pr7851

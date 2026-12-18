@@ -28,15 +28,20 @@ func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinne
 // direct_marks nor unread_direct_replies, and a two-way join would leave it out of the answer
 // altogether, so the sidebar would have nothing to draw.
 func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {
-	handler := newTestHandler(t)
-	before := time.Now().UTC().Add(-time.Second)
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	// The pin is stamped with the database's now() in the write's transaction, so it is bracketed
+	// by two readings of that clock: one before the request, one after its answer.
+	before := databaseNow(t, database.Pool)
 	written := pinAgent(t, handler, "alice", "s1", true)
+	after := databaseNow(t, database.Pool)
 	if written.PinnedAt == nil || written.ClearedBefore != nil || written.ReadThrough != nil || written.UnreadReplies != 0 {
 		t.Fatalf("the pin write answered %#v, want the pin alone", written)
 	}
 	at := parseTimestamp(t, *written.PinnedAt)
-	if at.Before(before) || at.After(time.Now().UTC().Add(time.Minute)) {
-		t.Fatalf("pinned_at = %s, want the server's own clock at the write", at)
+	if at.Before(before) || at.After(after) {
+		t.Fatalf("pinned_at = %s, want the database's now() at the write, between %s and %s", at,
+			before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
 	}
 	got := unreadReplies(t, handler, "alice", "s1")
 	if got.PinnedAt == nil || !parseTimestamp(t, *got.PinnedAt).Equal(at) ||
@@ -48,6 +53,7 @@ func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {
 // A gate that still demanded a Clear, a read mark or replies read by id would refuse the pin
 // write, so the refusal's own message names every field the route takes.
 func TestUserAgentPinIsNamedByTheRefusalOfAnEmptyBody(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	empty := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{}, "alice")
 	if empty.Code != http.StatusBadRequest {
@@ -63,6 +69,7 @@ func TestUserAgentPinIsNamedByTheRefusalOfAnEmptyBody(t *testing.T) {
 // The pin is keyed on the canonical login, so one person holds one pin however their identity
 // source spells them: aLiCe pins and alice reads that pin, not a second one of their own.
 func TestUserAgentPinIsOnePinWhateverTheCasingOfTheirLogin(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	written := pinAgent(t, handler, "aLiCe", "s1", true)
 	if written.PinnedAt == nil {
@@ -86,10 +93,13 @@ func TestUserAgentPinIsOnePinWhateverTheCasingOfTheirLogin(t *testing.T) {
 // leaves the Clear exactly as it was — pinning a conversation is not reading it — and the Clear
 // leaves the pin, so a person who clears a pinned agent keeps it in their sidebar.
 func TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther(t *testing.T) {
-	handler := newTestHandler(t)
-	// Truncated as TestPerUserAgentStateRoundTripsAndIsIsolated truncates: timestamptz holds
-	// microseconds, so a nanosecond the write sends is not one the read answers with.
-	cleanedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	// A minute behind the database's clock, the one the route's least(cutoff, now()) stores the
+	// Clear on, so the Clear is stored as sent. Truncated as
+	// TestPerUserAgentStateRoundTripsAndIsIsolated truncates: timestamptz holds microseconds, so
+	// a nanosecond the write sends is not one the read answers with.
+	cleanedAt := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cleared := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": cleanedAt.Format(time.RFC3339Nano),
 	}, "alice")
@@ -120,6 +130,7 @@ func TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther(t *testi
 // focus. The handler commits only where it announces, so an unannounced pin would also be a pin
 // that was never written.
 func TestUserAgentPinWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
+	t.Parallel()
 	for _, pinned := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pinned", false: "unpinned"}[pinned], func(t *testing.T) {
 			handler, database := newTestHandlerWithStore(t)

@@ -2,10 +2,6 @@ package pmdoc
 
 import (
 	"bytes"
-	"encoding/base64"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,11 +9,13 @@ import (
 )
 
 // Go-authored bytes read back as the tree, and the browser editor loads them as the node it would
-// author the tree as, schema defaults applied, but for the null attributes whose default is not
-// null: a table cell with no alignment holds "none", since that editor gives an absent alignment
-// the default, left, and writes it back when the cell is edited, and a code block with no
-// language and an image with no title hold "", that editor's own default.
+// author the tree as, schema defaults applied, but for the null attributes Go writes as the
+// editor's own default: a table cell with no alignment holds "none", and a code block with no
+// language and an image with no title hold "". Go writes "none" rather than leaving the alignment
+// out because a browser built before "none" was the editor's default reads an absent alignment as
+// "left" and writes it back when the cell is edited.
 func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
+	t.Parallel()
 	for _, fx := range loadFixtures(t) {
 		t.Run(fx.Name, func(t *testing.T) {
 			want, err := FromJSON(fx.PMJSON)
@@ -56,24 +54,19 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 // code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
-	set := func(name string, value any) {
-		if doc.Attrs[name] != nil {
-			return
-		}
-		attrs := Attrs{}
-		for key, current := range out.Attrs {
-			attrs[key] = current
-		}
-		attrs[name] = value
-		out.Attrs = attrs
-	}
 	switch doc.Type {
 	case "table_cell", "table_header":
-		set("alignment", "none")
+		core := attrsOf[TableCellAttrs](doc.Attrs.Core)
+		core.Alignment = Some(core.Alignment.Or("none"))
+		out.Attrs.Core = core
 	case "code_block":
-		set("language", "")
+		core := attrsOf[CodeBlockAttrs](doc.Attrs.Core)
+		core.Language = Some(core.Language.Or(""))
+		out.Attrs.Core = core
 	case "image":
-		set("title", "")
+		core := attrsOf[ImageAttrs](doc.Attrs.Core)
+		core.Title = Some(core.Title.Or(""))
+		out.Attrs.Core = core
 	}
 	out.Children = make([]*Node, len(doc.Children))
 	for index, child := range doc.Children {
@@ -83,6 +76,7 @@ func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 }
 
 func TestUpdateIsNoOpForEqualTree(t *testing.T) {
+	t.Parallel()
 	for _, fx := range loadFixtures(t) {
 		t.Run(fx.Name, func(t *testing.T) {
 			doc := crdt.New()
@@ -111,6 +105,7 @@ func TestUpdateIsNoOpForEqualTree(t *testing.T) {
 }
 
 func TestUpdateEditsOnlyTheChangedRun(t *testing.T) {
+	t.Parallel()
 	fx := fixtureNamed(t, "marks")
 	doc := crdt.New()
 	if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
@@ -186,68 +181,18 @@ func hasMark(node *Node, markType string) bool {
 	return false
 }
 
-func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
-	t.Helper()
-	output := genResult(t, "decode.ts", base64.StdEncoding.EncodeToString(update))
-	t.Log("y-prosemirror decoded with decode.ts")
-
-	decoded, err := FromJSON(output)
-	if err != nil {
-		t.Fatalf("decode.ts output: %v\n%s", err, output)
-	}
-	return decoded
-}
-
-// genResult runs gen/<script> with args and, last, a file to write its result to, and returns what
-// the script wrote there. A gen script hands its result back in a file, never on stdout, which a
-// Bun script can cut short while exiting 0
-// (docs/solutions/testing/bun-console-log-drops-what-a-full-non-blocking-pipe-cannot-take-and-exits-0.md),
-// so anything it prints to stdout fails the test rather than going unread, as does exiting 0
-// without creating the file. A file the script created and left empty passes that check; the
-// test's own check of the result is what fails on it.
-func genResult(t *testing.T, script string, args ...string) []byte {
-	t.Helper()
-	if _, err := exec.LookPath("bun"); err != nil {
-		if os.Getenv("CI") == "" {
-			t.Skipf("bun is not on PATH; %s is required in CI", script)
-		}
-		t.Fatalf("bun is required in CI: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "result")
-	cmd := genScript(script, append(args, out)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%s: %v\nstderr:\n%s", script, err, stderr.Bytes())
-	}
-	if len(stdout) > 0 {
-		t.Fatalf("%s printed %d bytes to stdout, which nothing reads: a gen script writes its result to the file it is given\nstderr:\n%s", script, len(stdout), stderr.Bytes())
-	}
-	result, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("%s exited 0 without writing its result to the file it is given: %v\nstderr:\n%s", script, err, stderr.Bytes())
-	}
-	return result
-}
-
-// genScript is the command that runs gen/<script> with args, as every test that reads the
-// browser editor's engine runs it.
-func genScript(script string, args ...string) *exec.Cmd {
-	cmd := exec.Command("bun", append([]string{"run", script}, args...)...)
-	cmd.Dir = "gen"
-	return cmd
-}
-
 // Every null attribute Go writes into the live document survives the browser editor: loaded as its
 // sync plugin loads it, with a header cell, a body cell and a code block typed into and an image's
 // alt text edited, written back as that plugin writes them, the document reads back with each
 // attribute as written. The plugin writes an edited node back with the attributes the editor
-// holds, schema defaults included: an unaligned column comes back left unless the live document
-// holds "none", and a code block with no language and an image with no title come back holding ""
-// unless the read gives "" back as null (liveNulls).
+// holds, schema defaults included. An edited unaligned column comes back as the live document held
+// it, "none", the editor's default, which Go writes for a cell with no alignment because a browser
+// built before that default reads an absent alignment as "left" and writes it back when the cell
+// is edited. A code block with no language and an image with no title come back holding "" unless
+// the read gives "" back as null.
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
-	written, err := Parse("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n")
+	t.Parallel()
+	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n", counterBlockIDs())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +205,7 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	update := genResult(t, "edit-blocks.ts", base64.StdEncoding.EncodeToString(crdt.EncodeStateAsUpdateV1(doc, nil)))
+	update := editWithYProsemirror(t, crdt.EncodeStateAsUpdateV1(doc, nil))
 	edited := crdt.New()
 	if err := crdt.ApplyUpdateV1(edited, update, nil); err != nil {
 		t.Fatal(err)
@@ -276,14 +221,81 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	if want := "| ax | b | c |\n| --- | :---: | ---: |\n| dy | e | f |\n\n```\ncodez\n```\n\n![alt2](src.png) tail\n"; markdown != want {
 		t.Fatalf("after the browser editor's edits, the document renders %q, want %q", markdown, want)
 	}
-	for _, attr := range []struct{ node, name string }{{"code_block", "language"}, {"image", "title"}} {
+	for _, attr := range []struct {
+		node, name string
+		read       func(CoreAttrs) Attr[string]
+	}{
+		{"code_block", "language", func(core CoreAttrs) Attr[string] { return attrsOf[CodeBlockAttrs](core).Language }},
+		{"image", "title", func(core CoreAttrs) Attr[string] { return attrsOf[ImageAttrs](core).Title }},
+	} {
 		node := firstNodeOfType(tree, attr.node)
 		if node == nil {
 			t.Fatalf("no %s in the edited tree", attr.node)
 		}
-		if value := node.Attrs[attr.name]; value != nil {
+		if value := attr.read(node.Attrs.Core); value != Null[string]() {
 			t.Errorf("after the browser editor's edit, the %s's %s reads back %#v, want null", attr.node, attr.name, value)
 		}
+	}
+}
+
+// The browser editor gives an attribute pmdoc gives no written default no default either - a
+// server attribute, and one it may not create yet - so a node it makes holds each such attribute
+// as undefined, which y-prosemirror writes into the live document and Read reads as null: an ask
+// block a browser pastes holds `state` null, although the attribute's default is `open`. Such a
+// null reads as the block not holding the attribute (nullReadsAbsent), so the live tree reads and
+// renders without it. A null of an attribute with a written default, an ask's `multiple`, is no
+// value of it, and the read refuses it.
+func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) {
+	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n"
+	written, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes, _ := BlockTypeAttributes("ask")
+	var server []string
+	for _, attribute := range attributes {
+		if attribute.Server {
+			server = append(server, attribute.Name)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		nulls   []string
+		refused string
+	}{
+		{name: "every server attribute", nulls: server},
+		{name: "an attribute with a written default", nulls: []string{"multiple"}, refused: `typed block "ask" attribute "multiple"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := crdt.New(crdt.WithClientID(1))
+			frag := doc.GetXmlFragment("prosemirror")
+			var err error
+			doc.Transact(func(txn *crdt.Transaction) {
+				if err = Update(txn, frag, written); err != nil {
+					return
+				}
+				ask := frag.Children()[0].(*crdt.YXmlElement)
+				for _, name := range test.nulls {
+					ask.SetAttributeValue(txn, name, nil)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := Read(frag)
+			if test.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refused) {
+					t.Fatalf("the live ask holding %v null reads with error %v, want it refused naming %s", test.nulls, err, test.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the live ask holding %v null is refused: %v", test.nulls, err)
+			}
+			if rendered, err := Render(tree); err != nil || rendered != markdown {
+				t.Fatalf("the live ask holding %v null renders %q (%v), want %q", test.nulls, rendered, err, markdown)
+			}
+		})
 	}
 }
 
@@ -301,15 +313,17 @@ func firstNodeOfType(node *Node, nodeType string) *Node {
 }
 
 func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
-	seed, err := Parse("A **B**\n")
+	t.Parallel()
+	ids := counterBlockIDs()
+	seed, err := ParseWithBlockIDs("A **B**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := Parse("A **XB**\n")
+	want, err := ParseWithBlockIDs("A **XB**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, seed)
@@ -340,15 +354,17 @@ func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 }
 
 func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
-	seed, err := Parse("😀 before **marked**\n")
+	t.Parallel()
+	ids := counterBlockIDs()
+	seed, err := ParseWithBlockIDs("😀 before **marked**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := Parse("😀 after **marked**\n")
+	want, err := ParseWithBlockIDs("😀 after **marked**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, seed)
@@ -372,6 +388,7 @@ func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 // then the new one into a ygo document and reads back what it stores, through Read and through a
 // y-prosemirror decode of the whole state, as the document's readers see it.
 func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct{ was, now string }{
 		"a shared high surrogate": {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
 		"a shared low surrogate":  {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
@@ -381,15 +398,16 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 		"text a split pair already damaged": {was: "\uFFFD\uFFFD PIPE", now: "\U0001F4CA PIPE"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			seed, err := Parse(test.was + "\n")
+			ids := counterBlockIDs()
+			seed, err := ParseWithBlockIDs(test.was+"\n", ids)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := Parse(test.now + "\n")
+			want, err := ParseWithBlockIDs(test.now+"\n", ids)
 			if err != nil {
 				t.Fatal(err)
 			}
-			doc := crdt.New()
+			doc := crdt.New(crdt.WithClientID(1))
 			frag := doc.GetXmlFragment("prosemirror")
 			for _, tree := range []*Node{seed, want} {
 				doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, frag, tree) })
@@ -417,6 +435,7 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 // (units16). It assumes that text is valid UTF-8, which ygo keeps true at both doors: an insert of
 // invalid UTF-8 panics, and an update carrying it is refused.
 func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
+	t.Parallel()
 	writer := crdt.New()
 	text := writer.GetText("t")
 	func() {
@@ -443,14 +462,15 @@ func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 // A run carrying two comments is written as two Y attribute keys, read back as both, decoded by
 // y-prosemirror as both, and rewritten as nothing.
 func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	t.Parallel()
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "quick ", Marks: []Mark{bob}},
 		{Type: "text", Text: "brown", Marks: []Mark{bob, alice}},
 		{Type: "text", Text: " fox", Marks: []Mark{alice}},
 	}}}}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	var err error
 	doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, frag, want) })

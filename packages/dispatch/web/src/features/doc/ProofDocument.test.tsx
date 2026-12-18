@@ -1,10 +1,11 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -13,19 +14,37 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type { Ask, IssueDetails, IssueReferenceSummary } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 answerTextReadsWithTheSeededText();
 
 /**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the read this file
+ * The document surface's own shared reads (`documentSurfaceHandlers`), and the reads this file
  * adds to them: a reference link the pointer rests on opens a preview card, which reads the
- * issue the reference names and the documents it holds.
+ * issue the reference names and the documents it holds, and, for a document that summary leaves
+ * out, the names read that asks whether a delete marked it, which answers every address gone.
  */
 beforeEach(() => {
   answerRequests(
@@ -46,6 +65,13 @@ beforeEach(() => {
         status: "todo",
         title: "Review the spec",
       } satisfies IssueReferenceSummary)
+    ),
+    http.get("/api/v1/reference-targets", ({ request }) =>
+      Response.json({
+        targets: new URL(request.url).searchParams
+          .getAll("ref")
+          .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref })),
+      })
     ),
     ...documentSurfaceHandlers()
   );
@@ -71,6 +97,155 @@ test("ProofDocument creates the editor on the synced document as the signed-in u
     expect(editors[0]?.root.getAttribute("aria-multiline")).toBe("true");
     expect(editors[0]?.root.getAttribute("role")).toBe("textbox");
   } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument reveals the editor once bound even when the live document holds no block", async () => {
+  const { connections, editors, sync, view } = renderProofDocument({
+    fake: fakeDocumentRuntime(),
+  });
+
+  try {
+    await sync();
+    expect(connections[0]?.doc.getXmlFragment("prosemirror").length).toBe(0);
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** Puts `count` paragraphs into `doc`'s fragment, each under a block id of its own: the document
+ *  a room holds before its sync. */
+function withParagraphs(doc: Y.Doc, count: number): void {
+  doc.getXmlFragment("prosemirror").insert(
+    0,
+    Array.from({ length: count }, (_, index) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute("blockId", `block-${index}`);
+      paragraph.insert(0, [new Y.XmlText(`Paragraph ${index}.`)]);
+      return paragraph;
+    })
+  );
+}
+
+// The editor builds a batch of blocks at a time, and its handle arrives only after the last
+// batch, many tasks after the first put the editor in the parent and began taking the reader's
+// edits (`@legion/proof-editor`'s `progressive-build.ts`). A teardown in those tasks - here a
+// socket the server refuses, which tears the editor down and admits the document again into the
+// same parent (`onOutsideSchema`) - tears down the editor being built: the next editor is the
+// parent's only one, and the torn-down document takes no edit, from the reader or from the rest
+// of the old build. The documents' own editor builds here, since only its write path shows that.
+test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
+  const fake = fakeDocumentRuntime();
+  const firstBatch = Promise.withResolvers<void>();
+  const lastBatches = Promise.withResolvers<void>();
+  const views: EditorView[] = [];
+  const builds: Promise<EditorHandle>[] = [];
+  const holdingTheFirstBuild: CreateEditor = (root, options) => {
+    const first = builds.length === 0;
+    const building = createEditor(root, {
+      ...options,
+      // The first editor's build waits after its first batch, most of its document still to
+      // build, until the row lets it go.
+      betweenBatches: first
+        ? async (batchesDone) => {
+            if (batchesDone === 1) {
+              firstBatch.resolve();
+              await lastBatches.promise;
+            }
+          }
+        : undefined,
+      onConstructed: (construction) => {
+        views.push(construction.view);
+        options.onConstructed?.(construction);
+      },
+    });
+    builds.push(building);
+    return building;
+  };
+  const { callbacks, connections, refuse, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: holdingTheFirstBuild } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const torn = connections[0];
+    if (torn === undefined) throw new Error("the document opened no connection");
+    withParagraphs(torn.doc, 40);
+    await act(async () => {
+      callbacks[0]?.onSynced();
+      await firstBatch.promise;
+    });
+    const article = within(view.container).getByRole("article");
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+
+    act(() => refuse());
+    let lateWrites = 0;
+    torn.doc.on("update", () => {
+      lateWrites += 1;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const next = connections[1];
+    if (next === undefined) throw new Error("the document was never admitted again");
+    withParagraphs(next.doc, 3);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+      await builds[1];
+    });
+    expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true");
+
+    // The first build is still held after its first batch.
+    const shown = [...article.querySelectorAll(".ProseMirror")];
+    expect(shown).toHaveLength(1);
+    await act(async () => {
+      for (const editable of shown) {
+        const typedInto = views.find((candidate) => candidate.dom === editable);
+        if (typedInto === undefined) throw new Error("the parent holds an editor no build made");
+        typedInto.dispatch(typedInto.state.tr.insertText("Typed. ", 1));
+      }
+      lastBatches.resolve();
+      await builds[0];
+    });
+
+    expect(lateWrites).toBe(0);
+    // The reader's presence is published on the live connection alone.
+    expect(torn.awareness.getLocalState()?.user).toBeUndefined();
+    expect(next.awareness.getLocalState()?.user).toMatchObject({ name: "alice" });
+    expect(next.doc.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
+  } finally {
+    lastBatches.resolve();
+    view.unmount();
+  }
+});
+
+// An admission or a close that lands while the editor builds reaches the editor being built,
+// which is on the screen and takes edits from its first batch, long before its build answers the
+// handle (`createEditor`'s `onConstructed`).
+test("ProofDocument gives an admission and a close that land during the build to the editor being built", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const letGo = fake.holdBuilds();
+  const { admit, editors, rerender, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("edit");
+
+    act(() => admit(true));
+    expect(editors[0]?.access).toBe("read");
+    rerender({ isClosed: true });
+    expect(editors[0]?.access).toBe("comment");
+    // The build has not answered its handle, so the document is not drawn yet.
+    const article = within(view.container).getByRole("article");
+    expect(article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe(false);
+  } finally {
+    letGo();
     view.unmount();
   }
 });
@@ -148,6 +323,68 @@ test("a version named with its answer lost closes the dialog and says it was mad
   }
 });
 
+// A read of the document asked before a version is named answers the versions from before it.
+// Landing after the version's answer, it would take the new version back off the toolbar's list.
+test("a read of the document asked before a version is named does not take the version back off the list", async () => {
+  const user = userEvent.setup();
+  const queryClient = createQueryClient();
+  const before = Promise.withResolvers<Artifact>();
+  const getArtifact = spyOn(api, "getArtifact")
+    .mockResolvedValueOnce(artifact)
+    .mockReturnValueOnce(before.promise);
+  const named: Version = {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-10T00:00:00Z",
+    named: true,
+    number: 1,
+    summary: "Settled the rollout",
+  };
+  const answer = Promise.withResolvers<Version>();
+  const createArtifactVersion = spyOn(api, "createArtifactVersion").mockReturnValue(answer.promise);
+  const { toolbar, view } = renderProofDocument({ queryClient });
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["artifact", artifact.id])?.status).toBe("success")
+    );
+    // A refresh of the document, asked before the version is named and still out.
+    await act(async () => {
+      void queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
+      await settle();
+    });
+    expect(getArtifact).toHaveBeenCalledTimes(2);
+
+    act(() => toolbar.current?.requestNamedVersion());
+    const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+    await user.click(within(dialog).getByLabelText("What changed?"));
+    await user.paste("Settled the rollout");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
+    // The answer gives up the read still out and asks for the document again, after the version
+    // is named: Dispatch lists the version then.
+    getArtifact.mockResolvedValueOnce({ ...artifact, versions: [named] });
+    await act(async () => {
+      answer.resolve(named);
+      await settle();
+    });
+    await waitFor(() => expect(toolbar.current?.versions).toEqual([named]));
+
+    // The read answers the document as the server held it before the version was named.
+    await act(async () => {
+      before.resolve(artifact);
+      await settle();
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["artifact", artifact.id])?.fetchStatus).toBe("idle")
+    );
+    expect(toolbar.current?.versions).toEqual([named]);
+    expect(getArtifact).toHaveBeenCalledTimes(3);
+  } finally {
+    getArtifact.mockRestore();
+    createArtifactVersion.mockRestore();
+    view.unmount();
+  }
+});
+
 test("ProofDocument highlights a routed search term again after route and document changes", async () => {
   class TestHighlight {
     readonly ranges: Range[];
@@ -178,6 +415,19 @@ test("ProofDocument highlights a routed search term again after route and docume
     await waitFor(() => {
       const highlight = highlights.get("dispatch-search");
       expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe"]);
+    });
+
+    rerender({ highlightTerm: "astrolabe reads" });
+    const tokenized = document.createElement("template");
+    tokenized.innerHTML =
+      "<p>The <span>astro</span><span>labe</span> reads altitude.</p>" +
+      "<p>The astro<br>labe reads altitude.</p>" +
+      "<p>The astro</p><p>labe reads altitude.</p>";
+    act(() => editors[0]?.root.replaceChildren(tokenized.content));
+    await waitFor(() => {
+      const highlight = highlights.get("dispatch-search");
+      expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe reads"]);
+      expect(highlight?.ranges[0]?.startContainer.isConnected).toBe(true);
     });
 
     editors[0]?.root.replaceChildren(document.createTextNode("The sextant reads altitude."));
@@ -227,6 +477,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: "CORE-1",
     labels: [],
@@ -234,6 +485,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     number: 1,
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -248,6 +500,8 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     resolved_repo: null,
     status: "testing",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: "U",
     title: "Ship the release",
     open_asks: [],
@@ -336,7 +590,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       pending({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       });
       status("offline");
@@ -345,7 +599,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       expect(toolbar.current?.pending).toEqual({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -379,7 +633,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -394,7 +648,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -405,7 +659,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -419,7 +673,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: true,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -492,6 +746,7 @@ test("ProofDocument compares a selected version with the current settled text wh
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "Use Postgres",
     version: 2,
+    unsettled: false,
   });
   queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
@@ -513,6 +768,54 @@ test("ProofDocument compares a selected version with the current settled text wh
     });
   } finally {
     view.unmount();
+  }
+});
+
+// A version the read answers with a stored file's bytes rather than text, a version a document
+// keeps from the file it was before a Markdown upload made it one, with the change view asked for:
+// that read is done, so the page draws `VersionView`'s failure for the version, never "Loading
+// version…" for good and never a change view against no text.
+test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
+  const document = {
+    ...artifact,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T00:00:00Z",
+        named: false,
+        number: 1,
+        summary: null,
+      },
+    ],
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "Use Postgres",
+    version: 2,
+    unsettled: false,
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
+      type: "application/json",
+    }),
+    mime: "application/json",
+    version: 1,
+  });
+  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+
+  try {
+    await sync();
+    const version = await within(view.container).findByTestId("version-view");
+    expect(
+      await within(version).findByText("Could not load this document version.")
+    ).toBeInTheDocument();
+    expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
+    expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -588,6 +891,76 @@ test("a margin block focus request focuses and pulses the block once", async () 
   }
 });
 
+// A focus opens the folds that hide its target (`@legion/proof-editor`'s `focusMark` and
+// `focusBlock`), and so does each re-run after a growth of the drawing until one has found the
+// target: the reader asked to go there and has not seen it yet. No re-run after that opens one:
+// in a read-only document a click that folds the target again moves neither the focus nor the
+// selection, so it ends no watch, and a re-run that revealed would open that fold again at the
+// next growth.
+test("a focus in the editor reveals its target until a run has found it, and its re-runs after that do not", async () => {
+  const { editors, margin, sync, view } = renderProofDocument();
+  const sizes = installResizeObserver();
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("expected an editor");
+    // happy-dom lays nothing out, so the drawn root is as tall as this says.
+    let height = 100;
+    editor.root.getBoundingClientRect = () => ({ height, top: 0 }) as DOMRect;
+    // A card drawn late grows the root; the re-run lands in the next frame.
+    const grow = async () => {
+      height += 50;
+      sizes.resize(editor.root);
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await act(() => frame.promise);
+    };
+    // The fake editor finds the targets the root draws (`document-runtime.ts`).
+    const mark = document.createElement("span");
+    mark.dataset.id = "m-9";
+    const block = document.createElement("p");
+    block.dataset.blockId = "block-1";
+    editor.root.append(mark, block);
+
+    act(() => margin.current?.documentBridge?.focusMark("m-9"));
+    await grow();
+    expect(editor.focuses).toEqual([
+      { id: "m-9", reveal: true },
+      { id: "m-9", reveal: false },
+    ]);
+
+    act(() => margin.current?.focusBlock("block-1"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(3));
+    await grow();
+    expect(editor.focuses.slice(2)).toEqual([
+      { id: "block-1", reveal: true },
+      { id: "block-1", reveal: false },
+    ]);
+
+    // A block not drawn yet: the first focus and the re-run after it find nothing, the re-run
+    // after it is drawn finds it and reveals it, and the next re-run reveals nothing.
+    act(() => margin.current?.focusBlock("block-late"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(5));
+    await grow();
+    const late = document.createElement("p");
+    late.dataset.blockId = "block-late";
+    editor.root.append(late);
+    await grow();
+    await grow();
+    expect(editor.focuses.slice(4)).toEqual([
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: false },
+    ]);
+  } finally {
+    sizes.restore();
+    view.unmount();
+  }
+});
+
 test("ProofDocument links to the current version when a historic version is unavailable", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("version not found")
@@ -610,9 +983,9 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const { editors, margin, sync, view } = renderProofDocument({ queryClient });
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
-    const open = margin.current?.pendingCompose;
-    if (open === undefined) throw new Error("expected an open compose");
-    return open;
+    const compose = margin.current?.composes.get(artifact.id);
+    if (compose?.open === undefined) throw new Error("expected an open compose");
+    return { ...compose.open, seq: compose.seq };
   };
   /** Sends the compose the margin has open, as its composer's Send does: from then on the
    *  compose is its send's, and the library's promise resolves. */
@@ -621,7 +994,7 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     heldSends(queryClient).send(marginComposeSendKey(anchor.artifact), {
       anchor,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body: "Why?", mentions: [], replacement: "" },
+      draft: { body: "Why?", replacement: "" },
       edit: undefined,
       kind,
       owner: { issueKey: "CORE-1", kind: "issue" },
@@ -656,7 +1029,7 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (comment === undefined) {
       throw new Error("The comment action did not return a promise.");
     }
-    expect(margin.current?.pendingCompose).toMatchObject({
+    expect(margin.current?.composes.get(artifact.id)?.open).toMatchObject({
       anchor: {
         artifact: artifact.id,
         mark_id: "m-9",
@@ -687,7 +1060,7 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (suggest === undefined) {
       throw new Error("The suggestion action did not return a promise.");
     }
-    expect(margin.current?.pendingCompose?.kind).toBe("suggestion");
+    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("suggestion");
     act(() => sendOpenCompose());
     await expect(suggest).resolves.toBeUndefined();
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
@@ -709,8 +1082,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.pendingCompose?.kind).toBe("ask");
-    act(() => margin.current?.cancelCompose(openCompose().seq));
+    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
 
     let unsupported: unknown;
@@ -778,14 +1151,14 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       cancelled = Promise.resolve(onMarkAction({ from: 11, kind: "quote-comment", to: 16 }));
       void cancelled.catch(() => {});
     });
-    const open = margin.current?.pendingCompose;
-    expect(open).toMatchObject({
+    const compose = margin.current?.composes.get(artifact.id);
+    expect(compose?.open).toMatchObject({
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(open?.anchor.mark_id).toBeUndefined();
+    expect(compose?.open?.anchor.mark_id).toBeUndefined();
     // Ending it unsent takes nothing out of the document: there is no mark.
-    act(() => margin.current?.cancelCompose(open?.seq ?? -1));
+    act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
 
@@ -793,13 +1166,13 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
     act(() => {
       sent = Promise.resolve(onMarkAction({ from: 11, kind: "quote-comment", to: 16 }));
     });
-    const { anchor } = margin.current?.pendingCompose ?? {};
+    const { anchor } = margin.current?.composes.get(artifact.id)?.open ?? {};
     if (anchor === undefined) throw new Error("expected an open compose");
     act(() =>
       heldSends(queryClient).send(marginComposeSendKey(anchor.artifact), {
         anchor,
         ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body: "After the close", mentions: [], replacement: "" },
+        draft: { body: "After the close", replacement: "" },
         edit: undefined,
         kind: "comment",
         owner: { issueKey: "CORE-1", kind: "issue" },
@@ -867,12 +1240,12 @@ test("a closed document's Comment on a selection with no text to quote says so a
     });
     await expect(refused).resolves.toBeUndefined();
     expect(within(view.container).getByRole("status").textContent).toBe(notice);
-    expect(margin.current?.pendingCompose).toBeUndefined();
+    expect(margin.current?.composes.get(artifact.id)?.open).toBeUndefined();
 
     act(() => {
       void Promise.resolve(onMarkAction({ from: 1, kind: "quote-comment", to: 6 })).catch(() => {});
     });
-    expect(margin.current?.pendingCompose).toMatchObject({
+    expect(margin.current?.composes.get(artifact.id)?.open).toMatchObject({
       anchor: { artifact: artifact.id, occurrence: 0, quote: "brown" },
       kind: "comment",
     });

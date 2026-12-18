@@ -14,6 +14,8 @@ import (
 // empty one, for instance) or an irregular file, so those are named for what they are rather than
 // sent back to all:. Each row is the entry that tells one branch of the advice from its absence.
 func TestCheckEmbedsEveryFileNamesWhyAnEntryIsMissing(t *testing.T) {
+	// Not parallel: each subtest changes the process's working directory (t.Chdir), the directory
+	// CheckEmbedsEveryFile reads the migrations directory from.
 	for _, tc := range []struct {
 		name  string
 		place func(t *testing.T, dir string)
@@ -117,6 +119,7 @@ func TestCheckEmbedsEveryFileNamesWhyAnEntryIsMissing(t *testing.T) {
 }
 
 func TestCheckNumberedOneToNRefusesAGap(t *testing.T) {
+	t.Parallel()
 	set := fstest.MapFS{
 		"migrations/0001_a.up.sql": {Data: []byte("select 1")},
 		"migrations/0002_b.up.sql": {Data: []byte("select 2")},
@@ -129,6 +132,7 @@ func TestCheckNumberedOneToNRefusesAGap(t *testing.T) {
 }
 
 func TestCheckNumberedOneToNRefusesASetNotStartingAtOne(t *testing.T) {
+	t.Parallel()
 	set := fstest.MapFS{"migrations/0002_b.up.sql": {Data: []byte("select 2")}}
 	err := CheckNumberedOneToN(set, "migrations")
 	if err == nil || !strings.Contains(err.Error(), "numbered 2 where 1 comes next") {
@@ -137,6 +141,7 @@ func TestCheckNumberedOneToNRefusesASetNotStartingAtOne(t *testing.T) {
 }
 
 func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
+	t.Parallel()
 	set := fstest.MapFS{
 		"migrations/0001_a.up.sql":   {Data: []byte("select 1")},
 		"migrations/0001_a.down.sql": {Data: []byte("select -1")},
@@ -147,30 +152,11 @@ func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
 	}
 }
 
-// The rule starts at its number: a migration below it needs no census, and the first one at it
-// without one is named with the file to add.
-func TestCheckCensusDeclaredFromNamesTheFirstMigrationFromItsNumberWithoutOne(t *testing.T) {
-	set := fstest.MapFS{
-		"migrations/0001_a.up.sql": {Data: []byte("create table a (id integer)")},
-		"migrations/0002_b.up.sql": {Data: []byte("alter table a add column b integer")},
-	}
-	if err := CheckCensusDeclaredFrom(set, "migrations", 3); err != nil {
-		t.Errorf("CheckCensusDeclaredFrom from 3 = %v, want nil: no migration is numbered 3 or more", err)
-	}
-	err := CheckCensusDeclaredFrom(set, "migrations", 2)
-	if err == nil || !strings.Contains(err.Error(), "migration 0002_b.up.sql declares no census: add 0002_b.census.sql") {
-		t.Fatalf("CheckCensusDeclaredFrom from 2 = %v, want it to name 0002_b.up.sql and the file to add", err)
-	}
-	set["migrations/0002_b.census.sql"] = &fstest.MapFile{Data: []byte("-- a new nullable column: no row can violate it\nselect 0")}
-	if err := CheckCensusDeclaredFrom(set, "migrations", 2); err != nil {
-		t.Errorf("CheckCensusDeclaredFrom with the census = %v, want nil", err)
-	}
-}
-
-// A table the census's extractor finds that no migration up to it creates is named: either the
+// A table the extractor finds that no migration up to it creates is named: either the
 // migration names a table that does not exist or the extractor misread a statement. A rename
 // makes the new name known.
 func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
+	t.Parallel()
 	set := fstest.MapFS{
 		"migrations/0001_a.up.sql": {Data: []byte("create table if not exists public.a (id integer)")},
 		"migrations/0002_b.up.sql": {Data: []byte("alter table a rename to b")},
@@ -183,5 +169,28 @@ func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
 	err := CheckTouchedTablesAreKnown(set, "migrations")
 	if err == nil || !strings.Contains(err.Error(), `migration 0004_d.up.sql touches "ghost", which no migration up to it creates`) {
 		t.Fatalf("CheckTouchedTablesAreKnown = %v, want it to name 0004_d.up.sql and ghost", err)
+	}
+}
+
+// A table a deployment's database holds and no migration made is known only where the caller
+// names it among the outside tables: the drop that names it passes then, and fails without it, and
+// the list makes no other unknown name pass.
+func TestCheckTouchedTablesAreKnownTakesTheOutsideTablesItIsGiven(t *testing.T) {
+	t.Parallel()
+	set := fstest.MapFS{
+		"migrations/0001_a.up.sql": {Data: []byte("create table a (id integer)")},
+		"migrations/0002_b.up.sql": {Data: []byte("drop table if exists public.made_by_hand")},
+	}
+	if err := CheckTouchedTablesAreKnown(set, "migrations", "made_by_hand"); err != nil {
+		t.Fatalf("CheckTouchedTablesAreKnown with made_by_hand outside = %v, want nil", err)
+	}
+	err := CheckTouchedTablesAreKnown(set, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `migration 0002_b.up.sql touches "made_by_hand", which no migration up to it creates`) {
+		t.Fatalf("CheckTouchedTablesAreKnown with no outside table = %v, want it to name 0002_b.up.sql and made_by_hand", err)
+	}
+	set["migrations/0003_c.up.sql"] = &fstest.MapFile{Data: []byte("update ghost set c = 1")}
+	err = CheckTouchedTablesAreKnown(set, "migrations", "made_by_hand")
+	if err == nil || !strings.Contains(err.Error(), `migration 0003_c.up.sql touches "ghost", which no migration up to it creates`) {
+		t.Fatalf("CheckTouchedTablesAreKnown with made_by_hand outside and a migration naming ghost = %v, want it to name 0003_c.up.sql and ghost", err)
 	}
 }

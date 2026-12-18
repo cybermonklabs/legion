@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -45,6 +48,7 @@ func sourceEventID(t *testing.T, data []byte) string {
 // answered accepted, and the stream stores a run sent back to back on one window's connection in
 // send order.
 func TestPublishAsyncKeepsSendOrder(t *testing.T) {
+	t.Parallel()
 	const count = 500
 	_, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url})
@@ -64,13 +68,8 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		answers = append(answers, window.PublishAsync(numberedEnvelope(orderedStreamTopic, index)))
 	}
 	for index, answer := range answers {
-		select {
-		case err := <-answer:
-			if err != nil {
-				t.Fatalf("publish %d was answered %v, want accepted", index, err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("publish %d was never answered", index)
+		if err := testwait.Receive(t, fmt.Sprintf("publish %d to be answered", index), answer); err != nil {
+			t.Fatalf("publish %d was answered %v, want accepted", index, err)
 		}
 	}
 
@@ -101,6 +100,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 // resends with no attempt counted, so the caller backs the envelope off. Nothing reaches a core
 // subscriber of the topic.
 func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	if err != nil {
 		t.Fatalf("subscribe to the uncaptured topic: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -128,8 +128,19 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	default:
 		t.Fatalf("a publish to %s returned with no answer, as if it had sent something", uncapturedTopic)
 	}
-	if message, err := received.NextMsg(300 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("the uncaptured topic's subscriber received %v, %v; want nothing sent", message, err)
+	// Nothing was sent, which two flushes prove with no span. The server takes a connection's
+	// messages in order, so once the client's flush is answered it has routed anything the client
+	// sent, into the reader's connection ahead of anything later; once the reader's own flush is
+	// answered, that message is in the subscription's queue. A window of 300 ms (before) could pass
+	// with a wrongly sent message still on its way on a loaded machine.
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the client: %v", err)
+	}
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the reader: %v", err)
+	}
+	if queued, _, err := received.Pending(); err != nil || queued != 0 {
+		t.Fatalf("the uncaptured topic's subscriber holds %d message(s) (%v); want nothing sent", queued, err)
 	}
 }
 
@@ -137,6 +148,7 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 // is in the channel at once, ErrUnavailable, which a caller tells apart from a failure of the
 // envelope itself.
 func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url})
 	if err != nil {
@@ -148,10 +160,10 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 		t.Fatalf("first publish answered %v", err)
 	}
 	server.Stop(t)
-	deadline := time.Now().Add(5 * time.Second)
-	for client.Connected() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the client to see its connection lost once its server stopped (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
 
 	answer := window.PublishAsync(numberedEnvelope(orderedStreamTopic, 1))
 	select {
@@ -169,6 +181,7 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 // next connection with no attempt counted: it is ErrNotAcknowledged, which the caller backs off.
 // Deleting the stream makes the server answer the stream's subject with no responders.
 func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url})
 	if err != nil {
@@ -179,13 +192,9 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 		t.Fatalf("delete the stream: %v", err)
 	}
 
-	select {
-	case err := <-client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0)):
-		if !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrNoResponders) || errors.Is(err, bus.ErrUnavailable) {
-			t.Fatalf("a publish answered with no responders on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrNoResponders, not ErrUnavailable", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the publish was never answered")
+	answered := client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
+	if err := testwait.Receive(t, "the publish to be answered", answered); !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrNoResponders) || errors.Is(err, bus.ErrUnavailable) {
+		t.Fatalf("a publish answered with no responders on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrNoResponders, not ErrUnavailable", err)
 	}
 	if !client.Connected() {
 		t.Fatal("the client lost its connection; the test proves nothing about a current one")
@@ -196,6 +205,7 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 // server that has gone silent leaves it, is ErrNotAcknowledged once the acknowledgement's 5 s run
 // out, not ErrUnavailable: the connection never read as lost.
 func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url})
 	if err != nil {
@@ -209,15 +219,122 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 
 	thaw := server.Freeze(t)
 	defer thaw()
-	select {
-	case err := <-window.PublishAsync(numberedEnvelope(orderedStreamTopic, 1)):
-		if !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrAsyncPublishTimeout) || errors.Is(err, bus.ErrUnavailable) {
-			t.Fatalf("a publish never acknowledged on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrAsyncPublishTimeout, not ErrUnavailable", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the publish was never answered")
+	answered := window.PublishAsync(numberedEnvelope(orderedStreamTopic, 1))
+	if err := testwait.Receive(t, "the publish to be answered", answered); !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrAsyncPublishTimeout) || errors.Is(err, bus.ErrUnavailable) {
+		t.Fatalf("a publish never acknowledged on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrAsyncPublishTimeout, not ErrUnavailable", err)
 	}
 	if !client.Connected() {
 		t.Fatal("the client lost its connection while frozen; the test proves nothing about a current one")
+	}
+}
+
+// A successful publish to another stream would settle an event the outbox still owes
+// ENVOY_NOTIFICATIONS. The expected-stream header makes the other stream refuse it instead.
+func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
+	t.Parallel()
+	client, js := windowWithAnotherStream(t, orderedStreamTopic)
+	answer := client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
+	err := testwait.Receive(t, "the publish to another stream to be answered", answer)
+	if !errors.Is(err, bus.ErrNotAcknowledged) || !strings.Contains(err.Error(), bus.Stream) {
+		t.Errorf("publish to another stream answered %v, want ErrNotAcknowledged naming %s", err, bus.Stream)
+	}
+	checkWindowStreamRefusal(t, js, err)
+}
+
+// A role forward sent as a core request must also be refused before another stream stores it.
+func TestAWindowRequestAnotherStreamWouldStoreAnswersAnError(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.other-stream"
+	client, js := windowWithAnotherStream(t, subject)
+	answer := client.WindowUntil(nil).Request(subject, numberedEnvelope(subject, 0), bus.RequestOptions{
+		MsgID: "window-request-to-another-stream",
+	})
+	err := testwait.Receive(t, "the request to another stream to be answered", answer)
+	if err == nil || !strings.Contains(err.Error(), bus.Stream) {
+		t.Errorf("request to another stream answered %v, want an error naming %s", err, bus.Stream)
+	}
+	checkWindowStreamRefusal(t, js, err)
+}
+
+const alternateWindowStream = "OTHER"
+
+func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.JetStreamContext) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the window's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open the admin's JetStream context: %v", err)
+	}
+	bustest.RemoveStream(t, js)
+	// Deleting the account's last stream leaves a goroutine removing its empty directories.
+	// The next create must not race that removal.
+	testnats.AwaitStreamDeleteCleanups(t)
+	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
+	return client, js
+}
+
+func checkWindowStreamRefusal(t *testing.T, js natsgo.JetStreamContext, err error) {
+	t.Helper()
+	if !errors.Is(err, bus.ExpectedStreamMismatch) {
+		t.Errorf("send answered %v, want the server's expected stream refusal (10060)", err)
+	}
+	info, err := js.StreamInfo(alternateWindowStream)
+	if err != nil {
+		t.Fatalf("read the other stream: %v", err)
+	}
+	if info.State.Msgs != 0 {
+		t.Errorf("the other stream holds %d messages, want none", info.State.Msgs)
+	}
+}
+
+// Run captured server replies through the same decision used by the window's request inbox.
+// Only the expected stream can acknowledge a copy; a no-responders reply leaves the wait open.
+func TestARequestSettlesOnlyOnTheNotificationStreamsAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.ack-capture"
+	for _, row := range []struct {
+		fixture   string
+		settled   bool
+		wantError bool
+	}{
+		{"notification-stream.json", true, false},
+		{"duplicate.json", true, false},
+		{"other-stream.json", true, true},
+		{"expected-stream-refused.json", true, true},
+		{"no-responders.json", false, false},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			data, err := os.ReadFile("testdata/acks/" + row.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var capture struct {
+				Data   string        `json:"data"`
+				Header natsgo.Header `json:"header"`
+				Status string        `json:"status"`
+			}
+			if err := json.Unmarshal(data, &capture); err != nil {
+				t.Fatalf("decode the captured reply: %v", err)
+			}
+			reply := &natsgo.Msg{Data: []byte(capture.Data), Header: capture.Header}
+			if status := reply.Header.Get("Status"); status != capture.Status {
+				t.Fatalf("reply status = %q, want the captured status %q", status, capture.Status)
+			}
+			settled, err := bus.RequestOutcomeForTest(subject, reply)
+			if settled != row.settled || (err != nil) != row.wantError {
+				t.Fatalf("request outcome = (%t, %v), want settled=%t and error=%t", settled, err, row.settled, row.wantError)
+			}
+			if row.wantError && !strings.Contains(err.Error(), bus.Stream) {
+				t.Fatalf("request error = %v, want it to name %s", err, bus.Stream)
+			}
+		})
 	}
 }

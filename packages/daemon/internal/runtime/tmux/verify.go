@@ -2,14 +2,12 @@ package tmux
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -182,11 +180,8 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	return verdict{reason: reasonVerified}, nil
 }
 
-// processGone is a /proc read that failed because the process is gone: ENOENT once its directory
-// is reaped, ESRCH while the entry lingers. Anything else is a fault of this host, never evidence
-// about the process (runtime-tmux.ts:213-219).
 func processGone(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	return fault.ProcError(fault.ProcAlive, err).Class == fault.Gone
 }
 
 // startTicks is pid's start ticks, or alive=false when the process is gone. A malformed stat line
@@ -236,10 +231,17 @@ func (r *Runtime) serverFork(pid int) (bool, error) {
 }
 
 // runsAgent is whether pid's command line holds the marker of a harness the daemon launches
-// (Launcher.Marker, one per configured launcher). The pid is the pane's root process, `sh -c` on the
-// pane's whole shell command (paneCommand), which names the shim's inner command and so the
-// harness. It is asked only just after pid's stat was read, so a command line that has vanished
-// since means the process exited in between — no agent any more (runtime-tmux.ts:859-873).
+// (Launcher.Marker, one per configured launcher). The pid is the pane's root process: the shim
+// the pane's shell execs (shimShellCommand), whose argv holds the inner command and so the
+// harness, and, in the moment between the pane's fork and that exec, the shell itself with the
+// whole pane command as one word. It is asked only just after pid's stat was read, so a command
+// line that has vanished since means the process exited in between — no agent any more
+// (runtime-tmux.ts:859-873).
+//
+// /proc/<pid>/cmdline separates argv's words with NUL bytes, and a marker is written as a command
+// line reads (` claude-bridge -- `), so the words are read here as a shell prints them, with a
+// space at each end: that way a marker whose words are the shim's own argv matches, and one that
+// is a word's tail (`unrelated-claude-bridge`) does not.
 func (r *Runtime) runsAgent(pid int) (bool, error) {
 	cmdline, err := r.readProc(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
@@ -248,8 +250,9 @@ func (r *Runtime) runsAgent(pid int) (bool, error) {
 		}
 		return false, err
 	}
+	words := " " + strings.ReplaceAll(strings.Trim(string(cmdline), "\x00"), "\x00", " ") + " "
 	for _, marker := range r.markers {
-		if strings.Contains(string(cmdline), marker) {
+		if strings.Contains(words, marker) {
 			return true, nil
 		}
 	}
@@ -299,11 +302,26 @@ func parseProcStatStartTicks(stat string) (uint64, error) {
 // when something else holds it, and Uncertain when tmux could not be listed — never read as either
 // of the first two. Under runtime.tmux.take_over, a locator of the runtime this one takes over
 // (foreign) is Gone and Displaced: its process is no pane of this server, and the claim is
-// relaunched here uncharged (displacedObservation). An error is the runtime itself failing, or a
-// locator nothing can be done with — another runtime's, without the key (paneOf).
+// relaunched here uncharged (displacedObservation). A pane this runtime stopped because its worker
+// shim ran as another Unix user than the pane user (reconcilePaneUsers) is Gone and Displaced once
+// its recorded process has ended, and Uncertain until then: it was killed on purpose, so its
+// missing pane is no death to charge, and an observation that it has gone while it still runs
+// would let the relaunch start beside it. Under a pane user, a pane that verifies as its recorded
+// process is Uncertain, not Alive, while that process is neither one this runtime launched nor
+// one a reconciliation read to run its worker shim as the pane user (paneUserUnconfirmed): its
+// agent may still run as the daemon's own user, and the next reconciliation reads it again. An
+// error is the runtime itself failing, or a locator nothing can be done with — another
+// runtime's, without the key (paneOf).
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if r.foreign(loc) {
 		return r.displacedObservation(loc), nil
+	}
+	if r.isReplacement(loc) {
+		if obs, ended := r.replacementObservation(loc); ended {
+			return obs, nil
+		}
+		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(),
+			Detail: "this daemon stopped the pane, whose worker shim ran as another Unix user than runtime.tmux.pane_user, and waits for its recorded process to end before the claim relaunches as the pane user"}, nil
 	}
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -317,6 +335,10 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 	switch v.reason {
 	case reasonVerified:
 		obs.Kind = runtime.Alive
+		if r.paneUserUnconfirmed(loc) {
+			obs.Kind = runtime.Uncertain
+			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
+		}
 	case reasonPaneGone:
 		obs.Kind = runtime.Gone
 		obs.Detail = describeVerdict(pane, inc, v)

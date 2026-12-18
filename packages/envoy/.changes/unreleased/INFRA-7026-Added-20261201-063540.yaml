@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    `GET /api/v2/issues/{key}?exclude=artifacts` answers one issue's own row, the fields
+    `PATCH /api/v1/issues/{key}` answers, with no `artifacts` member. It runs no statement on the
+    issue's documents and their versions, so its time does not grow with them: only the
+    statements of the issue's row and of its external links, and, for a request with
+    `Dispatch-Trees: 1` on an issue whose components attachment gives a reason for touching none,
+    the read of that reason's stored display tree, as every `/api/v2` read of an issue does. The
+    default read, with no `exclude`, answers what it answered before.
+time: 2026-12-01T06:35:40Z
+custom:
+    Issue: INFRA-7026

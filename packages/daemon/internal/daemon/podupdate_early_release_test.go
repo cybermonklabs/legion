@@ -2,9 +2,9 @@ package daemon
 
 // The early release (dispatch://INFRA-2981 R5, R9, verification's c-early-release): an answer a
 // role gives stands for its round through any turn after it, an answered claim is handed no task
-// until the round ends, and an answer brings the round's end forward while silence delays nothing
-// past the bound. These cases drive the pod-update rig of podupdate_test.go, with the bound of
-// podupdate_bound_test.go.
+// until the round ends, and an answer brings the round's end forward once no turn and no claim's
+// activity report holds it (roundEnd.holding), while silence delays nothing past the bound. These
+// cases drive the pod-update rig of podupdate_test.go, with the bound of podupdate_bound_test.go.
 
 import (
 	"testing"
@@ -24,6 +24,7 @@ import (
 // starts: the round then waits for an answer nobody is asked for again, the pod waits to the
 // bound, and the replacement here comes at the bound rather than before it.
 func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) {
+	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	clocks := rig.replacementClocks()
@@ -69,12 +70,16 @@ func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t 
 
 // An answered claim is handed no task until its round ends (sendPending's answeredOpenRound): a
 // task queued for it waits, through the sweeps of the open round, and no prompt reaches its
-// worker. The round ends with the pod's replacement once the other claim answers, and the task
-// the round held is then sent.
+// worker. The round ends with the pod's replacement once the other claim answers. The replacement
+// holds the implementer's process in the replaced pod until it is displaced (supervise's
+// podReplacementHolds), so that process is sent nothing, and the task the round held is sent to
+// the implementer relaunched in the pod that replaced it.
 //
-// The negative control is the hold dropped: the task is then prompted into the worker at once,
-// and the first assertion fails.
+// The negative controls: with the answered round's hold dropped, the task is prompted into the
+// worker at once and the first assertion fails; with the replacement's hold dropped, the task is
+// prompted into the process in the replaced pod once the round ends and the second fails.
 func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *testing.T) {
+	t.Parallel()
 	const task = "review the pull request"
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -102,9 +107,15 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	rig.signal(claim.RoleTester, "e4f5a6b")
 	rig.awaitReplacement(1, "once the tester answered too")
 	rig.awaitSwept(claim.RoleImplementer, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.settle(claim.RoleImplementer)
+	if sent := conn.Prompts()[before:]; len(sent) != 0 {
+		t.Fatalf("the implementer's process in the replaced pod was sent %+v, want nothing: the replacement holds it until it is displaced", sent)
+	}
 
-	testwait.Eventually(t, "the held task to reach the implementer once its round ended", func() bool {
-		for _, sent := range conn.Prompts()[before:] {
+	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
+	relaunched := rig.workers[claim.RoleImplementer]
+	testwait.Eventually(t, "the held task to reach the relaunched implementer once its round ended", func() bool {
+		for _, sent := range relaunched.Prompts() {
 			if sent.Message == task {
 				return true
 			}
@@ -114,10 +125,12 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 }
 
 // A claim that answers brings the round's end forward, and a claim that says nothing delays
-// nothing past the bound. Two claims, neither in a turn: where both answer ten minutes in, the pod
-// is replaced then; where one says nothing, the pod waits for it a minute before the bound and is
-// replaced at the bound.
+// nothing past the bound. Two claims, neither in a turn and neither reporting background work
+// (the rig's answers report none): where both answer ten minutes in, the pod is replaced then;
+// where one says nothing, the pod waits for it a minute before the bound and is replaced at the
+// bound.
 func TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPastTheBound(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		answers []claim.Role

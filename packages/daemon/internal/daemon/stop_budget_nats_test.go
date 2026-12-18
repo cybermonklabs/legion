@@ -23,7 +23,7 @@ import (
 // The stop's other unbounded waits — a launch or a suspension in flight, which inflight_test's
 // stallingRuntime holds — are no use here: under a Stage 3 configuration a worker's launch first
 // provisions the issue's workspace, so it never reaches the runtime on a machine that cannot clone
-// the mapped repository.
+// the issue's repository.
 type sweepStall struct {
 	*fake.Runtime
 	sweeping chan struct{}
@@ -69,18 +69,19 @@ const natsConnectionClosePoll = 50 * time.Millisecond
 // run closes the workflow's Envoy NATS connection when its stop runs out of budget, so the
 // server holds nothing of the daemon's once run has returned.
 //
-// The close cannot be left to workflowRuntime.stop (workflow.go): the serving goroutine reaches
-// that stop only after supervision.stop's wait for the work in flight, and that wait is
+// The close cannot be left to workflowRuntime.stop (workflow_lifecycle.go): the serving goroutine
+// reaches that stop only after supervision.stop's wait for the work in flight, and that wait is
 // unbounded, while run returns through awaitStop's deadline arm as soon as the budget passes
-// (daemon.go). Nothing else closes the connection either, because the daemon dials under
-// natsauth.ReconnectForever (internal/natsauth/natsauth.go), which never gives a connection up
-// by itself, so one run left open stays open for as long as the process does.
+// (daemon.go and daemon_shutdown.go). Nothing else closes the connection either, because the daemon
+// dials under natsauth.ReconnectForever (internal/natsauth/natsauth.go), which never gives a
+// connection up by itself, so one run left open stays open for as long as the process does.
 //
 // The daemon's tests share one NATS server, and its fixture resets the server only once every
 // client connection to it has gone (internal/testnats, URL's drain), so a connection this stop
 // left open would be charged to whichever test runs next — a test that had no part in it
 // (INFRA-1964).
 func TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut(t *testing.T) {
+	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	rt := newSweepStall(t)
 	o := fakeRuntime(rt, &built{})

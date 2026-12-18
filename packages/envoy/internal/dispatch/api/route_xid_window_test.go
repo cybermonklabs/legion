@@ -41,8 +41,9 @@ type routeXidWindowCase struct {
 	// window is what each transaction of the request may hold while it holds its transaction id.
 	window storetest.XidShape
 	// closedIssue says the request is made on a closed issue, whose documents owe their
-	// settlements until it reopens, so the measurement waits for the database to fall quiet
-	// rather than for every settlement (awaitQuietDatabase).
+	// settlements until it reopens, so the measurement waits for the server's background work to
+	// end and no other backend to hold an xid rather than for every settlement
+	// (awaitQuietDatabase).
 	closedIssue bool
 }
 
@@ -53,15 +54,17 @@ var routeXidWindowTable = slices.Concat(documentRouteXidWindows, issueRouteXidWi
 
 // TestXidWindowRouteTable measures every row of routeXidWindowTable.
 func TestXidWindowRouteTable(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test, or in a subtest of one).
 	for _, row := range routeXidWindowTable {
 		t.Run(row.name, func(t *testing.T) { measureRouteXidWindow(t, row) })
 	}
 }
 
 // measureRouteXidWindow readies row on a traced server with the harness's large spec, waits for
-// every settlement the seeding owed to finish (for a closed issue, for the database to fall
-// quiet), so the request is measured alone, and judges the transactions the request ran against
-// the row's window.
+// every settlement the seeding owed to finish and for the server's background work to end (for a
+// closed issue, for that work alone; awaitQuietDatabase), so the request is measured alone, and
+// judges the transactions the request ran against the row's window.
 func measureRouteXidWindow(t *testing.T, row routeXidWindowCase) {
 	t.Helper()
 	tracer := storetest.NewXidTracer()

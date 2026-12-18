@@ -11,7 +11,8 @@ ARG BASE
 FROM ${BASE} AS base
 
 # Go version must match packages/envoy/infra/go.mod. The smoke image builds on the same image, so
-# the envoy-smoke job has pulled it already.
+# the leg that builds this image, after //packages/envoy:smoke_image (.github/scripts/ci-leg.sh
+# prepare), has pulled it already.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS wrapper
 
@@ -23,10 +24,14 @@ WORKDIR /src/packages/envoy/infra
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The module builds in the workspace of packages/envoy/infra/go.work, as the envoy-infra-go job
-# builds it, which settles the two modules' requirements. Both modules are copied whole, so a new
-# import of the wrapper builds with no edit to this file; Dockerfile.dockerignore beside this file
-# leaves out what no build compiles.
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
+
+# The module builds in module mode, from its go.mod and go.sum and the Envoy module its replace
+# names: the root go.work, which binds the two in CI, is outside this context, and `go work sync`
+# keeps each module's go.mod at the versions that workspace resolves, so both builds take the same
+# ones. Both modules are copied whole, so a new import of the wrapper builds with no edit to this
+# file; Dockerfile.dockerignore beside this file leaves out what no build compiles.
 COPY packages/envoy /src/packages/envoy
 RUN CGO_ENABLED=0 go build -o /out/envoy-listener-heldport ./host/heldportwrapper
 

@@ -15,6 +15,7 @@ import (
 // have encoded for itself.
 
 func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
+	t.Parallel()
 	for _, markdown := range []string{
 		"Intro.\n\nBody.\n",
 		"# Heading\n\n- one\n- two\n\n| h |\n| --- |\n| cell |\n",
@@ -28,7 +29,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 			// A document a browser wrote can carry a block with no id; this one is made so by
 			// taking the ids off, which is the state the stamp exists for.
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				delete(node.Attrs, pmdoc.BlockIDAttr)
+				node.Attrs.BlockID = pmdoc.Attr[string]{}
 				return true
 			})
 			before, err := nodeToken(tree)
@@ -54,6 +55,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 // edit reports for an unchanged document is that same token, so a check answering another one
 // would change every outcome the route serves.
 func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
+	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +65,7 @@ func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blockID, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := tree.Children[1].ID()
 	blockToken, err := nodeToken(tree.Children[1])
 	if err != nil {
 		t.Fatal(err)

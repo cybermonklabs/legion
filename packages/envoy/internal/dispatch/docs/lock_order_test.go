@@ -8,19 +8,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// lockOrderServiceFor is a document service on database whose settle timer stays out of the test
+// (Settle: time.Hour), shut down through the shared wait once the test ends (docstest.Shutdown).
+// A shutdown that fails fails the test.
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Settle: time.Hour})
-	t.Cleanup(func() {
-		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+	stop := testwait.Context(t)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, stop, service); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
 	})
 	return service
 }
@@ -33,19 +39,22 @@ func lockOrderService(t *testing.T) (*store.Store, *Service, string) {
 }
 
 // waitForLockWait returns once a statement matching like waits on a lock, and fails at once with
-// the waiting operation's result if it returns first.
+// the waiting operation's result if it returns first. The wait has no bound of its own: its one
+// bound is the test binary's deadline less testwait's margin (testwait.Until). It reads the lock
+// waits on ctx without ctx's deadline and cancel (context.WithoutCancel), so a caller's context
+// that ends first cannot end the wait with a read error in place of the lock wait it names.
 func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, like string, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(10*time.Second, 2*time.Millisecond, func() bool {
+	read := context.WithoutCancel(ctx)
+	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
 		default:
 		}
-		return lockWaits(t, ctx, database, like) > 0
-	}) {
-		t.Fatalf("no statement waiting on a lock matching %s", like)
-	}
+		waiting := lockWaits(t, read, database, like)
+		return waiting, waiting > 0
+	})
 }
 
 // lockWaits counts the sessions of the test's database waiting on a lock whose statement matches
@@ -60,8 +69,13 @@ func lockWaits(t *testing.T, ctx context.Context, database *store.Store, like st
 }
 
 func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
+	t.Parallel()
+	// The code under test runs under the test's own context, which ends with the test and so after
+	// the shared wait gives up (testwait.Context's deadline is that give-up). A writer or snapshot
+	// that a lock-order inversion blocks then stays blocked until the wait below gives up and names
+	// the inversion, where a context ending at that same moment would fail the test on a context
+	// deadline instead.
+	ctx := t.Context()
 	database, service, id := lockOrderService(t)
 	seedServiceText(t, service, id, "first\n\nsecond")
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -90,6 +104,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		t.Fatalf("begin second transaction: %v", err)
 	}
 	defer txTwo.Rollback(context.Background())
+	secondBackend := txTwo.Conn().PgConn().PID()
 	secondDone := make(chan error, 1)
 	go func() {
 		joinedTwo, ledgerTwo := service.Join(ctx, txTwo)
@@ -100,8 +115,13 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		secondDone <- err
 	}()
 	// The second edit takes the document owner's lock first (see liveWrite), so it waits there,
-	// in the database, holding nothing of the document.
-	waitForLockWait(t, ctx, database, "%as owner_lock%", secondDone)
+	// in the database, holding nothing of the document. The wait is for the second edit's own
+	// backend behind the first transaction, so another session queued on the owner's lock (a
+	// settlement of the service's own) cannot let the snapshot below start before the second edit
+	// waits.
+	if err, early := storetest.WaitForQueuedBehind(t, txOne, secondBackend, secondDone); early {
+		t.Fatalf("the second edit returned (%v) before it queued behind the first transaction's owner lock", err)
+	}
 
 	snapshotDone := make(chan error, 1)
 	go func() {
@@ -109,15 +129,19 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		snapshotDone <- err
 	}()
 
-	select {
-	case err := <-snapshotDone:
-		if err != nil {
-			t.Fatalf("snapshot while second edit waits: %v", err)
+	var snapshotErr error
+	testwait.Until(t, "the snapshot to return while the second edit waits (a snapshot that never returns is the lock-order inversion: a conditional edit holding the document mutex while it waits for the advisory lock another writer holds)", func() (string, bool) {
+		select {
+		case snapshotErr = <-snapshotDone:
+			return "the snapshot returned", true
+		case err := <-secondDone:
+			t.Fatalf("second edit returned before first transaction released its lock: %v", err)
+		default:
 		}
-	case err := <-secondDone:
-		t.Fatalf("second edit returned before first transaction released its lock: %v", err)
-	case <-time.After(15 * time.Second):
-		t.Fatal("lock-order inversion: a conditional edit holds the document mutex while waiting for the advisory lock another writer holds")
+		return "the snapshot has not returned, and the second edit still waits", false
+	})
+	if snapshotErr != nil {
+		t.Fatalf("snapshot while second edit waits: %v", snapshotErr)
 	}
 
 	// txTwo's connection belongs to the second edit until ApplyOps returns, so the deferred
@@ -127,13 +151,8 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		t.Fatalf("roll back the first transaction: %v", err)
 	}
 	ledgerOne.Discard()
-	select {
-	case err := <-secondDone:
-		if err != nil {
-			t.Fatalf("second edit once the first transaction ended: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("second edit did not finish once the first transaction ended")
+	if err := testwait.Receive(t, "the second edit to return once the first transaction ended", secondDone); err != nil {
+		t.Fatalf("second edit once the first transaction ended: %v", err)
 	}
 }
 
@@ -146,7 +165,7 @@ func ownerLockedTransaction(t *testing.T, ctx context.Context, database *store.S
 	if err != nil {
 		t.Fatalf("begin the owner-locked transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	if _, _, err := lockArtifactOwner(ctx, tx, id); err != nil {
 		t.Fatalf("lock the document owner: %v", err)
 	}
@@ -165,19 +184,17 @@ func lockOrderDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, lockOrderServiceFor(t, database), id
 }
 
-// awaitUnblocked runs op and fails if it has not returned within the window a blocked writer
-// would exceed. subject names the writer in the lock-order-inversion message.
-func awaitUnblocked(t *testing.T, subject string, op func() error) {
+// awaitUnblocked runs op on the test's own context (t.Context()) and waits for it to return, with
+// no span of its own. That context ends with the test and so after the shared wait's give-up, so a
+// writer the document's owner lock blocks stays blocked until the wait gives up and names the
+// lock-order inversion. subject names the writer in either failure.
+func awaitUnblocked(t *testing.T, subject string, op func(ctx context.Context) error) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- op() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run %s while the owner's lock and row are held: %v", subject, err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatalf("lock-order inversion: %s is blocked by the document's owner lock", subject)
+	ctx := t.Context()
+	var err error
+	testwait.Returns(t, subject+" to return while the document's owner lock and row are held (a writer the owner lock blocks never returns: a lock-order inversion)", func() { err = op(ctx) })
+	if err != nil {
+		t.Fatalf("run %s while the owner's lock and row are held: %v", subject, err)
 	}
 }
 
@@ -191,8 +208,8 @@ func awaitUnblocked(t *testing.T, subject string, op func() error) {
 // advisory lock and the append's row lock is `for no key update`: they still serialise the
 // writers that take them, including the event sequence allocation, and do not block a foreign key.
 func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
+	t.Parallel()
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
@@ -203,7 +220,7 @@ func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 	defer appending.Rollback(context.Background())
 	doc := crdt.New()
 	doc.GetXmlFragment(fragmentName)
-	awaitUnblocked(t, "a durable append", func() error {
+	awaitUnblocked(t, "a durable append", func(ctx context.Context) error {
 		_, err := service.persistence.AppendUpdateTx(
 			ctx, appending, id, crdt.EncodeStateAsUpdateV1(doc, nil), true,
 		)
@@ -219,15 +236,15 @@ func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 }
 
 func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
+	t.Parallel()
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
 	// CaptureSnapshot owns its transaction and takes the room lock on its own connection
 	// before it can reach the artifact row, so it is the writer the owner lock could only
 	// ever deadlock with rather than merely delay.
-	awaitUnblocked(t, "a snapshot", func() error {
+	awaitUnblocked(t, "a snapshot", func(ctx context.Context) error {
 		_, err := service.persistence.(*PgVersioned).CaptureSnapshot(ctx, id, "live", []byte{0})
 		return err
 	})
@@ -244,14 +261,14 @@ func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 // loser is failRoom - it evicts the room and drops the in-flight update rather than returning
 // an error to anyone.
 func TestLiveUpdateIsNotBlockedByTheOwnerLock(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
+	t.Parallel()
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
 	doc := crdt.New()
 	doc.GetXmlFragment(fragmentName)
-	awaitUnblocked(t, "a live document update", func() error {
+	awaitUnblocked(t, "a live document update", func(ctx context.Context) error {
 		_, err := service.persistence.(*PgVersioned).AppendUpdatesWithCredit(
 			ctx, id, []BrowserUpdate{{Update: crdt.EncodeStateAsUpdateV1(doc, nil), ContentChanged: true}},
 		)

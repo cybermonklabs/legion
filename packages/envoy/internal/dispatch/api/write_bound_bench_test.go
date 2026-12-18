@@ -61,7 +61,7 @@ Next step is a benchmark of each write path at the base and at the head.`
 //   - "an upload" is POST /api/v1/issues/{key}/artifacts, the next version of a document that is
 //     already there, which renders the uploaded markdown and writes the version row itself.
 //   - "a comment write" is POST /api/v1/issues/{key}/comments, whose commit stores the body's
-//     tree (api's storeDisplayTrees).
+//     tree in the body mode (api's storeBodyDisplayTrees).
 //   - "the event append" is PATCH /api/v1/asks/{id}. An append's trees are stored in the publish
 //     path (storeEventDisplayTrees), and an ask edit is the write whose event payload carries
 //     texts no row holds any more - the question and the option labels it replaced - so the
@@ -103,8 +103,14 @@ func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
 		version := 1
 		b.ReportAllocs()
 		for b.Loop() {
+			// The upload replaces the spec whole, so it names the token of the version it
+			// replaces, or Dispatch refuses it. The read is not the write this times.
+			b.StopTimer()
+			base := readDocumentPrecondition(b, handler, issue.PrimaryArtifactID).Token
+			b.StartTimer()
 			writeBoundRequest(b, handler, http.MethodPost, target, map[string]any{
 				"name": "spec.md", "content": writeBoundMarkdown(version),
+				"precondition": map[string]string{"document": base},
 			}, http.StatusCreated)
 			version++
 		}

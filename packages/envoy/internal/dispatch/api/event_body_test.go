@@ -38,7 +38,8 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 // that fits rides whole and the event says nothing: no reader of an older build sees a key it
 // does not know on an event that carries everything.
 func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVB", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -47,6 +48,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 		t.Fatalf("the stored comment is %d units, want the %d sent: the event's share is not the item's",
 			itemblocks.Units16(comment.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full comment whose event carries only its beginning", long)
 	whole := createThreadComment(t, handler, issue.Key,
 		map[string]any{"body": strings.Repeat("b", contracts.DispatchEventBodyMax)}, "alice")
 
@@ -78,7 +80,8 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 
 // A message event carries its body the same way: the first part of a long one, all of a short.
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVM", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -91,6 +94,7 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	if message.Body != long {
 		t.Fatalf("the stored message is %d units, want the %d sent", itemblocks.Units16(message.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full message whose event carries only its beginning", long)
 
 	payloads := eventPayloads(t, handler, issue.Key, "message.created")
 	if len(payloads) != 1 {
@@ -107,6 +111,7 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 // same share: a long body refreshed carries its first part and says so, rather than the whole
 // body no event can hold.
 func TestAnAnchorRefreshCarriesTheCutBody(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "EVA", "Anchor refresh", "The quick brown fox")
 

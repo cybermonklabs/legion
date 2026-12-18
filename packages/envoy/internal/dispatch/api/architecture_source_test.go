@@ -204,17 +204,23 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 
 func newArchitectureSourceServer(t *testing.T, fake *fakeGitHubApp) (http.Handler, *store.Store) {
 	t.Helper()
+	handler, database, _ := newTestServer(t, architectureAppOptions(t, fake))
+	return handler, database
+}
+
+// architectureAppOptions is the options of a server whose GitHub App reads fake's repositories,
+// for a test that sets more options of its own.
+func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	github := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
-	handler, database, _ := newTestServer(t, testServerOptions{
+	return testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: github,
-	})
-	return handler, database
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP}),
+	}
 }
 
 // archFiles and infraFiles are the models of two sources with no component id in common:
@@ -256,6 +262,15 @@ type architectureSourceResponse struct {
 	Components int             `json:"components"`
 }
 
+// architectureSourceWrite is the answer of a source write that answers one row (a save or a
+// sync): every field of architectureSourceResponse and the write's recipients beside them, which
+// every write whose answer is an object carries (write_recipients). decodeStrict refuses any
+// other field of it too.
+type architectureSourceWrite struct {
+	architectureSourceResponse
+	writeRecipientFields
+}
+
 // String is the row without its timestamps and author, for comparing whole rows.
 func (s architectureSourceResponse) String() string {
 	optional := func(value *string) string {
@@ -279,12 +294,15 @@ func decodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	return value
 }
 
-func createTestProject(t *testing.T, handler http.Handler, key string) {
+// createTestProject creates each project a test writes, as a person.
+func createTestProject(t *testing.T, handler http.Handler, keys ...string) {
 	t.Helper()
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": key, "name": key,
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	for _, key := range keys {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": key, "name": key,
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -307,7 +325,7 @@ func putSource(t *testing.T, handler http.Handler, project, repo, branch string)
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put %s source %s: status=%d body=%s", project, repo, saved.Code, saved.Body.String())
 	}
-	return decodeStrict[architectureSourceResponse](t, saved)
+	return decodeStrict[architectureSourceWrite](t, saved).architectureSourceResponse
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {
@@ -316,7 +334,7 @@ func syncSource(t *testing.T, handler http.Handler, project, repo string) archit
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
-	return decodeStrict[architectureSourceResponse](t, synced)
+	return decodeStrict[architectureSourceWrite](t, synced).architectureSourceResponse
 }
 
 func syncSources(t *testing.T, handler http.Handler, project string) []architectureSourceResponse {
@@ -377,6 +395,7 @@ func sourceEvents(t *testing.T, database *store.Store) []string {
 // A project lists its sources in the order it added them; saving a repository it already has
 // changes that source's branch in place.
 func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
+	t.Parallel()
 	fake := twoSourceFake()
 	fake.installations["legion/arch"] = "write"
 	handler, database := newArchitectureSourceServer(t, fake)
@@ -391,7 +410,7 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("list for a project that does not exist: status=%d body=%s", absent.Code, absent.Body.String())
 	}
 
-	// The repository in the path is stored as repository mappings are: lowercase, .git trimmed.
+	// The repository in the path is stored as an issue's own repository is: lowercase, .git trimmed.
 	saved := putSource(t, handler, "CORE", "Legion/Arch.git", "main")
 	if got, want := saved.String(), "CORE legion/arch@main enabled=true commit=- error=- components=0"; got != want {
 		t.Fatalf("saved source = %s, want %s", got, want)
@@ -465,6 +484,7 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 // edges stay, and an issue attached to one of each keeps the removed one as unknown. The times
 // recorded for the removed components (component_facts) go with them; the other source's stay.
 func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
+	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
@@ -542,6 +562,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 // Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
 // and a bearer save or removal is attributed to the session its body names.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
+	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
 	createTestProject(t, handler, "CORE")
 	session := func(id string) map[string]string { return map[string]string{"kind": "session", "id": id} }
@@ -576,7 +597,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	if one.Code != http.StatusOK {
 		t.Fatalf("agent sync legion/arch: status=%d body=%s", one.Code, one.Body.String())
 	}
-	if got, want := decodeStrict[architectureSourceResponse](t, one).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
+	if got, want := decodeStrict[architectureSourceWrite](t, one).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
 		t.Fatalf("agent synced legion/arch = %s, want %s", got, want)
 	}
 	every := agentRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "agent-token")
@@ -608,6 +629,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 }
 
 func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"legion/noread": "none"}}
 	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
@@ -634,6 +656,7 @@ func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
 }
 
 func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "CORE")
 	response := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
@@ -644,6 +667,7 @@ func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
 }
 
 func TestArchitectureSourceInputValidation(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read", "mona-cat_octo/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"mona-cat_octo/arch": {commit: shaArch, files: archFiles()}},
@@ -667,6 +691,10 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 		"dot-dot after .git trim":  {"legion/...git", "main"},
 		"dot after .git trim":      {"legion/..git", "main"},
 		"empty after .git trim":    {"legion/.git", "main"},
+		// The stored form is held to the rule too: canonicalising trims one `.git`, and every
+		// later read trims another.
+		"empty after two .git trims":   {"acme/.git.git", "main"},
+		"dot-dot after two .git trims": {"acme/...git.git", "main"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", input.repo), map[string]string{"branch": input.branch}, "alice")
@@ -692,6 +720,12 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	if owner, name, err := parseSourceRepo("/arch"); err == nil {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
+	// The parse trims the space around a repository before it reads it, as a deploy repository
+	// typed with a space after it carries. The negative control is a parse that reads the value
+	// untrimmed, which refuses it.
+	if owner, name, err := parseSourceRepo(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
+		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
+	}
 
 	// A managed user's login ends in `_<shortcode>`, and a source in such an account is saved
 	// under its lowercased owner like any other.
@@ -706,6 +740,7 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 }
 
 func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "write"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
@@ -731,6 +766,7 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 // A branch the repository does not have is refused before any write, as the sync would refuse it:
 // 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
 func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles(), branchMissing: true}},
@@ -756,6 +792,7 @@ func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 // Re-pointing a source at a branch the repository does not have is refused the same way, and the
 // stored source keeps its branch, its sync bookkeeping and its components.
 func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
@@ -795,6 +832,7 @@ func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 // repository, with no source row and no event; and re-pointing a saved source at one leaves the
 // source on its branch.
 func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
@@ -846,6 +884,7 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 // on the row, because the HTTP call itself succeeded and the previous projection stays up; a
 // credential or branch problem is 409. It imports its own source only.
 func TestArchitectureSourceSyncRoute(t *testing.T) {
+	t.Parallel()
 	fake := twoSourceFake()
 	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
@@ -873,7 +912,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
 	}
-	if got := decodeStrict[architectureSourceResponse](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+shaOne+" error=- components=2" || got.LastSyncAt == nil {
+	if got := decodeStrict[architectureSourceWrite](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+shaOne+" error=- components=2" || got.LastSyncAt == nil {
 		t.Fatalf("sync response: %s (last_sync_at %v)", got, got.LastSyncAt)
 	}
 	components := func() string {
@@ -946,6 +985,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 // row with its own outcome: one source's model error or access failure is on that row, and the
 // other source still imports.
 func TestArchitectureSourcesSyncEverySource(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "CORE")
 	for _, target := range []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/NOPE/architecture-sources/sync"} {
@@ -1027,6 +1067,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 // the next sync records a snapshot for the new branch's commit rather than
 // taking the unchanged-tree short-circuit against the old branch's import.
 func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},

@@ -10,10 +10,10 @@ import (
 )
 
 // A6's hold, read over the records the line is actually read over. An issue beneath an ancestor
-// the daemon has accepted waits at admitted until that ancestor closes: starting it would let
-// the ancestor merge a head that does not carry its work, which is the whole of the rule
-// release_children and rerun_child refuse under (CHILD_UNDER_ACCEPTED_PARENT) and the
-// child-status notice promises a person.
+// the daemon has accepted waits at admitted while that ancestor stands in retro or merging:
+// starting it would let the ancestor merge a head that does not carry its work, which is the
+// whole of the rule release_children and rerun_child refuse under (CHILD_UNDER_ACCEPTED_PARENT)
+// and the child-status notice tells the architect.
 //
 // The chain between the issue and that ancestor may hold a child that is already done. Every
 // caller of record.Waiting reads the project's live records (record.Store.LiveIssues), which
@@ -21,6 +21,7 @@ import (
 // (record.Store.TreeIssues, record.AcceptedAncestorOf) and see it. So the hold has to survive a
 // gap in the chain: an ancestor the walk cannot resolve is not an ancestor that is not there.
 func TestAnIssueBeneathAnAcceptedAncestorIsHeldThoughTheParentBetweenThemIsDone(t *testing.T) {
+	t.Parallel()
 	root, between, grandchild := "LEGION-10", "LEGION-11", "LEGION-12"
 	parentOfChild, parentOfGrandchild := root, between
 	// The root's own reviewed head is accepted and its merge awaited; the grandchild is the

@@ -12,9 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -64,6 +67,7 @@ var fileless = []runtime.Variant{
 // over the same two arms carrying no file, which names nothing in a pane: that is the pane every
 // deployment built before this release.
 func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		memory config.Memory
@@ -76,7 +80,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 		{"no block", config.Memory{}, fileless},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", quietLogger()).ExperimentVariants
+			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", tmuxReads{}, quietLogger()).ExperimentVariants
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("tmux ExperimentVariants = %v, want %v", got, tc.want)
 			}
@@ -87,6 +91,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 // The Sandbox runtime is handed the same list on the same rule, since a pod's role of a unit
 // drawn into an arm names that arm's overlays whatever the project's mode is now.
 func TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		memory config.Memory
@@ -101,7 +106,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 			cfg.Projects = map[string]config.Project{cfg.Project: config.Project{Memory: tc.memory}}
-			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, cfg.Project, "", lookup(nil), quietLogger())
+			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, cfg.Project, sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
@@ -185,6 +190,7 @@ func inMemory(spec runtime.SpawnSpec, instructions string) bool {
 // daemon materialized at boot, after the deployment's own. A role of a tree with no group, and
 // the daemon's controller, carry neither.
 func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
+	t.Parallel()
 	const instructions = "/state/memory-instructions.md"
 	s := memorySpecs(t, instructions)
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
@@ -217,6 +223,7 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 // Only taking the arm out of the file takes the files away (dispatch://INFRA-990's spec: every
 // tree keeps its group for its life; INFRA-1101's R3 and R6).
 func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
+	t.Parallel()
 	const instructions = "/state/memory-instructions.md"
 	// The mode reaches no launch at all, so the one builder serves every mode; what the tmux and
 	// Sandbox options hand over at off is the two tables above.
@@ -237,6 +244,7 @@ func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
 // appended to their prompt. A reader that cannot answer refuses the launch rather than running
 // the tree in no arm at all.
 func TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses(t *testing.T) {
+	t.Parallel()
 	on := memorySpecs(t, "")
 	spec := memorySpawn(t, on, "LEGION-1", "LEGION-2", claim.RoleTester)
 	if !inMemory(spec, "") {
@@ -264,6 +272,7 @@ func TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses(t *testing
 // already drawn into the memory group names those overlays under any mode, so an unreadable one
 // would stop its roles at off as surely as at on. A project with no overlays has none to read.
 func TestMemoryOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
+	t.Parallel()
 	want := "projects.test.memory.config_files names /etc/legion-memory/absent.yml, which a memory-group role's Oh My Pi could not read: "
 	for _, mode := range []config.ExperimentMode{config.ExperimentOn, config.ExperimentRandom, config.ExperimentOff, ""} {
 		cfg := memoryConfig(config.Memory{Mode: mode, ConfigFiles: []string{"/etc/legion-memory/absent.yml"}})
@@ -287,6 +296,7 @@ func TestMemoryOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 // already drawn into the memory group starts on it. A project with no overlays is probed as it
 // was before the block existed.
 func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
 	// The stub refuses exactly the pair: a value naming both the controller's file and a memory
@@ -294,7 +304,7 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 	script := "#!/bin/sh\ncase \"$PI_CONFIG_FILES\" in *controller.yml*memory.yml*)\n" +
 		"  echo \"error: Failed to parse config overlay $PI_CONFIG_FILES: SyntaxError\" >&2; exit 1;; esac\n" +
 		"echo '{\"value\": false}'\n"
-	if err := os.WriteFile(omp, []byte(script), 0o755); err != nil {
+	if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	controller, memory := filepath.Join(dir, "controller.yml"), filepath.Join(dir, "memory.yml")
@@ -303,7 +313,7 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{
 		Project:         "test",
 		Runtime:         config.Runtime{Name: "tmux"},

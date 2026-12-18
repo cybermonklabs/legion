@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { isText } from "../../api/artifact-version";
+import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   borderDefault,
   dangerText,
@@ -13,7 +14,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
@@ -26,8 +27,8 @@ import {
 } from "./ArtifactHeader";
 
 // A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
-// text diff — this is what a document's From/To compare falls back to when either side lacks
-// text content.
+// text diff. A document's compare diffs two texts and nothing else: a side that holds none says
+// it could not be loaded (`ArtifactDetails`).
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
   const identical = before.size === after.size && before.sha256 === after.sha256;
 
@@ -62,7 +63,9 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   );
 }
 
-/** One side of the From/To compare: a labelled picker over every version, newest first. */
+/** One side of the From/To compare: a list of every version, newest first, whose text box
+ *  narrows them. The word over it is for the eye: the trigger is named for the whole side
+ *  (`Compare <name> from`), which is what a screen reader hears. */
 function CompareVersionSelect({
   ariaLabel,
   label,
@@ -76,22 +79,27 @@ function CompareVersionSelect({
   value: number | undefined;
   versions: readonly Version[];
 }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const labels = new Map(
+    versions.map((version) => [String(version.number), versionLabel(version)])
+  );
   return (
-    <label className={`text-xs font-medium ${textSecondaryOnSurface}`}>
-      {label}
-      <select
-        aria-label={ariaLabel}
-        className={`mt-1 block min-h-11 w-full rounded border px-2 py-2 text-sm ${inputClasses(true)}`}
-        onChange={(event) => onChange(Number(event.target.value))}
-        value={value}
-      >
-        {versions.map((version) => (
-          <option key={version.number} value={version.number}>
-            {versionLabel(version)}
-          </option>
-        ))}
-      </select>
-    </label>
+    <div className={`text-xs font-medium ${textSecondaryOnSurface}`}>
+      <span aria-hidden="true">{label}</span>
+      <MultiSelect
+        emptyMessage="No version matches that."
+        label={ariaLabel}
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={(number) => onChange(Number(number))}
+        open={open}
+        optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
+        options={versions.map((version) => String(version.number))}
+        searchLabel="Search versions"
+        triggerClassName={`mt-1 block min-h-11 w-full rounded border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
+        value={value === undefined ? undefined : String(value)}
+      />
+    </div>
   );
 }
 
@@ -125,6 +133,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
+  const compared = comparedTexts(beforeContent, afterContent);
 
   return (
     <div className="space-y-4">
@@ -201,15 +210,13 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 />
               </div>
               {artifact.kind === "doc" ? (
-                beforeContent.isError || afterContent.isError ? (
+                compared === "failed" ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-                ) : isText(beforeContent.data) && isText(afterContent.data) ? (
-                  <ChangeView
-                    after={afterContent.data.markdown}
-                    before={beforeContent.data.markdown}
-                  />
-                ) : (
+                ) : compared === "loading" ? (
                   <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+                ) : (
+                  // The exact characters a change swaps: the reading list's `change-view-diff`.
+                  <ChangeView after={compared.after} before={compared.before} />
                 )
               ) : beforeBlob !== undefined && afterBlob !== undefined ? (
                 <BlobVersionComparison after={afterBlob} before={beforeBlob} />

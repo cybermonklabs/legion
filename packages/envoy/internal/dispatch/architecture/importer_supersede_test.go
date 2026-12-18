@@ -2,10 +2,6 @@ package architecture
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // reSaveSource runs the settings PUT's own upsert (api/architecture_source.go's
@@ -75,6 +73,7 @@ var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id"
 // record the older head it read before both of those writes: the row, the components and the
 // events must stay at the newer head.
 func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
+	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
 	branch.holdBlobs(commitOne)
 	a, b, database := twoProcesses(t, branch)
@@ -88,12 +87,7 @@ func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	reSaveSource(t, b)
 	branch.releaseHeld()
 
-	var answer syncAnswer
-	select {
-	case answer = <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the held sync did not end within 30s of its release")
-	}
+	answer := testwait.Receive(t, "the held sync to end once released", held)
 	if answer.err != nil {
 		t.Fatalf("the held sync: %v", answer.err)
 	}
@@ -131,16 +125,16 @@ func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 // architecture.sync_failed event, not one per sync. The second sync runs after a minute has passed
 // on the database's clock (the recorded limit's end moved one minute closer), as a later tick does.
 func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	_, database := newImporterFixture(t, fake)
 
 	limits := ratelimit.New(database.Pool)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	pemText, err := fixtureKeyPEM()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	server := httptest.NewServer(fake.handler())
 	t.Cleanup(server.Close)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}, server.URL, githubapp.WithLimits(limits))
@@ -190,6 +184,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 // on the flight's retry, records succeeded with no cause: the flight asks again, so the last try
 // that reached GitHub counts, and the superseded try's failures are dropped (githubreads.Hold).
 func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testing.T) {
+	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
 	branch.holdNextHeadLookupAnswering(http.StatusServiceUnavailable)
 	importer, other, database := twoProcesses(t, branch)
@@ -205,11 +200,7 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 	branch.waitHeld(t)
 	reSaveSource(t, other)
 	branch.releaseHeld()
-	select {
-	case <-passed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the leased import pass did not end within 30s")
-	}
+	testwait.Receive(t, "the leased import pass to end", passed)
 
 	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].cause != "" {
 		t.Fatalf("the pass whose superseded try met a 503 and whose retry read the source recorded %+v, want one succeeded %s attempt with no cause",
@@ -241,14 +232,17 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 // It is written, holding the row's lock, before the pass begins, so that load reads the row
 // without it, and it commits once the try's head lookup has arrived, after that load. The record
 // takes the row's lock (lockSourceRow), so it waits for the commit however late the commit comes,
-// and then finds the row written since the load.
+// and then finds the row written since the load. The flight's bound runs on the importer's clock
+// (Importer.Clock), a fake that the test moves past syncTimeout once the flight has armed it, so
+// the bound ends when the test says and not when the machine has waited it out.
 func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing(t *testing.T) {
-	previous := syncTimeout
-	syncTimeout = time.Second
-	t.Cleanup(func() { syncTimeout = previous })
+	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
 	branch.holdNextHeadLookup()
 	importer, other, database := twoProcesses(t, branch)
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	deadlines := clocktest.New(start)
+	importer.Clock = deadlines
 	pass, reads := leasedImports(t, importer, database)
 	save := beginReSave(t, other)
 
@@ -259,16 +253,15 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 	}()
 	// The first try loaded the row before its head lookup, so the save's commit once the lookup
 	// has arrived makes that try's record of its failure stale. The lookup is released only once
-	// the pass has ended, so GitHub answers it nothing within the flight's bound.
+	// the pass has ended, so GitHub answers it nothing within the flight's bound, which ends once
+	// the test moves the fake past it.
 	branch.waitHeld(t)
 	if err := save.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the settings save: %v", err)
 	}
-	select {
-	case <-passed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the leased import pass did not end within 30s")
-	}
+	deadlines.AwaitArmedAt(t, "the flight's deadline, syncTimeout after it began", start.Add(syncTimeout))
+	deadlines.Advance(syncTimeout)
+	testwait.Receive(t, "the leased import pass to end once the flight's deadline has passed", passed)
 	branch.releaseHeld()
 
 	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||

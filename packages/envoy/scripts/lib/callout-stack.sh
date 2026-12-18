@@ -4,7 +4,7 @@
 #
 # The NATS auth service's half of scripts/dev-stack.sh, in one place: the listener's machine id
 # and every broker's database URL, which every run uses, and what --callout adds. With the option
-# the hub runs behind the NATS auth service (internal/broker/natscallout), as the deployment's hub
+# the hub runs behind the NATS auth service (internal/cipher/natscallout), as the deployment's hub
 # does once its static users are gone: natsd runs with -callout-keys, so every client but the
 # service's own user is sent to the service, and the service runs in two brokers on the one
 # database, in one queue group, as two replicas do. The brokers admit a session by its broker
@@ -69,12 +69,12 @@ fi
 # seeds natsd made, the listener and Dispatch listed by account under their machine ids, and the
 # NATS audience their tokens carry.
 callout_monitor_url=""
-nats_monitor_in() { sed -n 's/.*Starting http monitor on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$1" | head -n1; }
+nats_monitor_in() { sed -n 's/.*Starting http monitor on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1; }
 callout_after_natsd() {
   [ "$CALLOUT" = true ] || return 0
-  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its monitor port' nats_monitor_in
+  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its monitor address' nats_monitor_in
   # shellcheck disable=SC2154 # await sets awaited
-  callout_monitor_url="http://127.0.0.1:$awaited"
+  callout_monitor_url="http://$awaited"
   echo "dev-stack: natsd monitor $callout_monitor_url" >&2
   callout_broker_env=(
     BROKER_NATS_URLS="$NATS_URL"
@@ -106,7 +106,7 @@ callout_after_first_broker() {
   callout_exports="
   export DEV_STACK_CALLOUT=1
   export NATS_AUTH=broker
-  export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$callout_listener_token
+  export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$(printf %q "$callout_listener_token")
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"
   export DEV_STACK_NATS_MONITOR_URL=$callout_monitor_url"

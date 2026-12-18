@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -33,8 +34,13 @@ import (
 // repositoriesGitHub answers for and testRepositories serves at main.
 const startedAgainRepo = "acme/widgets"
 
-// startedAgainDispatch is the Dispatch board the daemon of each subtest reads: the repository
-// mapping and the other calls every boot makes (servedBootCall), no issues listed, and every
+// productionLookWait bounds each wait of the production check's subtest: the check's opening at
+// the first read, the look's launch and the look's task. A look that never starts fails that
+// subtest in this bound, and spends none of the test binary's own.
+const productionLookWait = 30 * time.Second
+
+// startedAgainDispatch is the Dispatch board the daemon of each subtest reads: the calls every
+// boot makes (servedBootCall), no issues listed, and every
 // other call unavailable, as a Dispatch whose dependencies are down answers.
 //
 // It stands in for workflowConfig's board, which fails the test on a call it does not model.
@@ -46,8 +52,17 @@ const startedAgainRepo = "acme/widgets"
 // second row while one stands (workflow's correctStatuses).
 func startedAgainDispatch(t *testing.T, project string) string {
 	t.Helper()
+	return startedAgainDispatchShowing(t, project, &shownApprovals{})
+}
+
+// startedAgainDispatchShowing is startedAgainDispatch that answers the approval of each document
+// shown (shownApprovals), for a test whose gate the read before a start the design gate holds
+// reads.
+func startedAgainDispatchShowing(t *testing.T, project string, shown *shownApprovals) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case shown.serve(w, r):
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
@@ -102,6 +117,12 @@ func startedAgainGitHub(t *testing.T) string {
 // runtime that provisions each claim's workspace in the claim's own pod), with the board and the
 // GitHub above, a linger no tree of these subtests outlives, and the shipped production check
 // bound.
+//
+// The board refuses the boot catch-up's read of each root it holds, and the catch-up reads a
+// refused root three times before it skips it; at the production two seconds between reads
+// (catchUpRetryDelay) that cost each boot with two roots to catch up 8 s, every run of the
+// promotion subtest. The reads are a millisecond apart here: no subtest is about the catch-up,
+// which skips each root as it did, and holds none.
 func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
@@ -109,6 +130,10 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
+	o.catchUpRetry = time.Millisecond
+	// A start row that waited for a slot, or for its issue's branch row, runs at the outbox's next
+	// sweep once that slot or row frees, which at outboxLease is up to 30 s of the wall clock.
+	o.outboxSweep = time.Second
 	return pool, cfg, o, rt
 }
 
@@ -152,7 +177,7 @@ func stoppableWorker(cfg config.Config, project string, token claim.Token, tree,
 	now := time.Now().UTC()
 	return supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1,
 		State: supervise.StateWorking, Session: "ses_" + string(role), SessionFile: filepath.Join(cfg.StateDir, string(role)+".jsonl"),
-		PluginContract: api.DaemonAPIVersion, Locator: workingPane(token),
+		PluginContract: api.DaemonAPIVersion(), Locator: workingPane(token),
 		Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 1, PromptFailures: 2, PromptRetires: 1},
 		Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on.", Generation: 1, Phase: stands,
 			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}}
@@ -171,8 +196,8 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	}
 	defer st.Close()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		taken, err := records.Slots(ctx, tx)
@@ -210,13 +235,14 @@ func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string
 	t.Helper()
 	ctx := context.Background()
 	until := time.Now().Add(time.Hour)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus, issue.LingerUntil = phase.Done, "done", "done", &until
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus, issue.LingerUntil = "done", "done", &until
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("linger the tree of %s: %v", key, err)
 	}
@@ -288,6 +314,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 // starting this worker again, and the row is the whole of that start. That subtest makes those
 // passes and reads the row still there, and then reads it delivered.
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
 		pool, cfg, o, rt := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
@@ -301,7 +328,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		// The retro is the implementer's own phase, as implementing is, so the move back is one
 		// between two phases of one role: the worker the move starts is the worker the operator
-		// stopped (phase.RoleFor, TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase).
+		// stopped (recordtest.LineRole, TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase).
 		kept := stoppableWorker(cfg, project, implementer, root, root, claim.RoleImplementer, phase.Retro)
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Retro), kept)
 		writePrompt(t, cfg, implementer)
@@ -360,7 +387,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		// Both roots stand where a root's own architect works and no phase worker does: at
 		// admitted, before the first phase (record.AtWork), whose role is the architect
-		// (phase.RoleFor), which no pass starts a worker for. So the only worker of this
+		// (record.Issue.RunWorkerAt), which no pass starts a worker for. So the only worker of this
 		// fixture is the member's implementer.
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Admitted))
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, other, other, phase.Admitted))
@@ -374,27 +401,31 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// The tree closes and lingers, which is the state a re-admission takes a tree back from,
 		// and its members give their slots back.
 		lingerTree(t, pool, record.NewStore(), root)
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo below take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root)
 		passed(t, pool, "after the tree closed")
 		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
 			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
 		}
 
-		// Dispatch takes the tree back. Admission re-admits the root, promotes it into the free
-		// slot and writes the member's start as the one row every start of a phase worker is: it
-		// carries the phase's task and waits for the member's own slot, and so waits for the cap
-		// (admit's startMidPhaseMembers through workflow.StartOrOwe).
+		// Dispatch takes the tree back. Its fact records the re-admission; the daemon's next
+		// pass promotes the root into the free slot and writes the member's start as the one
+		// row every start of a phase worker is: it carries the phase's task and waits for the
+		// member's own slot (admit's startMidPhaseMembers through workflow.StartOrOwe).
 		engine := startedAgainEngine(cfg)
 		handlers := []intake.Handler{engine, admit.New(record.NewStore(), engine, cfg.AdmissionCap, cfg.Project, quietLogger())}
-		applyFact(t, pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
-			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...)
+		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
+			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...); err != nil {
+			t.Fatalf("apply the root's re-admission: %v", err)
+		}
 		// The row the promotion wrote, spelled as startRowsOf spells a start row: the
 		// implementer's, in the phase the member stands in, waiting for the member's own
 		// admission slot.
 		const owed = "implementer implementing needsSlot=true"
-		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
-			t.Fatalf("after the re-admission %s owes the start rows %v, want %q among them: the promotion writes the member's start as the row that carries its task",
-				member, rows, owed)
-		}
+		testwait.Eventually(t, "the live daemon's promotion to queue the member's start", func() bool {
+			return slices.Contains(startRowsOf(t, pool, member), owed)
+		})
 
 		// Three passes over what the re-admission left, with the member's claim still retired and
 		// its row still waiting for a slot: that is the state the stop rule weighs, and the row
@@ -419,52 +450,90 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
-		// The role the project's production check is worked by is the role this subtest stops.
-		cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
-		project, err := claim.ProjectToken(cfg.Project)
-		if err != nil {
-			t.Fatal(err)
+		// Both rows of a stopped worker's stored confirmation:
+		//
+		//   - stored confirmation without a recorded result (Ran: false, the upgrade-restart row
+		//     every claim holds at the first restart onto this release): RequestStop takes the
+		//     doubtful confirmation back and keeps the testing task unconfirmed on the retired
+		//     claim, and once the merge leaves testing the look's start drops that left-phase task
+		//     in queue and delivers the look's task.
+		//   - stored confirmation with a recorded result (Ran: true): the stored result backs the
+		//     confirmation, so RequestStop retires the testing task at the stop, and the look's
+		//     start delivers the look's task to a claim holding none.
+		for _, tc := range []struct {
+			name string
+			ran  bool
+		}{
+			{name: "stored confirmation without a recorded result", ran: false},
+			{name: "stored confirmation with a recorded result", ran: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool, cfg, o, rt := startedAgainDaemon(t)
+				// The role the project's production check is worked by is the role this subtest stops.
+				cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
+				project, err := claim.ProjectToken(cfg.Project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root := cfg.Project + "-1"
+				tester, err := claim.NewToken(project, root, claim.RoleTester)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kept := stoppableWorker(cfg, project, tester, root, root, claim.RoleTester, phase.Testing)
+				kept.Pending.Ran = tc.ran
+				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
+				writePrompt(t, cfg, tester)
+				seedMergeablePullRequest(t, pool, root)
+				d := startDaemon(t, cfg, o)
+
+				before := stopTheWorker(t, pool, rt, d, root, tester)
+				stoppedPending := storedClaim(t, cfg, tester).Pending
+				if tc.ran {
+					if stoppedPending != nil {
+						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
+					}
+				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
+					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
+				}
+
+				// The issue reaches the phase a merge is taken from, as the rest of its run would leave
+				// it, and GitHub reports the merge. The merge stands the issue in verifying, and the
+				// first read of its checks after it, which the outbox makes and this applies as it would,
+				// opens the production check (workflow's openCheckAtRead). A merge of an issue already
+				// done is taken from no phase and opens no check, so this is not finish's done. Each wait
+				// on the check and its look has its own bound, productionLookWait, and not only the test
+				// binary's deadline: a look that never starts fails this subtest alone, and no later test
+				// of the binary.
+				mergingPhase(t, pool, root)
+				engine := startedAgainEngine(cfg)
+				applyFact(t, pool, "api", "merged:"+root, intake.PullRequestMerged{Repo: startedAgainRepo, Number: 42,
+					MergeSHA: "0bada55e0bada55e0bada55e0bada55e0bada55e"}, engine)
+				applyFact(t, pool, "outbox", "read:"+root, intake.CloseChecksRead{Issue: root, Generation: 1, ReadAt: time.Now().Add(time.Second),
+					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root}}}, engine)
+				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the first read after the merge to open "+root+"'s production check", func() bool {
+					var open bool
+					if err := pool.QueryRow(context.Background(),
+						`select exists (select 1 from production_checks where issue = $1)`, root).Scan(&open); err != nil {
+						t.Fatalf("read whether %s has a production check: %v", root, err)
+					}
+					return open
+				})
+				if check := readProductionCheck(t, pool, record.NewStore(), root); check.Role != claim.RoleTester || check.Looks != 1 || !check.LookOpen {
+					t.Fatalf("the check the merge opened is %+v, want look 1 open for the %s, the role the project checks production with", check, claim.RoleTester)
+				}
+
+				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the first look of "+root+"'s production check to launch "+string(tester)+" again", func() bool {
+					return len(launchesOf(rt, kept.Token)) > before
+				})
+				startedAgain(t, cfg, rt, kept, before, "the first look of the production check the merge opened")
+
+				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the look's task to reach "+string(tester), func() bool {
+					pending := storedClaim(t, cfg, tester).Pending
+					return pending != nil && pending.CheckLook.Look == 1
+				})
+			})
 		}
-		root := cfg.Project + "-1"
-		tester, err := claim.NewToken(project, root, claim.RoleTester)
-		if err != nil {
-			t.Fatal(err)
-		}
-		kept := stoppableWorker(cfg, project, tester, root, root, claim.RoleTester, phase.Testing)
-		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
-		writePrompt(t, cfg, tester)
-		seedMergeablePullRequest(t, pool, root)
-		d := startDaemon(t, cfg, o)
-
-		before := stopTheWorker(t, pool, rt, d, root, tester)
-
-		// The issue reaches the one phase a merge closes it from, as the rest of its run would
-		// leave it, and GitHub reports the merge. On this release that phase is merging, which
-		// the merger holds until its merge closes the issue (dispatch://INFRA-714 R2), so this
-		// is not finish's done: a merge of an issue already done closes nothing and opens no
-		// check.
-		mergingPhase(t, pool, root)
-		applyFact(t, pool, "api", "merged:"+root, intake.PullRequestMerged{Repo: startedAgainRepo, Number: 42,
-			MergeSHA: "0bada55e0bada55e0bada55e0bada55e0bada55e"}, startedAgainEngine(cfg))
-		testwait.Eventually(t, "the merge to open "+root+"'s production check", func() bool {
-			var open bool
-			if err := pool.QueryRow(context.Background(),
-				`select exists (select 1 from production_checks where issue = $1)`, root).Scan(&open); err != nil {
-				t.Fatalf("read whether %s has a production check: %v", root, err)
-			}
-			return open
-		})
-		if check := readProductionCheck(t, pool, record.NewStore(), root); check.Role != claim.RoleTester || check.Looks != 1 || !check.LookOpen {
-			t.Fatalf("the check the merge opened is %+v, want look 1 open for the %s, the role the project checks production with", check, claim.RoleTester)
-		}
-
-		startedAgain(t, cfg, rt, kept, before, "the first look of the production check the merge opened")
-
-		testwait.Eventually(t, "the look's task to reach "+string(tester), func() bool {
-			pending := storedClaim(t, cfg, tester).Pending
-			return pending != nil && pending.CheckLook.Look == 1
-		})
 	})
 }
 
@@ -474,7 +543,7 @@ func seedMergeablePullRequest(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
 			Repo: startedAgainRepo, Number: 42, Branch: "legion/" + issue, HeadSHA: "head", Failing: []string{}})
 	}); err != nil {
@@ -488,13 +557,14 @@ func mergingPhase(t *testing.T, pool *store.Pool, key string) {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus = "retro", "retro"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Merging)
+		return err
 	}); err != nil {
 		t.Fatalf("put %s in merging: %v", key, err)
 	}

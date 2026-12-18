@@ -3,6 +3,10 @@ package cistore
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -17,7 +21,7 @@ func mkChecks(spec map[string][2]string) map[string]Check {
 
 func renderOrFail(t *testing.T, s State) (string, Summary) {
 	t.Helper()
-	sum := renderSummary(s)
+	sum := SummaryOf(s)
 	raw, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatalf("marshal summary: %v", err)
@@ -72,9 +76,9 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertGroup(t, "passed", sum.Passed, []string{"classify", "review"})
+	assertGroup(t, "passed", sum.Passed, []string{"classify"})
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
-	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint"})
+	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint", "review"})
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
@@ -86,7 +90,7 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 			"lint":  {CheckRunID: 901, Status: "in_progress"},
 		},
 	})
-	want := []CheckRunRef{{Name: "build", ID: 900}, {Name: "lint", ID: 901}, {Name: "test", ID: 1024}}
+	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901}, {Name: "test", ID: 1024, Conclusion: "success"}}
 	if len(sum.CheckRuns) != len(want) {
 		t.Fatalf("check_runs = %+v, want %+v", sum.CheckRuns, want)
 	}
@@ -94,6 +98,88 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 		if sum.CheckRuns[i] != want[i] {
 			t.Fatalf("check_runs[%d] = %+v, want %+v", i, sum.CheckRuns[i], want[i])
 		}
+	}
+}
+
+// Each check the settlement lists in check_runs carries GitHub's own conclusion word of its run,
+// as the record holds it, so a consumer names a timed-out check timed_out rather than by the
+// group the listener puts it in; a completed check whose record holds no conclusion carries no
+// conclusion key at all, read from the marshalled bytes rather than the struct.
+func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
+	words := []string{"neutral", "timed_out", "skipped", "success", "failure", "action_required", "startup_failure", "stale", "cancelled"}
+	checks := map[string]Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
+	for i, word := range words {
+		checks["check-"+word] = Check{CheckRunID: checkRunID(101 + i), Status: "completed", Conclusion: word}
+	}
+	raw, _ := renderOrFail(t, State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: checks})
+	var payload struct {
+		CheckRuns []map[string]json.RawMessage `json:"check_runs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("decode rendered summary: %v", err)
+	}
+	got := map[string]map[string]json.RawMessage{}
+	for _, entry := range payload.CheckRuns {
+		var name string
+		if err := json.Unmarshal(entry["name"], &name); err != nil {
+			t.Fatalf("decode a check_runs entry's name: %v in %s", err, raw)
+		}
+		got[name] = entry
+	}
+	if len(got) != len(checks) {
+		t.Fatalf("check_runs names %d checks, want %d: %s", len(got), len(checks), raw)
+	}
+	for _, word := range words {
+		if conclusion := string(got["check-"+word]["conclusion"]); conclusion != `"`+word+`"` {
+			t.Errorf("check-%s carries conclusion %s, want %q", word, conclusion, word)
+		}
+	}
+	if conclusion, ok := got["unconcluded"]["conclusion"]; ok {
+		t.Errorf("the check with no conclusion carries conclusion %s, want no conclusion key: %s", conclusion, raw)
+	}
+}
+
+// Each check_runs entry carries the id of the App that posted its run, as a number, where the
+// record names one; a record that names none, or one that is no App id, writes no app_id key,
+// read from the marshalled bytes. The App is no part of the snapshot, so a record that differs from
+// another by an App alone settles in the same snapshot.
+func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
+	t.Parallel()
+	checks := map[string]Check{
+		"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
+		"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
+		"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
+		"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
+		"word":    {CheckRunID: 5, Status: "completed", Conclusion: "success", AppID: "app"},
+	}
+	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: checks}
+	raw, sum := renderOrFail(t, state)
+	var payload struct {
+		CheckRuns []map[string]json.RawMessage `json:"check_runs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("decode rendered summary: %v", err)
+	}
+	apps := map[string]string{}
+	for _, entry := range payload.CheckRuns {
+		var name string
+		if err := json.Unmarshal(entry["name"], &name); err != nil {
+			t.Fatalf("decode a check_runs entry's name: %v in %s", err, raw)
+		}
+		if app, ok := entry["app_id"]; ok {
+			apps[name] = string(app)
+		}
+	}
+	if want := map[string]string{"actions": "15368"}; !maps.Equal(apps, want) {
+		t.Fatalf("check_runs carry the app_id keys %v, want %v: %s", apps, want, raw)
+	}
+	without := state
+	without.Checks = maps.Clone(checks)
+	actions := without.Checks["actions"]
+	actions.AppID = ""
+	without.Checks["actions"] = actions
+	if other := SummaryOf(without); other.Snapshot != sum.Snapshot {
+		t.Fatalf("a record that differs by an App alone settles in the snapshot %s, want %s", other.Snapshot, sum.Snapshot)
 	}
 }
 
@@ -192,6 +278,10 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 
+// TestClassify holds each conclusion of a completed check to its class's group in the one table
+// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
+// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
+// head.
 func TestClassify(t *testing.T) {
 	cases := []struct {
 		status, conclusion string
@@ -204,9 +294,12 @@ func TestClassify(t *testing.T) {
 		{"completed", "startup_failure", catFailed},
 		{"completed", "stale", catFailed},
 		{"completed", "success", catPassed},
-		{"completed", "neutral", catPassed},
+		{"completed", "neutral", catSkipped},
 		{"completed", "skipped", catSkipped},
 		{"completed", "some_future_conclusion", catFailed},
+		{"completed", "", catRunning},
+		{"completed", "pending", catRunning},
+		{"completed", "waiting", catRunning},
 		{"in_progress", "", catRunning},
 		{"queued", "", catQueued},
 		{"waiting", "", catQueued},
@@ -266,4 +359,30 @@ func TestRenderSummaryExample(t *testing.T) {
 	var pretty bytes.Buffer
 	_ = json.Indent(&pretty, []byte(raw), "", "  ")
 	t.Logf("EXAMPLE checks notification:\n%s", pretty.String())
+}
+
+func TestFailedChecksMatchesTheSummary(t *testing.T) {
+	t.Parallel()
+	s := State{Checks: map[string]Check{}, Statuses: map[string]Status{"legacy": {State: "failure"}, "ok": {State: "success"}, "error": {State: "error"}}}
+	for i := range 150 {
+		s.Checks[fmt.Sprintf("check-%03d", i)] = Check{Status: "completed", Conclusion: "success"}
+	}
+	s.Checks["check-149"] = Check{Status: "completed", Conclusion: "failure"}
+	s.Checks["check-148"] = Check{Status: "completed", Conclusion: "cancelled"}
+	s.Checks["check-147"] = Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
+	want := []string{"check-148", "check-149", "error", "legacy", "timeout"}
+	if got := SummaryOf(s).FailedChecks(); !slices.Equal(got, want) {
+		t.Fatalf("FailedChecks = %v, want %v", got, want)
+	}
+	sum := SummaryOf(s)
+	fromSummary := append(slices.Clone(sum.Failed.Checks), sum.Cancelled.Checks...)
+	for _, status := range sum.Statuses {
+		if status.State == "failure" || status.State == "error" {
+			fromSummary = append(fromSummary, status.Context)
+		}
+	}
+	sort.Strings(fromSummary)
+	if !slices.Equal(fromSummary, want) {
+		t.Fatalf("summary failures = %v, want %v", fromSummary, want)
+	}
 }

@@ -1,4 +1,15 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { useFollowing } from "./slots/following";
 
 /**
  * The slot a page fills in the shell's margin.
@@ -27,6 +38,9 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
  *  handing it to a margin that is not there. */
 const MarginDrawsSlotContext = createContext(false);
 
+/** An explicit reader command, or a change observed from an owner or an address. */
+export type MarginDrawerCause = "reader" | "automatic";
+
 /**
  * The margin as a drawer: on the issue page the panel opens over the right of the page, the
  * Details drawer, instead of keeping a column of its own, so the page's own column is the window
@@ -35,11 +49,13 @@ const MarginDrawsSlotContext = createContext(false);
  * wherever the margin is a column, which is every other page.
  */
 export interface MarginDrawer {
+  /** The live explicit-close choice of this following, including before the page's read answers. */
+  readonly closedByReader: () => boolean;
   readonly open: boolean;
   /** The new page's words and its address rule, where its root has set them (`setPage`):
    *  undefined until then, and on every page that is not the new one. */
   readonly page?: MarginDrawerPage;
-  readonly setOpen: (open: boolean) => void;
+  readonly setOpen: (open: boolean, cause: MarginDrawerCause) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
   readonly setPage: (page: MarginDrawerPage | undefined) => void;
 }
@@ -53,6 +69,12 @@ export interface MarginDrawer {
 export interface MarginDrawerPage {
   /** The attributes that mark the drawer's own words as the page's own. */
   readonly chrome: Readonly<Record<string, string>>;
+  /** Asks the drawer's next open from the phone's width up to leave the focus where it is rather
+   *  than put it on the drawer's Close: the new page's Details control calls it right before
+   *  `setOpen(true)`, since Details follows the focus there and the node the reader stands on
+   *  keeps it (`IssueIdentityRow.tsx`). Consumed once by `takesLeaveFocus`, and cleared when the
+   *  drawer closes so an unconsumed request never reaches a later open. */
+  readonly leaveFocusOnNextOpen: () => void;
   /** The item the address names, by its id, and whether it stands beside the document the
    *  address opens (`?mark=`, or an item at a pinned version) rather than as a node of the
    *  outline; `undefined` where the address names no item. */
@@ -61,8 +83,52 @@ export interface MarginDrawerPage {
     readonly pathname: string;
     readonly search: string;
   }) => { readonly besideDocument: boolean; readonly id: string } | undefined;
+  /** Reads and clears whether the drawer's open asked to leave the focus where it is
+   *  (`leaveFocusOnNextOpen`). False, the drawer puts the focus on its Close, as on `main`
+   *  (#4189); the drawer's `page` itself is absent on every page but the new one, so those pages
+   *  focus Close too. */
+  readonly takesLeaveFocus: () => boolean;
   /** The drawer's head words: its name, and the name of the control that closes it. */
   readonly words: { readonly close: string; readonly details: string };
+}
+
+/**
+ * The shell's drawer state, above the lazy page and its issue read. Only the current following's
+ * reader-close choice is kept; an automatic continuation shares it, and a new following resets
+ * it. Owner invalidation closes the drawer without recording a reader close.
+ */
+export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
+  const following = useFollowing();
+  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
+  if (openedFor !== undefined && openedFor !== owner) setOpenedFor(undefined);
+  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
+  const readerClose = useRef<{
+    closed: boolean;
+    following: string;
+    owner: string | undefined;
+  } | null>(null);
+  if (readerClose.current === null) readerClose.current = { closed: false, following, owner };
+  const visit = readerClose.current;
+  if (visit.following !== following) {
+    visit.following = following;
+    visit.closed = false;
+  }
+  visit.owner = owner;
+  return useMemo(
+    () => ({
+      closedByReader: () => visit.following === following && visit.closed,
+      open: openedFor !== undefined && openedFor === owner,
+      page,
+      setOpen: (open: boolean, cause: MarginDrawerCause) => {
+        if (visit.following !== following || visit.owner !== owner) return;
+        if (cause === "automatic" && open && visit.closed) return;
+        if (cause === "reader") visit.closed = !open;
+        setOpenedFor(open ? owner : undefined);
+      },
+      setPage,
+    }),
+    [following, openedFor, owner, page, visit]
+  );
 }
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command gets `dispatch spec-source --action add|list|remove`, which names,
+  lists and removes the spec sources of a project: the repositories whose approved spec it holds.
+time: 2026-11-30T06:17:25Z
+custom:
+    Issue: pr6380

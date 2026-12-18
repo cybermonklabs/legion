@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // twoExperiments are two experiments declared under the `experiments` key, each with one arm that
@@ -36,6 +38,7 @@ func twoExperiments(alpha, beta string) []config.Experiment {
 // the refusal names the arm's own key. An arm that names no overlay adds no value, since its
 // panes start on the role's own files.
 func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
 	// The stub refuses two shapes: any value naming both arms' overlays, which no pane is ever
@@ -45,7 +48,7 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 		"case \"$PI_CONFIG_FILES\" in *tester.yml*beta.yml*)\n" +
 		"  echo \"error: Failed to parse config overlay $PI_CONFIG_FILES: SyntaxError\" >&2; exit 1;; esac\n" +
 		"echo '{\"value\": false}'\n"
-	if err := os.WriteFile(omp, []byte(script), 0o755); err != nil {
+	if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	tester, alpha, beta := filepath.Join(dir, "tester.yml"), filepath.Join(dir, "alpha.yml"), filepath.Join(dir, "beta.yml")
@@ -54,7 +57,7 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{
 		Project: "test",
 		Runtime: config.Runtime{Name: "tmux"},
@@ -83,6 +86,7 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 // The boot read of a declared arm's overlays refuses a file no pane could read, naming the arm's
 // own key under the `experiments` key and the file, as it does for the `memory` block's own.
 func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		Project: "test",
 		Runtime: config.Runtime{Name: "tmux"},
@@ -109,6 +113,7 @@ func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 // recovers the panic that read makes — without it the first half would pass over a reader that
 // never queries at all.
 func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
+	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"
 	declared := config.Project{}.ExperimentsDeclared("projects.test")
 	if len(declared) != 1 || declared[0].Name != config.MemoryExperimentName {
@@ -138,6 +143,7 @@ func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 // arm throughout: the same record answers every role. An experiment that names no roles reaches
 // every role, as it did before the key existed.
 func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
+	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"
 	recorded := map[string][]record.Assignment{tree: {{Experiment: "cheaper-model", Variant: "open"}}}
 	declare := func(roles []claim.Role) []config.Experiment {

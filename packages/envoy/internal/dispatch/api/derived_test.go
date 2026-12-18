@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A write phase is one batch (store.WriteBatch), so a value a statement used to read back from
@@ -22,10 +24,10 @@ func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		return service
 	})
-	return withDeadline(handler), database
+	return withDeadline(t, handler), database
 }
 
 // A message is inserted in the batch that appends its event, so the message the route answers and
@@ -34,6 +36,7 @@ func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 // spelled it in; its author as the jsonb column decodes. Each equals the stored row, as it did when
 // the route read the row back from the insert.
 func TestDerivedMessageIsTheStoredRow(t *testing.T) {
+	t.Parallel()
 	handler, database := derivedHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Derived message", "A spec")
 	path := "/api/v1/issues/" + issue.Key + "/messages"
@@ -81,6 +84,7 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 // in the read phase rather than returned by the update, on the row and on the ask.edited event's
 // copy of the row alike.
 func TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt(t *testing.T) {
+	t.Parallel()
 	handler, database := derivedHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Derived approval move", "A spec")
 	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
@@ -128,6 +132,7 @@ func TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt(t *testing.T) {
 // phase's batch (docs.QueueReview): the update names the event the statements before it appended
 // (store.LatestEventID), so the row's event_seq is that artifact.approved event's sequence.
 func TestDerivedReviewEventSeqIsItsEventsSequence(t *testing.T) {
+	t.Parallel()
 	handler, database := derivedHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Derived review", "A spec")
 	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{

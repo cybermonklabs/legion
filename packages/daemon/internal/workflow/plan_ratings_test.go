@@ -6,52 +6,44 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // todaysDefaultSteps is the five steps of today's default plan, typed here rather than read from
-// DefaultSteps: this file is the oracle of what that list is, so a change of the production list
-// fails here instead of following it.
+// the production list: this file is the oracle of what that list is, so a change of the production
+// list fails here instead of following it.
 var todaysDefaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
-// The place of a phase's step is read from the steps, never stated: a list without the tester shows
-// it, since the place logic takes the steps as a parameter: the reviewer moves up to place 3, and
-// testing runs no step of that list. Today's places, each with its role and type, are held by
-// TestStepOfIsTodaysSequence (steps_test.go), which stepOf answers from DefaultSteps. Nothing global
-// is swapped: DefaultSteps answers a fresh copy, so a caller that changes the slice it got changes
-// no later answer.
-func TestStepOfReadsTheDefaultSteps(t *testing.T) {
-	if steps, want := DefaultSteps(), todaysDefaultSteps; !slices.Equal(steps, want) {
-		t.Fatalf("DefaultSteps() = %q, want %q", steps, want)
+// A run with no plan rows walks today's default steps as the task default's (todaysWalk), and its
+// plan node names them, whatever the configured project's default steps say: a project's
+// `default_steps` read later by the loader does not reach them. Today's places, each with its role
+// and type, are held by TestStepOfIsTodaysSequence (steps_test.go). Nothing global is swapped:
+// RunsByDefault answers a fresh copy, so a caller that changes the slice it got changes no later
+// answer.
+func TestARunWithNoPlanRowsWalksTodaysDefaultSteps(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Generation: 1}
+	if node := planNode(issue, []Walk{todaysWalk()}); len(node.Tasks) != 1 || node.Tasks[0].ID != "default" || !slices.Equal(node.Tasks[0].Steps, todaysDefaultSteps) ||
+		node.Source != record.PlanSourceDefault || node.PlanDocument != nil {
+		t.Fatalf("the plan node of a run with no plan rows = %+v, want the task default of %q from the source default", node, todaysDefaultSteps)
+	}
+	if !slices.Equal(todaysWalk().Line, phase.Order) {
+		t.Fatalf("today's walk runs %v, want today's line %v", todaysWalk().Line, phase.Order)
 	}
 
-	withoutTester := slices.DeleteFunc(DefaultSteps(), func(step string) bool { return step == "tester" })
-	if place, role, typ, ok := stepIn(withoutTester, phase.Reviewing); !ok || place.Place != 3 || role != "reviewer" || typ != "review" {
-		t.Errorf("the reviewing step of %q = %+v, role %q, type %q, ok %v; want place 3 under the reviewer, of type review",
-			withoutTester, place, role, typ, ok)
-	}
-	if place, role, _, ok := stepIn(withoutTester, phase.Testing); ok {
-		t.Errorf("the testing step of %q = %+v, role %q; want none, since no step of that list is the tester's", withoutTester, place, role)
-	}
-	// A retro and a merge are no step of any list: the kind tells them apart, at place 0.
-	for at, kind := range map[phase.Phase]string{phase.Retro: "retro", phase.Merging: "merge"} {
-		if place, _, _, ok := stepIn(nil, at); !ok || place != (record.StepPlace{Task: "default", Kind: kind}) {
-			t.Errorf("the %s step of no list = %+v, ok %v; want kind %s at place 0", at, place, ok, kind)
-		}
-	}
-
-	changed := DefaultSteps()
-	changed[0] = "architect"
-	if again := DefaultSteps(); again[0] != "planner" {
-		t.Fatalf("DefaultSteps() after a caller changed its answer = %q, want a fresh copy starting with the planner", again)
+	changed := config.Project{}.RunsByDefault()
+	changed[0] = plan.Step{Role: "architect"}
+	if again := (config.Project{}).RunsByDefault(); again[0].Role != "planner" {
+		t.Fatalf("RunsByDefault() after a caller changed its answer = %q, want a fresh copy starting with the planner", plan.Words(again))
 	}
 }
 
@@ -70,12 +62,13 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 }
 
 // defaultPlanNamed is the default plan the test expects for the run named name ("<key>/<generation>")
-// at generation: the oracle of a plan record's id and body, computed apart from PlanID and
-// defaultPlan.
+// at generation, whose one task needs none: the oracle of a plan record's id and body, computed
+// apart from PlanID, defaultRows and planNode, which write the plan node of a run whose owner gave
+// no plan.
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
 	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps)}}}
+		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
 }
 
 // retroPlace is the place of an issue's retro, which no list of steps holds.
@@ -108,24 +101,25 @@ func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, 
 // the first, with run 2's generation and run 2's id, and the first stays as it was. A second
 // opening of that gate, by one more engine, writes no plan: the issue has left admitted.
 func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	engine := stepEngine(nil)
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect})
+	firstStep(t, pool, engine, root.Key)
 
 	first := defaultPlanNamed("LEGION-208/1", 1)
 	if plans := planWrites(t, pool, root.Key); len(plans) != 1 || !reflect.DeepEqual(plans[0], first) {
 		t.Fatalf("the move out of admitted wrote the plans %+v, want the one %+v", plans, first)
 	}
 
-	move(t, pool, engine, root.Key, TriggerPlannerCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 	if plans := planWrites(t, pool, root.Key); len(plans) != 1 {
 		t.Fatalf("the move out of planning left %d plan records, want the one the start wrote", len(plans))
 	}
 
 	readmitted := *issueRecord(t, pool, root.Key)
-	readmitted.Phase, readmitted.Generation = phase.Admitted, 2
-	seedIssue(t, pool, readmitted)
+	readmitted.Generation = 2
+	seedAt(t, pool, readmitted, phase.Admitted)
 	openTheGate := func() {
 		t.Helper()
 		engine := stepEngine(nil)
@@ -153,12 +147,13 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 // of the child's key and that run, so neither carries the other's id or the root's. Dispatch
 // refuses a plan id that belongs to another issue, so a plan named by the tree would be lost.
 func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	stepRoot(t, pool, phase.Implementing)
 	engine := stepEngine(nil)
 	for _, child := range []struct{ key, name string }{{"LEGION-210", "LEGION-210/3"}, {"LEGION-209", "LEGION-209/3"}} {
 		stepChild(t, pool, child.key, phase.Admitted, nil)
-		move(t, pool, engine, child.key, TriggerGateOpened, "", record.PhaseRow{Issue: child.key, Role: claim.RoleArchitect})
+		firstStep(t, pool, engine, child.key)
 		want := defaultPlanNamed(child.name, 3)
 		if plans := planWrites(t, pool, child.key); len(plans) != 1 || !reflect.DeepEqual(plans[0], want) {
 			t.Errorf("the start of %s's work wrote the plans %+v, want the one %+v, named by %s", child.key, plans, want, child.name)
@@ -179,6 +174,7 @@ func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
 // rated or not, writes none either. A plan is written at the start of a run's work alone, so a run
 // already working at the deploy finishes with no plan (its read shows the plan null).
 func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// rating is the completion's rating of the plan, nil for a retro that gives none.
@@ -190,11 +186,13 @@ func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Accepting)
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedAt(t, pool, root, phase.Accepting)
+			implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 			engine := stepEngine(nil)
-			move(t, pool, engine, root.Key, TriggerSignOff, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-				Claim: "implement-claim", Summary: "retro done", Commit: "head", PlanRating: tc.rating})
+				Claim: implementer, Summary: "retro done", Commit: "head", PlanRating: tc.rating})
 			assertPhase(t, pool, phase.Merging)
 
 			ends, rated := retroEndsAndRatings(t, pool, root.Key)
@@ -233,24 +231,26 @@ func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 // third, so the generation in each id is a number neither retro's count of starts is, and each
 // retro is completed by a new engine over the same store, as after a restart.
 func TestASecondRetroOfARunRatesItsOwnRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Accepting)
 	root.Generation = 3
-	seedIssue(t, pool, root)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedAt(t, pool, root, phase.Accepting)
+	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	retro := func(rating int, reason string) {
 		t.Helper()
 		engine := stepEngine(nil)
-		move(t, pool, engine, root.Key, TriggerSignOff, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 3, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: "implement-claim", Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: rating, Reason: reason}})
+			Claim: implementer, Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: rating, Reason: reason}})
 		assertPhase(t, pool, phase.Merging)
 	}
 	retro(2, "The plan put the tests after the review.")
 	engine := stepEngine(nil)
-	move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 	for _, trigger := range []TriggerKind{TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved} {
-		move(t, pool, engine, root.Key, trigger, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 	}
 	assertPhase(t, pool, phase.Accepting)
 	retro(4, "The plan left the migration to its last step.")
@@ -277,29 +277,37 @@ func TestASecondRetroOfARunRatesItsOwnRecord(t *testing.T) {
 // A retro already running when this release deployed started under the release before, which
 // counted no start, so the retro's place holds no count of starts. The daemon's boot opens it as a
 // run of its own at the count 0 (record.Store.OpenUncountedStep), under the agent its start would
-// have named, the implementer's claim, and its completion ends that run (EndStepStart); the rating
+// have named, the implementer's claim, and its completion ends that run (record.Store.EndRun); the rating
 // the completion carries lands on that same record: the id of the run counted 0, the implementer's
 // agent, the rating and its reason. The retro writes no plan, which only the start of a run's work
 // writes.
 func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Retro)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1,
-		EntryRaisedAt: stepClock.Add(-time.Hour)})
+	// The retro's run started under the release before, which counted none of its starts: the
+	// issue stands at its retro on the default plan the upgrade gives it (seedAt), and the retro's
+	// place holds no run (startedUncounted).
+	seedAt(t, pool, root, phase.Retro)
+	startedUncounted(t, pool, root.Key, retroPlace)
+	// The release before raised the implementer's entry on its row, which this release neither
+	// writes (record.Store.PutPhase) nor reads for the retro's run, whose place holds none.
+	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	place := retroPlace
-	var before record.StepStart
+	var ran bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		before, err = record.NewStore().StepStarts(t.Context(), tx, root.Key, place)
+		_, ran, err = record.NewStore().LatestRun(t.Context(), tx, root.Key, place)
 		return err
 	})
-	if before != (record.StepStart{}) || len(stepWrites(t, pool, root.Key)) != 0 {
-		t.Fatalf("before its completion the retro's place holds %+v and the outbox the step writes %+v, want neither: the case is a retro begun before the deploy",
-			before, stepWrites(t, pool, root.Key))
+	if ran || len(stepWrites(t, pool, root.Key)) != 0 {
+		t.Fatalf("before its completion the retro's place holds a run (%t) and the outbox the step writes %+v, want neither: the case is a retro begun before the deploy",
+			ran, stepWrites(t, pool, root.Key))
 	}
 
 	applyRefusingNothing(t, pool, stepEngine(nil), intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-		Claim: "implement-claim", Summary: "retro done", Commit: "head",
+		Claim: implementer, Summary: "retro done", Commit: "head",
 		PlanRating: &record.PlanRating{Rating: 3, Reason: "The plan split the work where the review could see it."}})
 	assertPhase(t, pool, phase.Merging)
 

@@ -1,15 +1,11 @@
-import { ID_AMBIGUOUS, isIdPrefix } from "@legion/contracts";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError, type ErrorCandidate } from "../../api/client";
+import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
-import {
-  buildIssuePath,
-  type DispatchReferenceRoute,
-  documentItemPath,
-  type IssueRoute,
-} from "../refs/routes";
+import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
@@ -18,7 +14,8 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  * Where an item deep link lands.
  *
  * - `redirect` — the item lives beside a document (an anchored comment or ask, or an ask block),
- *   so its link opens that document with the thread in view.
+ *   so its link opens that document with the thread in view; or it belongs to another issue
+ *   (`owner`, that issue's key), so its link opens that issue's address of the item.
  * - `rewrite` — the address wrote the id short and it named one item: the page replaces the
  *   address with the whole id, and reads the item under that (`useItemLanding`).
  * - `ambiguous` — the address wrote the id short and it names several items, which the server
@@ -30,7 +27,7 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  */
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string }
+  | { kind: "redirect"; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
@@ -39,21 +36,6 @@ export type ItemLanding =
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
-}
-
-/** The items an `ID_AMBIGUOUS` refusal listed, or undefined for any other failure and for a
- *  refusal that listed none, which there is no list to show for. The code is what says the
- *  entries are these and not a duplicate check's issues (`ErrorCandidate`). */
-export function ambiguousItems(error: unknown): readonly IDCandidate[] | undefined {
-  if (!(error instanceof ApiError) || error.code !== ID_AMBIGUOUS) {
-    return undefined;
-  }
-  const items = error.candidates?.filter(isIDCandidate) ?? [];
-  return items.length === 0 ? undefined : items;
-}
-
-function isIDCandidate(candidate: ErrorCandidate): candidate is IDCandidate {
-  return "id" in candidate && "kind" in candidate;
 }
 
 /**
@@ -174,7 +156,11 @@ export function useItemLanding(
     // under an issue route at all.
     return item.issue_key === null
       ? { kind: "missing" }
-      : { kind: "redirect", to: buildIssuePath({ ...route, key: item.issue_key }) };
+      : {
+          kind: "redirect",
+          owner: item.issue_key,
+          to: buildIssuePath({ ...route, key: item.issue_key }),
+        };
   }
   if (route.kind === "message") {
     return { kind: "turn" };

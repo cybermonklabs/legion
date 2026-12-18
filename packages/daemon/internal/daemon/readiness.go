@@ -15,14 +15,12 @@ var readinessRetry = bootprobe.Retry{Initial: time.Second, Max: time.Minute}
 
 // readinessAttempt adapts attempt to bootprobe.Run's Outcome: passed, retried (with err's own
 // text as the Detail bootprobe.Run logs) when transient recognizes the failure, refused at once
-// otherwise. Each attempt runs on its own deadline, bound (bootTimeout for the boot's readiness,
-// appMintAttempt for its App and mapping reads), rather than the daemon's unbounded ctx — the
-// NATS dial (nats.go's own 2 s Timeout) and every Dispatch call (dispatch.requestTimeout, 10 s)
-// already bound themselves, but a context deadline also turns off jetstream's own 5 s default, so a
-// JetStream call that would otherwise have timed out at 5 s now waits up to bootTimeout (30 s)
-// before this package calls it refused — and a Postgres transaction that accepts a connection and
-// then stops answering, inside workflow.reconcile, would otherwise hang the boot forever with
-// nothing logged, since bootprobe.Run logs only once an attempt returns.
+// otherwise. Each attempt uses the bound its caller supplies. The first admission reconcile
+// uses admissionReconcileBound.
+// The NATS dial (2 s) and individual Dispatch calls (dispatch.requestTimeout, 10 s)
+// keep their own limits. JetStream uses the attempt deadline instead of its 5 s default.
+// The reconcile's Postgres transaction also uses the attempt deadline, so an unresponsive
+// database cannot hang the boot before bootprobe.Run reports the result.
 func readinessAttempt(attempt func(context.Context) error, bound time.Duration, transient func(error) bool) func(context.Context) bootprobe.Outcome {
 	return func(ctx context.Context) bootprobe.Outcome {
 		bounded, cancel := context.WithTimeout(ctx, bound)

@@ -6,10 +6,6 @@ import { FakeNatsServer } from "./fake-nats-server"
 const THREAD = "notifications.github.acme-org.example-repo.issue.3.>"
 const COMMENT = "notifications.github.acme-org.example-repo.issue.3.comment"
 
-// A delivery's identity fields parse one by one: a field the shared rule refuses identifies
-// nothing, and its valid sibling still recognises a repeat of the same event. What is done with
-// the identity is the ledger's and the dedupe's (`@legion/envoy-client/delivery-ledger`); this is
-// what this package reads out of a frame for them.
 test("keeps each valid dedupe identity when a sibling identity field is empty", () => {
   const identityOf = (identity: Record<string, string>) => {
     const parsed = deliveryIdentity(
@@ -32,7 +28,6 @@ test("keeps each valid dedupe identity when a sibling identity field is empty", 
     dedupe_key: undefined,
   })
   expect(identityOf({})).toEqual({ event_id: undefined, dedupe_key: undefined })
-  // A frame that is not JSON identifies nothing either, and is not an error.
   expect(deliveryIdentity("not an Envoy envelope")).toBeUndefined()
 })
 
@@ -47,7 +42,7 @@ test("subscribes nothing for a followed topic, and closes the connection at shut
     const broker = new FakeNatsServer()
     stopBroker = () => broker.stop()
     const connection = await connect({ servers: broker.url })
-    followed = createChannelTopics(connection)
+    followed = createChannelTopics(() => connection)
 
     followed.follow(THREAD)
     // The session receives only what its own consumer's relay pushes, so a followed topic is a
@@ -74,7 +69,7 @@ test("unfollow drops a topic from topics() at once", async () => {
     const broker = new FakeNatsServer()
     stopBroker = () => broker.stop()
     const connection = await connect({ servers: broker.url })
-    followed = createChannelTopics(connection)
+    followed = createChannelTopics(() => connection)
 
     followed.follow(COMMENT)
     followed.unfollow([COMMENT])

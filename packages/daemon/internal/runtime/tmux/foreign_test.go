@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A tmux daemon that takes over a project's store from a daemon that ran it under runtime
@@ -71,6 +73,7 @@ func takeOverRefusal(loc runtime.Locator) string {
 // Probe, Suspend and Release of a foreign locator answer at once and run no tmux: the probe is
 // Gone and Displaced, naming the pod, and a stop has nothing of it to stop.
 func TestAForeignLocatorIsGoneDisplacedAndRunsNoTmux(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
 	loc := sandboxLocator(t, "omp", "LEGION-43", claim.RoleTester)
@@ -98,6 +101,7 @@ func TestAForeignLocatorIsGoneDisplacedAndRunsNoTmux(t *testing.T) {
 // refusal naming the claim and the key that would let this daemon take it over — and none runs
 // tmux or opens a pane.
 func TestWithoutTakeOverASandboxLocatorIsRefusedNamingTheKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	loc := sandboxLocator(t, "omp", "LEGION-43", claim.RoleTester)
@@ -126,6 +130,7 @@ func TestWithoutTakeOverASandboxLocatorIsRefusedNamingTheKey(t *testing.T) {
 
 // New takes over kubernetes alone.
 func TestNewRefusesATakeOverOfAnotherRuntime(t *testing.T) {
+	t.Parallel()
 	_, err := New(Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
@@ -142,6 +147,7 @@ func TestNewRefusesATakeOverOfAnotherRuntime(t *testing.T) {
 // then never again. The roles of one issue share its pod, and two of them at the same generation
 // share an incarnation (`PodUID/Generation`): each claim is still displaced on its own.
 func TestReconcileOrphansDisplacesForeignLocatorsAndTheSweepReportsEachOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
 	tester := sandboxLocator(t, "omp", "LEGION-43", claim.RoleTester)
@@ -189,6 +195,7 @@ func TestReconcileOrphansDisplacesForeignLocatorsAndTheSweepReportsEachOnce(t *t
 // A displaced locator a stop let go of before the sweep reported it is not reported: the claim's
 // machine already acted on it. Another role of the same pod, at the same incarnation, still is.
 func TestAForeignLocatorStoppedBeforeTheSweepIsNotReported(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
 	tester := sandboxLocator(t, "omp", "LEGION-43", claim.RoleTester)
@@ -217,9 +224,12 @@ func TestAForeignLocatorStoppedBeforeTheSweepIsNotReported(t *testing.T) {
 // carried into the pane's own sessions directory, and is found there by its name, in the pod's
 // folder.
 func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
-	f.stopGrace = time.Hour
+	// A hundred years, past any test binary's deadline, -timeout 0 included: a resume that waited
+	// for the previous incarnation could never return, and the wait below fails it by name.
+	f.stopGrace = 100 * 365 * 24 * time.Hour
 	spec := f.spec(t, claim.RoleTester)
 	prev := sandboxLocator(t, spec.Project, spec.Issue, claim.RoleTester)
 	spec.ResumeSessionFile = podSession
@@ -231,13 +241,9 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 		_, err := f.Resume(ctx, &prev, spec)
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Resume over a foreign incarnation: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Resume over a foreign incarnation waited for a process this runtime cannot see")
+	// A resume that waited for the previous incarnation would wait out the hundred-year grace.
+	if err := testwait.Receive(t, "the resume over a foreign incarnation, which waits for no process this runtime cannot see", done); err != nil {
+		t.Fatalf("Resume over a foreign incarnation: %v", err)
 	}
 	var command string
 	for _, argv := range f.argvs {
@@ -245,7 +251,7 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 			command = argv[len(argv)-1]
 		}
 	}
-	if !strings.Contains(command, "--resume="+carried) {
+	if !strings.Contains(command, "--resume="+shellprefix.Word(carried)) {
 		t.Errorf("the pane's command = %q, want it to resume %s", command, carried)
 	}
 }
@@ -255,6 +261,7 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 // which the claim's machine answers with a fresh agent, charged nothing: the operator chose the
 // takeover, and a session kept in the other runtime's database is not carried.
 func TestAResumeOverAForeignIncarnationWithItsSessionNowhereIsTheMissingSession(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
 	spec := f.spec(t, claim.RoleTester)
@@ -280,6 +287,7 @@ func TestAResumeOverAForeignIncarnationWithItsSessionNowhereIsTheMissingSession(
 // has no incarnation left — so every one is runtime.ErrSessionFileMissing, which the claim's
 // machine answers with a fresh agent, charged nothing, rather than a refusal no retry gets past.
 func TestUnderTakeOverEverySessionFoundNowhereStartsFresh(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		prev    func(spec runtime.SpawnSpec) *runtime.Locator
@@ -319,6 +327,7 @@ func TestUnderTakeOverEverySessionFoundNowhereStartsFresh(t *testing.T) {
 // machine then starts a fresh agent in its place, charged nothing and reported
 // (dispatch://INFRA-714 R8).
 func TestWithoutTakeOverAMissingSessionIsStillTheMissingSession(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for name, session := range map[string]func(f *fakeServerRuntime) string{
 		"a pod's session": func(*fakeServerRuntime) string { return podSession },
@@ -346,6 +355,7 @@ func TestWithoutTakeOverAMissingSessionIsStillTheMissingSession(t *testing.T) {
 // project, so the boot says it once in the log an operator reads first, naming the key and where
 // the move's last step is. With the key off there is no such line.
 func TestTheBootWarnsWhileTakeOverIsSet(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		takeOver string
 		want     int

@@ -1,12 +1,12 @@
 export default async function probeLegionPluginLoaded(pi) {
   // The three symbols are the wire between the plugins and this probe, read by their exact
-  // `Symbol.for` strings (packages/pi-shared/src/interface.ts; "The interface (`src/interface.ts`)"
-  // in packages/pi-shared/AGENTS.md): this probe imports nothing of pi-shared, since it must answer
-  // about whatever build is installed. The Legion entry's factory sets its marker, an object naming
-  // where it loaded from and the Envoy interface version it speaks; the Envoy entry publishes into
-  // the interface object, created by whoever touches it first, so an object with no publisher is no
-  // Envoy plugin; and the pre-split @sjawhar/pi-legion-envoy sets its own marker, which a pane that
-  // still loads that package carries beside pi-legion's.
+  // `Symbol.for` strings (packages/pi-shared/src/interface.ts; packages/pi-shared/AGENTS.md,
+  // "Rules", says a rename is a daemon change too): this probe imports nothing of pi-shared, since
+  // it must answer about whatever build is installed. The Legion entry's factory sets its marker,
+  // an object naming where it loaded from and the Envoy interface version it speaks; the Envoy
+  // entry publishes into the interface object, created by whoever touches it first, so an object
+  // with no publisher is no Envoy plugin; and the pre-split @sjawhar/pi-legion-envoy sets its own
+  // marker, which a pane that still loads that package carries beside pi-legion's.
   const loaded = globalThis[Symbol.for("legion.pi-legion.loaded")];
   const envoy = globalThis[Symbol.for("legion.pi-shared.envoy-plugin-interface")];
   const legacy = globalThis[Symbol.for("legion.pi-envoy.legion-loaded")];
@@ -45,9 +45,15 @@ export default async function probeLegionPluginLoaded(pi) {
       }
     : undefined;
   const cwd = process.cwd();
+  // Probe the plugin's one agent catalog, its package root, without changing the roots an actual
+  // role launch selects.
+  const agentRoots = {
+    ...(roots ?? { mode: "merge" }),
+    explicit: [...(loaded?.agentCatalogs ?? []), ...(roots?.explicit ?? [])],
+  };
   const agents = await resolve("LEGION_PROMPT_AGENTS", async () => {
     const { discoverAgents } = await import("@oh-my-pi/pi-coding-agent/task/discovery");
-    return (await discoverAgents(cwd, undefined, roots)).agents;
+    return (await discoverAgents(cwd, undefined, agentRoots)).agents;
   });
   // Each of those agents' models, resolved once the session's model registry exists: Oh My Pi hands
   // it to extensions only in an event, and `omp models` emits session_shutdown.
@@ -60,18 +66,22 @@ export default async function probeLegionPluginLoaded(pi) {
       "@oh-my-pi/pi-coding-agent/extensibility/settings"
     );
     const { settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
+    // The Legion plugin declares no skill directory of its own: its extension gives each session
+    // the skills of its role's row through one `resources_discover` collection
+    // (packages/pi-legion/src/role-skills.ts). The marker's `everyRowSkills` makes the collection
+    // of every skill some row names, and the scan reads it as a session reads a contributed directory.
+    const everyRowSkills = loaded?.everyRowSkills?.();
     const options = {
       ...cfgSkills.get(settings),
       cwd,
       disabledExtensions: cfgDisabledExtensions.get(settings),
       extensionRoots: roots,
+      ...(everyRowSkills === undefined ? {} : { extensionDirectories: [everyRowSkills] }),
     };
     return (await loadSkills(options)).skills;
   });
 }
 
-// resolve answers, under variable, which of the names it lists Oh My Pi's discovery finds, and
-// returns the entries found among them.
 async function resolve(variable, discover) {
   const wanted = (process.env[variable] ?? "").split(",").filter(Boolean);
   if (wanted.length === 0) return undefined;
@@ -109,7 +119,6 @@ async function agentModels(agents, ctx) {
     const overrides = cfgTaskAgentModelOverrides.get(settings);
     const parent = settings.getModelRole("default");
 
-    // problem is why the task tool would not run an agent on the model it declares, or undefined.
     const problem = async (declared) => {
       const patterns = resolver.resolveConfiguredModelPatterns(declared, settings);
       const result =

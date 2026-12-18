@@ -1,0 +1,33 @@
+{
+  "answer": "404-lapsed-gone",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body": {
+      "message": "owner-step on ACME-9003",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9003: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:110",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9003-architect",
+      "keep": false
+    },
+    "body_sha256": "770e204525c7711c5ba7c27ad43b3c4dfd302f1045d6b5ab29b2daedb398fb83"
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Content-Length": "271",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"role legion-acme-acme-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1796059546540)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_state\":\"gone\",\"claim_revision\":4,\"last_seen\":1796059546540,\"claim_released\":false}\n"
+  }
+}

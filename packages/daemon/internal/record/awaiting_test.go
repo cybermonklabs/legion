@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A root's wait round-trips whole, and leaving awaiting_person takes it with the phase. The two
@@ -20,7 +21,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 	at := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.PutDispatchIssue(ctx, tx, DispatchIssueRow{Key: "LEGION-1", Project: "LEGION", Status: "in_progress", Seq: 3,
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 3,
+			Status: Carry("in_progress"), Parent: Carry(""), Blockers: Carry[[]string](nil),
 			ClaimedBy: "session:ses_architect", ClaimSeq: 9}))
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 11,
 			WaitingOn: "human", WaitingOnSeq: 11, ByTree: true}))
@@ -40,10 +42,9 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		waiting := *stored
-		waiting.Phase = phase.AwaitingPerson
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q",
 			Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
 		read, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.Ask != "ask-q" || read.Awaiting.AnsweredBy != AnsweredByAsk ||
@@ -58,7 +59,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		// The handout takes the highest sequence the record holds of the issue, every fence of its
-		// asks included, and clears what the architect handed back; a stale copy written over it
+		// asks included, and clears what the architect handed back; a stale copy written over it,
+		// as the daemon writes an issue (PutStanding, at the awaiting_person its wait stands it in),
 		// moves neither.
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		after, err := records.Issue(ctx, tx, "LEGION-1")
@@ -66,7 +68,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		if after.HandoutSeq != 12 || after.DeclaredSeq != 0 {
 			t.Fatalf("handout_seq = %d, declared_seq = %d, want 12 and nothing declared", after.HandoutSeq, after.DeclaredSeq)
 		}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
 		kept, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
@@ -111,12 +113,59 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 
 		// Leaving the phase takes the wait with it.
 		admitted := *cleared
-		admitted.Phase, admitted.Awaiting = phase.Admitted, nil
-		must(t, records.PutIssue(ctx, tx, admitted))
+		admitted.Awaiting = nil
+		seedAt(t, tx, admitted, phase.Admitted)
 		gone, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if gone.Awaiting != nil || gone.AwaitingPerson() {
 			t.Fatalf("awaiting = %+v, want it gone with the phase", gone.Awaiting)
+		}
+	})
+}
+
+// The document the act that answered a wait was of, the step whose row held it and the version
+// of the review are recorded beside the answer as one (Awaiting.AnsweredDocument) and read back as
+// written. A daemon of an earlier release names none of their columns, so its write of a later
+// answer leaves the old version, document and step beside a moment that is no longer the
+// answer's, and that answer reads as one with no document rather than with the review before it.
+// An answer that is of no document records none.
+func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 13, 9, 0, 0, 123456789, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		putRoot(t, ctx, records, tx, "LEGION-1")
+		stored, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		waiting := *stored
+		reviewed := AnsweredDocument{Version: 3, Artifact: "artifact-1", Step: DesignStepCriteria}
+		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByChanges, AnsweredDetail: `version 3: "say more"`,
+			AnsweredDocument: &reviewed, Since: EventMark{Seq: 11, At: at}}
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
+		read, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument == nil || *read.Awaiting.AnsweredDocument != reviewed {
+			t.Fatalf("awaiting = %+v, want the reviewed version 3 of artifact-1 on the criteria step read back", read.Awaiting)
+		}
+
+		// The earlier release's write of a later answer: every awaiting column it names, and
+		// none of the version's, the document's and the step's.
+		_, err = tx.Exec(ctx, `update issues set awaiting_answered_at = $2, awaiting_answered_detail = 'version 5: "again"' where key = $1`,
+			"LEGION-1", at.Add(time.Hour))
+		must(t, err)
+		read, err = records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
+			t.Fatalf("awaiting after an earlier release's answer = %+v, want no document: the stored one is the answer before it", read.Awaiting)
+		}
+
+		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q", Since: EventMark{Seq: 11, At: at}}
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
+		read, err = records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
+			t.Fatalf("awaiting answered by an ask = %+v, want no document", read.Awaiting)
 		}
 	})
 }

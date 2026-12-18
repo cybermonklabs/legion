@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -20,7 +21,7 @@ func leakCheckRefused(h *harness) error {
 		h.token, runtime.LeakCheckRefusal{Cause: leakCheckSentence})
 }
 
-// launchingWrites is every write of the claim that recorded a launch try: the write launchNow
+// launchingWrites is every write of the claim that recorded a launch try: the write launchTries
 // makes before it asks the runtime for the process, in order.
 func launchingWrites(h *harness) []Claim {
 	var tries []Claim
@@ -39,6 +40,7 @@ func launchingWrites(h *harness) []Claim {
 // reads the same across the backoff between two refused tries, and goes as soon as a try starts
 // its process or fails for another reason.
 func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 
 	t.Run("refused tries run out and fail the claim with the cause beside the failure", func(t *testing.T) {
@@ -124,6 +126,9 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		h.wantState(StateFailed)
 		before := len(launchingWrites(h))
 
+		// The workflow's retry (RequestRetry) leaves the hour of the claim's failed launches
+		// (Claim.LaunchFailureTimes), which the refused tries filled, so it comes after that hour.
+		h.advance(time.Hour)
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 		h.must(RequestRetry{Claim: h.token})
 
@@ -145,7 +150,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 
 	// A death relaunches the same session through relaunchAfterFailure, which records the death
 	// as the cause the claim fails under. A relaunch whose every try the leak check refuses runs
-	// out in launchNow, under that cause, with the sentence beside it.
+	// out in launchTries, under that cause, with the sentence beside it.
 	t.Run("a relaunch after a death whose refused tries run out", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -214,6 +219,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 // reading `legion claims list` or the state that the pod's check could not be installed, when
 // all that happened is that the start was stopped.
 func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	started, cut := make(chan struct{}), make(chan error, 1)

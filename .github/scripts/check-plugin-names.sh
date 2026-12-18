@@ -21,8 +21,9 @@
 # non-zero exits are hits (1) and a search that failed (2).
 #
 # Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it over the repository in ci.yaml's lint job, beside ci-job-lint.yaml's private-names job,
-# and its tests (check-plugin-names.test.sh) in ci.yaml's test job.
+# CI runs it over the repository as //.github/scripts:check_plugin_names, beside
+# //.github/scripts:check_private_names, and its tests as //.github/scripts:check_plugin_names_test,
+# each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -57,7 +58,7 @@ allowlist=(
   # The legacy Dispatch client comment: `SearchResult.issue` stays until no installed client built
   # before the owner-only shape remains, and the old package is one of those clients.
   packages/contracts/src/dispatch-api-search.ts
-  packages/envoy/internal/dispatch/model/model.go
+  packages/envoy/internal/dispatch/displaymodel/search.go
   # The live-view message names the plugin releases that do not stream ("before 5.8.0").
   packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
   # The daemon's boot gate: its `legacyPackage` constant names the old package in the refusal that
@@ -75,8 +76,10 @@ allowlist=(
   packages/daemon/internal/daemon/imageprobe_test.go
   packages/daemon/cmd/legion/controller_test.go
   # The release workflow's first-release seed reads the old name's npm version, so the two new
-  # packages continue its version line instead of restarting at 0.x.
+  # packages continue its version line instead of restarting at 0.x. Its notes file holds the
+  # paragraph that says why.
   .github/workflows/release.yaml
+  .github/ci-notes/release.md
   # This check and its test spell the name they hunt.
   .github/scripts/check-plugin-names.sh
   .github/scripts/check-plugin-names.test.sh
@@ -123,7 +126,6 @@ cut -d: -f1,2 "$matches" | sort -u | while IFS=: read -r path line; do
   allowed "$path" || printf '%s:%s: %s\n' "$path" "$line" "$label"
 done > "$hits"
 
-# File and directory names.
 : > "$matches"
 run grep -i -F -e "$old_package" "$paths"
 while IFS= read -r path; do

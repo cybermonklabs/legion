@@ -25,6 +25,7 @@ import (
 // holds, and the child held at admitted. The command is given it by a server of its own, as
 // every other plain-output test of this file is.
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	const (
 		startedLink  = "LEGION-210"
 		startedChild = "LEGION-211"
@@ -61,7 +62,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
