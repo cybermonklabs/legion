@@ -3,6 +3,8 @@ package accesslog
 import (
 	"bufio"
 	"context"
+	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -86,6 +88,37 @@ func (hijackable) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	server, client := net.Pipe()
 	_ = client.Close()
 	return server, bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)), nil
+}
+
+// readerFromWriter is a response writer that takes a body through ReadFrom, as the server's own
+// does, so a handler's io.Copy reaches the recorder's ReadFrom and its copy through the server.
+type readerFromWriter struct{ *httptest.ResponseRecorder }
+
+func (w readerFromWriter) ReadFrom(source io.Reader) (int64, error) {
+	return io.Copy(w.ResponseRecorder, source)
+}
+
+// slowSource is a body whose first read takes delay on clock, as a store's first answer does, and
+// then yields body, or err in its place.
+type slowSource struct {
+	clock *clocktest.Fake
+	delay time.Duration
+	body  []byte
+	err   error
+}
+
+func (s *slowSource) Read(p []byte) (int, error) {
+	s.clock.Advance(s.delay)
+	s.delay = 0
+	if s.err != nil {
+		return 0, s.err
+	}
+	if len(s.body) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, s.body)
+	s.body = s.body[n:]
+	return n, nil
 }
 
 // observedRig is an observer on a registry of its own over a fake clock, mounted methods GET
@@ -181,7 +214,14 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("an event stream is timed to its first flush, before it ends", func(t *testing.T) {
 		rig := newObservedRig()
-		flushed, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		flushed, released, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		// The handler is released on every way out of the row, so a failed check leaves no
+		// goroutine waiting.
+		release := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(func() {
+			release()
+			testwait.Receive(t, "the event stream's handler to return", done)
+		})
 		go func() {
 			defer close(done)
 			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/s", nil), "/s", func(w http.ResponseWriter, _ *http.Request) {
@@ -190,20 +230,25 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 				rig.clock.Advance(10 * time.Millisecond)
 				_ = http.NewResponseController(w).Flush()
 				close(flushed)
-				<-release
+				<-released
 				rig.clock.Advance(60 * time.Second)
 				_, _ = w.Write([]byte("event: end\ndata: {}\n\n"))
 			})
 		}()
-		<-flushed
+		testwait.Receive(t, "the event stream's first flush", flushed)
 		requireObserved(t, rig.registry, http.MethodGet, "/s", "2xx", 0.01)
-		close(release)
-		<-done
+		release()
+		testwait.Receive(t, "the event stream's handler to return", done)
 		requireObserved(t, rig.registry, http.MethodGet, "/s", "2xx", 0.01)
 	})
 	t.Run("an upgrade is timed to its 101 and observed while its socket stays open", func(t *testing.T) {
 		rig := newObservedRig()
-		upgraded, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		upgraded, released, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(func() {
+			release()
+			testwait.Receive(t, "the upgrade's handler to return", done)
+		})
 		go func() {
 			defer close(done)
 			rig.serve(hijackable{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, LiveSocketRoute, nil), LiveSocketRoute, func(w http.ResponseWriter, _ *http.Request) {
@@ -216,15 +261,45 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 				}
 				defer func() { _ = conn.Close() }()
 				close(upgraded)
-				<-release
+				<-released
 				rig.clock.Advance(time.Hour)
 			})
 		}()
-		<-upgraded
+		testwait.Receive(t, "the upgrade's hijack", upgraded)
 		requireObserved(t, rig.registry, http.MethodGet, LiveSocketRoute, "1xx", 0.005)
-		close(release)
-		<-done
+		release()
+		testwait.Receive(t, "the upgrade's handler to return", done)
 		requireObserved(t, rig.registry, http.MethodGet, LiveSocketRoute, "1xx", 0.005)
+	})
+	t.Run("an attachment through the server's own copy is timed to its source's first byte", func(t *testing.T) {
+		rig := newObservedRig()
+		source := &slowSource{clock: rig.clock, delay: 100 * time.Millisecond, body: []byte("\x89PNG not really")}
+		rig.serve(readerFromWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/f", nil), "/f", func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(5 * time.Millisecond)
+			w.Header().Set("Content-Disposition", `attachment; filename="picture.png"`)
+			if _, err := io.Copy(w, source); err != nil {
+				t.Errorf("copy the attachment: %v", err)
+			}
+			rig.clock.Advance(time.Second)
+		})
+		requireObserved(t, rig.registry, http.MethodGet, "/f", "2xx", 0.105)
+	})
+	t.Run("an attachment whose source fails before its first byte is a 5xx, not a 2xx", func(t *testing.T) {
+		rig := newObservedRig()
+		source := &slowSource{clock: rig.clock, delay: 20 * time.Millisecond, err: errors.New("the store cut the read")}
+		func() {
+			defer func() { _ = recover() }()
+			rig.serve(readerFromWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/f", nil), "/f", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Disposition", "attachment")
+				if _, err := io.Copy(w, source); err != nil {
+					panic(http.ErrAbortHandler)
+				}
+			})
+		}()
+		requireObserved(t, rig.registry, http.MethodGet, "/f", "5xx", 0.02)
+		if _, found := requestSeries(t, rig.registry, http.MethodGet, "/f", "2xx"); found {
+			t.Fatalf("the download that sent no byte was observed under 2xx:\n%s", rig.registry.Text(RequestDurationMetric))
+		}
 	})
 	t.Run("an unmatched path is route unmatched, and an unmounted method is other", func(t *testing.T) {
 		rig := newObservedRig()
