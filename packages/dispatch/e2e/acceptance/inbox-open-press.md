@@ -106,7 +106,7 @@ it exits zero only when judgement fields are unchanged.
 `bun scripts/inbox-open-causes.ts <out>/press...`, given gate and profile Jobs' `out/press` directories (`run.json`'s `mode` tells them apart), prints `c-causes`' tables: for each build and sequence, each layout and kind's presses with a figure, at the bound and without a figure, and the medians of the press to the open's own read, that read, its decoded bytes, the read to the mark and the mark.
 For a profile run it also prints each cell's attribution parts as the report ranks them, the own read's database wait and wire bytes, one row per read route for a cell none of whose presses made a read of its own, and the frame estimates counted by their page's `element_timing` support.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-causes.test.ts` runs it over made-up records.
-`bun scripts/inbox-open-cause-check.ts <record.md> <out>/press...` holds the cause record to those runs: the script's tables unchanged, each tagged figure recomputed, each press's parts summing to its time, a trace or profile run and a disposition for each cause, each over-target cell listed, and the historical marks and R2 records complete; it exits 0 with no offence, 1 naming each offence, and 2 on a directory it cannot read.
+`bun scripts/inbox-open-cause-check.ts <record.md> <out>/press...` holds the cause record to those runs: the script's tables unchanged, each tagged figure recomputed, each press's parts summing to its time with the time its transfer and body read share counted once, a trace or profile run and a disposition for each cause, each over-target cell listed, and the historical marks and R2 records complete; it exits 0 with no offence, 1 naming each offence, and 2 on a directory it cannot read.
 `bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> <artifacts.tar.gz | parity.json | body file>...` fails a run's artifacts or the pull request body that hold a forbidden string, a credential form or a `production.md` or `production.err`, printing only counts; it exits 0 clean, 1 on a finding and 2 on an input it cannot read.
 
 `e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment thread and Agent conversation, each with 335 replies.
@@ -558,6 +558,7 @@ bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:
     --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
     --output /work/out/results e2e/inbox-thread-parity.e2e.ts
 ```
+
 For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
 Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
 The `R4:` row's base run also writes `r4-base-reopen.json`: the base checkout's commit (`git rev-parse HEAD`), the spec file's sha256, the Chromium version and the viewport at the sampled reopen, the turn at the column's top in the reopened thread's first placed frame, its distance below the column's top, the read marks after the thread's first open, and each of the thread's tables by its sideways offset once the reopen settled, which the candidate's must equal.
@@ -629,6 +630,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
+
 To run only the native-paint rows, add `--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
 Start with the one-pair probe below.
 It opens two independent frozen-B conversations and measures one real refresh with the same frame comparator.

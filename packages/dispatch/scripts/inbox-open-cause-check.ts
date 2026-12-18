@@ -28,8 +28,9 @@ import { readFileSync } from "node:fs";
  *
  * - `tables`: each table the script makes from the directories stands in the record unchanged;
  * - `figure`: each tagged figure is the one computed again;
- * - `part-sum`: each profiled press's named parts (before request, request, transfer, body read,
- *   parse, draw) sum to its time within `PART_SUM_TOLERANCE_MS`;
+ * - `part-sum`: each profiled press's named parts sum to its time within `PART_SUM_TOLERANCE_MS`:
+ *   before request, request, the transfer and the body read with the time they share counted
+ *   once, parse and draw;
  * - `trace`: each cause row names a profile run of record;
  * - `parts`: each cause row states every named part of a base and of a candidate profile cell;
  * - `handler-only`: no cause row rests on handler or database time alone;
@@ -368,18 +369,33 @@ function checkFigures(record: string, records: Records, offences: Offence[]): vo
   }
 }
 
+/** The own read's transfer and body read together, each instant once: the report's body read
+ *  starts at the response's first byte when the main thread is free, so it can hold the transfer.
+ *  Their places follow from the report's parts: the transfer starts after before-request and
+ *  request, and the body read ends where parse and draw before the press's end begin. */
+function readSpanMs(press: ProfilePress, pressMs: number): number {
+  const transfer = press.transferMs ?? 0;
+  if (press.bodyReadMs === null) return transfer;
+  const transferStart = (press.beforeRequestMs ?? 0) + (press.requestMs ?? 0);
+  const bodyEnd = pressMs - (press.drawMs ?? 0) - (press.parseMs ?? 0);
+  const overlap = Math.max(
+    0,
+    Math.min(transferStart + transfer, bodyEnd) -
+      Math.max(transferStart, bodyEnd - press.bodyReadMs)
+  );
+  return transfer + press.bodyReadMs - overlap;
+}
+
 function checkPartSums(records: Records, offences: Offence[]): void {
   for (const run of records.profiles) {
     for (const press of run.presses) {
       if (press.pressMs === null) continue;
-      const sum = [
-        press.beforeRequestMs,
-        press.requestMs,
-        press.transferMs,
-        press.bodyReadMs,
-        press.parseMs,
-        press.drawMs,
-      ].reduce<number>((total, part) => total + (part ?? 0), 0);
+      const sum =
+        (press.beforeRequestMs ?? 0) +
+        (press.requestMs ?? 0) +
+        readSpanMs(press, press.pressMs) +
+        (press.parseMs ?? 0) +
+        (press.drawMs ?? 0);
       if (Math.abs(press.pressMs - sum) <= PART_SUM_TOLERANCE_MS) continue;
       offences.push({
         detail: `its named parts sum to ${sum.toFixed(1)} ms against the press's ${press.pressMs.toFixed(1)} ms`,
