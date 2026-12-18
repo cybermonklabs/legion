@@ -1,0 +1,48 @@
+name: scratch INFRA-8856
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build the data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Test
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: >-
+          bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs
+          --test_env=LC_ALL --test_env=LANG --test_output=all
+          //bazel/tools:tool_own_network_x86_64_test
+          //packages/dispatch:e2e_embedder //packages/dispatch:e2e_ask_card
+      - name: Read the runtime inputs
+        if: always()
+        run: |
+          base=$(bazel info --config=ci output_base)
+          cat "$base"/external/*playwright_chromium_linux_amd64/host-runtime.json || true
+          ldconfig -p | grep -E 'libva|wayland-client|xcb-shm|libpci|libnss|softokn' || true
+          ls -la /etc/localtime /usr/share/zoneinfo/UTC /usr/lib/locale || true
+          echo "LANG=$LANG LC_ALL=${LC_ALL:-}"
+      - name: Find the outputs
+        id: outputs
+        if: always()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: scratch-host-outputs-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}
