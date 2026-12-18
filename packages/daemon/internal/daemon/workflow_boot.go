@@ -254,9 +254,11 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 }
 
 // applyCore applies e to the workflow core's state of issue under key, under the fact lock every
-// writer of the workflow's tables takes: the core's apply settles the engine's fact.
+// writer of the workflow's tables takes: the core's apply settles the engine's fact. The fact lock
+// refuses a connection not counted in facts (pg.TakeLock), so the transaction opens in that class,
+// as every other writer's that takes it does.
 func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
