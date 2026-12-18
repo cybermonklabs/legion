@@ -210,12 +210,13 @@ const clockSpecs = starlarkList(stepSpecs, "E2E_CLOCK_SPECS");
 const otherStepSpecs = starlarkList(stepSpecs, "E2E_OTHER_STEP_SPECS");
 const e2eDir = fileURLToPath(new URL("..", import.meta.url));
 /** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
- *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
+ *  step targets' (e2e/browser-step-specs.bzl), the two-process files and the main-bundle files. */
 const groupedSpecs = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })]
   .map((path) => `e2e/${path}`)
   .filter(
     (path) =>
       !path.endsWith(".multiprocess.e2e.ts") &&
+      !path.endsWith(".main-bundle.e2e.ts") &&
       !clockSpecs.includes(path) &&
       !otherStepSpecs.includes(path)
   )

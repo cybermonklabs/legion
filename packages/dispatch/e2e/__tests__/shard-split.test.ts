@@ -5,10 +5,12 @@
  *  row to exactly one shard (`legRowFaults`, e2e/leg-rows.ts), and check that each shard holds
  *  exactly the rows the placement assigns it. The first catches a reporter that drops or
  *  doubles a row; the second distinguishes this split from Playwright's own count split.
- *  Every row of the real
- *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
- *  here row by row; the fixture config holds the rows the reporter must keep together, which the
- *  real config has none of. That computation keys each row by its title in the listing, and the
+ *  Most rows of the real config are units of their own (`groupOf`, e2e/shard-reporter.ts), and a
+ *  file that configures its whole file in `serial` mode (`serialFileSpecs`) is one `file` unit per
+ *  project, so the placement is computed here as the reporter builds those units; the fixture
+ *  config holds the other shapes the reporter must keep together (`describe` modes and projects
+ *  that are not `fullyParallel`), which the real config has none of. That computation keys each
+ *  row by its title in the listing, and the
  *  reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess` places every row as),
  *  so a second fixture config holds the two keys against each other in shapes the real config has
  *  none of either: a `describe` with no title, one inside it, and a title that holds a newline.
@@ -33,6 +35,7 @@ import { join } from "node:path";
 import {
   busProjectNames,
   busSpecPattern,
+  type ListedRow,
   type Listing,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -304,6 +307,40 @@ function legsOf(listed: { sharded: readonly Listing[]; whole: Listing }) {
   return { faults, legRows, perLeg, whole };
 }
 
+/** Spec files of the real config that configure their whole file in `serial` mode, so
+ *  `e2e/shard-reporter.ts#groupOf` places each `(project, file)` of them as one `file` unit rather
+ *  than row by row. */
+const serialFileSpecs: Record<string, true> = { "referenced-by-pages.e2e.ts": true };
+
+/** The placement units of `whole` as `e2e/shard-reporter.ts` builds them: each `(project, file)`
+ *  of `serialFileSpecs` as one `file` unit, and every other row as a `row` unit of its own. */
+function unitsOf(whole: readonly ListedRow[]): Unit[] {
+  const units: Unit[] = [];
+  const files = new Map<string, Row[]>();
+  for (const listed of whole) {
+    const row: Row = {
+      file: listed.file,
+      project: listed.project,
+      runs: listed.expectedStatus !== "skipped",
+      title: listed.title,
+    };
+    if (!Object.hasOwn(serialFileSpecs, row.file)) {
+      units.push(rowUnit(row));
+      continue;
+    }
+    const key = unitKey("file", row.project, row.file, 0, []);
+    const held = files.get(key);
+    if (held !== undefined) {
+      held.push(row);
+      continue;
+    }
+    const rows = [row];
+    files.set(key, rows);
+    units.push({ key, rows });
+  }
+  return units;
+}
+
 /** Both selections start here, before any test, and run side by side; the fixture tests list
  *  only once both have ended, so the file holds at most two listings at once. */
 const selections = {
@@ -325,18 +362,7 @@ for (const [name, listed] of Object.entries(selections)) {
       expect(whole.length).toBeGreaterThan(0);
       // Every row on exactly one leg, the faults naming each row that is not.
       expect(faults, `the ${legs} legs of ${name} against its whole listing`).toEqual([]);
-      const { placed } = placeUnits(
-        whole.map((row) =>
-          rowUnit({
-            file: row.file,
-            project: row.project,
-            runs: row.expectedStatus !== "skipped",
-            title: row.title,
-          })
-        ),
-        weights,
-        legs
-      );
+      const { placed } = placeUnits(unitsOf(whole), weights, legs);
       for (let leg = 1; leg <= legs; leg += 1) {
         const expected = placed
           .filter((unit) => unit.shard === leg)

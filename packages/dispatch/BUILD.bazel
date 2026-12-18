@@ -62,6 +62,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
+    "//packages/envoy/internal/dispatch/refs:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
@@ -158,6 +159,9 @@ bun_test(
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
+        # The shapes of production's links the reading and seeding scripts' tests read; the
+        # access-log fixtures beside them are under e2e/__tests__/fixtures, which _LANE_DATA holds.
+        "//packages/envoy/internal/dispatch/refs:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:reads_dispatch",
@@ -693,10 +697,15 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which pull-request-lane.test.ts holds to each lane's selection).
+# (e2e/browser-step-specs.bzl, which pull-request-lane.test.ts holds to each lane's selection), the
+# two-process files and the main-bundle files, which no lane lists (e2e/README.md, "The Playwright
+# configuration", the paragraph of `mainBundleIgnored`).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
-    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
+    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + [
+        "e2e/**/*.main-bundle.e2e.ts",
+        "e2e/**/*.multiprocess.e2e.ts",
+    ],
 )
 
 # A stub spec split in parts runs in its parts alone, not in the stub group as well.

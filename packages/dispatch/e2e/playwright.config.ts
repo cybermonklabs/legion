@@ -9,6 +9,7 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  mainBundleSpecs,
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -61,6 +62,9 @@ const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WE
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness =
   process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
+// Ignores every `*.main-bundle.e2e.ts` unless the run names the merge base's web/dist, reading
+// only whether the variable is set (e2e/README.md, "The Playwright configuration").
+const mainBundleIgnored = process.env.DISPATCH_E2E_MAIN_WEB_DIST ? [] : [mainBundleSpecs];
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -189,6 +193,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      ...mainBundleIgnored,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -205,6 +210,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      ...mainBundleIgnored,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -223,6 +229,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      ...mainBundleIgnored,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -271,6 +278,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      ...mainBundleIgnored,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -481,7 +489,10 @@ export default defineConfig({
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
   // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
   // Playwright configuration").
-  testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
+  testIgnore:
+    harnessProcessCount === 1
+      ? [multiprocessSpecs, stubSpecs, ...mainBundleIgnored]
+      : [stubSpecs, ...mainBundleIgnored],
   outputDir: "test-results",
   // Runs rows across stacks in parallel because every row resets its own database and fake
   // listeners unless it marks itself serial (e2e/README.md, "The Playwright configuration").
