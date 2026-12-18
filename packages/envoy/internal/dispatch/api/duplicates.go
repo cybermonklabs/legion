@@ -100,8 +100,8 @@ const (
 var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(text.IssueKeyShape) + `$`)
 
 // duplicateTitleKeyPattern is an issue key as a title writes it, `ACME-431`, in Postgres's
-// regular expression syntax: the server's issue key shape (issueKeyShape) between word bounds.
-const duplicateTitleKeyPattern = `\m` + issueKeyShape + `\M`
+// regular expression syntax: the shared issue key shape (text.IssueKeyShape) between word bounds.
+const duplicateTitleKeyPattern = `\m` + text.IssueKeyShape + `\M`
 
 // duplicateNamesAnotherIssue is the condition, on a candidate issue `i`, that the new title
 // (the statement's parameter newTitle) names other issues than the candidate is about: both

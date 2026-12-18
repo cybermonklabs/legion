@@ -213,21 +213,18 @@ func readCodeRanges(text string) []CodeRange {
 }
 
 // CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
-// whether a fenced or an indented code block of codeBlocks holds the line's start: the one reading
-// of which lines are code for a reader that scans a body line by line, the load test's replay
-// scanners among them. It reads the body whole, a front matter's lines like any other lines, and a
-// fence's own lines are its block's. The blocks are in order and never overlap, so one walk over
-// them answers every line.
+// whether a fenced or an indented code block holds the line's start, as codeRanges reads body:
+// after the one byte order mark body may start with, which holds no line feed, so the lines are
+// body's. It is the reading of which lines are code for a reader that scans a body line by line,
+// the load test's replay scanners among them. It reads the body whole, a front matter's lines like
+// any other lines, and a fence's own lines are its block's.
 func CodeBlockLines(body string) []bool {
-	blocks, _, _ := codeBlocks(body)
-	code := make([]bool, 0, strings.Count(body, "\n")+1)
-	block := 0
+	unmarked, _ := WithoutLeadingMark(body)
+	blocks, _, _ := codeBlocks(unmarked)
+	code := make([]bool, 0, strings.Count(unmarked, "\n")+1)
 	for start := 0; ; {
-		for block < len(blocks) && blocks[block].End <= start {
-			block++
-		}
-		code = append(code, block < len(blocks) && blocks[block].Start <= start)
-		end := strings.IndexByte(body[start:], '\n')
+		code = append(code, InCode(blocks, start))
+		end := strings.IndexByte(unmarked[start:], '\n')
 		if end < 0 {
 			return code
 		}
