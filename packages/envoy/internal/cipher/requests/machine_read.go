@@ -849,6 +849,7 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 // away meanwhile refuses it all the same, under the release's bound and not its caller's
 // cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
+//
 // project is what the release read of the session's projects' repositories
 // (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
 // the proxy or to nobody. Such a release of a github-app secret's value-token profile

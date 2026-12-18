@@ -12,15 +12,17 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// GoogleSTSURL is Google's Security Token Service token endpoint, where the userdata minter
+// googleSTSURL is Google's Security Token Service token endpoint, where the userdata minter
 // trades a service account's access token for one a Credential Access Boundary narrows.
-const GoogleSTSURL = "https://sts.googleapis.com/v1/token"
+const googleSTSURL = "https://sts.googleapis.com/v1/token"
 
-// UserDataRole is the one predefined role a userdata token's access boundary makes available:
+// userDataRole is the one predefined role a userdata token's access boundary makes available:
 // read, write, list and delete objects, and nothing on the bucket itself.
-const UserDataRole = "roles/storage.objectUser"
+const userDataRole = "roles/storage.objectUser"
 
 // The token exchange's fixed fields (RFC 8693, as Google's Security Token Service takes them for
 // a downscoped token): an access token in, an access token out.
@@ -31,31 +33,32 @@ const (
 
 // userDataLocalPart is the part before the @ of a person's address the minter downscopes for: a
 // lowercase letter or digit, then lowercase letters, digits, dots, underscores and hyphens. With
-// the secret's domain (ValidUserDataDomain) after the @, the address holds no quote, backslash or
+// the secret's domain (userDataDomain) after the @, the address holds no quote, backslash or
 // slash, so it goes into the access boundary's condition as it is and can neither end the
 // condition's string nor reach past the person's prefix.
 var userDataLocalPart = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
-// ValidUserDataPerson reports whether person is an address of domain the userdata minter mints
+// validUserDataPerson reports whether person is an address of domain the userdata minter mints
 // for: userDataLocalPart, an @, and domain itself.
-func ValidUserDataPerson(person, domain string) bool {
+func validUserDataPerson(person, domain string) bool {
 	local, at, found := strings.Cut(person, "@")
 	return found && at == domain && userDataLocalPart.MatchString(local)
 }
 
-// UserDataPrefix is the prefix of person's objects in a userdata secret's bucket: users/, the
+// userDataPrefix is the prefix of person's objects in a userdata secret's bucket: users/, the
 // person's address, and a slash, so no person's prefix is the start of another's.
-func UserDataPrefix(person string) string {
+func userDataPrefix(person string) string {
 	return "users/" + person + "/"
 }
 
-// UserDataCondition is the condition of a userdata token's access boundary for person in bucket:
+// userDataCondition is the condition of a userdata token's access boundary for person in bucket:
 // an object under the person's prefix, or a list that names that prefix. A list with no prefix,
-// or with another person's, meets neither half. Both are written from person and bucket alone,
-// which ValidUserDataPerson and ValidUserDataBucket hold to characters a CEL string takes as they
-// are.
-func UserDataCondition(bucket, person string) string {
-	prefix := UserDataPrefix(person)
+// or with another person's, meets neither half. Both are written from person and bucket as they
+// are, so person must be one validUserDataPerson accepts and bucket one userDataBucket matches,
+// which hold them to characters a CEL string takes as they are: Mint checks both, the bucket in
+// ParseValue, before it writes a boundary.
+func userDataCondition(bucket, person string) string {
+	prefix := userDataPrefix(person)
 	return "resource.name.startsWith('projects/_/buckets/" + bucket + "/objects/" + prefix + "') || " +
 		"api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('" + prefix + "')"
 }
@@ -80,14 +83,14 @@ type availabilityCondition struct {
 	Expression string `json:"expression"`
 }
 
-// UserDataBoundary is the access boundary of person's token in bucket, as the JSON the token
-// exchange's options field carries: one rule, on the bucket, that makes UserDataRole available
-// under UserDataCondition.
-func UserDataBoundary(bucket, person string) string {
+// userDataBoundary is the access boundary of person's token in bucket, as the JSON the token
+// exchange's options field carries: one rule, on the bucket, that makes userDataRole available
+// under userDataCondition, which says what person and bucket must be.
+func userDataBoundary(bucket, person string) string {
 	boundary := accessBoundary{AccessBoundary: accessBoundaryRules{AccessBoundaryRules: []accessBoundaryRule{{
 		AvailableResource:     "//storage.googleapis.com/projects/_/buckets/" + bucket,
-		AvailablePermissions:  []string{"inRole:" + UserDataRole},
-		AvailabilityCondition: availabilityCondition{Expression: UserDataCondition(bucket, person)},
+		AvailablePermissions:  []string{"inRole:" + userDataRole},
+		AvailabilityCondition: availabilityCondition{Expression: userDataCondition(bucket, person)},
 	}}}}
 	// Marshalling structs of strings cannot fail, so its error is dropped.
 	body, _ := json.Marshal(boundary)
@@ -104,16 +107,17 @@ type stsAnswer struct {
 // service account the deployment binds to the secret (Accounts), as GoogleServiceAccount mints
 // one, traded at Google's Security Token Service for a token whose Credential Access Boundary
 // holds it to the prefix of the person the releasing session acts for (MintRequest.Person) in the
-// bucket the secret's stored value names (UserDataBoundary). The service account holds the whole
+// bucket the secret's stored value names (userDataBoundary). The service account holds the whole
 // prefix of every person; the boundary is what gives each person their own alone, and it is
 // written from the session's person and never from anything the session sends.
 //
 // A request with no person is refused: a service's pod and a machine's own session have no
 // prefix. So is a person whose address is not of the stored value's domain, or holds a character
-// ValidUserDataPerson refuses, before any call. The account is held to the binding as the
+// validUserDataPerson refuses, before any call. The account is held to the binding as the
 // google-service-account minter holds it (boundAccount), since the broker may mint for every
 // account it is bound to. IAMBaseURL, STSURL and HTTP let tests replace the two endpoints and
-// their transport; Now lets them fix the clock an exchange's expires_in is counted from.
+// their transport, HTTP being ownClient when nil, on which the exchange follows no redirect
+// either way (exchange); Now lets them fix the clock an exchange's expires_in is counted from.
 //
 // The token lives as long as the service account's token it was made from, one hour at most
 // (GoogleAccessTokenLifetime), whatever lifetime the grant that released it carries: each release
@@ -138,21 +142,9 @@ type UserData struct {
 	own OwnGoogleCredential
 }
 
-// ownSource is GoogleServiceAccount.ownSource for this minter.
-func (m *UserData) ownSource(ctx context.Context) (oauth2.TokenSource, error) {
-	if m.Source != nil {
-		return m.Source, nil
-	}
-	source, err := m.own.Source(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMintUpstream, err)
-	}
-	return source, nil
-}
-
 // Mint returns the bare downscoped token for req.Person, and when it stops working. Its checks
 // come before any credential is resolved and before any call: the stored value (ParseValue), the
-// binding (boundAccount), and the person, which must be one ValidUserDataPerson accepts for the
+// binding (boundAccount), and the person, which must be one validUserDataPerson accepts for the
 // stored domain. No error holds the stored value, a token or an upstream's answer, and every
 // error wraps ErrMintStoredValue, ErrMintNotBound, ErrMintRefused or ErrMintUpstream.
 //
@@ -170,10 +162,10 @@ func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if req.Person == "" {
 		return Minted{}, fmt.Errorf("%w: secret %s: the session acts for no person, and a user data token is a person's own", ErrMintRefused, req.named())
 	}
-	if !ValidUserDataPerson(req.Person, secret.Domain) {
+	if !validUserDataPerson(req.Person, secret.Domain) {
 		return Minted{}, fmt.Errorf("%w: secret %s: the session's person is no lowercase address of %s that a prefix can name", ErrMintRefused, req.named(), secret.Domain)
 	}
-	source, err := m.ownSource(ctx)
+	source, err := ownSource(ctx, m.Source, &m.own)
 	if err != nil {
 		return Minted{}, err
 	}
@@ -182,12 +174,14 @@ func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if err != nil {
 		return Minted{}, err
 	}
-	return m.exchange(ctx, mint, whole, UserDataBoundary(secret.Bucket, req.Person))
+	return m.exchange(ctx, mint, whole, userDataBoundary(secret.Bucket, req.Person))
 }
 
 // exchange trades whole, the service account's token, at the Security Token Service for one that
-// boundary narrows. The answer's expires_in, counted from now, is the token's expiry, and never
-// later than whole's, which the downscoped token cannot outlive; an answer with none takes whole's.
+// boundary narrows. It follows no redirect (redirects.Refused): the request's body carries whole,
+// which reaches every person's prefix, and net/http sends a body again to wherever a 307 or a 308
+// points. Its expiry is counted from before the exchange, so a slow answer cannot extend it,
+// and is bounded by the account token's end and one hour even when an expiry field is absent.
 func (m *UserData) exchange(ctx context.Context, mint *mintRetry, whole Minted, boundary string) (Minted, error) {
 	const what = "exchange Google token for a user data token"
 	form := url.Values{
@@ -197,12 +191,17 @@ func (m *UserData) exchange(ctx context.Context, mint *mintRetry, whole Minted, 
 		"subject_token":        {whole.Value},
 		"options":              {boundary},
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, cmp.Or(m.STSURL, GoogleSTSURL), strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, cmp.Or(m.STSURL, googleSTSURL), strings.NewReader(form.Encode()))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: create user data token exchange: %w", ErrMintUpstream, err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	payload, err := mintCall(mint, m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
+	now := time.Now
+	if m.Now != nil {
+		now = m.Now
+	}
+	asked := now()
+	payload, err := mintCall(mint, redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return Minted{}, err
 	}
@@ -213,15 +212,17 @@ func (m *UserData) exchange(ctx context.Context, mint *mintRetry, whole Minted, 
 	if answer.AccessToken == "" {
 		return Minted{}, fmt.Errorf("%w: Google returned no user data token", ErrMintUpstream)
 	}
-	minted := Minted{Value: answer.AccessToken, Expires: whole.Expires}
-	if answer.ExpiresIn > 0 {
-		now := time.Now
-		if m.Now != nil {
-			now = m.Now
-		}
-		if expires := now().Add(time.Duration(answer.ExpiresIn) * time.Second); whole.Expires.IsZero() || expires.Before(whole.Expires) {
-			minted.Expires = expires
-		}
+	if answer.ExpiresIn < 0 {
+		return Minted{}, fmt.Errorf("%w: Google returned a user data token with a negative lifetime", ErrMintUpstream)
 	}
-	return minted, nil
+	lifetime := time.Hour
+	if answer.ExpiresIn > 0 {
+		// Bound seconds before converting them to nanoseconds, which could otherwise overflow.
+		lifetime = time.Duration(min(answer.ExpiresIn, int64(time.Hour/time.Second))) * time.Second
+	}
+	expires := asked.Add(lifetime)
+	if !whole.Expires.IsZero() && whole.Expires.Before(expires) {
+		expires = whole.Expires
+	}
+	return Minted{Value: answer.AccessToken, Expires: expires}, nil
 }

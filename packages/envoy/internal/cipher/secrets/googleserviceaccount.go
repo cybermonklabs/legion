@@ -162,14 +162,15 @@ func (c *OwnGoogleCredential) Token() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// ownSource is the broker's own credential for one mint: Source whenever a caller set one, and
-// otherwise the application default credentials (OwnGoogleCredential). Its refusal is
-// ErrMintUpstream.
-func (m *GoogleServiceAccount) ownSource(ctx context.Context) (oauth2.TokenSource, error) {
-	if m.Source != nil {
-		return m.Source, nil
+// ownSource is the broker's own credential for one mint: set, the minter's Source, whenever a
+// caller set one, and otherwise the application default credentials own finds and keeps
+// (OwnGoogleCredential). Its refusal is ErrMintUpstream. The google-service-account and userdata
+// minters both resolve theirs with it.
+func ownSource(ctx context.Context, set oauth2.TokenSource, own *OwnGoogleCredential) (oauth2.TokenSource, error) {
+	if set != nil {
+		return set, nil
 	}
-	source, err := m.own.Source(ctx)
+	source, err := own.Source(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMintUpstream, err)
 	}
@@ -239,7 +240,7 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
 		return Minted{}, err
 	}
-	source, err := m.ownSource(ctx)
+	source, err := ownSource(ctx, m.Source, &m.own)
 	if err != nil {
 		return Minted{}, err
 	}
