@@ -88,6 +88,42 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 	}
 }
 
+// After the cutover the bot's group runs are ci.yaml's push runs on its staging refs, as
+// INFRA-7964/land-direct starts them (mergebot.StagingRunEvent "push", ci.yaml's push trigger on
+// automation/merge-bot/**), with no merge group. A window of those runs alone is judged for
+// cancellations; a push of another branch is no group run.
+func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
+	t.Parallel()
+	at := goalAt(time.Hour)
+	staging := func(n int) string { return fmt.Sprintf("automation/merge-bot/019b0234-1234-7000-8000-%012d/1", n) }
+	runs := []workflowRun{
+		{ID: 1, Event: "push", HeadBranch: staging(1), Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: at},
+		{ID: 2, Event: "push", HeadBranch: staging(2), Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: at},
+		{ID: 3, Event: "push", HeadBranch: staging(3), Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: at.Add(24 * time.Hour)},
+		{ID: 4, Event: "push", HeadBranch: staging(4), Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: at.Add(48 * time.Hour)},
+		{ID: 5, Event: "push", HeadBranch: "feature", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: at},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL}
+	got, err := client.goalRuns(t.Context(), "acme/widgets", goalWeekStart, goalWeekStart.Add(7*24*time.Hour))
+	ids := []int64{}
+	for _, run := range got {
+		ids = append(ids, run.ID)
+	}
+	if err != nil || !slices.Equal(ids, []int64{1, 2, 3, 4}) {
+		t.Fatalf("group runs %v, %v; want the four staging push runs 1-4", ids, err)
+	}
+	r := newGoalBuild().pr(1, 1, goalAt(-time.Hour), goalAt(2*time.Hour)).group("ready", goalAt(time.Hour), goalIn(1)).record()
+	r.Runs = got
+	report := goalReport(r)
+	for _, want := range []string{"group runs cancelled: 1 of 4", "FAIL: 1 of 4 group runs cancelled (at least 20%)"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report omits %q:\n%s", want, report)
+		}
+	}
+}
+
 // The budget holds only the client that carries one, which collectGoal sets: every other
 // subcommand's client has none and reads on after a response that says no calls remain. A budgeted
 // client sends nothing while the core budget is at goalBudgetFloor or under it: after a response
