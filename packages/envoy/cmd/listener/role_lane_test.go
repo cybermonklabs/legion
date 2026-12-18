@@ -134,47 +134,22 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 
 // claimRoleThrough registers a session as Oh My Pi does, asking for the consumer its messages are
 // relayed from, through listener, has it claim role, and returns its id. Each post is sent again
-// while the listener answers it a 5xx or a 408, as a deployed client sends such an answer's request
-// again (mayHaveReachedServer, packages/contracts/src/http-status.ts, read by envoy-client's
-// transport.ts). The listener keeps production's bounds, and on a loaded runner one try spent
-// one of them before its bus work was done: in CI the known-session record write's own 1 s
-// (knownRecordWriteBound), and the row failed at its setup with "/v1/interests/subscribe: status
-// 503 … the message bus did not answer: … context deadline exceeded". A slow bus can end a try in
-// other 503s too: a session consumer call past the registration's budget is answered
-// consumer_error, and a principal check past its bound ErrPrincipalUnrecorded. Both posts write
-// again what a first post that landed wrote: the registration is the session's heartbeat
-// (holderRegistration), and the claim is the same session's.
+// as a deployed client sends it again (registerAsTheClientDoes, postAsTheClientDoes: a 5xx or a
+// 408, paced as the client paces it). The listener keeps production's bounds, and on a loaded
+// runner one try spent one of them before its bus work was done: in CI the known-session record
+// write's own 1 s (knownRecordWriteBound), and the row failed at its setup with
+// "/v1/interests/subscribe: status 503 … the message bus did not answer: … context deadline
+// exceeded". A slow bus can end a try in other 503s too: a session consumer call past the
+// registration's budget is answered consumer_error, and a principal check past its bound
+// ErrPrincipalUnrecorded. Both posts write again what a first post that landed wrote: the
+// registration is the session's heartbeat (holderRegistration), and the claim is the same
+// session's.
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
-	postAsAClient(t, listener, "/v1/interests/subscribe", holderRegistration(sessionID))
-	postAsAClient(t, listener, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
+	registerAsTheClientDoes(t, listener.port, holderRegistration(sessionID))
+	postAsTheClientDoes(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`, "the claim of "+role+" by "+sessionID)
 	return sessionID
-}
-
-// postAsAClient posts body to listener's path as the test's shared-token caller until the
-// listener answers 200, sending it again while the answer is one a deployed client sends again
-// (sentAgainByAClient), within the test's bound, which names the last answer, and fails t at once
-// on any other answer.
-func postAsAClient(t *testing.T, listener *listenerProcess, path, body string) {
-	t.Helper()
-	testwait.Until(t, "the listener on port "+strconv.Itoa(listener.port)+" to answer "+path+" 200", func() (string, bool) {
-		status, answer := callListener(t, listener.port, http.MethodPost, path, body)
-		if status == http.StatusOK {
-			return "", true
-		}
-		if !sentAgainByAClient(status) {
-			t.Fatalf("%s: status %d: %s", path, status, answer)
-		}
-		return fmt.Sprintf("status %d: %s", status, answer), false
-	})
-}
-
-// sentAgainByAClient reports whether a deployed client sends again a request the listener answered
-// with status: a 5xx or a 408, after which the request may have reached the server
-// (mayHaveReachedServer, packages/contracts/src/http-status.ts).
-func sentAgainByAClient(status int) bool {
-	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
 }
 
 // holderRegistration is the registration body a role lane holder posts to
