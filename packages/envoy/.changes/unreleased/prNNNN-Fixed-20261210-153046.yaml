@@ -6,7 +6,10 @@ body: |-
   these tests make, no longer end at the 10 s defaults. The connection-loss tests' registry no
   longer expires its records after a minute. The connection-loss tests keep their reconnect and
   completion bounds, and the late-write test keeps its cancelled caller and its 500 ms window. The
-  package's NATS test fixture (`setupNATS`) takes bus connect options for this.
+  package's NATS test fixture (`setupNATS`) takes bus connect options for this. The late-write test
+  now waits until each goroutine that wrote the abandoned registration has returned before it counts
+  that registration's writes, so a write made again after its refusal fails the test however late
+  it comes.
 time: 2026-12-10T15:30:46Z
 custom:
   Issue: prNNNN
