@@ -259,6 +259,11 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if !e.settingsReadable(ctx, lease) {
 		return next
 	}
+	// The changes Dispatch recorded since the last pass become journal rows before any repository
+	// reads its undecided rows, so this pass decides them.
+	if _, err := lease.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
+		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
+	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {

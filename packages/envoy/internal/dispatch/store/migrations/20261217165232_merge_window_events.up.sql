@@ -6,9 +6,11 @@
 --                                  an event GitHub sent (delivery's RecordWindowEvents writes
 --                                  it, with GitHub's own time as event_at and GitHub's own
 --                                  identity as source_id where the payload carries one) and
---                                  dispatch for a change Dispatch made (the triggers below
---                                  write it, with Dispatch's clock as event_at and the event's,
---                                  the design-gate change's or the staging's id as source_id).
+--                                  dispatch for a change Dispatch made, with Dispatch's clock as
+--                                  event_at and the event's, the design-gate change's or the
+--                                  staging's id as source_id: a staging's trigger below writes
+--                                  its rows, and each pass of the window's evaluator writes the
+--                                  others from merge_window_dispatch_changes.
 --                                  number is 0 for a push to the default branch, which moves
 --                                  every pull request's base. The decision fields stay empty
 --                                  until a pass fills them: decided_at, the verdict (held, free
@@ -22,6 +24,15 @@
 --                                  with (changed) and which a pass whose input did not change
 --                                  fills the journal's new rows from.
 --   merge_window_decision_inputs   the completed-input fingerprint those decisions are of.
+--   merge_window_dispatch_changes  each change Dispatch made of an issue (issue) or of one pull
+--                                  request's issue link (repo, number) that the journal holds a
+--                                  row of for each open pull request it touches: its kind,
+--                                  source_id and Dispatch's time. The trigger of the change's own
+--                                  write inserts it and reads nothing, so that write does not
+--                                  depend on the window's tables; each pass of the evaluator
+--                                  turns the rows into journal rows and deletes them
+--                                  (merge_window_journal_dispatch_changes) before it reads the
+--                                  journal. Each insert wakes the evaluator.
 --
 -- Rollout: new tables, and triggers that write only them, which no released build reads; a
 -- release before this one keeps posting as it does.
@@ -96,20 +107,51 @@ language sql stable as $$
     where l.issue_key = p_issue
 $$;
 
--- merge_window_dispatch_rows journals one Dispatch change of kind, of the issues p_issues, for
--- each open pull request they hold (merge_window_issue_pulls), with p_source_id and Dispatch's
--- time p_at.
+create table merge_window_dispatch_changes (
+    id bigint generated always as identity primary key,
+    issue text,
+    repo text,
+    -- squawk-ignore prefer-bigint-over-int
+    number integer,
+    kind text not null,
+    source_id text not null,
+    changed_at timestamptz not null
+);
+
+create trigger merge_window_dispatch_changes_notify after insert on merge_window_dispatch_changes
+    referencing new table as added for each statement execute function merge_window_events_notify();
+
+-- merge_window_dispatch_rows records one Dispatch change of kind, of the issues p_issues, with
+-- p_source_id and Dispatch's time p_at, for the evaluator's next pass to journal.
 create function merge_window_dispatch_rows(p_issues text[], p_kind text, p_source_id text, p_at timestamptz)
 returns void language sql as $$
-    insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
-    select distinct p.repo, p.number, p.head, p_kind, 'dispatch', p_source_id, p_at
+    insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at)
+    select distinct i.issue, p_kind, p_source_id, p_at
     from unnest(p_issues) as i (issue)
-    cross join lateral merge_window_issue_pulls(i.issue) p
     where i.issue is not null
+$$;
+
+-- merge_window_journal_dispatch_changes journals each recorded Dispatch change for each open pull
+-- request it touches, at that pull request's head: an issue's for each pull request the issue
+-- holds (merge_window_issue_pulls), and a pull request's link for that pull request. It deletes
+-- the changes it journals; a change committed after its statement began waits for the next call.
+create function merge_window_journal_dispatch_changes() returns void language sql as $$
+    with taken as (
+        delete from merge_window_dispatch_changes returning issue, repo, number, kind, source_id, changed_at)
+    insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
+    select distinct p.repo, p.number, p.head, t.kind, 'dispatch', t.source_id, t.changed_at
+    from taken t cross join lateral merge_window_issue_pulls(t.issue) p
+    where t.issue is not null
+    union
+    select w.repo, h.number, h.head_sha, t.kind, 'dispatch', t.source_id, t.changed_at
+    from taken t
+    join pull_request_heads h on lower(h.repo) = lower(t.repo) and h.number = t.number and h.state = 'open'
+    join merge_window_repositories w on lower(w.repo) = lower(h.repo)
+    where t.issue is null
     on conflict do nothing
 $$;
 
--- An event of an issue journals a change of rank (its board rank, its priority, the priority it
+-- An event of an issue records a change of rank (its board rank, its priority, the priority it
 -- inherits or its parent), of issue link (its external links, or a pull request's attribution to
 -- an issue) or of result (a result recorded or retracted, for the issue whose check it is and the
 -- issue that recorded it).
@@ -129,11 +171,10 @@ begin
             perform merge_window_dispatch_rows(array[new.issue_key], 'issue_link', new.id::text, new.created_at);
         end if;
     when 'issue.pull_request_attribution_changed' then
-        insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
-        select w.repo, h.number, h.head_sha, 'issue_link', 'dispatch', new.id::text, new.created_at
-        from pull_request_heads h join merge_window_repositories w on lower(w.repo) = lower(h.repo)
-        where lower(h.repo) = lower(new.payload ->> 'repo') and h.number::text = new.payload ->> 'number' and h.state = 'open'
-        on conflict do nothing;
+        if new.payload ->> 'repo' <> '' and new.payload ->> 'number' ~ '^[0-9]{1,9}$' then
+            insert into merge_window_dispatch_changes (repo, number, kind, source_id, changed_at)
+            values (new.payload ->> 'repo', (new.payload ->> 'number')::integer, 'issue_link', new.id::text, new.created_at);
+        end if;
     when 'result.recorded', 'result.retracted' then
         perform merge_window_dispatch_rows(array[new.issue_key, new.payload ->> 'issue'], 'result', new.id::text, new.created_at);
     else
