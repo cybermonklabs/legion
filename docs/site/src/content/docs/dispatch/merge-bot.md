@@ -466,8 +466,6 @@ hold a `merge_queue` rule, or were not read. The passed staging stays in flight,
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
 read shows the cutover's rules, the same staging lands. So the order of the mode change and the
 ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
-Land mode also posts and merges nothing while Dispatch's own App, which posts the check, is not
-App 5341240: GitHub would refuse every merge. It logs the App it found.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands

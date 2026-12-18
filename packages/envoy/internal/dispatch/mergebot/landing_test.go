@@ -68,19 +68,8 @@ type landingGitHub struct {
 	// recorded before it; failPrepare answers the mint with an error.
 	prepares    []int
 	failPrepare bool
-	// app is the App the writes post as, MergeBotApp where it is 0.
-	app int64
 	// texts is the title and summary of the App's last merge-bot check run on each head.
 	texts map[string]string
-}
-
-func (g *landingGitHub) App() int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.app == 0 {
-		return mergebot.MergeBotApp
-	}
-	return g.app
 }
 
 func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, _ bool) (context.Context, error) {
