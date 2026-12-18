@@ -34,11 +34,11 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		st := record.NewStore()
-		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock); err != nil {
+		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true); err != nil {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task)
+			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
 			if err != nil {
 				return err
 			}
@@ -99,9 +99,9 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
 // so the merger starts and nothing closes.
 //
-// The fault it catches is the release reading the issue's own pull request
-// (record.Store.PullRequestRow), which on a plan of several tasks is another task's (its control:
-// a's merged #42 starts no merger, and the release closes the issue on a's merge).
+// The fault it catches is the release reading the pull request on the issue's own branch, which on
+// a plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
+// release closes the issue on a's merge).
 func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -114,11 +114,11 @@ func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *tes
 	if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || mergers[0].PlanTask != "b" {
 		t.Fatalf("starts of %s's merge at the release = %+v, want the merger's one, of task b", key, mergers)
 	}
-	if want := pullRequestLabel + ": #45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
+	if want := pullRequestLabel + ": sjawhar/legion#45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
 		t.Fatalf("the merger's task = %q, want it to name b's pull request (%q) and not a's #42", mergers[0].Task, want)
 	}
 	retros := retroStartsOf(supervises)
-	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": #45.") || strings.Contains(retros[0].Task, "#42") {
+	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": sjawhar/legion#45.") || strings.Contains(retros[0].Task, "#42") {
 		t.Fatalf("starts of %s's retro at the release = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
 	}
 }

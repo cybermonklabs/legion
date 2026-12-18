@@ -1,0 +1,6 @@
+# The script runs the full e2e-tagged TestStepRecordsLive driver: it has no single-case filter.
+# The live test is the copied assertion input. The changed step_records_rig_test.go is the
+# harness implementation under comparison, so copying it would copy the repair into BASE.
+# Provide loopback LEGION_TEST_PG_DSN, explicit LEGION_E2E_NATS_BIN, Bun dependencies and both
+# committed module graphs before the offline native command. Keep all four driver steps.
+e2e scripts/e2e/step-records.sh a-phase-moves-while-dispatch-is-down,a-write-that-names-another-session-is-refused,proof packages/daemon/internal/daemon/step_records_live_test.go

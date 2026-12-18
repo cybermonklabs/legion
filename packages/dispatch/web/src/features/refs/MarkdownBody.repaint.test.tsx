@@ -1,12 +1,13 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
-
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -72,6 +73,7 @@ interface PaintProps {
   markdown: string;
   onRendered: () => void;
   preservePaintedNodes?: boolean;
+  taskComments: TaskCommentScope;
 }
 
 type PaintBody = (props: PaintProps) => ReactNode;
@@ -85,7 +87,7 @@ function mountPaint(
   const onRendered = (): void => {
     completed += 1;
   };
-  const props = { onRendered, ...paint };
+  const props = { onRendered, taskComments: WHOLE_TEXT, ...paint };
   const view = renderWithQueries(<Body markdown={markdown} {...props} />);
   const body = view.container.querySelector(".dispatch-markdown");
   if (!(body instanceof HTMLElement)) {
@@ -127,6 +129,67 @@ async function freshPaint(markdown: string, Body: PaintBody): Promise<string> {
 // 2,000-character threshold.
 const list = (n: number, change?: number) =>
   Array.from({ length: n }, (_, i) => `- ${i.toString(36)}${i === change ? "!" : ""}`).join("\n");
+
+for (const preservePaintedNodes of [false, true]) {
+  for (const initiallyFolded of [true, false]) {
+    test(`a ${preservePaintedNodes ? "preserving" : "replacing"} Markdown paint ${initiallyFolded ? "inside a fold" : "folded between batches"} reads no hidden boxes and pays layout again when visible`, async () => {
+      let foldedDuringPaint = false;
+      let visibleLayouts = 0;
+      let hiddenReads = 0;
+      const originalBox = Element.prototype.getBoundingClientRect;
+      const originalRects = Element.prototype.getClientRects;
+      const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element
+      ) {
+        const fold = this.closest(`[${OUTLINE_HIDDEN_ATTR}]`);
+        if (fold !== null && fold !== this) hiddenReads++;
+        const box = originalBox.call(this);
+        if (this.classList.contains("dispatch-markdown") && fold === null) {
+          visibleLayouts++;
+          const items = this.querySelectorAll("li").length;
+          if (!initiallyFolded && !foldedDuringPaint && items > 0 && items < 300) {
+            // A real fold can close over an already-running keeper between two paint batches.
+            this.parentElement?.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+            foldedDuringPaint = true;
+          }
+        }
+        return box;
+      });
+      const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+        this: Element
+      ) {
+        const fold = this.closest(`[${OUTLINE_HIDDEN_ATTR}]`);
+        if (fold !== null && fold !== this) hiddenReads++;
+        return originalRects.call(this);
+      });
+      const Body: PaintBody = (props) => (
+        <section {...(initiallyFolded ? { [OUTLINE_HIDDEN_ATTR]: "" } : {})}>
+          <MarkdownBody {...props} />
+        </section>
+      );
+      const view = mountPaint(list(300), Body, { preservePaintedNodes });
+      try {
+        await view.waitForPaint(0);
+        expect(view.body.querySelectorAll("li")).toHaveLength(300);
+        expect(hiddenReads).toBe(0);
+        if (initiallyFolded) expect(visibleLayouts).toBe(0);
+        else expect(foldedDuringPaint).toBe(true);
+        view.body.parentElement?.removeAttribute(OUTLINE_HIDDEN_ATTR);
+        const beforeLayouts = visibleLayouts;
+        // A different large block needs fresh page batches on both paint paths.
+        const beforePaints = view.rerender("1. x\n".repeat(300));
+        await view.waitForPaint(beforePaints);
+        expect(view.body.querySelectorAll("ol > li")).toHaveLength(300);
+        expect(visibleLayouts).toBeGreaterThan(beforeLayouts);
+        expect(hiddenReads).toBe(0);
+      } finally {
+        view.unmount();
+        rects.mockRestore();
+        boxes.mockRestore();
+      }
+    });
+  }
+}
 
 type RepaintCase = [name: string, steps: [initial: string, ...repaints: string[], final: string]];
 
@@ -213,7 +276,7 @@ for (const [name, steps] of cases) {
 }
 
 /** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
-function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode {
+function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
     const element = box.current;
@@ -244,6 +307,7 @@ function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode
   return (
     <div ref={box}>
       <MarkdownBody
+        taskComments={taskComments}
         markdown={markdown}
         onRendered={() => {
           mutate();

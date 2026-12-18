@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `session.KnownSessions` ends each background repair attempt 30 s after it starts
+  (`repairAttemptTimeout`) and wraps its initial `KeyValue` bucket lookup in `bus.Bounded`, so an
+  unanswered NATS request releases `repairMu` when the attempt's deadline passes.
+time: 2026-12-08T23:43:51Z
+custom:
+    Issue: pr8249

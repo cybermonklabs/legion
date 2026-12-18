@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -14,13 +13,13 @@ import (
 // (attributionHeld), never gives that pull request to it. Q (#20) and P (#30, LINK-2 at P2) are
 // ready, and their changes conflict. GDGT-1, a P1 issue of acme/gadgets, links Q, so the window
 // ranks Q at P1: Q is free and P is held by Q. So it is where the link spells Q's URL in another
-// case, or under the name acme/widgets had before a rename the process holds, and where links of
-// two issues name Q under two spellings, the first key in byte order ranks it. The link stands in
-// only where the attribution names no issue: Q credited to LINK-3 (P3) stays at P3, held by P,
-// though GDGT-1 links it too. Q that no issue links has no issue and is held by P, and Q whose
-// attribution no read has decided is not read, so neither head gets a new success. A link added
-// and then removed moves Q's rank only once the read each change owes answers it: until then Q is
-// not read and nothing succeeds, though a head write has stamped Q's row read meanwhile.
+// case, and where links of two issues name Q under two spellings, the first key in byte order
+// ranks it. The link stands in only where the attribution names no issue: Q credited to LINK-3
+// (P3) stays at P3, held by P, though GDGT-1 links it too. Q that no issue links has no issue and
+// is held by P, and Q whose attribution no read has decided is not read, so neither head gets a
+// new success. A link added and then removed moves Q's rank only once the read each change owes
+// answers it: until then Q is not read and nothing succeeds, though a head write has stamped Q's
+// row read meanwhile.
 //
 // Negative controls: a window that ranks Q by its attribution alone ranks Q with no issue, held by
 // P, in each row GDGT-1's link should free it in; one that takes the link over the attribution
@@ -35,26 +34,19 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 	qFirst := map[string]string{q: windowFree(20), p: "failure Held by #20"}
 	pFirst := map[string]string{q: "failure Held by #30", p: windowFree(30)}
 	notJudged := map[string]string{q: pending, p: pending}
-	// renamed is the Attributor of a process whose boot read the pair oldco/widgets to acme/widgets.
-	renamed := NewAttributor(refs.NewRenames([]store.RepoRename{{From: "oldco/widgets", To: "acme/widgets"}})).
-		WithMergeWindow([]string{"acme/widgets"})
 	type link struct{ issue, url string }
 	for _, row := range []struct {
 		name       string
 		attributed string // Q's issue as its attribution's read left it, "" for none
 		links      []link // in the order they are stored
 		unread     bool   // no read has decided Q's attribution
-		renamed    bool   // the window loads through renamed
-		unrenamed  string // with renamed, Q's rank through a process that holds no pair
 		rank       string
 		want       map[string]string
 	}{
 		{name: "an issue of another repository links it", links: []link{{"GDGT-1", qURL}}, rank: "GDGT-1", want: qFirst},
 		{name: "the link spells the URL in another case", links: []link{{"GDGT-1", "https://github.com/Acme/Widgets/pull/20"}}, rank: "GDGT-1", want: qFirst},
-		{name: "the link names the repository's old name", links: []link{{"GDGT-1", "https://github.com/oldco/widgets/pull/20"}},
-			renamed: true, unrenamed: "no issue", rank: "GDGT-1", want: qFirst},
-		{name: "two issues link it under two spellings", links: []link{{"GDGT-2", qURL}, {"GDGT-1", "https://github.com/OldCo/Widgets/pull/20"}},
-			renamed: true, unrenamed: "GDGT-2", rank: "GDGT-1", want: qFirst},
+		{name: "two issues link it under two spellings", links: []link{{"GDGT-2", qURL}, {"GDGT-1", "https://github.com/Acme/Widgets/pull/20"}},
+			rank: "GDGT-1", want: qFirst},
 		{name: "its attribution names another issue that links it", attributed: "LINK-3",
 			links: []link{{"LINK-3", qURL}, {"GDGT-1", "https://github.com/Acme/Widgets/pull/20"}}, rank: "LINK-3", want: pFirst},
 		{name: "no issue links it", rank: "no issue", want: pFirst},
@@ -75,12 +67,6 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 				}
 			}
 			a := windowAttributor()
-			if row.renamed {
-				if got := windowRankBy(t, ctx, pool, a, 20); got != row.unrenamed {
-					t.Fatalf("setup: through a process that holds no rename pair #20 ranks by %s, want %s", got, row.unrenamed)
-				}
-				a = renamed
-			}
 			if got := windowRankBy(t, ctx, pool, a, 20); got != row.rank {
 				t.Fatalf("#20 ranks by %s, want %s", got, row.rank)
 			}
