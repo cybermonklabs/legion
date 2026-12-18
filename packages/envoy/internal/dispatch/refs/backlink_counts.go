@@ -112,10 +112,11 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, rea
 // source belongs to a project reads does not read (backlinkTarget.hides), with reads bound as the
 // visibility argument (access.VisibilityArgument) after every other parameter. That second count
 // is the same arms with one test more of each source, and each of its arms is gated on the caller
-// not seeing every project (seesEveryProject): for a caller that sees every project - every full
-// member while no project is private - Postgres reads none of its rows, so the count costs what
-// the count of every project costs. The count of every project is the statement a test rewrites
-// (WithCountStatement), whatever reads holds.
+// not seeing every project (seesEveryProject, hiddenSource): for a caller that sees every project -
+// every full member while no project is private - Postgres reads none of its rows, so the count
+// costs what the count of every project costs (TestIssueBacklinkCountReadsInProportionToItsSources
+// holds such a caller's count to the block_refs rows the count of every project reads). The count
+// of every project is the statement a test rewrites (WithCountStatement), whatever reads holds.
 func backlinkCountStatement(ctx context.Context, who model.Actor, reads model.Viewer, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
@@ -319,14 +320,15 @@ func (t backlinkTarget) addressed() string {
 // address name, as graph_nodes keys it, belongs to a project the caller does not read - its row
 // names a project and access.ProjectClause refuses it - behind the gate that the caller does not
 // see every project (seesEveryProject), a test of no row that Postgres reads once and makes a
-// one-time filter, which skips the arm whole when it fails. It is "" for a count of every edge. The
-// project-owned kinds name their project on their row (graphcensus's projectKinds): an issue, a
-// document, an ask, a comment, a message and a document's block, each from its own write or the
-// project backfill. A block of an ask, a comment or a message is held to its item's row
-// (hiddenItem). A node whose row names no project - a file of an agent's conversation, a person, a
-// session, a component - and a node the store holds no row for hide nothing, so such an edge stays
-// counted whatever the caller reads, where the list beside the count, which reads a node's project
-// from the node's own table (resolveNodes), may leave it out.
+// one-time filter, which skips the arm whole when it fails; carriedInOnePass, whose block_refs
+// rows stand beside the relations this test reads, gates those rows on the same test. It is "" for
+// a count of every edge. The project-owned kinds name their project on their row (graphcensus's
+// projectKinds): an issue, a document, an ask, a comment, a message and a document's block, each
+// from its own write or the project backfill. A block of an ask, a comment or a message is held to
+// its item's row (hiddenItem). A node whose row names no project - a file of an agent's
+// conversation, a person, a session, a component - and a node the store holds no row for hide
+// nothing, so such an edge stays counted whatever the caller reads, where the list beside the
+// count, which reads a node's project from the node's own table (resolveNodes), may leave it out.
 func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
 	if t.hides == "" {
 		return ""
@@ -1042,6 +1044,12 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
 		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept + target.hiddenKind(fromKind, `r.from_id`)
+	// The subtracted count's projected rows are read only for a caller who does not see every
+	// project, as its related rows are (hiddenSource).
+	gate := ""
+	if target.hides != "" {
+		gate = ` and not ` + seesEveryProject(target.hides)
+	}
 	return `select edge.to_id from (
 		with related as materialized (` + related + `)
 		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
@@ -1053,7 +1061,7 @@ func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) stri
 			select projected.to_id, projected.node_address, projected.kind, false, true, false
 			from block_refs projected
 			where projected.to_kind = '` + target.kind + `' and projected.to_id` + target.addressed() + `
-				and projected.node_kind = '` + fromKind + `'
+				and projected.node_kind = '` + fromKind + `'` + gate + `
 			union all
 			select null, live.id, null, false, false, true
 			from graph_nodes live

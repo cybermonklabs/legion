@@ -310,10 +310,9 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 
 // countReads is the projects a backlink count read for who is held to (refs.BacklinkCounts): the
 // projects who's request reads (model.Actor.Viewer), which each read of asks or of an issue that a
-// caller is shown sets (readerViewing), and every project for a reader that carries none: the
-// server's own reads, and an event's payload (attachAskEventFields), which every reader of the
-// event shares, the issue's event feed through one kept answer (listAnswers), so its counts are
-// no one reader's.
+// caller is shown sets (readerViewing), the projects every reader of an event sees for the asks of
+// its payload (loadAskPayloadDetails), and every project for a reader that carries none, the
+// server's own reads.
 func countReads(who model.Actor) model.Viewer {
 	if who.Viewer == nil {
 		return *model.ServerViewer
@@ -402,9 +401,9 @@ func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 }
 
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: an event payload's asks, and the ask a /api/v2 write answers. The
-// batch holds q's connection until its results close, so nothing else reads the database in
-// between.
+// that queues nothing else: the ask a /api/v2 write answers, and the asks of event payloads at a
+// cut (loadAskPayloadDetails). The batch holds q's connection until its results close, so nothing
+// else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
 }

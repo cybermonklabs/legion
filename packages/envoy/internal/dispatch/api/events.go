@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -768,11 +769,13 @@ type decodedAskEventPayload struct {
 // attachAskEventFields fills the ask fields an event payload cannot carry from the write that
 // appended it: the id of the event that opened the ask, its inbound backlink count, the part ids
 // of the options and answer it shows with the ask's part revision, and its anchor document. Each
-// is the ask's fact now, not the write's. Ask payloads are decoded because those fields are
-// added, and an ask.answered payload's selected lists are read as model.AskAnswer reads them
+// is the ask's fact now, not the write's; the count is the one every reader of the event is shown
+// (loadAskPayloadDetails). Ask payloads are decoded because those fields are added, and an
+// ask.answered payload's selected lists are read as model.AskAnswer reads them
 // (normalizeAnsweredSelected); every other payload passes through as the database returned it.
 func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	asks := []model.Ask{}
+	projects := []string{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
 		if !askEventKinds[events[index].Type] {
@@ -800,13 +803,14 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return err
 		}
 		asks = append(asks, shell)
+		projects = append(projects, events[index].Project)
 		payloads = append(payloads, decodedAskEventPayload{event: &events[index], payload: payload})
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
+	if err := s.loadAskPayloadDetails(ctx, who, askPointers, projects); err != nil {
 		return err
 	}
 	for index := range payloads {
@@ -828,6 +832,66 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		payload.event.Payload = json.RawMessage(encoded)
 	}
 	return nil
+}
+
+// loadAskPayloadDetails is loadAskDetails for the asks of event payloads, the ask at each index of
+// asks carried by an event of the project at the same index of projects. A payload is no one
+// reader's: the server writes it once for every subscriber of the live stream and the relay, and
+// keeps the issue feed's answer for the next reader (listAnswers). So each ask is counted for what
+// every reader of its event sees (payloadViewer), not for who's own projects, so that no payload
+// shows any reader a mention from a private project other than the event's own. The asks of each
+// project are queued apart in one batch, after one read of the public projects. A read at a cut
+// counts nothing (queueAskDetails), so it reads no projects and queues every ask together, and no
+// ask reads nothing.
+func (s *server) loadAskPayloadDetails(ctx context.Context, who model.Actor, asks []*model.Ask, projects []string) error {
+	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
+		return loadAskDetails(ctx, s.deps.Store.Pool, who, asks)
+	}
+	public, err := access.RecordedViewer(ctx, s.deps.Store.Pool, model.Actor{})
+	if err != nil {
+		return err
+	}
+	byProject := map[string][]*model.Ask{}
+	order := []string{}
+	for index, ask := range asks {
+		project := projects[index]
+		if _, held := byProject[project]; !held {
+			order = append(order, project)
+		}
+		byProject[project] = append(byProject[project], ask)
+	}
+	batch := &pgx.Batch{}
+	applies := make([]func() error, 0, len(order))
+	for _, project := range order {
+		viewer := payloadViewer(public, project)
+		reader := who
+		reader.Viewer = &viewer
+		applies = append(applies, queueAskDetails(ctx, batch, reader, byProject[project]))
+	}
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return err
+	}
+	for _, apply := range applies {
+		if err := apply(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// payloadViewer is the projects the asks of an event of project are counted for
+// (loadAskPayloadDetails): what every reader of the event sees, the public projects (public, what a
+// reader that names no person sees, access.RecordedViewer) and the event's own project. While no
+// project is private it sees every project, so the count is the count of every project, as it was
+// before projects could be private (refs.BacklinkCounts).
+func payloadViewer(public model.Viewer, project string) model.Viewer {
+	at, held := slices.BinarySearch(public.Sees, project)
+	if project == "" || held {
+		return public
+	}
+	// Clip: the insert copies into an array of its own, so public's own stays as it was.
+	public.Sees = slices.Insert(slices.Clip(public.Sees), at, project)
+	return public
 }
 
 // askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the

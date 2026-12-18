@@ -7,6 +7,8 @@ body: |-
   record listed an edge to or from such a record, with its words. Now such a reference is answered
   `404` as a reference to a record no row holds, and such an edge is left out. The
   `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
+  The count of an ask in an event's payload, which every reader of the event is shown, counts no
+  edge from a private project other than the event's own.
 time: 2026-12-18T09:18:54Z
 custom:
     Issue: INFRA-6168
