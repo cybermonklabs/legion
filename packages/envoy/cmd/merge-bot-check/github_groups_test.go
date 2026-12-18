@@ -62,6 +62,9 @@ func TestGithubGroupsFromFile(t *testing.T) {
 		{"ruleset-disabled", 3, "enforcement is disabled, not active"},
 		{"ruleset-evaluate", 3, "enforcement is evaluate, not active"},
 		{"ruleset-no-enforcement", 3, "records no enforcement"},
+		// A ruleset that targets tags, on refs/heads/not-main, holds main to none of its rules: GitHub
+		// applies none of them to main.
+		{"ruleset-not-main", 3, "ruleset 12331919 does not apply to main as the route needs"},
 		// Other recorded live outcomes.
 		{"last-merge-6m", 1, "after the staging run's pass"},
 		{"merge-group-run", 1, "GitHub built a merge group"},
@@ -108,6 +111,14 @@ func TestGithubGroupsChecksEachRule(t *testing.T) {
 		}
 		panic("pass.json's ruleset holds no " + typ)
 	}
+	mainRule := func(r *githubGroupsRecord, typ string) int {
+		for i, rule := range *r.MainRules {
+			if rule.Type == typ {
+				return i
+			}
+		}
+		panic("pass.json's main rules hold no " + typ)
+	}
 	for _, tc := range []groupsPlant{
 		// The ruleset, as the live guard reads it.
 		{name: "a merge_queue rule", plant: func(r *githubGroupsRecord) {
@@ -140,11 +151,60 @@ func TestGithubGroupsChecksEachRule(t *testing.T) {
 			r.Ruleset.Rules[rule(r, "required_status_checks")].Parameters.StrictRequiredStatusChecksPolicy = true
 		}, says: "strict_required_status_checks_policy is true"},
 		{name: "a ruleset with no rules", plant: func(r *githubGroupsRecord) { r.Ruleset.Rules = nil }, unknown: true, says: "enumerated no rules"},
+		// What the bot's token reads of the ruleset's hold on main.
+		{name: "a token that may always bypass", plant: func(r *githubGroupsRecord) { r.RulesetBypass = "always" }, unknown: true, says: `reads current_user_can_bypass "always" on ruleset 12331919, not "never"`},
+		{name: "a token that may bypass on pull requests", plant: func(r *githubGroupsRecord) { r.RulesetBypass = "pull_requests_only" }, unknown: true, says: `reads current_user_can_bypass "pull_requests_only"`},
+		{name: "a bypass the token did not read", plant: func(r *githubGroupsRecord) { r.RulesetBypass = "" }, unknown: true, says: `reads current_user_can_bypass ""`},
+		{name: "main's rules unread", plant: func(r *githubGroupsRecord) { r.MainRules = nil }, unknown: true, says: "the rules GitHub applies to main are unread"},
+		{name: "no rules on main", plant: func(r *githubGroupsRecord) { r.MainRules = &[]branchRule{} }, unknown: true, says: "hold no required_linear_history, a pull_request rule with squash alone, merge-bot required from App 5341240 from it"},
+		{name: "main's rules from another ruleset", plant: func(r *githubGroupsRecord) {
+			for i := range *r.MainRules {
+				(*r.MainRules)[i].RulesetID = 4242
+			}
+		}, unknown: true, says: "ruleset 12331919 does not apply to main as the route needs"},
+		{name: "no linear history on main", plant: func(r *githubGroupsRecord) { (*r.MainRules)[mainRule(r, "required_linear_history")].Type = "creation" }, unknown: true, says: "hold no required_linear_history from it"},
+		{name: "merge commits allowed on main", plant: func(r *githubGroupsRecord) {
+			(*r.MainRules)[mainRule(r, "pull_request")].Parameters.AllowedMergeMethods = []string{"merge", "squash"}
+		}, unknown: true, says: "hold no a pull_request rule with squash alone from it"},
+		{name: "merge-bot from any App on main", plant: func(r *githubGroupsRecord) {
+			(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks[1].IntegrationID = nil
+		}, unknown: true, says: "hold no merge-bot required from App 5341240 from it"},
+		{name: "merge-bot from another App on main", plant: func(r *githubGroupsRecord) {
+			app := int64(15368)
+			(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks[1].IntegrationID = &app
+		}, unknown: true, says: "hold no merge-bot required from App 5341240 from it"},
+		{name: "another check from App 5341240 on main", plant: func(r *githubGroupsRecord) {
+			(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks[1].Context = "other"
+		}, unknown: true, says: "hold no merge-bot required from App 5341240 from it"},
+		{name: "a merge queue on main from another ruleset", plant: func(r *githubGroupsRecord) {
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: 777})
+		}, unknown: true, says: "ruleset 777 applies a merge_queue rule to main"},
+		{name: "another ruleset's rules on main beside this one's", plant: func(r *githubGroupsRecord) {
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "pull_request", RulesetID: 777})
+		}, says: ""},
 		// The group and its workflows.
 		{name: "no pull requests", plant: func(r *githubGroupsRecord) { r.Group.Pulls = nil }, unknown: true, says: "opened no pull requests"},
 		{name: "fewer members than --members", plant: func(r *githubGroupsRecord) { r.Members = 9 }, says: "has 8 pull requests, not the 9 of --members"},
 		{name: "a workflow with another text", plant: func(r *githubGroupsRecord) { r.Workflows[0].Text += "# changed\n" }, says: "does not hold the checker's workflows"},
 		{name: "a setup pull request that did not merge", fixture: "setup", plant: func(r *githubGroupsRecord) { r.Setup.Pulls[0].Merged = false }, says: "setup pull request #1 did not merge"},
+		{name: "a setup landing with no pull request", fixture: "setup", plant: func(r *githubGroupsRecord) { r.Setup.Pulls = []groupsPull{} }, unknown: true, says: "the setup landing records 0 pull requests, not one"},
+		{name: "a setup landing with two pull requests", fixture: "setup", plant: func(r *githubGroupsRecord) { r.Setup.Pulls = append(r.Setup.Pulls, r.Setup.Pulls[0]) }, unknown: true, says: "the setup landing records 2 pull requests, not one"},
+		// Arm (a) holds GitHub to its 405 for the planted head.
+		{name: "a merge of the planted head", fixture: "other-app-success", plant: func(r *githubGroupsRecord) {
+			s := step(r, 1)
+			s.Merge.Status, s.Merge.Merged, s.Merge.Message = 200, true, "Pull Request successfully merged"
+		}, unknown: true, says: "GitHub answered the planted #1's merge 200, not GitHub's 405"},
+		{name: "a 405 of the planted head for another check", fixture: "other-app-success", plant: func(r *githubGroupsRecord) {
+			step(r, 1).Merge.Message = "Repository rule violations found\n\nRequired status check \"pr-title\" is expected.\n\n"
+		}, unknown: true, says: "not GitHub's 405 for merge-bot"},
+		{name: "a refusal of the planted head with another status", fixture: "other-app-success", plant: func(r *githubGroupsRecord) { step(r, 1).Merge.Status = 422 }, unknown: true, says: "GitHub answered the planted #1's merge 422, not GitHub's 405"},
+		{name: "a planted head the bot did not take up", fixture: "other-app-success", plant: func(r *githubGroupsRecord) { r.Group.Steps = nil }, unknown: true, says: "the bot took up no planted #1"},
+		{name: "a step of another member first", fixture: "other-app-success", plant: func(r *githubGroupsRecord) { step(r, 1).Number = 2 }, unknown: true, says: "the bot took up no planted #1"},
+		{name: "the 405 of the planted head", fixture: "other-app-success", plant: func(*githubGroupsRecord) {}, says: "#1: GitHub answered its merge 405", not: "not GitHub's 405"},
+		{name: "a 405 of a head with no fault", plant: func(r *githubGroupsRecord) {
+			s := step(r, 1)
+			s.Merge.Status, s.Merge.Merged, s.Merge.Message = 405, false, "Pull Request is not mergeable"
+		}, says: "#1: GitHub answered its merge 405", not: "planted"},
 		// The staging, its run and the bot's post.
 		{name: "staging runs unread", plant: func(r *githubGroupsRecord) { r.Group.Runs = nil }, unknown: true, says: "workflow runs of staging commit"},
 		{name: "a run of another workflow", plant: func(r *githubGroupsRecord) { r.Group.Runs[0].Path = ".github/workflows/ci.yaml" }, unknown: true, says: "started no run of .github/workflows/merge-bot-check-staging.yaml"},

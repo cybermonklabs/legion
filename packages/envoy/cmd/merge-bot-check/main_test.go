@@ -94,12 +94,12 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		facts []string
 	}{
 		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
-		{"github-groups", []string{"staging ref", "ci-ok", "scratch", "reads main", "squash", "App 5341240", "one parent", "staging tree", "no merge group", "5 minutes", "staging run's pass", "workflow-run list", "UNKNOWN", "other-app-success", "untested-order"}},
+		{"github-groups", []string{"staging ref", "ci-ok", "scratch", "reads main", "squash", "App 5341240", "one parent", "staging tree", "no merge group", "5 minutes", "staging run's pass", "workflow-run list", "UNKNOWN", "other-app-success", "untested-order", "a merge of the planted head reads UNKNOWN", "current_user_can_bypass", "the rules GitHub applies to main"}},
 		{"handover", []string{"cutover", "rollback", "one ruleset write", "merge_queue", "merge-bot from App 5341240", "ci-ok and pr-title", "merge-async", "standing", "captured", "no workflow file changes", "recording client", "workflow-run listing is UNKNOWN", "scratch", "GH_RULESET_TOKEN", "GH_AGENT_TOKEN", "entry-left", "early-merge", "keep-success", "no-queue-return", "wrong-parameters", "early-revoke", "role-in-flight"}},
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
 		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
-		{"success-window", []string{"agent's token", "GH_TOKEN", "GH_AGENT_TOKEN", "App 5341240", "checks write", "known limit", "found done", "merge-async", "new head", "time from each post to each merge", "scratch", "UNKNOWN", "--keep-success", "--old-head"}},
+		{"success-window", []string{"agent's token", "GH_TOKEN", "GH_AGENT_TOKEN", "App 5341240", "checks write", "known limit", "found done", "merge-async", "new head", "time from each post to each merge", "scratch", "UNKNOWN", "--keep-success", "--old-head", "current_user_can_bypass", "the rules GitHub applies to main"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, helpFlag := range []string{"--help", "-h"} {

@@ -17,6 +17,8 @@ func checkSuccessWindow(r *successWindowRecord, _ options) result {
 	for _, problem := range append(rules.unknown, rules.failures...) {
 		out.unread("the scratch repository's rules are not legion's after the cutover, so the run measures nothing: %s", problem)
 	}
+	held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules)
+	out.unknown = append(out.unknown, held.unknown...)
 	agent := windowIdentities(r, &out)
 	// Main runs through the cases: each begins where the one before left it, and ends at its last
 	// merge's commit, or where it began.
@@ -201,7 +203,9 @@ func checkPlainLimit(c *windowCase, agent string, out *result) {
 
 // checkWindowStack: the agent merges the lower layer while the bot's merge-async call is in flight,
 // and the bot counts it found done; it counts the upper layer if the call reads merged, and posts
-// failure on the upper layer alone if it reads failed, the lower keeping its success.
+// failure on the upper layer alone if it reads failed, the lower keeping its success. The call is in
+// flight when the bot read it pending at or before the agent's merge was called, and read its result
+// only once GitHub had answered that merge.
 func checkWindowStack(s *windowStack, agent string, out *result) {
 	lower, upper := s.Lower, s.Upper
 	if len(s.Posts) < 2 || !windowPosted(s.Posts[0], lower.Number, lower.Head, "success") || !windowPosted(s.Posts[1], upper.Number, upper.Head, "success") {
@@ -216,6 +220,21 @@ func checkWindowStack(s *windowStack, agent string, out *result) {
 	m := s.LowerMerge
 	if m == nil || m.SHA != lower.Head || m.Checks == nil {
 		out.unread("stack: the record holds no merge call of the agent at the lower layer #%d's head with merge-bot's check runs read before it", lower.Number)
+		return
+	}
+	switch before := call.BeforeLowerMerge; {
+	case before == nil:
+		out.unread("stack: merge-async on #%d was not read before the agent's merge of #%d, so the merge is not shown to come while the call was in flight", upper.Number, lower.Number)
+		return
+	case before.Status != "pending":
+		out.unread("stack: merge-async on #%d read %q before the agent's merge of #%d, not pending, so the call was no longer in flight", upper.Number, before.Status, lower.Number)
+		return
+	case before.At.After(m.CalledAt):
+		out.unread("stack: merge-async on #%d was read pending at %s, after the agent's merge of #%d was called at %s", upper.Number, before.At.Format(time.RFC3339Nano), lower.Number, m.CalledAt.Format(time.RFC3339Nano))
+		return
+	}
+	if slices.ContainsFunc(call.Reads, func(read windowAsyncRead) bool { return read.At.Before(m.AnsweredAt) }) {
+		out.unread("stack: merge-async on #%d was read before GitHub answered the agent's merge of #%d, so the merge is not shown to come before the call resolved", upper.Number, lower.Number)
 		return
 	}
 	if standing := windowStanding(m.Checks, m.SHA); standing.Class() != cievidence.ClassPass {

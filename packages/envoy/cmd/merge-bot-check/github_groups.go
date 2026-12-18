@@ -113,6 +113,12 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	if r.Ruleset, err = c.scratchNoQueueRuleset(ctx, o.repo, checkNoQueueRuleset); err != nil {
 		return err
 	}
+	if r.RulesetBypass, r.MainRules, err = c.scratchNoQueueMain(ctx, o.repo, r.Ruleset.ID); err != nil {
+		return err
+	}
+	if held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules); len(held.unknown) > 0 {
+		return fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
+	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err

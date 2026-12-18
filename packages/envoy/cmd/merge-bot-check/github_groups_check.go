@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +47,8 @@ func checkGithubGroups(r *githubGroupsRecord, _ options) result {
 	}
 	checkScratchEnforcement(r.Ruleset, &out)
 	rules := checkNoQueueRuleset(r.Ruleset)
-	out.unknown = append(out.unknown, rules.unknown...)
+	held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules)
+	out.unknown = append(append(out.unknown, rules.unknown...), held.unknown...)
 	out.failures = append(out.failures, rules.failures...)
 	if len(g.Pulls) != r.Members {
 		out.fail("the group has %d pull requests, not the %d of --members", len(g.Pulls), r.Members)
@@ -55,15 +57,21 @@ func checkGithubGroups(r *githubGroupsRecord, _ options) result {
 		out.fail("main does not hold the checker's workflows with their exact text for the group")
 	}
 	if r.Setup != nil {
-		if len(r.Setup.Pulls) != 1 || !r.Setup.Pulls[0].Merged {
+		switch {
+		case len(r.Setup.Pulls) != 1:
+			out.unread("the setup landing records %d pull requests, not one", len(r.Setup.Pulls))
+		case !r.Setup.Pulls[0].Merged:
 			out.fail("setup pull request #%d did not merge", r.Setup.Pulls[0].Number)
-		} else {
+		default:
 			out.summary = append(out.summary, fmt.Sprintf("setup pull request #%d wrote the checker's workflows on main by the same route", r.Setup.Pulls[0].Number))
 		}
 	}
 	pass, passed := checkGroupsStagingRun(g, &out)
 	if !passed {
 		return out // the route's own test is missing or red: the bot has no group to merge
+	}
+	if r.Fault == "other-app-success" {
+		checkGroupsOtherAppRefused(g, &out)
 	}
 	checkGroupsStaging(g, pass, &out)
 	checkGroupsSteps(g, &out)
@@ -78,6 +86,21 @@ func checkGithubGroups(r *githubGroupsRecord, _ options) result {
 // botSuccess is whether run is App 5341240's merge-bot success at sha.
 func botSuccess(run checkRun, sha string) bool {
 	return run.Name == "merge-bot" && runPassed(run) && run.HeadSHA == sha && run.App.ID == queueWriterAppID
+}
+
+// checkGroupsOtherAppRefused holds arm (a) to GitHub's answer. Under other-app-success the first
+// member's head carries merge-bot only from another App, and GitHub must refuse its merge with a
+// 405 that names merge-bot. Any other answer, a merge above all, reads UNKNOWN: the arm then
+// measured nothing GitHub enforced, and its failure would show only the checker's own rules.
+func checkGroupsOtherAppRefused(g *groupsLanding, out *result) {
+	planted := g.Pulls[0].Number
+	if len(g.Steps) == 0 || g.Steps[0].Number != planted {
+		out.unread("other-app-success: the bot took up no planted #%d first, so arm (a) measured nothing", planted)
+		return
+	}
+	if m := g.Steps[0].Merge; m.Status != http.StatusMethodNotAllowed || !strings.Contains(m.Message, `"merge-bot"`) {
+		out.unread("other-app-success: GitHub answered the planted #%d's merge %d, not GitHub's 405 for merge-bot, so arm (a) measured nothing GitHub enforced", planted, m.Status)
+	}
 }
 
 // checkGroupsStagingRun binds the staging workflow's run on the staging commit and its ci-ok check

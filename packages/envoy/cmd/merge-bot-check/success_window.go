@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -95,6 +96,12 @@ func collectSuccessWindow(ctx context.Context, bot *apiClient, o options, r *suc
 	var err error
 	if r.Ruleset, err = bot.scratchNoQueueRuleset(ctx, o.repo, checkNoQueueRuleset); err != nil {
 		return err
+	}
+	if r.RulesetBypass, r.MainRules, err = bot.scratchNoQueueMain(ctx, o.repo, r.Ruleset.ID); err != nil {
+		return err
+	}
+	if held := checkNoQueueMain(r.Ruleset.ID, r.RulesetBypass, r.MainRules); len(held.unknown) > 0 {
+		return fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
 	}
 	w := &windowRun{bot: bot, agent: agent, repo: o.repo, fault: r.Fault, r: r}
 	if w.expected, err = w.readMain(ctx); err != nil {
@@ -227,6 +234,12 @@ func (w *windowRun) stack(ctx context.Context) error {
 	if !s.MergeAsync.inFlight() {
 		return fmt.Errorf("the bot's merge-async on #%d answered HTTP %d %s %q, so no call was in flight for the agent's merge", s.Upper.Number, s.MergeAsync.HTTPStatus, s.MergeAsync.Status, s.MergeAsync.Message)
 	}
+	// The bot reads the call just before the agent's merge, so the record shows it still in flight.
+	before, err := w.readAsync(ctx, s.MergeAsync)
+	if err != nil {
+		return err
+	}
+	s.MergeAsync.BeforeLowerMerge = &before
 	lower, err := w.merge(ctx, s.Lower.Number, s.Lower.Head)
 	s.LowerMerge = &lower
 	if err != nil {
@@ -702,14 +715,24 @@ func (w *windowRun) awaitAsync(ctx context.Context, call *windowAsync) error {
 			return fmt.Errorf("merge request %s of #%d did not end: %w", call.UUID, call.Number, ctx.Err())
 		case <-time.After(githubGroupsPoll):
 		}
-		var answer windowAsyncAnswer
-		if err := w.bot.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/merge-async/%s", w.repo, call.Number, url.PathEscape(call.UUID)), &answer); err != nil {
+		read, err := w.readAsync(ctx, call)
+		if err != nil {
 			return err
 		}
-		call.Reads = append(call.Reads, windowAsyncRead{At: time.Now().UTC(), Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA})
-		status = answer.Status
+		call.Reads = append(call.Reads, read)
+		status = read.Status
 	}
 	return nil
+}
+
+// readAsync has the bot read the request's result once; the read's time is taken once GitHub
+// answers.
+func (w *windowRun) readAsync(ctx context.Context, call *windowAsync) (windowAsyncRead, error) {
+	var answer windowAsyncAnswer
+	if err := w.bot.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/merge-async/%s", w.repo, call.Number, url.PathEscape(call.UUID)), &answer); err != nil {
+		return windowAsyncRead{}, err
+	}
+	return windowAsyncRead{At: time.Now().UTC(), Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
 }
 
 // windowPut sends a PUT whose refusal is the outcome being measured: it answers the status and body

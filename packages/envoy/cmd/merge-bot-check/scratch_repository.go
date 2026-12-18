@@ -230,6 +230,77 @@ func checkNoQueueRuleset(r ruleset) result {
 	return out
 }
 
+// scratchNoQueueMain reads, with the bot's token, what the no-queue ruleset id holds main to:
+// current_user_can_bypass on the ruleset, and every active rule GitHub applies to main, at any
+// level, each with the ruleset it comes from. A ruleset that targets another branch, or a tag,
+// shows its rules there and in none of main's. It answers what it read, also with an error.
+func (c *apiClient) scratchNoQueueMain(ctx context.Context, repo string, id int64) (string, *[]branchRule, error) {
+	var found struct {
+		CurrentUserCanBypass string `json:"current_user_can_bypass"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, id), &found); err != nil {
+		return "", nil, err
+	}
+	rules, err := pageList[branchRule](ctx, c, "/repos/"+repo+"/rules/branches/main", "")
+	if err != nil {
+		return found.CurrentUserCanBypass, nil, err
+	}
+	if rules == nil {
+		rules = []branchRule{}
+	}
+	return found.CurrentUserCanBypass, &rules, nil
+}
+
+// checkNoQueueMain judges what scratchNoQueueMain read, before any write and again on replay. The
+// bot's token must read current_user_can_bypass "never": a token that may bypass merges past every
+// rule, so a run would measure nothing GitHub enforced. The rules GitHub applies to main must hold,
+// from ruleset id, required_linear_history, a pull_request rule with squash alone and merge-bot
+// required from App 5341240, and no merge_queue rule from any ruleset. Anything else is UNKNOWN:
+// the run would measure rules that main does not have.
+func checkNoQueueMain(id int64, bypass string, rules *[]branchRule) result {
+	var out result
+	if bypass != "never" {
+		out.unread("the bot's token reads current_user_can_bypass %q on ruleset %d, not \"never\", so GitHub may enforce none of its rules on the bot", bypass, id)
+	}
+	if rules == nil {
+		out.unread("the rules GitHub applies to main are unread")
+		return out
+	}
+	linear, squash, mergeBot := false, false, false
+	for _, rule := range *rules {
+		if rule.Type == "merge_queue" {
+			out.unread("ruleset %d applies a merge_queue rule to main", rule.RulesetID)
+		}
+		if rule.RulesetID != id {
+			continue
+		}
+		switch rule.Type {
+		case "required_linear_history":
+			linear = true
+		case "pull_request":
+			squash = squash || slices.Equal(rule.Parameters.AllowedMergeMethods, []string{"squash"})
+		case "required_status_checks":
+			mergeBot = mergeBot || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool {
+				return check.Context == "merge-bot" && check.IntegrationID != nil && *check.IntegrationID == queueWriterAppID
+			})
+		}
+	}
+	var missing []string
+	if !linear {
+		missing = append(missing, "required_linear_history")
+	}
+	if !squash {
+		missing = append(missing, "a pull_request rule with squash alone")
+	}
+	if !mergeBot {
+		missing = append(missing, fmt.Sprintf("merge-bot required from App %d", queueWriterAppID))
+	}
+	if len(missing) > 0 {
+		out.unread("ruleset %d does not apply to main as the route needs: the rules GitHub applies to main hold no %s from it", id, strings.Join(missing, ", "))
+	}
+	return out
+}
+
 // checkScratchEnforcement reads a recorded scratch ruleset's enforcement: a disabled or evaluate-only
 // ruleset requires none of its checks, so a measurement under it proves nothing, and one that
 // records none cannot be read.

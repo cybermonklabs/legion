@@ -205,6 +205,11 @@ type githubGroupsRecord struct {
 	// Fault names the planted fault, empty for the measurement itself.
 	Fault   string  `json:"fault,omitempty"`
 	Ruleset ruleset `json:"ruleset"`
+	// RulesetBypass is current_user_can_bypass on Ruleset as the bot's token reads it, empty when
+	// unread. MainRules are the rules GitHub applies to main, nil when unread: they show whether
+	// Ruleset holds main at all.
+	RulesetBypass string        `json:"current_user_can_bypass"`
+	MainRules     *[]branchRule `json:"main_rules"`
 	// Workflows are the checker's workflow files as main held them for the group, after any setup.
 	Workflows []workflowFile `json:"workflows"`
 	// Setup lands the pull request that wrote the workflows when main lacked one or held another
@@ -439,18 +444,22 @@ type windowMerge struct {
 }
 
 // windowAsync is the bot's PUT .../pulls/<n>/merge-async, squash with sha pinned: GitHub's answer,
-// and each read of the request's result.
+// its read of the request just before the agent's merge of the lower layer, and each read of the
+// request's result.
 type windowAsync struct {
-	Number      int               `json:"number"`
-	SHA         string            `json:"sha"`
-	MergeMethod string            `json:"merge_method"`
-	CalledAt    time.Time         `json:"called_at"`
-	AnsweredAt  time.Time         `json:"answered_at"`
-	HTTPStatus  int               `json:"http_status"`
-	Status      string            `json:"status"`
-	UUID        string            `json:"uuid,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	Reads       []windowAsyncRead `json:"reads"`
+	Number      int       `json:"number"`
+	SHA         string    `json:"sha"`
+	MergeMethod string    `json:"merge_method"`
+	CalledAt    time.Time `json:"called_at"`
+	AnsweredAt  time.Time `json:"answered_at"`
+	HTTPStatus  int       `json:"http_status"`
+	Status      string    `json:"status"`
+	UUID        string    `json:"uuid,omitempty"`
+	Message     string    `json:"message,omitempty"`
+	// BeforeLowerMerge is the bot's read of the request just before the agent's merge of the lower
+	// layer; nil means unread.
+	BeforeLowerMerge *windowAsyncRead  `json:"before_lower_merge"`
+	Reads            []windowAsyncRead `json:"reads"`
 }
 
 type windowAsyncRead struct {
@@ -497,6 +506,11 @@ type successWindowRecord struct {
 	// Fault names the fault the live run planted, empty for the measurement itself.
 	Fault   string  `json:"fault,omitempty"`
 	Ruleset ruleset `json:"ruleset"`
+	// RulesetBypass is current_user_can_bypass on Ruleset as the bot's token reads it, empty when
+	// unread. MainRules are the rules GitHub applies to main, nil when unread: they show whether
+	// Ruleset holds main at all.
+	RulesetBypass string        `json:"current_user_can_bypass"`
+	MainRules     *[]branchRule `json:"main_rules"`
 	// BotApp is the App GitHub named for the bot's identity check run; nil means unread.
 	BotApp     *windowApp   `json:"bot_app"`
 	Agent      *windowAgent `json:"agent"`
