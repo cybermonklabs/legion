@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -739,5 +743,274 @@ func TestAnAttachOfADefaultPartitionAtTheDrainSizeKeepsItsBoundCold(t *testing.T
 	if err := db.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_attached('DRND'), (select count(*) from meaning_vectors where project_key = 'DRND')`).
 		Scan(&attached, &moved); err != nil || !attached || moved != staged {
 		t.Fatalf("after the attach DRND's partition is attached %t and holds %d rows, %v; want attached and the %d staged", attached, moved, err, staged)
+	}
+}
+
+// drainLivenessWriters and drainLivenessHold are the writes of vectors the recipe's meaning smoke
+// runs beside a partition's attach (scripts/short-transactions.ts, MEANING_ATTACH_WRITERS and
+// MEANING_ATTACH_HOLD_MS): each writer holds its write's transaction open 30 ms and begins the next
+// at once, the writers begun 10 ms apart, so a write, and the sync of its copy, is always open.
+const (
+	drainLivenessWriters = 3
+	drainLivenessHold    = 30 * time.Millisecond
+)
+
+// drainLivenessRows is how many copies the test stages in the default partition, each with a
+// vector: far past meaningVectorsDefaultDrainPages, so the pass drains the partition rather than
+// moving its rows in the attach, and its walk runs beside many of each writer's writes.
+const drainLivenessRows = 50000
+
+// drainLivenessAllowedPasses is how many index passes the drain and the attach may take beside the
+// writes: one, since no write holds the default partition, so nothing refuses the mark's, the
+// truncate's or the attach's NOWAIT lock, and each pass a refusal costs is a minute in production.
+const drainLivenessAllowedPasses = 1
+
+// drainLivenessPasses is the most index passes the test runs back to back while the writes run,
+// so a run that is not attached within drainLivenessAllowedPasses logs how the passes after go:
+// an hour of production's passes, one a minute.
+const drainLivenessPasses = 60
+
+// drainLivenessProbes is how many times the test tries the truncate's ACCESS EXCLUSIVE NOWAIT of
+// the default partition, the lock each attach asks too, beside the writes: back to back, a few
+// milliseconds each, they span dozens of the writers' 30 ms transactions.
+const drainLivenessProbes = 200
+
+// writeVectorHeld writes value into every place of owner's vector on writer, as the recipe's
+// writer does (ATTACH_EMBEDDING_WRITE), in a transaction it holds open drainLivenessHold before
+// its commit.
+func writeVectorHeld(ctx context.Context, writer *Store, owner string, value float32) error {
+	tx, err := writer.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	tag, err := tx.Exec(ctx, `update public.embeddings set embedding = array_fill($2::real, array[1536])::public.vector(1536),
+		model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue' and id = $1`, owner, value)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("the write of %s's vector wrote %d rows, want 1", owner, tag.RowsAffected())
+	}
+	if _, err := tx.Exec(ctx, `select pg_sleep($1)`, drainLivenessHold.Seconds()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// While the recipe's writers write the vectors of an attached project's sources, a write and the
+// sync of its copy always open, and every connection runs plan_cache_mode = force_generic_plan for
+// the role, the index pass drains LIVE's copies from the default partition and attaches LIVE's
+// partition in its first pass: meaning_vectors_sync plans its statements with their values
+// (force_custom_plan), so a write locks its own project's partition and not the default one, and
+// the drain's mark (SHARE NOWAIT), its truncate and the attach (ACCESS EXCLUSIVE NOWAIT) meet no
+// write. The truncate's lock, tried again and again beside the writes after the passes, is never
+// refused. Under the sync's generic form every write holds the default partition ROW EXCLUSIVE to
+// its commit, and the mark's tries meet one pass after pass. The test logs each pass, the
+// refusals, the drain's time and batches, and the plan of the walk's statement as the role's
+// setting plans it.
+func TestTheDrainFinishesInOnePassBesideVectorWritesUnderGenericPlans(t *testing.T) {
+	// Not parallel: it reads the records the default logger is sent (logtest.SetDefault), and it
+	// lifts the attach's bounds (liftMeaningVectorAttachBounds).
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	withoutDefaultAutovacuum(t, db)
+	// The attach's statement bounds are lifted so the attach runs to its end on a slow test machine;
+	// its locks stay NOWAIT and its other tries 1 ms.
+	liftMeaningVectorAttachBounds(t)
+	owners := []string{"LABL-1", "LABL-2", "LABL-3"}
+	execFixture(t, ctx, db, "seed LIVE and two more issues of LABL", `
+		insert into projects (key, name, default_assignee) values ('LIVE', 'Live', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+		  ('LABL-2', 'LABL', 2, 'A second issue', '{"kind":"user","id":"alice"}', '00000002'),
+		  ('LABL-3', 'LABL', 3, 'A third issue', '{"kind":"user","id":"alice"}', '00000003')`)
+	for _, owner := range owners {
+		execFixture(t, ctx, db, "the text of "+owner, `select embeddings_enqueue('issue', $1::text, 'The text of ' || $1::text)`, owner)
+	}
+	execFixture(t, ctx, db, "the writers' first vectors", `update embeddings set embedding = array_fill(0.01::real, array[1536])::vector(1536),
+		model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue' and id = any($1)`, owners)
+	documents := drainLivenessRows / 100
+	staged := stageDefaultRows(t, db, "LIVE", 1, documents, 100)
+	if rest := drainLivenessRows % 100; rest != 0 {
+		documents++
+		staged += stageDefaultRows(t, db, "LIVE", documents, 1, rest)
+	}
+	execFixture(t, ctx, db, "the planner's statistics", `analyze meaning_vectors_default`)
+	pages := defaultPartitionPages(t, db)
+	forceGenericPlans(t, db)
+	passer := genericPlanStore(t, db)
+	writers := make([]*Store, len(owners))
+	for index := range owners {
+		writers[index] = genericPlanStore(t, db)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	var stop atomic.Bool
+	var longest atomic.Int64
+	written := make([]atomic.Int64, len(owners))
+	var writing sync.WaitGroup
+	stopWriters := func() {
+		stop.Store(true)
+		writing.Wait()
+	}
+	t.Cleanup(stopWriters)
+	for index, owner := range owners {
+		writing.Add(1)
+		go func() {
+			defer writing.Done()
+			if _, err := writers[index].Pool.Exec(ctx, `select pg_sleep($1)`, (time.Duration(index) * drainLivenessHold / drainLivenessWriters).Seconds()); err != nil {
+				t.Errorf("start the writer of %s: %v", owner, err)
+				return
+			}
+			for n := 0; !stop.Load(); n++ {
+				started := time.Now()
+				if err := writeVectorHeld(ctx, writers[index], owner, float32(n%100+1)/1000); err != nil {
+					t.Errorf("a write of %s's vector: %v", owner, err)
+					return
+				}
+				written[index].Add(1)
+				for took := int64(time.Since(started)); ; {
+					was := longest.Load()
+					if took <= was || longest.CompareAndSwap(was, took) {
+						break
+					}
+				}
+			}
+		}()
+	}
+	testwait.Until(t, "each writer's first write to commit", func() (bool, bool) {
+		for index := range owners {
+			if written[index].Load() == 0 {
+				return false, false
+			}
+		}
+		return true, true
+	})
+
+	type passReading struct {
+		took   time.Duration
+		writes []int64
+	}
+	var passes []passReading
+	attachedIn := 0
+	for pass := 1; pass <= drainLivenessPasses && attachedIn == 0; pass++ {
+		before := make([]int64, len(owners))
+		for index := range owners {
+			before[index] = written[index].Load()
+		}
+		started := time.Now()
+		if err := passer.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		reading := passReading{took: time.Since(started)}
+		for index := range owners {
+			reading.writes = append(reading.writes, written[index].Load()-before[index])
+		}
+		passes = append(passes, reading)
+		var attached bool
+		if err := db.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_attached('LIVE')`).Scan(&attached); err != nil {
+			t.Fatal(err)
+		}
+		if attached {
+			attachedIn = pass
+		}
+	}
+	refused := 0
+	for range drainLivenessProbes {
+		if _, err := passer.truncateMeaningVectorsDefault(ctx, 0); IsLockNotAvailable(err) {
+			refused++
+		} else if err != nil {
+			t.Fatalf("a try of the truncate's lock beside the writes: %v", err)
+		}
+	}
+	stopWriters()
+
+	var markStops, truncateRefusals, attachRefusals int
+	var drained []slog.Record
+	stops := map[string]int{}
+	var bounds []string
+	for _, record := range records.Records() {
+		switch record.Message {
+		case meaningVectorsDefaultDrainedLine:
+			drained = append(drained, record)
+		case meaningVectorsDefaultDrainStoppedLine:
+			step, reason := loggedAttr(t, record, "step").String(), loggedAttr(t, record, "reason").String()
+			stops[step+": "+reason]++
+			switch {
+			case step == "mark of its walk":
+				markStops++
+			case step == "truncate" && reason == "a lock another transaction holds":
+				truncateRefusals++
+			}
+		case meaningVectorsDefaultDrainPassedBoundLine:
+			bounds = append(bounds, loggedAttr(t, record, "step").String()+" "+loggedAttr(t, record, "code").String())
+		case MeaningVectorOwnerBusy:
+			if loggedAttr(t, record, "site").String() == "attach" && loggedAttr(t, record, "owner").String() == "LIVE" {
+				attachRefusals++
+			}
+		}
+	}
+	var total int64
+	for index := range owners {
+		total += written[index].Load()
+	}
+	t.Logf("%d copies of LIVE in %d pages of the default partition, %d writers each holding its write's transaction %s: %d passes back to back, LIVE attached in pass %d (0: in none); passes stopped at the mark %d, truncates refused %d, attaches refused %d; stops %v; bounds passed %v; the truncate's lock refused %d of %d tries beside the writes; %d writes, the longest %s",
+		staged, pages, drainLivenessWriters, drainLivenessHold, len(passes), attachedIn, markStops, truncateRefusals, attachRefusals, stops, bounds,
+		refused, drainLivenessProbes, total, time.Duration(longest.Load()))
+	for pass, reading := range passes {
+		t.Logf("pass %d: %s, each writer's writes during it %v", pass+1, reading.took, reading.writes)
+	}
+	for _, line := range drained {
+		t.Logf("drained: %d rows in %d batches, %s", loggedAttr(t, line, "rows").Int64(), loggedAttr(t, line, "batches").Int64(), loggedAttr(t, line, "duration").Duration())
+	}
+	// The read is sent unprepared, so it is not among the prepared statements it reads.
+	var walk string
+	var genericPlans, customPlans int64
+	switch err := passer.Pool.QueryRow(ctx, `select statement, generic_plans, custom_plans from pg_prepared_statements
+		where statement like '%meaning_vectors_owner_repairs (kind, owner_id, awaiting_partition)%'`, pgx.QueryExecModeSimpleProtocol).
+		Scan(&walk, &genericPlans, &customPlans); {
+	case err == nil:
+		if _, err := passer.Pool.Exec(ctx, `prepare drain_walk as `+walk); err != nil {
+			t.Fatal(err)
+		}
+		explained, err := passer.Pool.Query(ctx, `explain (costs off) execute drain_walk('', '', '', 1000, '')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := pgx.CollectRows(explained, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the walk's statement ran under %d generic and %d custom plans; the plan the role's setting gives it:\n%s", genericPlans, customPlans, strings.Join(plan, "\n"))
+	case errors.Is(err, pgx.ErrNoRows):
+		t.Logf("the walk's statement never ran")
+	default:
+		t.Fatal(err)
+	}
+
+	var drainedRows int64
+	if len(drained) == 1 {
+		drainedRows = loggedAttr(t, drained[0], "rows").Int64()
+	}
+	if attachedIn < 1 || attachedIn > drainLivenessAllowedPasses || drainedRows != staged {
+		t.Errorf("LIVE's partition was attached in pass %d of %d (0: in none), with %d drains logged and %d rows drained; want the drain of the %d copies and the attach within %d pass(es)",
+			attachedIn, len(passes), len(drained), drainedRows, staged, drainLivenessAllowedPasses)
+	}
+	if refused != 0 {
+		t.Errorf("the truncate's lock of the default partition, tried %d times beside the writes, was refused %d times; want never, since no write holds the partition",
+			drainLivenessProbes, refused)
+	}
+	if attachedIn >= 1 {
+		for index, owner := range owners {
+			var during int64
+			for _, reading := range passes[:attachedIn] {
+				during += reading.writes[index]
+			}
+			if during == 0 {
+				t.Errorf("the writer of %s committed no write during the passes up to the attach, so the drain ran beside none of its writes", owner)
+			}
+		}
+		requireDrained(t, db, "LIVE", documents)
 	}
 }
