@@ -112,7 +112,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 	login := b.bind(r.Reader)
 	rawID := b.lazy(r.Who.ID)
 	_, atCut := asof.CutFrom(ctx)
-	st := statement{counting: r.CountsOnly, atCut: atCut}
+	st := statement{counting: false, atCut: atCut}
 	asks := which == askHalf
 	if atCut && !asks {
 		return statement{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
