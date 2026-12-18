@@ -99,6 +99,11 @@ const CYBER_POLICY_REFUSAL =
 const CYBER_POLICY_HOLD =
   "OpenAI refused content of this session (cyber_policy); no request goes to openai/gpt-6.2-sol or another OpenAI route until the root session's next input from outside it.";
 const CYBER_POLICY: ProviderTurnOutcome = { kind: "content-filter", category: "cyber_policy" };
+/** The error the pinned build's refusal guard gives a call it skips after a refusal
+ * (`refusalScopeMessage`, `packages/coding-agent/src/session/refusal-scope.ts:90-95` at
+ * v18.18.6-sami.20261215-204018). */
+const CYBER_POLICY_SKIP =
+  "OpenAI refused this operation's content (cyber_policy); it is not sent to openai/gpt-6.2-sol or another OpenAI route.";
 
 describe("OpenAI's cyber_policy texts", () => {
   test("OpenAI's cyber_policy refusal is a content filter", () => {
@@ -127,6 +132,13 @@ describe("OpenAI's cyber_policy texts", () => {
   test("the hold's own text is a content filter", () => {
     expect(classifyProviderTurn(errorTurn(CYBER_POLICY_HOLD))).toEqual(CYBER_POLICY);
     expect(classifyProviderError(CYBER_POLICY_HOLD)).toEqual(CYBER_POLICY);
+  });
+
+  test("the pinned build's refusal guard text is a content filter, wrapped or not", () => {
+    for (const text of [CYBER_POLICY_SKIP, `Request failed: ${CYBER_POLICY_SKIP}`]) {
+      expect(classifyProviderTurn(errorTurn(text))).toEqual(CYBER_POLICY);
+      expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
   });
 
   test("the host's other words for the same refusal are a content filter, in any case", () => {
