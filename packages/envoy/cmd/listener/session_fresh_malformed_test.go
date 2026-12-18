@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -35,7 +36,7 @@ func awaitKeyHolds(t *testing.T, conn *natsgo.Conn, key string, holds func([]byt
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := conn.Request("$JS.API.DIRECT.GET."+stream, request, 5*time.Second)
+	stored, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.DIRECT.GET."+stream, request)
 	if err != nil {
 		t.Fatalf("the direct get of %s from %s: %v", from, stream, err)
 	}
@@ -128,7 +129,7 @@ func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return uri, admin
@@ -138,7 +139,7 @@ func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 // a name carrying it as its logical name.
 func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 	t.Parallel()
 	uri, admin := selectionHub(t)
 	ctx := context.Background()
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
