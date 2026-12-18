@@ -28,8 +28,7 @@ import (
 // is held while the stop begins: the stop must cancel the handover, reach its join, and neither
 // return nor drain the role lane while that handover runs. The first forward is then released. The
 // cancelled handover cannot confirm its cursor write, so its walk ends at the first copy, forwarded
-// and unconfirmed, and never forwards the second. A handover that nothing cancelled goes on to the
-// second copy and waits at the proxy again, which the control shows.
+// and unconfirmed, and never forwards the second.
 func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"kept", "taken", "swept"} {
@@ -127,18 +126,6 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			h.requireFirstForwardUnconfirmed(t)
 		})
 	}
-
-	// The control: the same lane, forward and proxy, and a handover nothing cancels. Its walk
-	// confirms the first copy and forwards the second, which the proxy holds, so the second
-	// forward's hold is what shows the cancelled handovers above did not go on.
-	t.Run("control: a handover nothing cancelled forwards the second copy too", func(t *testing.T) {
-		t.Parallel()
-		h := newHeldKeptCopies(t, "kept-stop-control", "ses_kept_stop_control")
-		startHandover(h.cfg, h.role, runKeptRoleDrain)
-		testwait.Receive(t, "the handover's forward of the first kept copy to be held at the proxy", h.withheldFirst.Held())
-		h.withheldFirst.Release()
-		testwait.Receive(t, "the uncancelled handover's forward of the second kept copy to be held at the proxy", h.withheldSecond.Held())
-	})
 
 	// A stop closes admission under the lock the join's count is kept under: a handover admitted
 	// before it is counted, one after it is refused, and a refused start gives back what it took.

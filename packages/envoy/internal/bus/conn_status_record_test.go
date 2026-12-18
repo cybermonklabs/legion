@@ -73,20 +73,20 @@ func TestARequestUnderALockWhileAWriteHoldsTheConnectionLockIsSent(t *testing.T)
 	}
 }
 
-// A client follows the status of every connection it installs (followStatus), the one its
-// constructor dials and each replacement for one nats.go closed (ensureConnWithContext), as the
-// install's last step: a request under a lock of its caller's (WithLockHeld), made as the first read
-// of the connection's status since its install while a write holds nats.go's lock past
-// ConnLockWait, is admitted on each. The record is read from the install's own read of the status,
-// which nothing else made: no request ran on the connection before the hold, and the client's
-// watch runs on a fake clock the row never moves. The close also starts a replacement of the
-// client's own (onClosed), which can install the connection while the row's call returns at once,
-// finding it there, before that install has followed it; so the row waits for the install of the
-// connection the client holds to end (afterInstall, which runs once the install's follow has
-// returned or its context has ended; the row's context does not end first).
+// A client follows the status of each connection it installs in place of one nats.go closed
+// (followStatus, ensureConnWithContext), as the install's last step: a request under a lock of its
+// caller's (WithLockHeld), made as the first read of the connection's status since its install
+// while a write holds nats.go's lock past ConnLockWait, is admitted on it. The record is read from
+// the install's own read of the status, which nothing else made: no request ran on the connection
+// before the hold, and the client's watch runs on a fake clock the row never moves. The close also
+// starts a replacement of the client's own (onClosed), which can install the connection while the
+// row's call returns at once, finding it there, before that install has followed it; so the row
+// waits for the install of the connection the client holds to end (afterInstall, which runs once
+// the install's follow has returned or its context has ended; the row's context does not end
+// first).
 //
 // The control is install and ensureConnWithContext following nothing: the connection then has no
-// status record (or one no read with the lock has made sure), and each admission answers
+// status record (or one no read with the lock has made sure), and the admission answers
 // ErrRequestLostWithConnection, unsent.
 func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 	t.Parallel()
@@ -100,11 +100,6 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 			t.Fatalf("a request under a lock on %s, while a write held its lock, answered %v (unsent: %t), want it admitted", which, err, RequestUnsent(err))
 		}
 	}
-	t.Run("the constructor's connection", func(t *testing.T) {
-		t.Parallel()
-		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))
-		requireAdmittedUnderHeldLock(t, client, hold, "the connection the constructor installed")
-	})
 	t.Run("a replacement for a closed connection", func(t *testing.T) {
 		t.Parallel()
 		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))

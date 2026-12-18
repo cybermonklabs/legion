@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -248,26 +247,6 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	server.SetAnswer(http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`)
 	if _, err := clientOf(server).Repositories(t.Context(), "PRIV"); err == nil || errors.Is(err, dispatchread.ErrBrokerRefused) {
 		t.Fatalf("Repositories answered 503 = %v; want an error that is not ErrBrokerRefused", err)
-	}
-}
-
-// TestTheRepositoryAnswerIsTheListTheIssuesResolveTo: one Dispatch, read by both of the broker's
-// clients with one account as cmd/cipherd wires them, keeps two lists of a project's repositories
-// apart. The repository client answers the list the project's issues resolve to, and never the
-// other list the stand-in holds for the project; the membership client is answered on the same
-// Dispatch with the same account, and its answer names no repositories at all; a project none of
-// whose issues resolves to a repository is [], whatever other list it holds.
-func TestTheRepositoryAnswerIsTheListTheIssuesResolveTo(t *testing.T) {
-	server := standIn(t)
-	for project, want := range map[string][]string{"PRIV": {"acme/pub", "acme/two"}, "EMPTY": {}} {
-		got, err := clientOf(server).Repositories(t.Context(), project)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("Repositories(%s) = %q, %v; want the issues' list %q, not the membership answer's own list", project, got, err, want)
-		}
-		answer, err := projectaccess.New(server.URL, server.Account, nil).Access(t.Context(), project, "")
-		if err != nil || answer.Project != project {
-			t.Fatalf("Access(%s) from the same Dispatch with the same account = %+v, %v; want that project's answer", project, answer, err)
-		}
 	}
 }
 

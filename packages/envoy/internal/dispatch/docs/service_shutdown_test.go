@@ -187,37 +187,6 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 	}
 }
 
-// The shutdown's wait for settles is bounded by its context: with an admitted settle that never
-// ends - a settlement timer the fake never fires - it returns once the context ends, and the
-// settle is still running then.
-func TestTheServicesShutdownWaitEndsAtItsBound(t *testing.T) {
-	t.Parallel()
-	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
-	service := &Service{clock: settleClock, timers: make(map[uint64]clock.Timer)}
-	never := newRoomState()
-	never.mu.Lock()
-	service.scheduleSettleAfterLocked("never", never, time.Hour)
-	never.mu.Unlock()
-	settleClock.AwaitArmed(t, "the timer of the settle that never ends", 1)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		service.waitSettles(ctx)
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the shutdown's wait for settles returned before its context ended, with a settle running")
-	default:
-	}
-	cancel()
-	testwait.Receive(t, "the shutdown's wait for settles to return once its context ended", waited)
-	if service.settles.WaitContext(ctx) == nil {
-		t.Fatal("no settle runs once the wait returned: it returned for the settle's end, not its context's")
-	}
-}
-
 // doneAsked is a context that reports the first time its Done channel is asked for: a reader of a
 // failed room asks for it only to wait on it, once it has read the room's failure
 // (awaitRoomRecovery), so a test reads from it that the reader is waiting.

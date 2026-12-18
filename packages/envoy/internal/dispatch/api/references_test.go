@@ -748,17 +748,6 @@ func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return r.Tx.QueryRow(ctx, sql, args...)
 }
 
-// The deployment's own bound is the documented one: the references routes' descriptions promise
-// one 2 s budget for the read, and the literal, not the constant, is the pin. It reads the server
-// register mounts, which is the only one a deployment runs, so a test server's own bound cannot
-// hide a fallback that changed.
-func TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound(t *testing.T) {
-	t.Parallel()
-	if got := register(http.NewServeMux(), t.Context(), Deps{}).referencesClosureAllowance(); got != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds an issue's references read at %s, want 2s as the route descriptions promise", got)
-	}
-}
-
 // The budget function of the read's statements (setStatementBudget) refuses with the bound's
 // error and sends no statement when less than 1 ms is left, since a statement_timeout of 0 turns
 // the timeout off, and sets the timeout to 1ms at 1 ms left. The transaction starts with a

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -327,6 +328,16 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
 		}
 		textversionstest.AppendEvents(t, tx, w.deps.Events, event)
+	})
+}
+
+// awaitDocumentSettled waits until artifactID owes no settlement: its pending-settlement row is
+// gone (documentOwesSettlement). Its one bound is the test binary's deadline (testwait.Until).
+func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {
+		owed := documentOwesSettlement(t, database, artifactID)
+		return owed, !owed
 	})
 }
 

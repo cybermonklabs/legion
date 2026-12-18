@@ -660,10 +660,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/clock/clocktest:clocktest_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/daemon/internal/config:config_test": {
       "uncached_seconds": 1,
       "uncached_runs": ["49384059347"]
@@ -1763,10 +1759,6 @@
     "//packages/envoy/loadtest:cluster_test": {
       "uncached_seconds": 276.6,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/loadtest:loadtest_alone_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/loadtest:run_step_test": {
       "uncached_seconds": 29.5,

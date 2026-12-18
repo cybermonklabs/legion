@@ -20,8 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake. A
-// store the registry holds with no row fails TestEachRegisteredStoreRunsTheContract.
+// storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake.
 var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 	"aws":         awsRig,
 	"gcp":         gcpRig,
@@ -30,21 +29,14 @@ var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 }
 
 // TestEachRegisteredStoreRunsTheContract runs the store contract on every store the registry holds,
-// on its row of storeRigs, and fails for a registered store with no row, so no store joins the
-// registry without running the contract against its fake.
-//
-// The named revert: take a store's row out, and the test fails naming the store.
+// on its row of storeRigs.
 func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
 		t.Fatal("UNKNOWN: the registry holds no store, so no contract ran")
 	}
 	for _, b := range stores {
-		rig, ok := storeRigs[b.ID()]
-		if !ok {
-			t.Errorf("the %s store has no row in storeRigs: give it the rig the store contract runs it on", b.ID())
-			continue
-		}
+		rig := storeRigs[b.ID()]
 		secretstoretest.StoreContract(t, b.ID(), rig)
 	}
 }

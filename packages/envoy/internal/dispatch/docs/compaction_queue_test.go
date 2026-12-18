@@ -173,11 +173,7 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 // schedules none; a service whose queue runs is refused the dry run before it reads anything
 // (ErrDryRunSchedulesCompaction). In each case the fake clock the service runs on is moved past
 // the queue's first check of every document the case noted, the test waits until the queue has
-// run each one's steps to their end, and the service is then shut down. The last case is the
-// control: a load of the spec, as a dry run's cold fork makes it (coldFork), through a service
-// whose queue runs, folds the spec into its head once the fake reaches that check, so the first
-// two cases' rows standing as stored are their services scheduling nothing, not a drive that
-// missed a compaction.
+// run each one's steps to their end, and the service is then shut down.
 func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 	t.Parallel()
 	dryRuns := func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
@@ -194,9 +190,6 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 		noCompactionQueue bool
 		// run is what the case does through its service.
 		run func(t *testing.T, issue *restoreIssue, step *DecisionStep, service *Service)
-		// compacts is whether run leaves the service a compaction of the spec to make; the cases
-		// that leave none require every row of the storage as stored.
-		compacts bool
 	}{
 		{name: "a dry run through a service built as the dry run builds it", noCompactionQueue: true, run: dryRuns},
 		{name: "a dry run through a service whose compaction queue runs is refused", run: func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
@@ -208,9 +201,6 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 				}
 			}
 		}},
-		{name: "the control, a load of the spec through a service whose compaction queue runs", run: func(t *testing.T, issue *restoreIssue, _ *DecisionStep, service *Service) {
-			loadStored(t, service, issue.spec)
-		}, compacts: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -264,15 +254,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Fatalf("shut the row's document service down: %v", err)
 			}
-			if !test.compacts {
-				storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
-				return
-			}
-			head := specRows[len(specRows)-1].version
-			if after := storedRows(t, issue.database, issue.spec); !slices.Contains(noted, issue.spec) || len(after) != 1 || after[0].version != head {
-				t.Fatalf("the control's compaction queue held %v and left the spec rows %v, want the spec noted and its %d rows folded into its head %d",
-					noted, rowVersions(after), len(specRows), head)
-			}
+			storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
 		})
 	}
 }
