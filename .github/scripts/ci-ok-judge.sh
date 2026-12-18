@@ -31,7 +31,7 @@ summary() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '**%s**: %s\n' "$1" "${WHY:-}" >> "$GITHUB_STEP_SUMMARY"; fi
 }
 case ${DECISION:-} in
-  '' | test) ;;
+  '' | test | testing-now) ;;
   tested-before)
     if [ "${CHECK:-ci-ok}" != ci-ok ]; then
       echo "::error title=$CHECK::$CHECK: ${WHY:-the gate gave no reason}"

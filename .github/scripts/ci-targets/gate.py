@@ -242,7 +242,7 @@ def decide_run(kind, event_head, draft, state, head_runs):
                     "--failed` runs its failed jobs again")
     testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]
     if testing:
-        return ("testing-now", f"ci-ok (run {testing[0]} tests this head)", head, testing[0],
+        return ("testing-now", CHECK, head, testing[0],
                 f"run {testing[0]} tests {head} now, and its ci-ok is the head's verdict")
     if state["review_decision"] != APPROVED:
         return ("unapproved", NOT_TESTED["unapproved"], head, None, f"not tested: {head} needs an approving review. A "
