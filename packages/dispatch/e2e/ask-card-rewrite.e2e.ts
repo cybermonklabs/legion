@@ -935,9 +935,11 @@ function rewritesSent(page: Page, askId: string): (string | null)[] {
   return sent;
 }
 
-/** The box a Rewrite's instructions are typed in, on the card in hand, and its field. */
+/** The box a Rewrite's instructions are typed in, on what draws the card in hand (`Hand.frame`):
+ *  the card itself, or a decision block's frame, whose header holds the box above the document's
+ *  question; and its field. */
 function instructionsBox(hand: Hand): { box: Locator; field: Locator } {
-  const box = hand.card.locator("[data-rewrite-instructions]");
+  const box = hand.frame.locator("[data-rewrite-instructions]");
   return { box, field: box.locator("[data-rewrite-instructions-field]") };
 }
 
