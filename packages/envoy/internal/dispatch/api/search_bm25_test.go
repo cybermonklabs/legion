@@ -437,6 +437,9 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`"x or y"`, `x y`, `'x' <2> 'y'`, []string{"phrase"}},
 		{`-or`, `-or`, ``, []string{}},
 		{`or`, `or`, ``, []string{}},
+		// An or inside a word is no or of the query's: a URL or path that holds /or/ stays whole,
+		// one plain word, and the or after it is a word too.
+		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
