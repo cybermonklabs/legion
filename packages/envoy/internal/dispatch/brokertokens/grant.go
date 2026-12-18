@@ -50,7 +50,8 @@ var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock pro
 // meant for any other host. A call whose context carries no grant is refused before it is sent.
 // The transport speaks HTTP/1.1 alone and keeps its connections by the proxy's URL, password
 // included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
-// connection would be pooled by its target host, and taken before the proxy is chosen.
+// connection would be pooled by its target host, and taken before the proxy is chosen. Protocols
+// and an empty TLSNextProto each turn HTTP/2 off, so neither alone is what keeps it off.
 func (c *Client) HTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -63,5 +64,6 @@ func (c *Client) HTTPClient() *http.Client {
 	transport.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	return &http.Client{Transport: transport}
 }

@@ -7,8 +7,6 @@
 package accountsessiontest
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,6 +19,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -78,6 +77,12 @@ type Seen struct {
 	Method, Host, Path, Profile string
 }
 
+// Tunnel is one CONNECT the proxy stand opened: the host it names, and the profile of the grant
+// whose password admitted it, whose placeholder each request inside it must carry.
+type Tunnel struct {
+	Host, Profile string
+}
+
 // Read is one GET /repos/{owner}/{name} the GitHub stand answered, with the profile whose token it
 // carried.
 type Read struct {
@@ -110,6 +115,7 @@ type Rig struct {
 	requests     []Request
 	requestIDs   map[string]int
 	seen         []Seen
+	tunnels      []Tunnel
 	reads        []Read
 	trades       int
 }
@@ -260,6 +266,13 @@ func (r *Rig) Seen() []Seen {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.seen)
+}
+
+// Tunnels is every tunnel the proxy opened, in order, as a copy.
+func (r *Rig) Tunnels() []Tunnel {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.tunnels)
 }
 
 // Reads is every repository read the GitHub stand answered, in order, as a copy.
@@ -611,9 +624,9 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 // serveProxy is the airlock proxy: a CONNECT whose Proxy-Authorization password is a live
 // placeholder, answered with the authority's certificate for the host it names, and each request
 // inside it carried to that host's upstream with the placeholder in its Authorization swapped for
-// the grant's token. A plain-HTTP request in absolute form, which a client sends a proxy for an
-// http origin, is carried to that origin's upstream the same way (servePlain). A request that
-// carries no placeholder, or another grant's, is refused.
+// the grant's token (serveTunnel). A plain-HTTP request in absolute form, which a client sends a
+// proxy for an http origin, is carried to that origin's upstream the same way (servePlain). A
+// request that carries no placeholder, or another grant's, is refused.
 func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	password := proxyPassword(req.Header.Get("Proxy-Authorization"))
 	tunnel := r.placeholderGrant(password)
@@ -646,36 +659,67 @@ func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffered.Flush() != nil {
 		return
 	}
-	tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{r.leaf(host)}, MinVersion: tls.VersionTLS12})
-	defer func() { _ = tlsConn.Close() }()
-	reader := bufio.NewReader(tlsConn)
-	for {
-		inner, err := http.ReadRequest(reader)
-		if err != nil {
-			return
-		}
-		recorder := httptest.NewRecorder()
-		if r.swap(inner, tunnel) {
-			r.mu.Lock()
-			r.seen = append(r.seen, Seen{Method: inner.Method, Host: host, Path: inner.URL.Path, Profile: tunnel.profile})
-			r.mu.Unlock()
-			upstream.ServeHTTP(recorder, inner)
-		} else {
-			http.Error(recorder, "the request carries no placeholder of the grant its tunnel opened with", http.StatusForbidden)
-		}
-		_, _ = io.Copy(io.Discard, inner.Body)
-		_ = inner.Body.Close()
-		// A response with no length would end only when the tunnel closes, so it carries one.
-		answer := recorder.Result()
-		answer.ContentLength = int64(recorder.Body.Len())
-		answer.Body = io.NopCloser(bytes.NewReader(recorder.Body.Bytes()))
-		answer.TransferEncoding = nil
-		answer.Header.Del("Transfer-Encoding")
-		if answer.Write(tlsConn) != nil {
-			return
-		}
-	}
+	r.mu.Lock()
+	r.tunnels = append(r.tunnels, Tunnel{Host: host, Profile: tunnel.profile})
+	r.mu.Unlock()
+	// The tunnel offers HTTP/2, so a client that would pool an HTTP/2 connection by its host
+	// alone, whichever grant opened it, is seen doing so.
+	r.serveTunnel(tls.Server(conn, &tls.Config{
+		Certificates: []tls.Certificate{r.leaf(host)}, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12,
+	}), host, tunnel, upstream)
 }
+
+// serveTunnel serves the requests inside one tunnel until the client closes it, over HTTP/2 where
+// the client's TLS chose it and HTTP/1.1 otherwise. Each is carried to upstream with g's
+// placeholder swapped for g's token; one that carries no placeholder of g is refused.
+func (r *Rig) serveTunnel(conn *tls.Conn, host string, g *grant, upstream http.Handler) {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	closed := make(chan struct{})
+	var once sync.Once
+	server := &http.Server{
+		Protocols: &protocols,
+		ErrorLog:  log.New(io.Discard, "", 0),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed || state == http.StateHijacked {
+				once.Do(func() { close(closed) })
+			}
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, inner *http.Request) {
+			if !r.swap(inner, g) {
+				http.Error(w, "the request carries no placeholder of the grant its tunnel opened with", http.StatusForbidden)
+				return
+			}
+			r.mu.Lock()
+			r.seen = append(r.seen, Seen{Method: inner.Method, Host: host, Path: inner.URL.Path, Profile: g.profile})
+			r.mu.Unlock()
+			upstream.ServeHTTP(w, inner)
+		}),
+	}
+	_ = server.Serve(&tunnelListener{conn: conn, closed: closed})
+}
+
+// tunnelListener is the listener of one tunnel's connection: Accept answers it once, then waits
+// until it closes. Only the one goroutine of http.Server.Serve calls Accept.
+type tunnelListener struct {
+	conn   net.Conn
+	closed <-chan struct{}
+	served bool
+}
+
+func (l *tunnelListener) Accept() (net.Conn, error) {
+	if !l.served {
+		l.served = true
+		return l.conn, nil
+	}
+	<-l.closed
+	return nil, net.ErrClosed
+}
+
+func (l *tunnelListener) Close() error { return nil }
+
+func (l *tunnelListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
 // servePlain carries one plain-HTTP request through the proxy to the upstream of its URL's host
 // and port, with g's placeholder in its Authorization swapped for g's token.

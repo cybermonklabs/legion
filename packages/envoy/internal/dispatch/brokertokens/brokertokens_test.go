@@ -1,12 +1,14 @@
 package brokertokens_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/cgi"
@@ -157,9 +159,9 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	require.ErrorContains(t, err, "carries no grant")
 }
 
-// The client speaks HTTP/1.1 alone: an HTTP/2 connection is pooled by its target host and taken
-// before the transport chooses the proxy, so a call under another grant, or under none, would ride
-// the first grant's tunnel.
+// The client speaks HTTP/1.1 alone, by both of Go's settings for it: an HTTP/2 connection is pooled
+// by its target host and taken before the transport chooses the proxy, so a call under another
+// grant, or under none, would ride the first grant's tunnel.
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	transport, ok := newClient(t, rig).HTTPClient().Transport.(*http.Transport)
@@ -168,6 +170,53 @@ func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	require.True(t, transport.Protocols.HTTP1(), "HTTP/1.1")
 	require.False(t, transport.Protocols.HTTP2(), "no HTTP/2")
 	require.False(t, transport.Protocols.UnencryptedHTTP2(), "no unencrypted HTTP/2")
+	require.NotNil(t, transport.TLSNextProto, "an empty TLSNextProto, not the default")
+	require.Empty(t, transport.TLSNextProto, "no protocol after TLS but HTTP/1.1")
+}
+
+// Calls under two grants on one HTTPClient each go through a tunnel the proxy opened with the
+// password of the grant the call was made under, and a later call on the same client under no
+// grant is refused before it is sent: a connection an earlier call left open carries no call of
+// another grant, or of none, though the proxy offers HTTP/2.
+func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig.GitHub("api.github.test")
+	client := newClient(t, rig)
+	httpClient := client.HTTPClient()
+	t.Cleanup(httpClient.CloseIdleConnections)
+	read := func(ctx context.Context, token string) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.test/repos/cybermonklabs/legion", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, resp.Body.Close()
+	}
+	profiles := []string{brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_LAND}
+	var last brokertokens.Grant
+	for _, profile := range profiles {
+		grant, err := client.Grant(t.Context(), profile)
+		require.NoError(t, err)
+		status, err := read(brokertokens.WithGrant(t.Context(), grant), grant.Placeholder)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status, "the call under %s", profile)
+		last = grant
+	}
+	want := []accountsessiontest.Tunnel{{Host: "api.github.test", Profile: profiles[0]}, {Host: "api.github.test", Profile: profiles[1]}}
+	require.Equal(t, want, rig.Tunnels(), "each call's tunnel opened with its own grant")
+	var readWith []string
+	for _, r := range rig.Reads() {
+		readWith = append(readWith, r.Profile)
+	}
+	require.Equal(t, profiles, readWith, "GitHub saw each call with its own grant's token")
+
+	_, err := read(t.Context(), last.Placeholder)
+	require.ErrorIs(t, err, brokertokens.ErrNoGrant)
+	require.Equal(t, want, rig.Tunnels(), "the call under no grant opened no tunnel")
+	require.Len(t, rig.Reads(), len(profiles), "the call under no grant reached nothing")
 }
 
 // A git push to a local origin goes through the proxy with the placeholder: the conflict worker,
