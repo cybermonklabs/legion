@@ -509,7 +509,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "dispatch_alone_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 63.3 s
+    timeout = "eternal",  # main's timeout kept: #8940 added seven HNSW freeze rows after the measurement, and moderate failed them in run 50319847239
     of = "dispatch_test",
     args = [
         "-test.run",
