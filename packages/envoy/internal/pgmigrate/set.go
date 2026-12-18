@@ -154,7 +154,12 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
 		if migration.NonTransactional && parse {
-			if _, err := concurrentIndex(migration.SQL); err != nil {
+			statement, err := concurrentIndex(migration.SQL)
+			if err == nil && statement.Build.Unique {
+				// CONTROL M1, never merged: the loader's refusal of a unique build, restored.
+				err = errors.New("non-transactional migration must create a non-unique index")
+			}
+			if err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}
