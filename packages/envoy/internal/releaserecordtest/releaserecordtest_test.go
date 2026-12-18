@@ -5,13 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type sender struct {
 	Session string `json:"session"`
+	Machine string `json:"machine,omitempty"`
 }
 
 type record struct {
@@ -19,8 +22,12 @@ type record struct {
 	Count    int               `json:"count,omitempty"`
 	Sender   *sender           `json:"sender,omitempty"`
 	Labels   map[string]string `json:"labels,omitempty"`
+	Cache    string            `json:"-"`
 	internal string
 }
+
+// recordPaths are the field paths record declares (DeclaredPaths).
+var recordPaths = []string{"Count", "Labels", "Name", "Sender", "Sender/machine", "Sender/session"}
 
 // readRecord is a reader of record: decoded, and refused with no name, its name's length answered.
 func readRecord(_ string, data []byte) (any, map[string]any, error) {
@@ -34,11 +41,11 @@ func readRecord(_ string, data []byte) (any, map[string]any, error) {
 	return r, map[string]any{"name_length": len(r.Name)}, nil
 }
 
-// A reading names each exported field by its Go name, writes a zero as null whatever its type's own
-// encoding of a zero, and leaves an unexported field out.
+// A reading names each field encoding/json writes by its Go name, writes a zero as null whatever its
+// type's own encoding of a zero, and leaves out an unexported field and one tagged "-".
 func TestAReadingNamesEachExportedFieldAndWritesAZeroAsNull(t *testing.T) {
 	t.Parallel()
-	reading, err := Read(record{Name: "a", Sender: &sender{Session: "s"}, internal: "hidden"}, map[string]any{"forms": []string{"x", "y"}})
+	reading, err := Read(record{Name: "a", Sender: &sender{Session: "s"}, Cache: "kept in memory", internal: "hidden"}, map[string]any{"forms": []string{"x", "y"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,53 +122,64 @@ func TestDifferencesFindEachFieldReadOtherwise(t *testing.T) {
 	}
 }
 
-// A field that every case leaves empty or does not read is unpopulated, whatever its kind; a field
-// one case sets is populated; a field no case's type declares is not asked for.
+// captured is value as a writer's case holds it: its reading and its type's field paths.
+func captured(t *testing.T, value any) WrittenCase {
+	t.Helper()
+	reading, err := Read(value, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return WrittenCase{Name: "captured", Reading: reading, Paths: DeclaredPaths(reflect.TypeOf(value))}
+}
+
+// A field that every case leaves empty or does not read is unpopulated, whatever its kind, and so
+// is a nested field whose key no case's value holds; a field one case sets is populated; a field
+// no case's type declares is not asked for; and a case that records no paths is refused.
 func TestFieldCoverageRequiresAValueInAtLeastOneCase(t *testing.T) {
 	t.Parallel()
-	captured := func(value record) WrittenCase {
-		t.Helper()
-		reading, err := Read(value, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return WrittenCase{Reading: reading}
-	}
-	full := record{Name: "set", Count: 1, Sender: &sender{Session: "s"}, Labels: map[string]string{"key": "value"}}
+	full := record{Name: "set", Count: 1, Sender: &sender{Session: "s", Machine: "m"}, Labels: map[string]string{"key": "value"}}
 	for _, row := range []struct {
 		name  string
 		cases []WrittenCase
 		want  []string
 	}{
-		{"all zero", []WrittenCase{captured(record{}), captured(record{})}, []string{"Count", "Labels", "Name", "Sender"}},
-		{"missing or zero in every case", []WrittenCase{{Reading: Reading{}}, captured(record{})}, []string{"Count", "Labels", "Name", "Sender"}},
-		{"one populated case", []WrittenCase{captured(record{}), captured(full)}, nil},
-		{"fields populated in different cases", []WrittenCase{captured(record{Name: "set", Count: 1}), captured(record{Sender: full.Sender, Labels: full.Labels})}, nil},
-		{"nil and empty containers", []WrittenCase{captured(record{Name: "set", Count: 1, Sender: full.Sender}), captured(record{Labels: map[string]string{}})}, []string{"Labels"}},
-		{"a nonnil pointer to a zero struct", []WrittenCase{captured(record{Name: "set", Count: 1, Sender: &sender{}, Labels: full.Labels})}, nil},
+		{"all zero", []WrittenCase{captured(t, record{}), captured(t, record{})}, recordPaths},
+		{"missing or zero in every case", []WrittenCase{{Name: "unread", Paths: recordPaths}, captured(t, record{})}, recordPaths},
+		{"one populated case", []WrittenCase{captured(t, record{}), captured(t, full)}, nil},
+		{"fields populated in different cases", []WrittenCase{captured(t, record{Name: "set", Count: 1}), captured(t, record{Sender: full.Sender, Labels: full.Labels})}, nil},
+		{"nil and empty containers", []WrittenCase{captured(t, record{Name: "set", Count: 1, Sender: full.Sender}), captured(t, record{Labels: map[string]string{}})}, []string{"Labels"}},
+		{"a nested field left out while zero in every case", []WrittenCase{captured(t, record{Name: "set", Count: 1, Sender: &sender{Session: "s"}, Labels: full.Labels})}, []string{"Sender/machine"}},
+		{"a nonnil pointer to a zero struct, whose key without omitempty is written", []WrittenCase{captured(t, record{Name: "set", Count: 1, Sender: &sender{}, Labels: full.Labels}), captured(t, record{Sender: &sender{Machine: "m"}})}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			declared, unpopulated := fieldCoverage(row.cases)
-			if want := []string{"Count", "Labels", "Name", "Sender"}; !slices.Equal(declared, want) {
-				t.Errorf("declared fields = %v, want %v", declared, want)
+			declared, unpopulated, err := fieldCoverage(row.cases)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(declared, recordPaths) {
+				t.Errorf("declared fields = %v, want %v", declared, recordPaths)
 			}
 			if !slices.Equal(unpopulated, row.want) {
 				t.Errorf("unpopulated fields = %v, want %v", unpopulated, row.want)
 			}
 		})
 	}
-	if declared, _ := fieldCoverage(nil); len(declared) != 0 {
-		t.Errorf("no cases declare fields %v", declared)
+	if declared, _, err := fieldCoverage(nil); len(declared) != 0 || err != nil {
+		t.Errorf("no cases declare fields %v, %v", declared, err)
 	}
-	olderType := []WrittenCase{{Reading: Reading{Fields: map[string]json.RawMessage{"Name": json.RawMessage(`"set"`)}}}}
-	if declared, unpopulated := fieldCoverage(olderType); !slices.Equal(declared, []string{"Name"}) || unpopulated != nil {
-		t.Errorf("a type that declares only Name: declared %v, unpopulated %v; want [Name] and none", declared, unpopulated)
+	olderType := []WrittenCase{{Name: "older", Reading: Reading{Fields: map[string]json.RawMessage{"Name": json.RawMessage(`"set"`)}}, Paths: []string{"Name"}}}
+	if declared, unpopulated, err := fieldCoverage(olderType); !slices.Equal(declared, []string{"Name"}) || unpopulated != nil || err != nil {
+		t.Errorf("a type that declares only Name: declared %v, unpopulated %v, %v; want [Name] and none", declared, unpopulated, err)
+	}
+	unrecorded := []WrittenCase{captured(t, full), {Name: "before-the-paths", Reading: captured(t, full).Reading}}
+	if _, _, err := fieldCoverage(unrecorded); err == nil || !strings.Contains(err.Error(), "case before-the-paths records no field paths") {
+		t.Errorf("a case with no paths: %v, want it refused by name", err)
 	}
 }
 
-// The coverage takes as empty exactly the readings Differences takes as the same as an absent
-// field, so a field it counts as set is one whose rename the comparison sees.
+// The coverage takes as empty exactly the top-level readings Differences takes as the same as an
+// absent field, so a field it counts as set is one whose rename the comparison sees.
 func TestFieldCoverageUsesTheComparisonsEmptyValues(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -182,12 +200,15 @@ func TestFieldCoverageUsesTheComparisonsEmptyValues(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			cases := []WrittenCase{{Reading: Reading{Fields: map[string]json.RawMessage{"Value": json.RawMessage(row.raw)}}}}
+			cases := []WrittenCase{{Name: "value", Reading: Reading{Fields: map[string]json.RawMessage{"Value": json.RawMessage(row.raw)}}, Paths: []string{"Value"}}}
 			want := []string{"Value"}
 			if row.set {
 				want = nil
 			}
-			_, unpopulated := fieldCoverage(cases)
+			_, unpopulated, err := fieldCoverage(cases)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !slices.Equal(unpopulated, want) {
 				t.Errorf("unpopulated fields = %v, want %v", unpopulated, want)
 			}
@@ -195,6 +216,79 @@ func TestFieldCoverageUsesTheComparisonsEmptyValues(t *testing.T) {
 				t.Errorf("Differences takes %s as an absent field: %v, but the coverage takes it as set: %v", row.raw, same, row.set)
 			}
 		})
+	}
+}
+
+type pathLeaf struct {
+	ID     string `json:"id"`
+	Skip   string `json:"-"`
+	hidden string
+}
+
+type pathEmbedded struct {
+	Flat string `json:"flat"`
+}
+
+type pathNode struct {
+	pathEmbedded
+	Leaf     pathLeaf            `json:"leaf"`
+	Pointer  *pathLeaf           `json:"pointer,omitempty"`
+	ByName   map[string]pathLeaf `json:"by_name"`
+	List     []*pathLeaf         `json:"list"`
+	Raw      json.RawMessage     `json:"raw"`
+	At       time.Time           `json:"at"`
+	Bytes    []byte              `json:"bytes"`
+	Tags     []string            `json:"tags"`
+	Next     *pathNode           `json:"next,omitempty"`
+	Untagged int
+}
+
+type pathRecord struct {
+	Node   pathNode `json:"node"`
+	Memory string   `json:"-"`
+	Count  int      `json:"count"`
+}
+
+// The declared paths name each top-level field by its Go name and each field inside it by the name
+// encoding/json writes, through a pointer, a map's values and a slice's elements as "*" and an
+// embedded struct's promoted fields; they stop at a type that encodes itself and at bytes, leave
+// out a field tagged "-" and an unexported one, walk a type each time a sibling holds it, and
+// name a field of the type being walked without walking it again.
+func TestTheDeclaredPathsFollowEncodingJSON(t *testing.T) {
+	t.Parallel()
+	want := []string{"Count", "Node", "Node/Untagged", "Node/at", "Node/by_name", "Node/by_name/*/id", "Node/bytes", "Node/flat",
+		"Node/leaf", "Node/leaf/id", "Node/list", "Node/list/*/id", "Node/next", "Node/pointer", "Node/pointer/id", "Node/raw", "Node/tags"}
+	for _, value := range []any{pathRecord{}, &pathRecord{}} {
+		if got := DeclaredPaths(reflect.TypeOf(value)); !slices.Equal(got, want) {
+			t.Errorf("DeclaredPaths(%T) = %q, want %q", value, got, want)
+		}
+	}
+	if got := DeclaredPaths(reflect.TypeOf("a string")); got != nil {
+		t.Errorf("DeclaredPaths(string) = %q, want none", got)
+	}
+}
+
+// A nested field is witnessed where its key is in its containing value, in some value of each "*"
+// segment, a map's or a slice's, whatever the key's value; it is not where every case leaves the
+// key out (an omitempty pointer left nil, a map or a slice with no value).
+func TestANestedFieldIsWitnessedByItsKeyThroughMapsAndSlices(t *testing.T) {
+	t.Parallel()
+	leaf := pathLeaf{ID: "a"}
+	for _, row := range []struct {
+		name  string
+		value pathRecord
+		want  []string
+	}{
+		{"every key held once", pathRecord{Count: 1, Node: pathNode{ByName: map[string]pathLeaf{"x": {}, "y": leaf}, List: []*pathLeaf{&leaf}, Pointer: &leaf, Next: &pathNode{}}}, nil},
+		{"keys left out", pathRecord{Count: 1, Node: pathNode{Untagged: 1, ByName: map[string]pathLeaf{}}}, []string{"Node/by_name/*/id", "Node/list/*/id", "Node/next", "Node/pointer", "Node/pointer/id"}},
+	} {
+		_, unpopulated, err := fieldCoverage([]WrittenCase{captured(t, row.value)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(unpopulated, row.want) {
+			t.Errorf("%s: unpopulated fields = %q, want %q", row.name, unpopulated, row.want)
+		}
 	}
 }
 

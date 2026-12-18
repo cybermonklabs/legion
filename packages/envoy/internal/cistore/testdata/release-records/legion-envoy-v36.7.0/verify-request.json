@@ -21,7 +21,15 @@
           "episode": 4,
           "taken": true
         }
-      }
+      },
+      "paths": [
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     },
     {
       "name": "unknown-field",
@@ -40,7 +48,15 @@
           "episode": 4,
           "taken": true
         }
-      }
+      },
+      "paths": [
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     }
   ]
 }

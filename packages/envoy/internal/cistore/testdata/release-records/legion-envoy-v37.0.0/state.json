@@ -7,10 +7,19 @@
     {
       "name": "full",
       "key": "octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"last_event_at\":1796849000000,\"generation\":4,\"emitted_count\":1,\"settled_emitted\":true,\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"overflowed\":true,\"webhook\":true,\"webhook_at\":1796849050000,\"schema\":1,\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"verify_retry_at\":1796849600000,\"settled_hash\":\"release-settled-hash\"}",
+      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"checks\":{\"build\":{\"name\":\"build\",\"check_run_id\":9105,\"url\":\"https://github.com/octo-org/octo-repo/runs/9105\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"observed_at\":\"2026-12-12T11:00:02Z\",\"app_id\":\"15368\"},\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"last_event_at\":1796849000000,\"generation\":4,\"emitted_count\":2,\"settled_emitted\":true,\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"overflowed\":true,\"webhook\":true,\"webhook_at\":1796849050000,\"schema\":1,\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"verify_retry_at\":1796849600000,\"settled_hash\":\"release-settled-hash\"}",
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9105,
+              "url": "https://github.com/octo-org/octo-repo/runs/9105",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T11:00:02Z",
+              "app_id": "15368"
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9101,
@@ -29,7 +38,7 @@
             "claimed_at": 1796849100000,
             "verify": true
           },
-          "EmittedCount": 1,
+          "EmittedCount": 2,
           "Generation": 4,
           "LastEventAt": 1796849000000,
           "Number": "43",
@@ -70,9 +79,58 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "b1e2c5e864cffe40140be23c34c55e9b6301e2d33d5c961e0ee4be7408b3d8dc"
+          "ordinary_runs_hash": "9893d696199ff054e0085151f1e9b2dca68e35f5c500ca930c9fb4e3ecec71d1"
         }
-      }
+      },
+      "paths": [
+        "Checks",
+        "Checks/*/app_id",
+        "Checks/*/check_run_id",
+        "Checks/*/conclusion",
+        "Checks/*/merge_window",
+        "Checks/*/name",
+        "Checks/*/observed_at",
+        "Checks/*/status",
+        "Checks/*/url",
+        "Claim",
+        "Claim/claimed_at",
+        "Claim/generation",
+        "Claim/hash",
+        "Claim/id",
+        "Claim/verify",
+        "EmittedCount",
+        "Generation",
+        "LastEventAt",
+        "Number",
+        "Overflowed",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Schema",
+        "SettledEmitted",
+        "SettledHash",
+        "Statuses",
+        "Statuses/*/context",
+        "Statuses/*/created_at",
+        "Statuses/*/description",
+        "Statuses/*/observed_at",
+        "Statuses/*/state",
+        "Statuses/*/url",
+        "Suites",
+        "Suites/*/app_id",
+        "Suites/*/conclusion",
+        "Suites/*/id",
+        "Suites/*/no_pull_request",
+        "Suites/*/observed_at",
+        "Suites/*/status",
+        "VerifiedRev",
+        "VerifiedStream",
+        "VerifyRetryAt",
+        "VerifyStopped",
+        "VerifyStops",
+        "Webhook",
+        "WebhookAt"
+      ]
     },
     {
       "name": "minimal",
@@ -115,15 +173,73 @@
           "kept": true,
           "ordinary_runs_hash": "1e48d96464fdf2bd828adda8a23c2f3faa7f82d416b39dc637e10d31b24702cc"
         }
-      }
+      },
+      "paths": [
+        "Checks",
+        "Checks/*/app_id",
+        "Checks/*/check_run_id",
+        "Checks/*/conclusion",
+        "Checks/*/merge_window",
+        "Checks/*/name",
+        "Checks/*/observed_at",
+        "Checks/*/status",
+        "Checks/*/url",
+        "Claim",
+        "Claim/claimed_at",
+        "Claim/generation",
+        "Claim/hash",
+        "Claim/id",
+        "Claim/verify",
+        "EmittedCount",
+        "Generation",
+        "LastEventAt",
+        "Number",
+        "Overflowed",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Schema",
+        "SettledEmitted",
+        "SettledHash",
+        "Statuses",
+        "Statuses/*/context",
+        "Statuses/*/created_at",
+        "Statuses/*/description",
+        "Statuses/*/observed_at",
+        "Statuses/*/state",
+        "Statuses/*/url",
+        "Suites",
+        "Suites/*/app_id",
+        "Suites/*/conclusion",
+        "Suites/*/id",
+        "Suites/*/no_pull_request",
+        "Suites/*/observed_at",
+        "Suites/*/status",
+        "VerifiedRev",
+        "VerifiedStream",
+        "VerifyRetryAt",
+        "VerifyStopped",
+        "VerifyStops",
+        "Webhook",
+        "WebhookAt"
+      ]
     },
     {
       "name": "unknown-field",
       "key": "octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"emitted_count\":1,\"generation\":4,\"last_event_at\":1796849000000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"release-settled-hash\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_retry_at\":1796849600000,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"webhook\":true,\"webhook_at\":1796849050000}",
+      "bytes": "{\"checks\":{\"build\":{\"name\":\"build\",\"check_run_id\":9105,\"url\":\"https://github.com/octo-org/octo-repo/runs/9105\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"observed_at\":\"2026-12-12T11:00:02Z\",\"app_id\":\"15368\"},\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"emitted_count\":2,\"generation\":4,\"last_event_at\":1796849000000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"release-settled-hash\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_retry_at\":1796849600000,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"webhook\":true,\"webhook_at\":1796849050000}",
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9105,
+              "url": "https://github.com/octo-org/octo-repo/runs/9105",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T11:00:02Z",
+              "app_id": "15368"
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9101,
@@ -142,7 +258,7 @@
             "claimed_at": 1796849100000,
             "verify": true
           },
-          "EmittedCount": 1,
+          "EmittedCount": 2,
           "Generation": 4,
           "LastEventAt": 1796849000000,
           "Number": "43",
@@ -183,9 +299,58 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "b1e2c5e864cffe40140be23c34c55e9b6301e2d33d5c961e0ee4be7408b3d8dc"
+          "ordinary_runs_hash": "9893d696199ff054e0085151f1e9b2dca68e35f5c500ca930c9fb4e3ecec71d1"
         }
-      }
+      },
+      "paths": [
+        "Checks",
+        "Checks/*/app_id",
+        "Checks/*/check_run_id",
+        "Checks/*/conclusion",
+        "Checks/*/merge_window",
+        "Checks/*/name",
+        "Checks/*/observed_at",
+        "Checks/*/status",
+        "Checks/*/url",
+        "Claim",
+        "Claim/claimed_at",
+        "Claim/generation",
+        "Claim/hash",
+        "Claim/id",
+        "Claim/verify",
+        "EmittedCount",
+        "Generation",
+        "LastEventAt",
+        "Number",
+        "Overflowed",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Schema",
+        "SettledEmitted",
+        "SettledHash",
+        "Statuses",
+        "Statuses/*/context",
+        "Statuses/*/created_at",
+        "Statuses/*/description",
+        "Statuses/*/observed_at",
+        "Statuses/*/state",
+        "Statuses/*/url",
+        "Suites",
+        "Suites/*/app_id",
+        "Suites/*/conclusion",
+        "Suites/*/id",
+        "Suites/*/no_pull_request",
+        "Suites/*/observed_at",
+        "Suites/*/status",
+        "VerifiedRev",
+        "VerifiedStream",
+        "VerifyRetryAt",
+        "VerifyStopped",
+        "VerifyStops",
+        "Webhook",
+        "WebhookAt"
+      ]
     }
   ]
 }

@@ -39,12 +39,12 @@ func ReleaseRecords() []releaserecordtest.Record {
 	}
 }
 
-// releaseRecordsReadState is how this release's store takes a record (decodeState), with whether
+// releaseRecordsReadState is how this release's store takes a record (releaseRecordsDecodeState), with whether
 // it keeps it and this release's snapshot of its runs other than those marked as the merge window's
 // own (Check.MergeWindow). The head leaves marked runs out of its snapshot, while releases before
 // that mark hash them.
 func releaseRecordsReadState(key string, data []byte) (any, map[string]any, error) {
-	st, kept, err := decodeState(kvwatch.Entry{Key: key, Value: data})
+	st, kept, err := releaseRecordsDecodeState(kvwatch.Entry{Key: key, Value: data})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,21 +105,57 @@ type releaseRecordsCase struct {
 // retired head, and with such a field.
 func releaseRecordsCases() (map[string][]releaseRecordsCase, error) {
 	const owner, repo, number, sha = "octo-org", "octo-repo", "43", "89abcdef0123456789abcdef0123456789abcdef"
+	// A run with no merge-window mark, which the snapshot takes. Releases before the concluded run
+	// (Check.Concluded) have no such field, so this source must compile without it; a release that
+	// declares it keeps a concluded run below the skipped one, with each of its fields set.
+	build := Check{
+		Name:       "build",
+		CheckRunID: 9105,
+		AppID:      "15368",
+		URL:        "https://github.com/octo-org/octo-repo/runs/9105",
+		Status:     "completed",
+		Conclusion: "skipped",
+		ObservedAt: "2026-12-12T11:00:02Z",
+	}
+	if concluded := reflect.ValueOf(&build).Elem().FieldByName("Concluded"); concluded.IsValid() {
+		if concluded.Kind() == reflect.Pointer {
+			concluded.Set(reflect.New(concluded.Type().Elem()))
+			concluded = concluded.Elem()
+		}
+		for name, value := range map[string]any{"CheckRunID": 9103, "Conclusion": "failure", "URL": "https://github.com/octo-org/octo-repo/runs/9103", "ObservedAt": "2026-12-12T10:58:00Z"} {
+			field := concluded.FieldByName(name)
+			switch {
+			case !field.IsValid():
+				return nil, fmt.Errorf("this release's Check.Concluded declares no field %s", name)
+			case field.CanUint():
+				field.SetUint(uint64(value.(int)))
+			case field.CanInt():
+				field.SetInt(int64(value.(int)))
+			case field.Kind() == reflect.String:
+				field.SetString(value.(string))
+			default:
+				return nil, fmt.Errorf("this release's Check.Concluded.%s is a %s, which the capture does not set", name, field.Type())
+			}
+		}
+	}
 	full := State{
 		Owner:  owner,
 		Repo:   repo,
 		Number: number,
 		SHA:    sha,
-		Checks: map[string]Check{"go-test": {
-			Name:        "go-test",
-			CheckRunID:  9101,
-			AppID:       "15368",
-			MergeWindow: true,
-			URL:         "https://github.com/octo-org/octo-repo/runs/9101",
-			Status:      "completed",
-			Conclusion:  "failure",
-			ObservedAt:  "2026-12-12T11:00:00Z",
-		}},
+		Checks: map[string]Check{
+			"go-test": {
+				Name:        "go-test",
+				CheckRunID:  9101,
+				AppID:       "15368",
+				MergeWindow: true,
+				URL:         "https://github.com/octo-org/octo-repo/runs/9101",
+				Status:      "completed",
+				Conclusion:  "failure",
+				ObservedAt:  "2026-12-12T11:00:00Z",
+			},
+			"build": build,
+		},
 		Suites: map[string]Suite{"7101": {
 			ID:            "7101",
 			AppID:         "15368",
@@ -136,9 +172,11 @@ func releaseRecordsCases() (map[string][]releaseRecordsCase, error) {
 			Description: "failed",
 			ObservedAt:  1796849000000,
 		}},
-		LastEventAt:    1796849000000,
-		Generation:     4,
-		EmittedCount:   1,
+		LastEventAt: 1796849000000,
+		Generation:  4,
+		// Above 1, which State.UnmarshalJSON fills in for a missing emitted_count where
+		// settled_emitted is true, so a rename of the key is seen.
+		EmittedCount:   2,
 		SettledEmitted: true,
 		Claim:          &SettlementClaim{ID: "claim-release", Hash: "release-claim-hash", Generation: 4, ClaimedAt: 1796849100000, Verify: true},
 		SettledHash:    "release-settled-hash",
@@ -150,6 +188,20 @@ func releaseRecordsCases() (map[string][]releaseRecordsCase, error) {
 		VerifyStopped:  "release-stopped-hash",
 		VerifyStops:    1,
 		VerifyRetryAt:  1796849600000,
+	}
+	// The verify hold is newer than some releases, so this source must compile without it; a
+	// release that declares it sets each of its three fields.
+	for name, value := range map[string]int{"VerifyHeldRev": 20, "VerifyHeldStream": 1796839990001, "VerifyHeldAt": 1796849300000} {
+		field := reflect.ValueOf(&full).Elem().FieldByName(name)
+		switch {
+		case !field.IsValid():
+		case field.CanUint():
+			field.SetUint(uint64(value))
+		case field.CanInt():
+			field.SetInt(int64(value))
+		default:
+			return nil, fmt.Errorf("this release's State.%s is a %s, which the capture does not set", name, field.Type())
+		}
 	}
 	minimal := State{
 		Owner:       owner,

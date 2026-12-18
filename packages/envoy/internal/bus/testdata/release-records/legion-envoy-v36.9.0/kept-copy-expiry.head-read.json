@@ -3,7 +3,7 @@
   "commit": "781f505eb33a2c1944b8bcfc0d840880b0e5bd73",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.9.0 --out <dir>",
   "record": "kept-copy-expiry",
-  "head_sha256": "d7eaeeedd77ec8a13a3937b29f5bd0399395a75db37bfd59d3e86af5cdf9596a",
+  "head_sha256": "a7fa041d2961487db27be5f47618934a54fea911ff142eeff4d56f04b94418f8",
   "cases": [
     {
       "name": "outbox-copy",

@@ -102,7 +102,13 @@ for file in "$support"/*.go; do
   [[ "$file" == *_test.go ]] || cp -- "$file" "$module/internal/releaserecordtest/"
 done
 
-(cd -- "$module" && GOWORK=off GOTOOLCHAIN=auto go build -o "$scratch/release-records-capture" ./cmd/release-records-capture) ||
+# A release whose CI store exports its record decoder (DecodeState, once decodeState) builds the
+# overlay's adapter for it (internal/cistore/release_records_decode_exported.go).
+tags=
+if grep -qs '^func DecodeState(' "$module"/internal/cistore/*.go; then
+  tags=release_records_decode_exported
+fi
+(cd -- "$module" && GOWORK=off GOTOOLCHAIN=auto go build -tags "$tags" -o "$scratch/release-records-capture" ./cmd/release-records-capture) ||
   fail "the capture program did not build against $tag's own types."
 "$scratch/release-records-capture" \
   -tag "$tag" \

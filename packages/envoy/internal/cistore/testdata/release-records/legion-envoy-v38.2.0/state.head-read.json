@@ -3,13 +3,28 @@
   "commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v38.2.0 --out <dir>",
   "record": "state",
-  "head_sha256": "652e426a1128cf91e71d21b7f128cd7e82b3977eb04939564a3a1df3e830e4a5",
+  "head_sha256": "f89384884dcf05d5533efb8e763158c3fcd52b9e5316ac0870b1da3bb6977e2d",
   "cases": [
     {
       "name": "full",
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9005,
+              "url": "https://github.com/octo-org/octo-repo/runs/9005",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T10:00:02Z",
+              "app_id": "15368",
+              "concluded": {
+                "check_run_id": 9003,
+                "conclusion": "failure",
+                "url": "https://github.com/octo-org/octo-repo/runs/9003",
+                "observed_at": "2026-12-12T09:58:00Z"
+              }
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9001,
@@ -69,7 +84,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
+          "ordinary_runs_hash": "05abc8b3b019d598057bb50684ae029117660a0a176954810fd66d30dab6ce18"
         }
       }
     },
@@ -119,6 +134,21 @@
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9005,
+              "url": "https://github.com/octo-org/octo-repo/runs/9005",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T10:00:02Z",
+              "app_id": "15368",
+              "concluded": {
+                "check_run_id": 9003,
+                "conclusion": "failure",
+                "url": "https://github.com/octo-org/octo-repo/runs/9003",
+                "observed_at": "2026-12-12T09:58:00Z"
+              }
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9001,
@@ -178,7 +208,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
+          "ordinary_runs_hash": "05abc8b3b019d598057bb50684ae029117660a0a176954810fd66d30dab6ce18"
         }
       }
     }

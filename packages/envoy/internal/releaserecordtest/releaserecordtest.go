@@ -15,6 +15,7 @@ package releaserecordtest
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -55,13 +56,16 @@ type Written struct {
 	Cases []WrittenCase `json:"cases"`
 }
 
-// WrittenCase is one record as its writer stored it: the key it is stored under, its bytes, and the
-// writer's reading of the value it encoded, with its own reader's answers of those bytes.
+// WrittenCase is one record as its writer stored it: the key it is stored under, its bytes, the
+// writer's reading of the value it encoded, with its own reader's answers of those bytes, and the
+// field paths the writer's type declares (DeclaredPaths), which RequireFieldCoverage asks a value
+// of: a field that encoding/json leaves out when it is zero leaves no key in the bytes.
 type WrittenCase struct {
-	Name    string  `json:"name"`
-	Key     string  `json:"key,omitempty"`
-	Bytes   string  `json:"bytes"`
-	Reading Reading `json:"reading"`
+	Name    string   `json:"name"`
+	Key     string   `json:"key,omitempty"`
+	Bytes   string   `json:"bytes"`
+	Reading Reading  `json:"reading"`
+	Paths   []string `json:"paths,omitempty"`
 }
 
 // HeadRead is a release reader's reading of each case of the head's bytes of a record
@@ -80,10 +84,10 @@ type ReadCase struct {
 }
 
 // Reading is a field-by-field reading of one record (Read): each exported field of the record's
-// type, by its Go name, as encoding/json writes the field's value, or null where the value is its
-// type's zero; Derived, what a reader's own functions answer of the record, by a name its test
-// gives each (a topic's forms, a notice's kind, whether a value names the key it is stored under);
-// and Error, a reader's refusal of the record.
+// type that encoding/json writes, by its Go name, as encoding/json writes the field's value, or null
+// where the value is its type's zero; Derived, what a reader's own functions answer of the record,
+// by a name its test gives each (a topic's forms, a notice's kind, whether a value names the key it
+// is stored under); and Error, a reader's refusal of the record.
 type Reading struct {
 	Error   string                     `json:"error,omitempty"`
 	Fields  map[string]json.RawMessage `json:"fields,omitempty"`
@@ -104,7 +108,7 @@ func Read(v any, derived map[string]any) (Reading, error) {
 	reading := Reading{Fields: map[string]json.RawMessage{}}
 	for i := range value.NumField() {
 		field := value.Type().Field(i)
-		if !field.IsExported() {
+		if !readField(field) {
 			continue
 		}
 		raw, err := encodeField(value.Field(i))
@@ -151,8 +155,8 @@ func readWith(read Reader, key string, data []byte) Reading {
 }
 
 // NewCase is the case name of a record as a build writes it: data, the bytes it stores under key
-// for v, with its reading of v and the answers of read, its own reader, of data. A writer whose own
-// reader refuses what it wrote is an error.
+// for v, with its reading of v, the answers of read, its own reader, of data, and the field paths
+// v's type declares. A writer whose own reader refuses what it wrote is an error.
 func NewCase(name, key string, data []byte, v any, read Reader) (WrittenCase, error) {
 	_, derived, err := read(key, data)
 	if err != nil {
@@ -162,7 +166,130 @@ func NewCase(name, key string, data []byte, v any, read Reader) (WrittenCase, er
 	if err != nil {
 		return WrittenCase{}, fmt.Errorf("case %s: %w", name, err)
 	}
-	return WrittenCase{Name: name, Key: key, Bytes: string(data), Reading: reading}, nil
+	return WrittenCase{Name: name, Key: key, Bytes: string(data), Reading: reading, Paths: DeclaredPaths(reflect.TypeOf(v))}, nil
+}
+
+// readField reports whether Read names field, a field of a record's type: it is exported and
+// encoding/json writes it (its tag is not "-"), so a field kept in memory alone is no part of
+// the record.
+func readField(field reflect.StructField) bool {
+	return field.IsExported() && field.Tag.Get("json") != "-"
+}
+
+// encoded reports whether encoding/json writes field of a struct: it is exported, or embedded,
+// and its tag is not "-".
+func encoded(field reflect.StructField) bool {
+	return (field.IsExported() || field.Anonymous) && field.Tag.Get("json") != "-"
+}
+
+var (
+	jsonMarshaler = reflect.TypeFor[json.Marshaler]()
+	textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// encodesItself reports whether encoding/json writes a value of t with t's own method: t or *t is
+// a json.Marshaler or an encoding.TextMarshaler. A type with only its own decoder is walked.
+func encodesItself(t reflect.Type) bool {
+	pointer := reflect.PointerTo(t)
+	return t.Implements(jsonMarshaler) || t.Implements(textMarshaler) || pointer.Implements(jsonMarshaler) || pointer.Implements(textMarshaler)
+}
+
+// DeclaredPaths is every field path that t, a record's type (a struct or a pointer to one),
+// declares, sorted: each field encoding/json writes, by its Go name as Read names it, and each
+// field inside it by the name encoding/json writes, segments joined by "/", through pointers, and
+// through a map's values and a slice's or an array's elements as the segment "*". The walk stops
+// at a type that encodes itself (encodesItself) and does not walk a type again inside itself; a
+// map or a slice of no struct adds no path of its own beside its field's.
+func DeclaredPaths(t reflect.Type) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	var paths []string
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if !readField(field) {
+			continue
+		}
+		paths = append(paths, field.Name)
+		paths = append(paths, nestedPaths(field.Type, field.Name, map[reflect.Type]bool{t: true})...)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// nestedPaths is every field path under prefix, a field of type t (DeclaredPaths). seen holds the
+// struct types on the way from the record's type to this field.
+func nestedPaths(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string {
+	for {
+		if encodesItself(t) {
+			return nil
+		}
+		switch t.Kind() {
+		case reflect.Pointer:
+			t = t.Elem()
+		case reflect.Slice, reflect.Array:
+			if t.Elem().Kind() == reflect.Uint8 {
+				return nil // encoding/json writes bytes as one base64 string
+			}
+			t, prefix = t.Elem(), prefix+"/*"
+		case reflect.Map:
+			t, prefix = t.Elem(), prefix+"/*"
+		case reflect.Struct:
+			if seen[t] {
+				return nil
+			}
+			seen[t] = true
+			defer delete(seen, t)
+			var paths []string
+			for _, field := range jsonFields(t) {
+				path := prefix + "/" + field.name
+				paths = append(paths, path)
+				paths = append(paths, nestedPaths(field.typ, path, seen)...)
+			}
+			return paths
+		default:
+			return nil
+		}
+	}
+}
+
+type jsonField struct {
+	name string
+	typ  reflect.Type
+}
+
+// jsonFields is each field encoding/json writes of a value of t, a struct, by the name it writes:
+// the tag's name, else the Go name; an embedded struct with no tag name gives its own fields.
+func jsonFields(t reflect.Type) []jsonField {
+	var fields []jsonField
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if !encoded(field) {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if field.Anonymous && name == "" {
+			embedded := field.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				fields = append(fields, jsonFields(embedded)...)
+				continue
+			}
+			if !field.IsExported() {
+				continue
+			}
+		}
+		if name == "" {
+			name = field.Name
+		}
+		fields = append(fields, jsonField{name: name, typ: field.Type})
+	}
+	return fields
 }
 
 // WithUnknownField is data, a JSON object, with UnknownField added, so a reader that decodes it
@@ -421,42 +548,98 @@ func RequireCaseNames[C interface{ caseName() string }](t testing.TB, what strin
 	}
 }
 
-// RequireFieldCoverage requires each top-level field that tag's cases of record declare (HeadDir
-// for the head's own bytes) to hold a nonempty reading in at least one case: a field empty in
-// every case reads the same under any spelling, so neither release direction would see its
-// rename. Read names every exported field of the writer's type, a zero as null, so the readings'
-// keys are that type's fields, and a field a release's type does not declare is not asked of it.
-// Only top-level fields are checked: a field inside a struct, pointer, map or slice is compared
-// as part of its containing field's JSON (Differences), and is not enumerated here.
+// RequireFieldCoverage requires each field path that tag's cases of record declare (HeadDir for the
+// head's own bytes), the case's own type's (WrittenCase.Paths), nested fields included, to be
+// witnessed in at least one case whose type declares it: a field never witnessed reads the same
+// under any spelling, so neither release direction would see its rename. A field a release's type
+// does not declare is not asked of it. A case that records no paths fails: its fixture is from
+// before the paths, and the capture must run again.
 func RequireFieldCoverage(t testing.TB, tag, record string) {
 	t.Helper()
-	declared, unpopulated := fieldCoverage(ReadWritten(t, tag, record).Cases)
+	declared, unpopulated, err := fieldCoverage(ReadWritten(t, tag, record).Cases)
+	if err != nil {
+		t.Fatalf("%s's %s: %v", tag, record, err)
+	}
 	if len(declared) == 0 {
 		t.Fatalf("%s's %s declares no field in any case", tag, record)
 	}
-	for _, name := range unpopulated {
-		t.Errorf("%s's %s leaves field %s empty in every case: set it in one, or a rename of it passes both directions", tag, record, name)
+	for _, path := range unpopulated {
+		t.Errorf("%s's %s leaves field %s unwitnessed in every case: set it in one, or a rename of it passes both directions", tag, record, path)
 	}
 }
 
-// fieldCoverage is every top-level field cases declare, and those of them that no case reads as a
-// nonempty value. Null, an empty object and an empty array are empty, as Differences takes each of
-// them to be the same as an absent field.
-func fieldCoverage(cases []WrittenCase) (declared, unpopulated []string) {
+// fieldCoverage is every field path cases declare, and those of them that no case witnesses
+// (witnessed).
+func fieldCoverage(cases []WrittenCase) (declared, unpopulated []string, err error) {
 	populated := map[string]bool{}
 	for _, c := range cases {
-		for name, raw := range c.Reading.Fields {
-			value, err := decodeJSON(raw)
-			populated[name] = populated[name] || err == nil && !empty(value)
+		if len(c.Paths) == 0 {
+			return nil, nil, fmt.Errorf("case %s records no field paths of its type: write it again (scripts/capture-release-records.sh, or the head test's -update)", c.Name)
+		}
+		for _, path := range c.Paths {
+			populated[path] = populated[path] || witnessed(c.Reading, path)
 		}
 	}
-	for _, name := range sortedKeys(populated) {
-		declared = append(declared, name)
-		if !populated[name] {
-			unpopulated = append(unpopulated, name)
+	for _, path := range sortedKeys(populated) {
+		declared = append(declared, path)
+		if !populated[path] {
+			unpopulated = append(unpopulated, path)
 		}
 	}
-	return declared, unpopulated
+	return declared, unpopulated, nil
+}
+
+// witnessed reports whether reading would show a rename of the field at path, as Differences
+// compares: a top-level field holds a nonempty reading (null, an empty object and an empty array
+// are the same as an absent field), and a nested field's key is in its containing value's JSON,
+// in some value of a "*" segment, since Differences compares a nested object's keys whatever
+// their values.
+func witnessed(reading Reading, path string) bool {
+	top, rest, nested := strings.Cut(path, "/")
+	raw, ok := reading.Fields[top]
+	if !ok {
+		return false
+	}
+	value, err := decodeJSON(raw)
+	if err != nil {
+		return false
+	}
+	if !nested {
+		return !empty(value)
+	}
+	return holdsKey(value, strings.Split(rest, "/"))
+}
+
+// holdsKey reports whether value holds the key that segments name, each segment an object's key
+// and "*" each value of an object or each element of an array.
+func holdsKey(value any, segments []string) bool {
+	var next []any
+	switch v := value.(type) {
+	case map[string]any:
+		if segments[0] == "*" {
+			for _, key := range sortedKeys(v) {
+				next = append(next, v[key])
+			}
+		} else if member, ok := v[segments[0]]; ok {
+			if len(segments) == 1 {
+				return true
+			}
+			next = append(next, member)
+		}
+	case []any:
+		if segments[0] == "*" {
+			next = v
+		}
+	}
+	if len(segments) == 1 {
+		return false
+	}
+	for _, member := range next {
+		if holdsKey(member, segments[1:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // Differences is every way a reading of a record differs from value, the reading build's value of
@@ -474,7 +657,7 @@ func Differences(reading Reading, value any) []string {
 	known := map[string]bool{}
 	for i := range v.NumField() {
 		field := v.Type().Field(i)
-		if !field.IsExported() {
+		if !readField(field) {
 			continue
 		}
 		known[field.Name] = true

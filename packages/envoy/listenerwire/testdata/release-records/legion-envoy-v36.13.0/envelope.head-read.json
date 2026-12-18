@@ -3,7 +3,7 @@
   "commit": "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.13.0 --out <dir>",
   "record": "envelope",
-  "head_sha256": "af74c0d483662f646c7312e3e46440edaefcd84c9251604ffa471cf57b2adc98",
+  "head_sha256": "92d105676dd2a231f7634139143f5fd3770b41b1a5e92210bd48071177721c61",
   "cases": [
     {
       "name": "agent-old-form",

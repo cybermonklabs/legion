@@ -3,13 +3,22 @@
   "commit": "781f505eb33a2c1944b8bcfc0d840880b0e5bd73",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.9.0 --out <dir>",
   "record": "state",
-  "head_sha256": "652e426a1128cf91e71d21b7f128cd7e82b3977eb04939564a3a1df3e830e4a5",
+  "head_sha256": "f89384884dcf05d5533efb8e763158c3fcd52b9e5316ac0870b1da3bb6977e2d",
   "cases": [
     {
       "name": "full",
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9005,
+              "app_id": "15368",
+              "url": "https://github.com/octo-org/octo-repo/runs/9005",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T10:00:02Z"
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9001,
@@ -69,7 +78,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
+          "ordinary_runs_hash": "52462cff4c9a25d00c1e88197ede9331e8bc86ae89bd1b462fb26055d46b2c2b"
         }
       }
     },
@@ -119,6 +128,15 @@
       "reading": {
         "fields": {
           "Checks": {
+            "build": {
+              "name": "build",
+              "check_run_id": 9005,
+              "app_id": "15368",
+              "url": "https://github.com/octo-org/octo-repo/runs/9005",
+              "status": "completed",
+              "conclusion": "skipped",
+              "observed_at": "2026-12-12T10:00:02Z"
+            },
             "go-test": {
               "name": "go-test",
               "check_run_id": 9001,
@@ -178,7 +196,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "4759b34d2ff0d761b85539712ae44d27810bc78fcfa5100d19f25eb83f643845"
+          "ordinary_runs_hash": "52462cff4c9a25d00c1e88197ede9331e8bc86ae89bd1b462fb26055d46b2c2b"
         }
       }
     }

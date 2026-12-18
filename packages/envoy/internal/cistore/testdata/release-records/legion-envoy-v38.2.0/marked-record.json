@@ -7,7 +7,7 @@
     {
       "name": "marked",
       "key": "octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"last_event_at\":1796849000000,\"generation\":4,\"emitted_count\":1,\"settled_emitted\":true,\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"overflowed\":true,\"webhook\":true,\"webhook_at\":1796849050000,\"schema\":1,\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"verify_retry_at\":1796849600000,\"settled_hash\":\"release-settled-hash\"}",
+      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"checks\":{\"build\":{\"name\":\"build\",\"check_run_id\":9105,\"url\":\"https://github.com/octo-org/octo-repo/runs/9105\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"observed_at\":\"2026-12-12T11:00:02Z\",\"app_id\":\"15368\",\"concluded\":{\"check_run_id\":9103,\"conclusion\":\"failure\",\"url\":\"https://github.com/octo-org/octo-repo/runs/9103\",\"observed_at\":\"2026-12-12T10:58:00Z\"}},\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"last_event_at\":1796849000000,\"generation\":4,\"emitted_count\":2,\"settled_emitted\":true,\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"overflowed\":true,\"webhook\":true,\"webhook_at\":1796849050000,\"schema\":1,\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"verify_retry_at\":1796849600000,\"settled_hash\":\"release-settled-hash\"}",
       "reading": {
         "fields": {
           "Kind": null,
@@ -23,7 +23,17 @@
           "mark_time": 1796849050000,
           "names_its_key": true
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "LastEventAt",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Webhook",
+        "WebhookAt"
+      ]
     },
     {
       "name": "marked-before-webhook-at",
@@ -44,7 +54,17 @@
           "mark_time": 1796849000000,
           "names_its_key": true
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "LastEventAt",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Webhook",
+        "WebhookAt"
+      ]
     },
     {
       "name": "retired-head",
@@ -65,12 +85,22 @@
           "mark_time": 0,
           "names_its_key": false
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "LastEventAt",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Webhook",
+        "WebhookAt"
+      ]
     },
     {
       "name": "unknown-field",
       "key": "octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"emitted_count\":1,\"generation\":4,\"last_event_at\":1796849000000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"release-settled-hash\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_retry_at\":1796849600000,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"webhook\":true,\"webhook_at\":1796849050000}",
+      "bytes": "{\"checks\":{\"build\":{\"name\":\"build\",\"check_run_id\":9105,\"url\":\"https://github.com/octo-org/octo-repo/runs/9105\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"observed_at\":\"2026-12-12T11:00:02Z\",\"app_id\":\"15368\",\"concluded\":{\"check_run_id\":9103,\"conclusion\":\"failure\",\"url\":\"https://github.com/octo-org/octo-repo/runs/9103\",\"observed_at\":\"2026-12-12T10:58:00Z\"}},\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9101,\"url\":\"https://github.com/octo-org/octo-repo/runs/9101\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"claim\":{\"id\":\"claim-release\",\"hash\":\"release-claim-hash\",\"generation\":4,\"claimed_at\":1796849100000,\"verify\":true},\"emitted_count\":2,\"generation\":4,\"last_event_at\":1796849000000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"release-settled-hash\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"failure\",\"created_at\":\"2026-12-12T10:59:00Z\",\"url\":\"https://ci.example/builds/2\",\"description\":\"failed\",\"observed_at\":1796849000000}},\"suites\":{\"7101\":{\"id\":\"7101\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"failure\",\"observed_at\":\"2026-12-12T11:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":21,\"verified_stream\":1796840000001,\"verify_retry_at\":1796849600000,\"verify_stopped\":\"release-stopped-hash\",\"verify_stops\":1,\"webhook\":true,\"webhook_at\":1796849050000}",
       "reading": {
         "fields": {
           "Kind": null,
@@ -86,7 +116,17 @@
           "mark_time": 1796849050000,
           "names_its_key": true
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "LastEventAt",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA",
+        "Webhook",
+        "WebhookAt"
+      ]
     }
   ]
 }

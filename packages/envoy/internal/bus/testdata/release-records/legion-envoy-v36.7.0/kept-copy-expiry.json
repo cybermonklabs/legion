@@ -24,7 +24,19 @@
         "derived": {
           "copy_kind": 2
         }
-      }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
     },
     {
       "name": "dispatch-delivery",
@@ -46,7 +58,19 @@
         "derived": {
           "copy_kind": 3
         }
-      }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
     },
     {
       "name": "dispatch-kept",
@@ -68,7 +92,19 @@
         "derived": {
           "copy_kind": 4
         }
-      }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
     },
     {
       "name": "unknown-field",
@@ -90,7 +126,19 @@
         "derived": {
           "copy_kind": 2
         }
-      }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
     }
   ]
 }

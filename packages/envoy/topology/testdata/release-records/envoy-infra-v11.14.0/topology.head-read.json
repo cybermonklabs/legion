@@ -3,7 +3,7 @@
   "commit": "7bcce70e8c1946a079667a6686fcf328aceffeb7",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag envoy-infra-v11.14.0 --out <dir>",
   "record": "topology",
-  "head_sha256": "b5727395ba41bc11db1daf4df94c52c9485a2005e49ca50c975d07bbbe8c811f",
+  "head_sha256": "431059e4cf333a15d87674f18e4fb793500334b2a97b7ff220a93c4870530559",
   "cases": [
     {
       "name": "stream:ENVOY_CI_REVISIONS",
@@ -223,6 +223,53 @@
           "SubjectTransform": null,
           "Subjects": [
             "$KV.legion_tasks.\u003e"
+          ],
+          "Template": null
+        },
+        "derived": {
+          "inputs": "",
+          "version": ""
+        }
+      }
+    },
+    {
+      "name": "stream:ENVOY_CI_EVENTS",
+      "reading": {
+        "fields": {
+          "AllowDirect": null,
+          "AllowMsgTTL": null,
+          "AllowRollup": null,
+          "Compression": null,
+          "ConsumerLimits": null,
+          "DenyDelete": null,
+          "DenyPurge": null,
+          "Description": null,
+          "Discard": null,
+          "DiscardNewPerSubject": null,
+          "Duplicates": 120000000000,
+          "FirstSeq": null,
+          "MaxAge": 259200000000000,
+          "MaxBytes": 106184048640,
+          "MaxConsumers": null,
+          "MaxMsgSize": null,
+          "MaxMsgs": null,
+          "MaxMsgsPerSubject": null,
+          "Metadata": null,
+          "Mirror": null,
+          "MirrorDirect": null,
+          "Name": "ENVOY_CI_EVENTS",
+          "NoAck": null,
+          "Placement": null,
+          "RePublish": null,
+          "Replicas": 3,
+          "Retention": null,
+          "Sealed": null,
+          "Sources": null,
+          "Storage": null,
+          "SubjectDeleteMarkerTTL": null,
+          "SubjectTransform": null,
+          "Subjects": [
+            "notifications.ci.\u003e"
           ],
           "Template": null
         },

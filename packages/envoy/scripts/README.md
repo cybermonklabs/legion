@@ -2043,8 +2043,10 @@ and the VM listeners' `gce_instance` logs.
 fake `kubectl`, `gcloud`, `gh`, `curl`, `nats` and `dispatch` and a fake clock, on the captures
 under `testdata/listener-retirement-reader/` (its README names each capture) and a fleet that
 `lib/listener-retirement-fleet.jq` writes lines for; the Jobs' scripts run under `sh` behind the
-fake `nats`. Its groups are `rows`, `records` and `controls` (a copy of the reader with one rule
-removed, which must fail the row that exists to catch it), run as the gate's are:
+fake `nats`. Its groups are `rows`, `records`, `inventory` (one row for each rule that builds or
+reconciles the expected inventory), and `controls` and `inventory-controls` (a copy of the reader
+with one rule removed, which must fail the row that exists to catch it at that rule's own assertion,
+while its judgement still runs), run as the gate's are:
 `failed=0; for g in $(bash scripts/listener-retirement-reader.test.sh --groups); do bash scripts/listener-retirement-reader.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
 CI runs it as `//packages/envoy/scripts:listener_retirement_reader_test` in the `envoy-go-checks`
 job.
@@ -2500,6 +2502,16 @@ A `legion-envoy-v*` tag captures the envelope, the kept-copy expiry notice, the 
 The script extracts the tag with `git archive`, copies `scripts/testdata/release-records/<family>` and the head's `internal/releaserecordtest` over it, and builds and runs the capture program with the release's own module (`GOWORK=off`).
 It writes `<package>/testdata/release-records/<tag>/<record>.json` and `<record>.head-read.json` under `--out`; copy that tree into `packages/envoy`.
 Run it once for each release a production pin names: the `legion-envoy` tag at the `org.opencontainers.image.revision` of each `envoyImage` and `listenerImage` pin, and the `envoy-infra` release a deployment program pins that carries `packages/envoy/topology`, else the newest `envoy-infra` tag.
+
+The fixtures hold these releases:
+
+| Family | Tags | Why |
+| --- | --- | --- |
+| `legion-envoy` | `v36.7.0`, `v36.9.0`, `v36.13.0`, `v37.0.0`, `v38.2.0` | The production pins named them on 2026-12-14. They are kept, so the head stays readable by each of them. |
+| `legion-envoy` | `v40.7.0`, `v40.10.2` | The production pins name them on 2026-12-18: `v40.10.2` in Dispatch's stacks (`envoyImage`, `listenerImage`), `v40.7.0` in the envoy-cluster and Cipher stacks. |
+| `envoy-infra` | `v11.14.0`, `v11.16.0` | Captured earlier, when no deployment program pinned an `envoy-infra` release that carries `packages/envoy/topology`. |
+| `envoy-infra` | `v15.2.0` | On 2026-12-18 Dispatch's program pins `envoy-infra` 15.2.0, which carries `packages/envoy/topology`. The envoy-cluster program pins 10.181.0 and the envoy program 10.19.0, and neither carries it, so the newest-tag rule does not apply. |
+
 When a head test says its head bytes changed, run it with `-update`, then this script for each tag in a builds Job, since it builds each release:
 
 ```sh

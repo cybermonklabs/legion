@@ -46,7 +46,34 @@
             "notifications.agent.*.ses-release-recipient"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     },
     {
       "name": "agent-project-form",
@@ -90,7 +117,34 @@
             "notifications.agent.ses-release-recipient"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     },
     {
       "name": "agent-no-project-form",
@@ -134,7 +188,34 @@
             "notifications.agent.ses-release-recipient"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     },
     {
       "name": "required-only",
@@ -168,7 +249,34 @@
             "notifications.dispatch.issue.INFRA-1.comment.created"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     },
     {
       "name": "expects-no-reply",
@@ -202,7 +310,34 @@
             "notifications.agent.ses-release-recipient"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     },
     {
       "name": "unknown-field",
@@ -246,7 +381,34 @@
             "notifications.agent.ses-release-recipient"
           ]
         }
-      }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
     }
   ]
 }

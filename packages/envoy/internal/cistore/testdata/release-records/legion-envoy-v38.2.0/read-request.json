@@ -19,7 +19,14 @@
         "derived": {
           "names_its_key": true
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     },
     {
       "name": "unknown-field",
@@ -36,7 +43,14 @@
         "derived": {
           "names_its_key": true
         }
-      }
+      },
+      "paths": [
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     }
   ]
 }

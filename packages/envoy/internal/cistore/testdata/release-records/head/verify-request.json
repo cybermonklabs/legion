@@ -21,7 +21,16 @@
           "episode": 3,
           "taken": true
         }
-      }
+      },
+      "paths": [
+        "ClaimID",
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     },
     {
       "name": "unknown-field",
@@ -41,7 +50,16 @@
           "episode": 3,
           "taken": true
         }
-      }
+      },
+      "paths": [
+        "ClaimID",
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
     }
   ]
 }

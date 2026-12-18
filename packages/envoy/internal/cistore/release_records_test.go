@@ -31,13 +31,13 @@ var (
 	markedRecordCases  = []string{"marked", "marked-before-webhook-at", "retired-head", "unknown-field"}
 )
 
-// readState is how the store's copy takes a record (decodeState), with whether it keeps it and the
+// readState is how the store's copy takes a record (DecodeState), with whether it keeps it and the
 // snapshot of its ordinary runs that a claim and a settlement name (State.Hash). The head leaves a
 // run marked as the merge window's own (Check.MergeWindow) out of State.Hash; a release before that
 // mark hashes it too, which deploy/README.md's "CI listener rollout" accepts. So both builds answer
 // the snapshot of the runs other than marked ones.
 func readState(key string, data []byte) (any, map[string]any, error) {
-	st, kept, err := decodeState(kvwatch.Entry{Key: key, Value: data})
+	st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: data})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,16 +100,30 @@ func headCIRecords(t *testing.T) map[string][]releaserecordtest.HeadCase {
 		Repo:   repo,
 		Number: number,
 		SHA:    sha,
-		Checks: map[string]Check{"go-test": {
-			Name:        "go-test",
-			CheckRunID:  9001,
-			AppID:       "15368",
-			MergeWindow: true,
-			URL:         "https://github.com/octo-org/octo-repo/runs/9001",
-			Status:      "completed",
-			Conclusion:  "success",
-			ObservedAt:  "2026-12-12T10:00:00Z",
-		}},
+		Checks: map[string]Check{
+			"go-test": {
+				Name:        "go-test",
+				CheckRunID:  9001,
+				AppID:       "15368",
+				MergeWindow: true,
+				URL:         "https://github.com/octo-org/octo-repo/runs/9001",
+				Status:      "completed",
+				Conclusion:  "success",
+				ObservedAt:  "2026-12-12T10:00:00Z",
+			},
+			// A run with no merge-window mark, which the snapshot (Hash) takes, keeping a concluded
+			// run below its own skipped one with each of the concluded run's fields set.
+			"build": {
+				Name:       "build",
+				CheckRunID: 9005,
+				AppID:      "15368",
+				URL:        "https://github.com/octo-org/octo-repo/runs/9005",
+				Status:     "completed",
+				Conclusion: "skipped",
+				ObservedAt: "2026-12-12T10:00:02Z",
+				Concluded:  ConcludedRun{CheckRunID: 9003, Conclusion: "failure", URL: "https://github.com/octo-org/octo-repo/runs/9003", ObservedAt: "2026-12-12T09:58:00Z"},
+			},
+		},
 		Suites: map[string]Suite{"7001": {
 			ID:            "7001",
 			AppID:         "15368",
@@ -126,20 +140,23 @@ func headCIRecords(t *testing.T) map[string][]releaserecordtest.HeadCase {
 			Description: "passed",
 			ObservedAt:  1796845400000,
 		}},
-		LastEventAt:    1796845400000,
-		Generation:     3,
-		EmittedCount:   2,
-		SettledEmitted: true,
-		Claim:          &SettlementClaim{ID: "claim-head", Hash: "head-claim-hash", Generation: 3, ClaimedAt: 1796845500000, Verify: true},
-		SettledHash:    "head-settled-hash",
-		Overflowed:     true,
-		Webhook:        true,
-		WebhookAt:      1796845450000,
-		VerifiedRev:    12,
-		VerifiedStream: 1796840000000,
-		VerifyStopped:  "head-stopped-hash",
-		VerifyStops:    2,
-		VerifyRetryAt:  1796846000000,
+		LastEventAt:      1796845400000,
+		Generation:       3,
+		EmittedCount:     2,
+		SettledEmitted:   true,
+		Claim:            &SettlementClaim{ID: "claim-head", Hash: "head-claim-hash", Generation: 3, ClaimedAt: 1796845500000, Verify: true},
+		SettledHash:      "head-settled-hash",
+		Overflowed:       true,
+		Webhook:          true,
+		WebhookAt:        1796845450000,
+		VerifiedRev:      12,
+		VerifiedStream:   1796840000000,
+		VerifyHeldRev:    11,
+		VerifyHeldStream: 1796839990000,
+		VerifyHeldAt:     1796845300000,
+		VerifyStopped:    "head-stopped-hash",
+		VerifyStops:      2,
+		VerifyRetryAt:    1796846000000,
 	}
 	minimal := State{
 		Owner:       owner,
@@ -226,12 +243,113 @@ func withoutClaimID(cases []releaserecordtest.HeadCase) []releaserecordtest.Head
 	return read
 }
 
+// laterStateFields are the state's fields that some deployed releases' types do not declare, each
+// by its field paths (releaserecordtest.DeclaredPaths) with those releases, the decision that
+// applies the version rule to it, and how a value loses it. Between the head and such a release
+// the rule follows from the release's type, never from a reading: the head reads the release's
+// state with the field zero; the release reads the head's state, whose bytes carry the field, as
+// the head wrote it but without the field, and settles the snapshot of the same state without it.
+// Every other field of Check, and all of State, stays compared. A release whose type declares the
+// field is held to it in both directions. A release whose captured paths disagree with this table
+// fails the test: a further absence needs its own decision.
+var laterStateFields = []struct {
+	paths    []string
+	releases []string
+	decision string
+	clear    func(*State)
+}{
+	{
+		// Check.Concluded, the concluded run a check keeps below its own: legion-envoy-v38.2.0
+		// declares it (dispatch://INFRA-8590/comment/ff70368b-7ec8-400e-9cbd-0425b6217ade).
+		paths:    []string{"Checks/*/concluded", "Checks/*/concluded/check_run_id", "Checks/*/concluded/conclusion", "Checks/*/concluded/url", "Checks/*/concluded/observed_at"},
+		releases: []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0", "legion-envoy-v37.0.0"},
+		decision: "dispatch://INFRA-8590/comment/ff70368b-7ec8-400e-9cbd-0425b6217ade",
+		clear: func(st *State) {
+			checks := make(map[string]Check, len(st.Checks))
+			for name, check := range st.Checks {
+				check.Concluded = ConcludedRun{}
+				checks[name] = check
+			}
+			st.Checks = checks
+		},
+	},
+	{
+		// The verify hold, newer than every deployed release: State's comment says a listener of
+		// an earlier release ignores the three fields and drops them at its next write, and Hash
+		// takes none of them.
+		paths:    []string{"VerifyHeldRev", "VerifyHeldStream", "VerifyHeldAt"},
+		releases: []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0", "legion-envoy-v37.0.0", "legion-envoy-v38.2.0"},
+		decision: "State.VerifyHeldRev's comment: a listener of an earlier release ignores them and drops them at its next write",
+		clear:    func(st *State) { st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = 0, 0, 0 },
+	},
+}
+
+// stateFieldsTagLacks is each entry of laterStateFields that tag's state type does not declare, as
+// the table says, and fails the test where tag's own capture of its state, whose cases record the
+// field paths of its type, says otherwise.
+func stateFieldsTagLacks(t *testing.T, tag string) []func(*State) {
+	t.Helper()
+	var clears []func(*State)
+	for _, later := range laterStateFields {
+		declared := !slices.Contains(later.releases, tag)
+		for _, c := range releaserecordtest.ReadWritten(t, tag, stateRecord).Cases {
+			for _, path := range later.paths {
+				if named := slices.Contains(c.Paths, path); named != declared {
+					t.Fatalf("%s's own capture of its %s declares %s: %v, but laterStateFields says its type declares it: %v (%s)", tag, c.Name, path, named, declared, later.decision)
+				}
+			}
+		}
+		if !declared {
+			clears = append(clears, later.clear)
+		}
+	}
+	return clears
+}
+
+// withoutStateFields is cases with the fields clears remove gone from the value each holds, and
+// the head's reader with the same fields gone before it settles the snapshot: what a release whose
+// type lacks them reads of the head's state, whose bytes still carry them.
+func withoutStateFields(cases []releaserecordtest.HeadCase, clears []func(*State)) ([]releaserecordtest.HeadCase, releaserecordtest.Reader) {
+	clear := func(st State) State {
+		for _, c := range clears {
+			c(&st)
+		}
+		return st
+	}
+	read := slices.Clone(cases)
+	for i := range read {
+		read[i].Value = clear(read[i].Value.(State))
+	}
+	return read, func(key string, data []byte) (any, map[string]any, error) {
+		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: data})
+		if err != nil {
+			return nil, nil, err
+		}
+		st = clear(st)
+		return st, map[string]any{"kept": kept, "ordinary_runs_hash": st.Hash()}, nil
+	}
+}
+
+// requireEmittedCountWitness requires a case of cases, tag's state, to hold emitted_count of 2 or
+// more: State.UnmarshalJSON sets a missing emitted_count to 1 where settled_emitted is true, so a
+// witness of 1 reads the same under any spelling of its key.
+func requireEmittedCountWitness(t *testing.T, tag string) {
+	t.Helper()
+	for _, c := range releaserecordtest.ReadWritten(t, tag, stateRecord).Cases {
+		var count uint64
+		if raw, ok := c.Reading.Fields["EmittedCount"]; ok && json.Unmarshal(raw, &count) == nil && count >= 2 {
+			return
+		}
+	}
+	t.Errorf("%s's %s holds no case with emitted_count of 2 or more: State.UnmarshalJSON reads a missing emitted_count as 1 where settled_emitted is true, so a rename of it passes the head's reading", tag, stateRecord)
+}
+
 // The head's store, Dispatch's readers of the requests and the head's read of the marks read each
 // CI record a deployed release wrote, field by field as the release encoded it, keep or ask for
 // what the release's own readers keep or ask for, settle the snapshot of the ordinary runs the
 // release settles (readState), and take a field they do not know. Each release's cases set every
-// field its type of each record declares, and a request of a release before the claim ID reads as
-// one with none (releasesBeforeClaimID).
+// field its type of each record declares, nested fields included, and a request of a release before
+// the claim ID reads as one with none (releasesBeforeClaimID).
 func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {
@@ -246,6 +364,8 @@ func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 				}
 			}
 		}
+		stateFieldsTagLacks(t, tag)
+		requireEmittedCountWitness(t, tag)
 		for _, record := range ciRecords {
 			releaserecordtest.RequireFieldCoverage(t, tag, record.name)
 			releaserecordtest.RequireHeadReads(t, tag, record.name, record.cases, record.read)
@@ -256,8 +376,9 @@ func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 // Each deployed release's readers read the head's CI records, as they are written now, field by
 // field, kept or asked for what the head's readers keep or ask for, settled the snapshot of the
 // ordinary runs the head settles (readState), and took a field they do not know. The head's cases
-// set every field of each record, and a release before the claim ID read the head's requests by
-// every field but ClaimID (releasesBeforeClaimID).
+// set every field of each record, nested fields included; a release before the claim ID read the
+// head's requests by every field but ClaimID (releasesBeforeClaimID), and a release whose state
+// type lacks a later field read the head's state by every other field (laterStateFields).
 func TestTheDeployedReleaseReadsTheHeadsCIRecords(t *testing.T) {
 	t.Parallel()
 	cases := headCIRecords(t)
@@ -265,13 +386,21 @@ func TestTheDeployedReleaseReadsTheHeadsCIRecords(t *testing.T) {
 		releaserecordtest.RequireHead(t, record.name, "go test ./internal/cistore -run '^TestTheDeployedReleaseReadsTheHeadsCIRecords$' -update", cases[record.name], record.read, *updateReleaseRecords)
 		releaserecordtest.RequireFieldCoverage(t, releaserecordtest.HeadDir, record.name)
 	}
+	requireEmittedCountWitness(t, releaserecordtest.HeadDir)
 	for _, tag := range releaserecordtest.Tags(t) {
 		for _, record := range ciRecords {
-			values := cases[record.name]
-			if record.name == verifyRequestRecord && !verifyRequestDeclaresClaimID(t, tag) {
-				values = withoutClaimID(values)
+			values, read := cases[record.name], record.read
+			switch record.name {
+			case verifyRequestRecord:
+				if !verifyRequestDeclaresClaimID(t, tag) {
+					values = withoutClaimID(values)
+				}
+			case stateRecord:
+				if clears := stateFieldsTagLacks(t, tag); len(clears) > 0 {
+					values, read = withoutStateFields(values, clears)
+				}
 			}
-			releaserecordtest.RequireReleaseReads(t, tag, record.name, values, record.read)
+			releaserecordtest.RequireReleaseReads(t, tag, record.name, values, read)
 		}
 	}
 }

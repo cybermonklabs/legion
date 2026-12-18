@@ -13,12 +13,13 @@
 # (compare/), NATS's answers (nats/) and Dispatch's (dispatch/), each with its README naming how it
 # was captured. The Jobs the reader creates run their own scripts under sh behind the fake nats, and
 # the fake dispatch keeps each document as Dispatch keeps it, so each case reads back what the
-# reader wrote. Every case starts from the clean fleet with one thing changed. The controls group
-# runs a copy of the reader with one rule removed against the row that exists to catch it, and
-# passes only when that row fails.
+# reader wrote. Every case starts from the clean fleet with one thing changed. The inventory group
+# holds one row for each rule that builds or reconciles the expected inventory. The controls and
+# inventory-controls groups run a copy of the reader with one rule removed against the row that
+# exists to catch it, and pass only when that row fails at the rule's own assertion.
 set -euo pipefail
 
-readonly groups=(rows records controls)
+readonly groups=(rows records controls inventory inventory-controls)
 if [ "$#" -eq 1 ] && [ "$1" = --groups ]; then
   printf '%s\n' "${groups[@]}"
   exit 0
@@ -54,6 +55,11 @@ readonly vm_url="https://vm-listener.internal.example:9020"
 readonly issue=INFRA-8590
 readonly role_doc=test-role-series.md
 readonly session_doc=test-session-series.md
+# Production records each series on an issue of its own: role on (a test counterpart of)
+# INFRA-8593, session on INFRA-8597. The default reading names one issue for both; row_two_issues
+# names these two.
+readonly role_issue=INFRA-8593
+readonly session_issue=INFRA-8597
 
 # --- the fakes ----------------------------------------------------------------------------------
 mkdir -p "$root/bin" "$root/natsbin"
@@ -76,7 +82,9 @@ while [ "$#" -gt 0 ]; do
 done
 set -- "${args[@]}"
 case "$*" in
-  "-n envoy get deployment envoy-listener -o json") cat "$FIXTURES/cluster/envoy-listener-deployment.json" ;;
+  "-n envoy get deployment envoy-listener -o json")
+    [ ! -e "$FAKE/deployment.fail" ] || { echo "Error from server (Forbidden): deployments.apps \"envoy-listener\" is forbidden" >&2; exit 1; }
+    cat "$FIXTURES/cluster/envoy-listener-deployment.json" ;;
   "get pods,deployments,statefulsets --all-namespaces -o json")
     [ ! -e "$FAKE/list.fail" ] || { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
     jq --argjson now "$FAKE_NOW" -L "$LIB" --slurpfile fleet "$FAKE/fleet.json" 'include "listener-retirement-fleet";
@@ -206,6 +214,8 @@ jq -r -L "$LIB" --argjson now "$FAKE_NOW" 'include "listener-retirement-fleet";
   [.processes[] | select(.vm) | current($now)] | first | if . == null then error("no VM listener runs") else . end
   | metrics_page(.; $now)' "$FAKE/fleet.json" >"$out" 2>/dev/null ||
   { echo "curl: (7) Failed to connect to vm-listener.internal.example port 9020" >&2; exit 7; }
+# vm.nostart: the VM listener's page without the line that names its process start.
+[ ! -e "$FAKE/vm.nostart" ] || sed -i '/envoy_listener_start_time_seconds/d' "$out"
 printf 200
 EOF
 fake "$root/natsbin/nats" <<'EOF'
@@ -226,6 +236,7 @@ nats_fixtures="$FIXTURES/nats"
 case "$subject" in
   '$SYS.REQ.SERVER.PING.CONNZ')
     [ ! -e "$FAKE/connz.fail" ] || { echo "nats: error: nats: no responders available for request" >&2; exit 1; }
+    [ ! -e "$FAKE/connz.garbage" ] || { echo "a census answer that is no JSON"; exit 0; }
     offset=$(jq -r .offset <<<"$payload")
     jq -c -L "$LIB" --argjson now "$FAKE_NOW" --argjson offset "$offset" --arg census "$connection" --slurpfile reply "$nats_fixtures/connz-reply.json" 'include "listener-retirement-fleet";
       ([.processes[] | current($now) | select(.conn != false) | . as $p
@@ -234,11 +245,11 @@ case "$subject" in
         + (.extra_connections // []) + [$census, "@sjawhar/pi-envoy@1.2.3"]) as $names
       | [range(0; $names | length) as $i | {cid: ($i + 1), name: $names[$i], account: "$G", lang: "go", version: "1.55.0"}] as $all
       | (.census_pages // {}) as $pages
-      | range(0; 3) as $server
+      | range(0; (.census_servers // 3)) as $server
       | ($pages[$offset | tostring] // (if $server == 0 then ($all[$offset:]) else [] end)) as $connections
       | $reply[0] | .server.name = "envoy-nats-\($server)" | .server.id = "NSERVER\($server)"
       | .data.offset = $offset | .data.limit = 1024
-      | .data.total = (if $server == 0 then ($pages.total // ($all | length)) else 0 end)
+      | .data.total = (if $server == 0 then ($pages["total@\($offset)"] // $pages.total // ($all | length)) else 0 end)
       | .data.num_connections = ($connections | length)
       | .data.connections = (if $server == 0 then $connections else [] end) | .data.now = ($now | todate)' "$FAKE/fleet.json" ;;
   '$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS')
@@ -907,6 +918,251 @@ row_record_size() {
   done
 }
 
+# iso <epoch seconds>: the time as the reader prints it.
+iso() { /bin/date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+# The rows of the clean interval's restart: an event restarts its series where the event ends, and
+# the other series keeps its start.
+row_restart_after_unknown() {
+  new_case "after a missed minute, both series restart at the end of the unseen minutes, and the next run reads them clean from there"
+  fleet --argjson m "$minute" '.processes[0].drop = [$m]'
+  reading
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at $(iso $((minute + 60)))"
+  expect_line "SESSION: UNKNOWN: the clean interval restarts at $(iso $((minute + 60)))"
+  FAKE_NOW=$((t0 + 3600))
+  reading
+  expect_verdicts "NOT YET" "NOT YET"
+  expect_line "ROLE: NOT YET: clean from $(iso $((minute + 60)))"
+  expect_line "SESSION: NOT YET: clean from $(iso $((minute + 60)))"
+}
+row_restart_after_use() {
+  new_case "role use restarts the role interval at the use, and the session interval keeps its start"
+  fleet --argjson m "$minute" '.processes[0].uses = [{at: $m, series: "envoy_role_lane_arrivals", labels: {family: "role"}, n: 1}]'
+  reading
+  expect_line "ROLE: USE: the clean interval restarts at $(iso "$minute")"
+  expect_line "SESSION: NOT YET: clean from $(iso $((t0 - 3600)))"
+  FAKE_NOW=$((t0 + 3600))
+  reading
+  expect_line "ROLE: NOT YET: clean from $(iso "$minute")"
+  expect_line "SESSION: NOT YET: clean from $(iso $((t0 - 3600)))"
+  new_case "session use (a relay socket open two minutes) restarts the session interval after it, and the role interval keeps its start"
+  fleet --argjson m "$minute" '.processes[0].uses = [{at: $m, series: "envoy_listener_relay_sockets", labels: {}, n: 1}, {at: ($m + 120), series: "envoy_listener_relay_sockets", labels: {}, n: -1}]'
+  reading
+  expect_line "SESSION: USE: the clean interval restarts at $(iso $((minute + 60)))"
+  expect_line "ROLE: NOT YET: clean from $(iso $((t0 - 3600)))"
+  FAKE_NOW=$((t0 + 3600))
+  reading
+  expect_line "SESSION: NOT YET: clean from $(iso $((minute + 60)))"
+  expect_line "ROLE: NOT YET: clean from $(iso $((t0 - 3600)))"
+}
+row_restart_own_series() {
+  new_case "a missed take-over scan restarts the role interval at the run's end, and the session interval keeps its start"
+  reading
+  FAKE_NOW=$((t0 + 86400 + 3600))
+  reading
+  expect_line "ROLE: UNKNOWN: the clean interval restarts at $(iso $((t0 + 86400 + 3600 - 180)))"
+  expect_line "SESSION: NOT YET: clean from $(iso $((t0 - 3600)))"
+  new_case "an unreadable consumer list restarts the session interval at the run's end, and the role interval keeps its start"
+  touch "$FAKE/consumers.fail"
+  reading
+  expect_line "SESSION: UNKNOWN: the clean interval restarts at $(iso $((t0 - 180)))"
+  expect_line "ROLE: NOT YET: clean from $(iso $((t0 - 3600)))"
+}
+# Each series is recorded on its own issue, and each issue holds the run whole.
+row_two_issues() {
+  new_case "the role series recorded on $role_issue and the session series on $session_issue, each issue holding the run whole"
+  reading --context example-cluster --deployment example-org/deployment \
+    --measurement-release "$old" --caller-release "$old" \
+    --role-issue "$role_issue" --role-document "$role_doc" --session-issue "$session_issue" --session-document "$session_doc" \
+    --hub-statefulset envoy-nats --logging-project example-project --logging-cluster example-cluster \
+    --bus-alias "$hub_bus" --vm-listener "vm-listener-0=$vm_url" \
+    --since "$(iso $((FAKE_NOW - 3600)))"
+  expect_verdicts "NOT YET" "NOT YET"
+  expect_line "RECORD: role: appended to $role_issue's $role_doc"
+  expect_line "RECORD: session: appended to $session_issue's $session_doc"
+  grep -q '"series":"role"' "$FAKE/dispatch/$role_issue/$role_doc" 2>/dev/null || fail "$role_issue holds no role record"
+  grep -q '"series":"session"' "$FAKE/dispatch/$session_issue/$session_doc" 2>/dev/null || fail "$session_issue holds no session record"
+  [ ! -e "$FAKE/dispatch/$role_issue/$session_doc" ] || fail "$role_issue holds the session series' document"
+  [ ! -e "$FAKE/dispatch/$session_issue/$role_doc" ] || fail "$session_issue holds the role series' document"
+  local series key doc
+  for series in role session; do
+    key=${series}_issue doc=${series}_doc
+    ls "$FAKE/dispatch/${!key}" 2>/dev/null | grep '^listener-retirement-run-' >/dev/null || fail "${!key} holds no file of the run whole"
+    awk '/^```json$/ {getline; print}' "$FAKE/dispatch/${!key}/${!doc}" 2>/dev/null | tail -n 1 |
+      jq -e --arg issue "${!key}" '(.evidence.parts | length) > 0 and all(.evidence.parts[]; .uri | startswith("dispatch://\($issue)/"))' >/dev/null ||
+      fail "the $series record names no file of the run on ${!key}"
+  done
+}
+
+# The rows of the expected inventory: each rule that builds the inventory, reconciles its sources or
+# makes coverage UNKNOWN because one of them was unread or disagrees, each in a row of its own that
+# asserts the rule's own line (controls: the inventory-controls group).
+row_inventory_census_job() {
+  new_case "the census Job cannot be created: both series UNKNOWN"
+  touch "$FAKE/census.fail"
+  reading
+  expect_line "the census of connections could not be read:"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_census_no_json() {
+  new_case "a census page answers no JSON object: both series UNKNOWN"
+  touch "$FAKE/connz.garbage"
+  reading
+  expect_line "the census page at offset 0 answered no JSON object"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_no_hub_server() {
+  new_case "no hub server is named (the named StatefulSet is absent): both series UNKNOWN"
+  reading --context example-cluster --deployment example-org/deployment \
+    --measurement-release "$old" --caller-release "$old" \
+    --role-issue "$issue" --role-document "$role_doc" --session-issue "$issue" --session-document "$session_doc" \
+    --hub-statefulset envoy-nats-absent --logging-project example-project --logging-cluster example-cluster \
+    --bus-alias "$hub_bus" --vm-listener "vm-listener-0=$vm_url" \
+    --since "$(iso $((FAKE_NOW - 3600)))"
+  expect_line "no hub server is named (--hub-statefulset, --hub-server)"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_unanswered_server() {
+  new_case "a named hub server does not answer the census: both series UNKNOWN"
+  fleet '.census_servers = 2'
+  reading
+  expect_line "did not answer the census"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_unnamed_server() {
+  new_case "a server that no --hub-statefulset or --hub-server names answers the census: both series UNKNOWN"
+  fleet '.census_servers = 4'
+  reading
+  expect_line "which no --hub-statefulset or --hub-server names, answered the census"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_census_total() {
+  new_case "the census's count of connections changes between its pages: both series UNKNOWN"
+  fleet '.census_pages = {"total@0": 1100, "total@1023": 1099, "0": [range(1; 1025) | {cid: ., name: "client-\(.)"}], "1023": [range(1024; 1100) | {cid: ., name: "client-\(.)"}]}'
+  reading
+  expect_line "moved between its pages: its count of connections changed"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_deployment_unread() {
+  new_case "the listener Deployment cannot be read: its own UNKNOWN line in each series"
+  touch "$FAKE/deployment.fail"
+  reading
+  expect_line "UNKNOWN: role: the listener Deployment envoy/envoy-listener could not be read, so the bus is not known"
+  expect_line "UNKNOWN: session: the listener Deployment envoy/envoy-listener could not be read, so the bus is not known"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_list_unread() {
+  new_case "the cluster's pods, Deployments and StatefulSets cannot be listed: both series UNKNOWN"
+  touch "$FAKE/list.fail"
+  reading
+  expect_line "the cluster's pods, Deployments and StatefulSets could not be listed"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_declared_unknown() {
+  new_case "the deployment's inventory reads UNKNOWN (a stack sets no listener image): both series UNKNOWN"
+  sed -i '/listenerImage/d' "$FAKE/files/dispatch/Pulumi.prod.yaml"
+  reading
+  expect_line "the deployment's inventory: dispatch:"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_declared_mismatch() {
+  new_case "a cluster listener the deployment declares that no controller runs, and a controller image no stack declares: both series UNKNOWN"
+  local zeros
+  zeros=$(printf '0%.0s' $(seq 1 64))
+  sed -i "s/^\(  example-dispatch:listenerImage: ghcr.io\/cybermonklabs\/legion\/envoy@sha256:\).*/\1$zeros/" "$FAKE/files/dispatch/Pulumi.prod.yaml"
+  grep -q "listenerImage: .*@sha256:$zeros" "$FAKE/files/dispatch/Pulumi.prod.yaml" || fail "the row's edit of the dispatch stack did not apply"
+  reading
+  expect_line "which no listener Deployment or StatefulSet on the bus runs"
+  expect_line "which no stack of the deployment declares"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_vm_read_failed() {
+  new_case "a --vm-listener's /metrics read fails: both series UNKNOWN"
+  touch "$FAKE/vm.fail"
+  reading
+  expect_line "the VM listener vm-listener-0 at $vm_url: its /metrics could not be read"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_undeclared_vm() {
+  new_case "a --vm-listener the deployment does not declare (its program declares no VM hub): both series UNKNOWN"
+  printf 'package main\n\nfunc main() {}\n' >"$FAKE/files/envoy/main.go"
+  reading
+  expect_line "--vm-listener names a VM listener the deployment does not declare: it declares no VM hub"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_aux_count() {
+  new_case "the census lists more envoy-role-lane connections than the inventory names listener processes: both series UNKNOWN"
+  fleet '.extra_connections = ["envoy-role-lane legion@'"$new"'", "envoy-role-lane legion@'"$new"'"]'
+  reading
+  expect_line "envoy-role-lane connections, more than the 4 listener process(es) the inventory names"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_line_no_start() {
+  new_case "a listener's lines name no process start: both series UNKNOWN"
+  fleet '.processes[0].omit_metric = "envoy_listener_start_time_seconds"'
+  reading
+  expect_line "names no process start"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_vm_no_start() {
+  new_case "the VM listener's /metrics names no process start: both series UNKNOWN"
+  touch "$FAKE/vm.nostart"
+  reading
+  expect_line "names no one process start"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_logs_unread() {
+  new_case "the collector lines cannot be read: both series UNKNOWN"
+  touch "$FAKE/gcloud.fail"
+  reading
+  expect_line "the collector lines could not be read: gcloud logging read failed"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+row_inventory_kubectl_window() {
+  new_case "lines read with kubectl, which sees no process that came or went: both series UNKNOWN"
+  reading --context example-cluster --deployment example-org/deployment \
+    --measurement-release "$old" --caller-release "$old" \
+    --role-issue "$issue" --role-document "$role_doc" --session-issue "$issue" --session-document "$session_doc" \
+    --hub-statefulset envoy-nats --bus-alias "$hub_bus" --vm-listener "vm-listener-0=$vm_url" \
+    --since "$(iso $((FAKE_NOW - 3600)))"
+  expect_line "kubectl logs reads the running containers alone"
+  expect_verdicts UNKNOWN UNKNOWN
+}
+
+# control <name> <row> <want> <file> <text> <replacement>: a copy of the reader whose <file> holds
+# <replacement> in place of the one <text> it holds must fail <row> at the removed rule's own
+# assertion: a FAIL line of the row must hold <want>, and the copy must still judge. A copy that
+# fails the row for another reason (a judge that no longer compiles, an edit of another rule) does
+# not pass, and neither does a copy that passes the row.
+control() {
+  local name=$1 row=$2 want=$3 file=$4 copy="$root/control-$1" saved_reader=$reader saved_failed=$failed saved_passed=$passed
+  rm -rf "$copy" && mkdir -p "$copy" && cp -r "$here/listener-retirement-reader.sh" "$here/lib" "$copy/"
+  python3 - "$copy/$file" "$5" "$6" <<'PY'
+import sys
+path, old, new = sys.argv[1:4]
+text = open(path).read()
+if text.count(old) != 1:
+    sys.exit(f"{path} holds {text.count(old)} copies of the control's text, not one")
+open(path, "w").write(text.replace(old, new))
+PY
+  reader="$copy/listener-retirement-reader.sh"
+  "$row" >"$copy/row.out" 2>&1 || true
+  finish_case >>"$copy/row.out" 2>&1
+  reader=$saved_reader
+  failed=$saved_failed
+  passed=$saved_passed
+  if grep -qF 'the judgement could not read what the reader read' "$copy/row.out"; then
+    failed=$((failed + 1))
+    echo "FAIL: control $name: the copy's judgement did not run: $(grep -m 1 -F 'the judgement could not read what the reader read' "$copy/row.out")" >&2
+  elif grep '^FAIL:' "$copy/row.out" | grep -F -- "$want" >/dev/null; then
+    passed=$((passed + 1))
+    echo "ok: control $name: the copy fails the row at its rule's assertion: $(grep '^FAIL:' "$copy/row.out" | grep -m 1 -F -- "$want")"
+  else
+    failed=$((failed + 1))
+    echo "FAIL: control $name: no FAIL line of $row holds: $want" >&2
+    grep '^FAIL:' "$copy/row.out" | sed 's/^/  the copy: /' >&2 || echo "  the copy passes $row" >&2
+  fi
+}
+
 case "$group" in
   rows)
     row_silent_listener
@@ -933,84 +1189,168 @@ case "$group" in
     row_behind
     row_behind_caller
     row_before_release
+    row_restart_after_unknown
+    row_restart_after_use
+    row_restart_own_series
+    row_two_issues
     ;;
   records)
     row_clean
     row_recording
     row_record_size
     ;;
+  inventory)
+    row_inventory_census_job
+    row_inventory_census_no_json
+    row_inventory_no_hub_server
+    row_inventory_unanswered_server
+    row_inventory_unnamed_server
+    row_inventory_census_total
+    row_inventory_deployment_unread
+    row_inventory_list_unread
+    row_inventory_declared_unknown
+    row_inventory_declared_mismatch
+    row_inventory_vm_read_failed
+    row_inventory_undeclared_vm
+    row_inventory_aux_count
+    row_inventory_line_no_start
+    row_inventory_vm_no_start
+    row_inventory_logs_unread
+    row_inventory_kubectl_window
+    ;;
   controls)
-    # control <name> <row> <file> <text> <replacement>: a copy of the reader whose <file> holds
-    # <replacement> in place of the one <text> it holds must fail <row>; the row's own failures
-    # are the control's pass, and a copy that passes the row fails the control.
-    control() {
-      local name=$1 row=$2 file=$3 copy="$root/control-$1" saved_reader=$reader saved_failed=$failed saved_passed=$passed
-      rm -rf "$copy" && mkdir -p "$copy" && cp -r "$here/listener-retirement-reader.sh" "$here/lib" "$copy/"
-      python3 - "$copy/$file" "$4" "$5" <<'PY'
-import sys
-path, old, new = sys.argv[1:4]
-text = open(path).read()
-if text.count(old) != 1:
-    sys.exit(f"{path} holds {text.count(old)} copies of the control's text, not one")
-open(path, "w").write(text.replace(old, new))
-PY
-      reader="$copy/listener-retirement-reader.sh"
-      "$row" >"$copy/row.out" 2>&1 || true
-      finish_case >>"$copy/row.out" 2>&1
-      reader=$saved_reader
-      if [ "$failed" -gt "$saved_failed" ]; then
-        failed=$saved_failed
-        passed=$((saved_passed + 1))
-        echo "ok: control $name: the copy fails the row: $(grep -m 1 '^FAIL:' "$copy/row.out")"
-      else
-        failed=$((saved_failed + 1))
-        passed=$saved_passed
-        echo "FAIL: control $name: the copy passes $row" >&2
-      fi
-    }
-    control inventory-from-reporters row_silent_vm lib/listener-retirement-judge.jq \
+    control inventory-from-reporters row_silent_vm \
+      "no line holds: the deployment declares the VM hub, whose listener serves, and no --vm-listener's /metrics was read" lib/listener-retirement-judge.jq \
       '(if $in.declared.vm_hub == "yes" and ([$in.vms[]? | select(.read.ok)] | length) == 0' '(if false'
-    control ignore-controller-shortfall row_silent_listener lib/listener-retirement-judge.jq \
+    control ignore-controller-shortfall row_silent_listener \
+      "no line holds: UNKNOWN: role: the Deployment envoy/envoy-listener wants 1 listener(s) and runs 0" lib/listener-retirement-judge.jq \
       'select(.running < .replicas)' 'select(false)'
-    control ignore-caller-release row_behind_caller listener-retirement-reader.sh \
+    control ignore-caller-release row_behind_caller \
+      "no line holds: RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the caller release $new" listener-retirement-reader.sh \
       'callers+=("$2"); shift 2 ;;' ': "$2"; shift 2 ;;'
-    control only-first-caller-release row_behind_caller listener-retirement-reader.sh \
+    control only-first-caller-release row_behind_caller \
+      "no line holds: RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the caller release $new" listener-retirement-reader.sh \
       'callers+=("$2"); shift 2 ;;' '[ "${#callers[@]}" -gt 0 ] || callers+=("$2"); shift 2 ;;'
-    control only-last-caller-release row_behind_caller listener-retirement-reader.sh \
+    control only-last-caller-release row_behind_caller \
+      "no line holds: RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the caller release $new" listener-retirement-reader.sh \
       'callers+=("$2"); shift 2 ;;' 'callers=("$2"); shift 2 ;;'
-    control ignore-measurement-release row_behind listener-retirement-reader.sh \
+    control ignore-measurement-release row_behind \
+      "no line holds: RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the measurement release $new" listener-retirement-reader.sh \
       'for release in "measurement:$measurement" ${callers[@]+"${callers[@]/#/caller:}"}; do' \
       'for release in ${callers[@]+"${callers[@]/#/caller:}"}; do'
-    control ignore-missed-minute row_missed_minute lib/listener-retirement-judge.jq \
+    control ignore-missed-minute row_missed_minute \
+      "no line holds: UNKNOWN: role: envoy-listener-gggggggggg-run01 logged no line from" lib/listener-retirement-judge.jq \
       'if $b.at - $a.at <= minute_bound then empty' 'if true then empty'
-    control ignore-missed-startup row_missed_startup lib/listener-retirement-judge.jq \
+    control ignore-missed-startup row_missed_startup \
+      "no line holds: UNKNOWN: session: envoy-listener-gggggggggg-run01 started at" lib/listener-retirement-judge.jq \
       'elif $a.start_line then' 'elif $a.start_line then empty elif false then'
-    control vm-sparse-reads row_vm_cadence lib/listener-retirement-judge.jq \
+    control vm-sparse-reads row_vm_cadence \
+      "no line holds: UNKNOWN: session: vm-listener-0 was seen at" lib/listener-retirement-judge.jq \
       'elif $l.vm then' 'elif $l.vm then empty elif false then'
-    control ignore-final-field row_killed lib/listener-retirement-judge.jq \
+    control ignore-final-field row_killed \
+      "no line holds: UNKNOWN: session: dispatch-listener-eeeeeeeeee-old00 ended with no last line after 2026-12-12T01:56:51Z" lib/listener-retirement-judge.jq \
       '| ($last != null and $last.final) as $final' '| ($last != null) as $final'
-    control ignore-missed-start row_short_process lib/listener-retirement-judge.jq \
+    control ignore-missed-start row_short_process \
+      "no line holds: UNKNOWN: session: envoy-listener-gggggggggg-run01 ended with no last line after $(iso $((t0 - 1800 + 15)))" lib/listener-retirement-judge.jq \
       '| select(.prev != null or .current or any(.obs[]; .at > $from))' '| select(.prev != null or .current)'
-    control ignore-missed-scan row_scan_missed lib/listener-retirement-judge.jq \
+    control ignore-missed-scan row_scan_missed \
+      "no line holds: UNKNOWN: role: no take-over scan read the records from" lib/listener-retirement-judge.jq \
       'if $scan_at - $scan_from > scan_bound then' 'if false then'
-    control local-clock-scan row_takeover_record lib/listener-retirement-judge.jq \
+    control local-clock-scan row_takeover_record \
+      "no line holds: USE: role: take-over records: notifications.envoy.takeover.reviewer (stream sequence 41)" lib/listener-retirement-judge.jq \
       '| ($info.answer.ts // null) as $ts' '| (($in.now - 172800) | todate) as $ts'
-    control no-pre-decode-counts row_malformed lib/listener-retirement-surfaces.json \
+    control no-pre-decode-counts row_malformed \
+      "no line holds: USE: role: role-lane arrivals: envoy_role_lane_arrivals rose by 1 at envoy-listener-gggggggggg-run01" lib/listener-retirement-surfaces.json \
       '"series": "envoy_role_lane_arrivals", "label": {}, "use": "rise"' '"series": "envoy_role_lane_arrivals", "label": {}, "use": "report"'
-    control ignore-physical-samples row_inputs_absent lib/listener-retirement-judge.jq \
+    control ignore-physical-samples row_inputs_absent \
+      "no line holds: carries no envoy_role_" lib/listener-retirement-judge.jq \
       'then has_required_samples($s) else true' 'then true else true'
-    control ignore-first-count row_short_process lib/listener-retirement-judge.jq \
+    control ignore-first-count row_short_process \
+      "no line holds: USE: role: role-lane arrivals: envoy_role_lane_arrivals rose by 1 at envoy-listener-gggggggggg-run01" lib/listener-retirement-judge.jq \
       'or ($from_ob.start_line and .at == $from_ob.at)' 'or false'
-    control omit-one-record row_recording listener-retirement-reader.sh \
+    control omit-one-record row_recording \
+      "$session_doc holds no runs, want 2" listener-retirement-reader.sh \
       'for series in role session; do
   issue=${series}_issue' 'for series in role; do
   issue=${series}_issue'
-    control evidence-without-scan row_recording listener-retirement-reader.sh \
+    control evidence-without-scan row_recording \
+      "the evidence lacks the scan's stream info and consumer list with their status, output and errors" listener-retirement-reader.sh \
       'input: (.logs.entries = [])' 'input: (.logs.entries = [] | .scan.lines = [])'
-    control census-count-only row_recording lib/listener-retirement-judge.jq \
+    control census-count-only row_recording \
+      "the evidence's census is not every connection the census read" lib/listener-retirement-judge.jq \
       'census: (if $series == "session" then $census.connections else null end),' 'census: null,'
-    control inline-output row_record_size listener-retirement-reader.sh \
+    control inline-output row_record_size \
+      ", not under $record_bound" listener-retirement-reader.sh \
       'state: $s.state} as $record' 'state: $s.state, output: $s.output} as $record'
+    control unknown-does-not-restart row_restart_after_unknown \
+      "no line holds: ROLE: UNKNOWN: the clean interval restarts at $(iso $((minute + 60)))" lib/listener-retirement-judge.jq \
+      '| ([$base] + [$restarts[].to] | max) as $clean_since' '| ([$base] + [$restarts[] | select(.kind != "unknown") | .to] | max) as $clean_since'
+    control use-does-not-restart row_restart_after_use \
+      "no line holds: ROLE: USE: the clean interval restarts at $(iso "$minute")" lib/listener-retirement-judge.jq \
+      '| ([$base] + [$restarts[].to] | max) as $clean_since' '| ([$base] + [$restarts[] | select(.kind != "use") | .to] | max) as $clean_since'
+    control any-event-restarts-both row_restart_own_series \
+      "no line holds: SESSION: NOT YET: clean from $(iso $((t0 - 3600)))" lib/listener-retirement-judge.jq \
+      '| [judge_series($in; "role"), judge_series($in; "session")] as $both' \
+      '| [judge_series($in; "role"), judge_series($in; "session")] | ([.[].clean_since] | max) as $c | map(.clean_since = $c) as $both'
+    control series-to-role-issue row_two_issues \
+      "no line holds: RECORD: session: appended to $session_issue's $session_doc" listener-retirement-reader.sh \
+      '  issue=${series}_issue' '  issue=role_issue'
+    ;;
+  inventory-controls)
+    control census-job-error row_inventory_census_job \
+      "no line holds: the census of connections could not be read:" lib/listener-retirement-judge.jq \
+      '(if $job_error != null then' '(if false then'
+    control census-no-json row_inventory_census_no_json \
+      "no line holds: the census page at offset 0 answered no JSON object" lib/listener-retirement-judge.jq \
+      '($answers[] | select(.answer | type != "object") | "the census page' '($answers[] | select(false) | "the census page'
+    control no-hub-server row_inventory_no_hub_server \
+      "no line holds: no hub server is named (--hub-statefulset, --hub-server)" lib/listener-retirement-judge.jq \
+      '(if ($servers | length) == 0 then "no hub server' '(if false then "no hub server'
+    control unanswered-hub-server row_inventory_unanswered_server \
+      "no line holds: did not answer the census" lib/listener-retirement-judge.jq \
+      '(($servers - $answered)[] | "the hub server' '(([])[] | "the hub server'
+    control unnamed-server-answered row_inventory_unnamed_server \
+      "no line holds: which no --hub-statefulset or --hub-server names, answered the census" lib/listener-retirement-judge.jq \
+      '(($answered - $servers)[] | "the server' '(([])[] | "the server'
+    control census-total-changed row_inventory_census_total \
+      "no line holds: moved between its pages: its count of connections changed" lib/listener-retirement-judge.jq \
+      '(if ([$p[].answer.data.total] | unique | length) > 1 then' '(if false then'
+    control deployment-unread row_inventory_deployment_unread \
+      "no line holds: UNKNOWN: role: the listener Deployment envoy/envoy-listener could not be read, so the bus is not known" lib/listener-retirement-judge.jq \
+      '(if $in.kube.deployment_error != null then' '(if false then'
+    control list-unread row_inventory_list_unread \
+      "no line holds: the cluster's pods, Deployments and StatefulSets could not be listed" lib/listener-retirement-judge.jq \
+      '(if $in.kube.list_error != null then' '(if false then'
+    control declared-unknown row_inventory_declared_unknown \
+      "no line holds: the deployment's inventory: dispatch:" lib/listener-retirement-judge.jq \
+      '($in.declared.lines[]? | select(startswith("UNKNOWN: "))' '($in.declared.lines[]? | select(false)'
+    control declared-listener-ignored row_inventory_declared_mismatch \
+      "no line holds: which no listener Deployment or StatefulSet on the bus runs" lib/listener-retirement-judge.jq \
+      '($in.declared.pins[]? | select(.kind == "cluster") | . as $d' '($in.declared.pins[]? | select(false) | . as $d'
+    control undeclared-image-ignored row_inventory_declared_mismatch \
+      "no line holds: which no stack of the deployment declares" lib/listener-retirement-judge.jq \
+      '($in.kube.controllers[]? | select(.replicas > 0) | . as $c' '($in.kube.controllers[]? | select(false) | . as $c'
+    control vm-read-failed row_inventory_vm_read_failed \
+      "no line holds: the VM listener vm-listener-0 at $vm_url: its /metrics could not be read" lib/listener-retirement-judge.jq \
+      '($in.vms[]? | select(.read.ok | not) | "the VM listener' '($in.vms[]? | select(false) | "the VM listener'
+    control undeclared-vm-ignored row_inventory_undeclared_vm \
+      "no line holds: --vm-listener names a VM listener the deployment does not declare: it declares no VM hub" lib/listener-retirement-judge.jq \
+      '(if $in.declared.vm_hub == "no" and ($in.vms | length) > 0 then' '(if false then'
+    control census-aux-count-ignored row_inventory_aux_count \
+      "no line holds: envoy-role-lane connections, more than the 4 listener process(es) the inventory names" lib/listener-retirement-judge.jq \
+      '| select(length > ($inventory | length))' '| select(false)'
+    control line-no-start row_inventory_line_no_start \
+      "no line holds: names no process start" lib/listener-retirement-judge.jq \
+      '($nostart[] | {kind: "unknown"' '($nostart[] | select(false) | {kind: "unknown"'
+    control vm-no-start row_inventory_vm_no_start \
+      "no line holds: names no one process start" lib/listener-retirement-judge.jq \
+      '($vm_reads[] | select(.start == null) | {kind' '($vm_reads[] | select(false) | {kind'
+    control logs-unread row_inventory_logs_unread \
+      "no line holds: the collector lines could not be read: gcloud logging read failed" lib/listener-retirement-judge.jq \
+      '(if $in.logs.error != null then {kind: "unknown"' '(if false then {kind: "unknown"'
+    control kubectl-window row_inventory_kubectl_window \
+      "no line holds: kubectl logs reads the running containers alone" lib/listener-retirement-judge.jq \
+      '(if $in.logs.source == "kubectl" and' '(if false and'
     ;;
 esac
 finish_case
