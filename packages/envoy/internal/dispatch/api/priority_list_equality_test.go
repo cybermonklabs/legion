@@ -195,17 +195,36 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	// statement again on pools of its own, because the package runs eight tests at once
 	// (apiTestParallelism) and a pool every subtest shared would hold four connections. The group
 	// returns once every subtest has, before the writes below change the corpus.
-	comparing := func(t *testing.T) func(target string) listAnswer {
+	//
+	// A filter that names no `advances` key sends a walking text at every state of the fills
+	// (listingSource), the shape its own request picks, so its comparison here would repeat the
+	// one TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill makes of the same request, on
+	// the same corpus, with the same text and arguments. Outside that test such a request is still
+	// sent and its statement held to the walking texts; it is compared with main's only where it
+	// sent another text, which no walk test reads.
+	walking := map[string]bool{}
+	for _, pinned := range []bool{false, true} {
+		for _, paged := range []bool{false, true} {
+			walking[listingTextsV1.walk.pick(pinned, paged)] = true
+		}
+	}
+	comparing := func(t *testing.T) (compare func(target string) listAnswer, sends func(target string) string) {
 		t.Helper()
 		trace := &speedTrace{}
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
 		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-		return func(target string) listAnswer {
+		compare = func(target string) listAnswer {
 			t.Helper()
 			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
 			return want
 		}
+		sends = func(target string) string {
+			t.Helper()
+			_, sent := listingRequest(t, handler, trace, target)
+			return sent.sql
+		}
+		return compare, sends
 	}
 	stable := strings.NewReplacer(moments...)
 	t.Run("filters", func(t *testing.T) {
@@ -216,13 +235,17 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				compare := comparing(t)
+				compare, sends := comparing(t)
+				walkTestCompares := source != listingWalk && !strings.Contains(filter.query, "advances=")
 				for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
 					if filter.query == "" && paging == "" {
 						// Every issue resolved, three times over, proves nothing the paged reads do not.
 						continue
 					}
 					target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
+					if walkTestCompares && walking[sends(target)] {
+						continue
+					}
 					want := compare(target)
 					switch {
 					case filter.empty && want.total != 0:
@@ -237,7 +260,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		}
 		t.Run("a page past the end", func(t *testing.T) {
 			t.Parallel()
-			compare := comparing(t)
+			compare, _ := comparing(t)
 			if want := compare(fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
 				t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
 			}
@@ -320,6 +343,12 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		for _, plan := range []*server{mergeBase, generic} {
 			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
 				listStatementAnswer(t, plan, sent.sql, sent.arguments, page, false), walked)
+		}
+		// The stored and resolved texts held to the walking one on the general text's arguments
+		// read no state of the fills: the corpus and the arguments are the same in all three
+		// tests, so the walk test, which sends the walking texts, holds them once for all.
+		if source != listingWalk {
+			continue
 		}
 		for _, text := range []struct{ name, sql string }{
 			{"stored", listingTextsV2.stored.paged},

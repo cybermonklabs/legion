@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:counted_test_binary.bzl", "go_counted_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "NO_DATABASE")  # keep
@@ -1416,9 +1417,26 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
+# The counted test binary of this package (bazel/go/counted_test_binary.bzl): its test binary
+# with atomic coverage counters over the package and the standard library's slices, sort and maps
+# (countedWalkPackages in spec_form_terms_counted_test.go), built by one action from the module's
+# files and the workspace's module proxy, so Bazel caches it and api_norace_counted_test builds none.
+go_counted_test_binary(
+    name = "api_counted_walk_binary",
+    srcs = ["//packages/envoy:tree"],
+    coverpkg = [
+        "github.com/sjawhar/envoy/internal/dispatch/api",
+        "maps",
+        "slices",
+        "sort",
+    ],
+    module = "packages/envoy",
+    package = "internal/dispatch/api",
+)
+
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the module's files (source_tree).
+# Postgres: each counts its walks in the counted test binary above, which
+# DISPATCH_COUNTED_WALK_BINARY names (spec_form_terms_counted_test.go).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -1427,15 +1445,16 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [":api_counted_walk_binary"],
     deadline = 480,
+    env = dict(
+        _API_ENV,
+        DISPATCH_COUNTED_WALK_BINARY = "$(rlocationpath :api_counted_walk_binary)",
+    ),
     shared = True,
-    # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
-    tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    # The counted binary is built by api_counted_walk_binary's action, not in the test, so the part
+    # reserves what the other parts that take a Postgres reserve.
+    tags = _API_PART_TAGS,
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
