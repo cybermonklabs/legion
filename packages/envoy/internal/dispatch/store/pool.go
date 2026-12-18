@@ -818,14 +818,14 @@ const ListenerConnections = int(poolKindCount - hubListener)
 // opens it (the pool table's row "HNSW freeze").
 const HNSWFreezeConnections = 1
 
-// ConnectionsPerProcess is the most connections one Dispatch server process running all roles
-// opens to Postgres at the default pool sizes: every pool's size - the shared, rooms, room-appends,
-// health, lease, outbox, compaction and display-tree-fill pools, the registry's own pool
-// (processes.Register) and the event horizon's (Horizon) - the listener connections it may hold
-// at once (ListenerConnections), which the listener pool dials and hands off rather than holds,
-// and the HNSW freeze's direct connection (HNSWFreezeConnections). It is ConnectionsFor of all
-// roles at the default sizes; ConnectionsFor gives the demand of other role sets and sizes. A test
-// process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes).
+// ConnectionsPerProcess is the connection budget for a process running all roles at their default
+// sizes, ConnectionsFor of all roles at the default sizes: every pool's size -
+// the shared, rooms, room-appends, health, lease, outbox, compaction and display-tree-fill pools,
+// the registry's own pool (processes.Register) and the event horizon's (Horizon) - the listener
+// connections it may hold at once (ListenerConnections), which the listener pool dials and hands
+// off rather than holds, and the HNSW freeze's direct connection (HNSWFreezeConnections). A process
+// given larger sizes opens more; ConnectionsFor gives the demand of other role sets and sizes. A
+// test process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes).
 // The server's start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
