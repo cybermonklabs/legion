@@ -402,28 +402,30 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		}
 		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
-	span := 5 * time.Minute
+	// A push started in a session of its own (p.setsid) is one a case signals: git dies of the
+	// signal at once, and the hook it ran goes on to its cleanup. For `git push` the hook holds the
+	// push's output, and for `jj git push`, whose git has pipes of its own, it outlives the output;
+	// either way its cleanup ends only once the step has killed the work's session and removed its
+	// worktrees, which a loaded machine can stretch past any fixed span. So such a push, and the
+	// wait for every process of it after it ends, run to one moment taken now: the test binary's
+	// deadline less testwait's margin (end), where a push whose output is still open fails the case
+	// naming its processes, and a process still there after it is named. There is no WaitDelay,
+	// whose timer starts only at git's exit, and the context outlives end by a second, so that the
+	// timer (expired), not the context's kill of the group, ends a push still open then, and its
+	// processes are listed alive.
+	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
 	var end time.Time
+	var expired <-chan time.Time
 	if p.setsid {
-		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes, which a
-		// loaded machine can take longer than any fixed span to reach. So the push, and the wait
-		// for its processes after it, end at one moment taken now: the test binary's deadline less
-		// testwait's margin, where a push whose output is still open fails the case naming them.
 		end = time.Now().Add(testwait.Remaining(t))
-		span = time.Until(end) + time.Second
+		expired = time.After(time.Until(end))
+		span, attr, waitDelay = time.Until(end)+time.Second, &syscall.SysProcAttr{Setsid: true}, 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Dir, command.Env = repo, env
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Dir, command.Env, command.SysProcAttr, command.WaitDelay = repo, env, attr, waitDelay
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	if p.setsid {
-		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = 0 // the wait below ends at end, not at a span after git's exit
-	}
 	started := time.Now()
 	var output prepushOutput
 	command.Stdout, command.Stderr = output.streams()
@@ -438,10 +440,6 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	}
 	waited := make(chan error, 1)
 	go func() { waited <- command.Wait() }()
-	var expired <-chan time.Time
-	if p.setsid {
-		expired = time.After(time.Until(end))
-	}
 	var err error
 	select {
 	case err = <-waited:
@@ -481,11 +479,6 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		}
 	}
 	if p.setsid {
-		// A client a signal killed can close the push's output before its hook ends (jj runs git
-		// with pipes of its own), and the hook's cleanup after the signal ends only when the step's
-		// session has been killed and its worktrees removed, which a loaded machine can stretch
-		// past any fixed span: the case asks that nothing is left, so it waits for the hook and
-		// all it started to go until end, where one that stays is named.
 		deadline = end
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
