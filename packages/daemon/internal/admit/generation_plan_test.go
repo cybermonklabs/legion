@@ -292,11 +292,18 @@ func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, rout
 }
 
 // architectsTodo is the tree's architect setting pathsChild todo in Dispatch itself, from triage,
-// as its live event carries it (design row 14, R35).
+// as its live event carries it (design row 14, R35). The daemon takes a session's todo on a child it
+// holds no record of only from the controller or an architect above the child, so the root's
+// architect claim records the session the event names.
 func architectsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
+	const session = "ses-root-architect"
+	putClaimRow(t, pool, pathsRoot, pathsRoot, "", claim.RoleArchitect, 2, "working")
+	if _, err := pool.Exec(t.Context(), `update claims set session = $1 where token = $2`, session, string(architectToken(t, pathsRoot))); err != nil {
+		t.Fatalf("record %s as %s's architect session: %v", session, pathsRoot, err)
+	}
 	apply(t, pool, admission, "architect-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", StatusChanged: true, Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: "ses-root-architect"},
+		Status: "todo", StatusChanged: true, Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: session},
 		admission.engine)
 }
 
