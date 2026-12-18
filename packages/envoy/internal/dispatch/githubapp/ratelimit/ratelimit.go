@@ -4,11 +4,18 @@
 // GitHub budgets the App and each installation, not a process, and warns that requests sent while
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
 // process reads it before it sends anything under that scope: githubapp.Client through the Limits
-// it is given (Wait and Record, and Strike for a secondary limit, which GitHub shares between an
-// installation's REST calls and its GraphQL queries), and the webhook redelivery sweep for its own
-// doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one clock both
-// processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
-// ends whatever their hosts' clocks say.
+// it is given (Held and Wait, Record, and Strike for a secondary limit, which GitHub shares
+// between an installation's REST calls and its GraphQL queries), and the webhook redelivery sweep
+// for its own doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one
+// clock both processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when
+// a limit ends whatever their hosts' clocks say.
+//
+// A primary refusal of an installation's REST call that names its window (X-RateLimit-Resource and
+// X-RateLimit-Reset) is a row of its own scope, the installation's scope followed by the window's
+// resource and reset (githubapp.WindowScope, installation:<id>/<resource>/<reset epoch>): GitHub
+// keeps several windows of one installation's counter at once, so such a refusal holds only the
+// calls whose route last answered on that window. Held reads a scope's row and its windows' rows
+// together; Record deletes the window rows that ended a day ago.
 package ratelimit
 
 import (
@@ -46,6 +53,10 @@ type Limit struct {
 	// identity.
 	updatedAt time.Time
 }
+
+// Recorded is the database's now() at the row's last write: the limit's identity, the time a held
+// call's error names (githubapp.RateLimitError.Recorded).
+func (l Limit) Recorded() time.Time { return l.updatedAt }
 
 // columns is what every read and write returns, in Limit's order.
 const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at`
@@ -88,6 +99,27 @@ func (s *Store) InForce(ctx context.Context, scopes ...string) (limit Limit, fou
 	return limit, true, nil
 }
 
+// Held returns every limit in force on scope or on one of its windows (a scope that is scope
+// followed by "/", githubapp.WindowScope), the latest-ending first, none when none is. It is the
+// read githubapp.Client's REST transport makes before every request it sends, one statement as Wait
+// is. The prefix carries its "/" so that one scope's windows are never another scope's: app holds
+// none of app:<id>'s, and installation:7 none of installation:77's.
+func (s *Store) Held(ctx context.Context, scope string) ([]Limit, error) {
+	rows, err := s.pool.Query(ctx, `
+		select `+columns+` from github_rate_limits
+		where (scope = $1 or starts_with(scope, $1 || '/')) and until > now()
+		order by until desc
+	`, scope)
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
+	}
+	limits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Limit, error) { return scan(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
+	}
+	return limits, nil
+}
+
 // Get returns scope's row whether or not its limit is still in force; found is false when scope
 // has none.
 func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool, err error) {
@@ -105,7 +137,12 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // at the later of now() plus wait and a limit already recorded: two processes meeting one limit
 // moments apart never shorten it. It writes in a transaction of its own, as every write a keyed
 // request makes is: a request whose GitHub call meets a limit is one, and the transaction's
-// commit step marks that request's Idempotency-Key committed with the write.
+// commit step marks that request's Idempotency-Key committed with the write. In the same
+// transaction it deletes every window row (a scope holding "/", githubapp.WindowScope) that ended
+// a day ago: each refused window of each installation makes a row of its own, a few a day, which
+// no later refusal writes again once its window has reset, and a day keeps each one readable for
+// the day it was met. No other row is deleted: an App's or an installation's row is written again
+// by its next limit, and the redelivery sweep reads its strikes back.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -118,6 +155,9 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) er
 		on conflict (scope) do update set until = greatest(l.until, excluded.until), updated_at = now()
 	`, scope, wait.Seconds()); err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
+		return fmt.Errorf("record the GitHub rate limit of %s: delete the window rows that ended a day ago: %w", scope, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)

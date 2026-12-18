@@ -453,7 +453,10 @@ const (
 // with, read at now through serverwait.Read, else the one minute GitHub asks for when the answer
 // names no wait. A limit is recorded in github_rate_limits under the call's scope, so a wait of
 // an hour stops every Dispatch process's calls under that scope for that hour: every App-JWT
-// call, for a limit an App-JWT call met.
+// call, for a limit an App-JWT call met. A primary refusal of an installation's call that names
+// its window is recorded under that window's scope (WindowScope), and holds only the calls whose
+// route's last answer named that window (heldLimit), until GitHub's Retry-After or the window's
+// reset.
 func rateLimitWait(header http.Header, now time.Time) time.Duration {
 	if wait, named := serverwait.Read(header, now); named {
 		return wait
