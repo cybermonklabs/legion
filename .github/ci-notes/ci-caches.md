@@ -27,9 +27,8 @@ A leg of a matrix that fails leaves the other running (`fail-fast: false`, in ev
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
 other's.
 
-ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
-of docs-site.yaml, which it calls. Nor the Bun cache: .github/actions/setup-bun reads and writes it
-on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
+ci-caches.yaml does not fill the Bun cache: .github/actions/setup-bun reads and writes it on main,
+and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
 entries it fills that are no Go family are in
 .github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
 
@@ -375,7 +374,7 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 
 Who reads what.
 The test legs read this fill's package objects and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
-In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, pack_envoy_binaries, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
+In test-x86_64 they are the builds of the pi-legion suite, pack_envoy_binaries, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)); docs/site's build runs the six commands Bazel built (`//docs/site:commands`).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`) and gofmt targets are such targets, so the fill builds none of them.
 

@@ -169,3 +169,10 @@ go_control_test(
     library = ":config",
     patch = "//scripts:e2e/testdata/controller-exchange-no-account-accepted.patch",
 )
+
+# The source //docs/site:build's legion-config generator names on its page
+# (docs/site/generators/legion-config.ts), which the generator holds to exist.
+exports_files(
+    ["keytable.go"],
+    visibility = ["//docs/site:__pkg__"],
+)

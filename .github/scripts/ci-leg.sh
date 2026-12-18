@@ -7,7 +7,7 @@
 #   selection.json         the run's manifest, which targets writes after every check and the
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
+#                          bun_checkout, playwright, dispatch_host, machine_watch,
 #                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
 #                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
 #                          test of the part, or a rule its data reaches, declares in its
@@ -138,7 +138,7 @@
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
 #             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
 #             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             the browser preparations its playwright and dispatch_host facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
