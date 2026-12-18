@@ -6,8 +6,10 @@ import Cores.Workflow.MergedNeverBackReport
 `step_merged_never_back`: every event of the copy's `step`, from every state whose tasks meet the rows' contract,
 sends back no task whose work is on main (`onMain`: its own pull request merged to main, or a person merged its passed
 head outside it) (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean` from each event's input,
-`MergedNeverBackReport.lean`), and refuses a current failure that names only such tasks (`MergedFailureRefused`).
-`run_merged_never_back`: no task on main at the start of a run of events is sent back at its end.
+`MergedNeverBackReport.lean`), but by the settle's rejoin of one that implements nothing, which runs its attesting step
+again and keeps its merged work (LEGION 2026-12-18 20:16Z); and it refuses a current failure that names only such tasks
+(`MergedFailureRefused`). `run_merged_never_back`: no task on main at the start of a run of events is sent back at its
+end, but by such rejoins (`RunNotBack`).
 -/
 
 namespace Workflow
@@ -18,13 +20,45 @@ open MergedNeverBack
 
 namespace MergedNeverBack
 
+theorem rejoined_eq (T : Task) : SettleAttest.Rejoined T = rejoinedTask T := rfl
+
+/-- The reference of a walk keeps each task's shape. -/
+theorem RejoinRef.shape_at {a r : List Task} (h : RejoinRef a r) (i : Nat) :
+    shape (r.getD i default) = shape (a.getD i default) := by
+  rcases h.2 i with e | ⟨-, -, e⟩ <;> rw [e]; rfl
+
+theorem RejoinRef.shapes {a r : List Task} (h : RejoinRef a r) : r.map shape = a.map shape := by
+  refine List.ext_getElem (by simp [h.1]) fun i h1 h2 => ?_
+  have hi : i < r.length := by simpa using h1
+  have hi' : i < a.length := by simpa using h2
+  have := h.shape_at i
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, List.getElem?_eq_getElem hi',
+    Option.getD_some] at this
+  simpa using this
+
 theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out) : NoneSentBack s out := by
-  obtain ⟨x, hx, hk⟩ := h
+  obtain ⟨x, r, hx, hR, hk⟩ := h
   intro j _ hm
   rw [hx]
-  obtain ⟨⟨hsh, hps, hpm⟩, hb⟩ := hk.task j
-  obtain ⟨b1, b2, b3, b4, b5⟩ := hb hm
-  exact ⟨(shape_eq hsh).1, hps, hpm, shape_onMainFact hsh, b1, b2, b3, b4, b5⟩
+  have hT := hk.task j
+  unfold TaskOK at hT
+  simp only at hT
+  rcases hR.2 j with e | ⟨-, hi, e⟩
+  · rw [e] at hT
+    obtain ⟨⟨hsh, hps, hpm⟩, hb⟩ := hT
+    obtain ⟨b1, b2, b3, b4, b5⟩ := hb hm
+    exact Or.inl ⟨(shape_eq hsh).1, hps, hpm, shape_onMainFact hsh, b1, b2, b3, b4, b5⟩
+  · rw [e] at hT
+    obtain ⟨⟨hsh, hps, hpm⟩, hb⟩ := hT
+    obtain ⟨b1, b2, b3, b4, b5⟩ := hb hm
+    exact Or.inr ⟨hi, (shape_eq hsh).1, hps, hpm, shape_onMainFact hsh, b1, b2, b3, b4, b5⟩
+
+/-- A step keeps each task's line. -/
+theorem mout_line {s : State} {out : State × List Effect} (h : MOut s out) (j : Nat) :
+    (out.1.tasks.getD j default).line = (s.tasks.getD j default).line := by
+  obtain ⟨x, r, hx, hR, hk⟩ := h
+  rw [hx]
+  exact (shape_eq ((hk.task j).1.1.trans (hR.shape_at j))).2.2
 
 /-- What a hand-off reads of the task it starts: it stands in the list and runs. -/
 theorem await_facts {s : State} {t : Core.Time} {ti : Nat} (hN : (s.tasks.map (·.id)).Nodup)
@@ -124,15 +158,15 @@ theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step
 /-- A step keeps the task count, and each task's id and line, so the rows' contract. -/
 theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
     (step s e).1.tasks.length = s.tasks.length ∧ Rows.Contract (step s e).1 := by
-  obtain ⟨x, hx, hk⟩ := mout_step s e hc
+  obtain ⟨x, r, hx, hR, hk⟩ := mout_step s e hc
   rw [hx]
-  have hsh : x.s.tasks.map shape = s.tasks.map shape := hk.shapes
+  have hsh : x.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans hR.shapes
   have hline : ∀ u ∈ x.s.tasks, ∃ v ∈ s.tasks, v.line = u.line := by
     intro u hu
     have hm : shape u ∈ s.tasks.map shape := by rw [← hsh]; exact List.mem_map_of_mem hu
     obtain ⟨v, hv, he⟩ := List.mem_map.1 hm
     exact ⟨v, hv, (shape_eq he).2.2⟩
-  refine ⟨hk.2.1, by rw [ids_of_shape hsh]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
+  refine ⟨hk.2.1.trans hR.1, by rw [ids_of_shape hsh]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
   · obtain ⟨v, hv, hl⟩ := hline u hu
     show ∀ step ∈ u.line, _
     rw [← hl]
@@ -150,28 +184,79 @@ theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBac
 theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) : onMain B = onMain A := by
   unfold onMain onMainByOwnPullRequest; rw [h.2.1, h.2.2.1, h.2.2.2.1]
 
+theorem notSentBack_refl (A : Task) : NotSentBack A A :=
+  ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, id, id, id⟩
+
+theorem line_rejoinedN (k : Nat) (T : Task) : (rejoinedN k T).line = T.line := by
+  induction k with
+  | zero => rfl
+  | succ k ih => exact ih
+
+theorem rejoinedN_succ' (k : Nat) (T : Task) : rejoinedN k (rejoinedTask T) = rejoinedN (k + 1) T := by
+  induction k with
+  | zero => rfl
+  | succ k ih => show rejoinedTask (rejoinedN k (rejoinedTask T)) = rejoinedTask (rejoinedN (k + 1) T); rw [ih]
+
+/-- A task not sent back from another of its line is not sent back from it when both are rejoined. -/
+theorem notSentBack_rejoined {A B : Task} (h : NotSentBack A B) (hl : B.line = A.line) :
+    NotSentBack (rejoinedTask A) (rejoinedTask B) := by
+  obtain ⟨a1, a2, a3, a4, a5, -, -, -, -⟩ := h
+  refine ⟨a1, a2, a3, a4, by show B.pass + 1 = A.pass + 1; rw [a5], ?_, ?_, ?_, ?_⟩
+  · show firstAttesting A ≤ firstAttesting B
+    rw [MergedNeverBack.firstAttesting_of_line hl]
+    exact Int64.le_refl _
+  · intro h; exact absurd h (by unfold stepsPassed rejoinedTask; simp; decide)
+  · intro h; exact absurd h (by unfold isDone rejoinedTask; simp; decide)
+  · intro h; exact absurd h (by simp [rejoinedTask]; decide)
+
+theorem notSentBack_rejoinedN {A B : Task} (h : NotSentBack A B) (hl : B.line = A.line) :
+    ∀ k, NotSentBack (rejoinedN k A) (rejoinedN k B)
+  | 0 => h
+  | k + 1 => notSentBack_rejoined (notSentBack_rejoinedN h hl k)
+      (by rw [line_rejoinedN, line_rejoinedN]; exact hl)
+
+/-- A step's relation of a task on main, then a run's. -/
+theorem runNotBack_cons {T T1 T2 : Task} (h1 : NotSentBack T T1 ∨ RejoinedNotBack T T1) (hl : T1.line = T.line)
+    (h2 : RunNotBack T1 T2) : RunNotBack T T2 := by
+  obtain ⟨k, hk, n2⟩ := h2
+  have hi1 : k = 0 ∨ implements T1 = false → k = 0 ∨ implements T = false := by
+    rintro (h | h)
+    · exact Or.inl h
+    · exact Or.inr (by rw [← MergedNeverBack.implements_of_line hl]; exact h)
+  rcases h1 with n1 | ⟨hi, n1⟩
+  · exact ⟨k, hi1 hk, notSentBack_trans (notSentBack_rejoinedN n1 hl k) n2⟩
+  · refine ⟨k + 1, Or.inr hi, ?_⟩
+    have hl' : T1.line = (rejoinedTask T).line := hl
+    rw [← rejoinedN_succ']
+    exact notSentBack_trans (notSentBack_rejoinedN n1 hl' k) n2
+
+theorem onMain_of_step {A B : Task} (h : NotSentBack A B ∨ RejoinedNotBack A B) : onMain B = onMain A := by
+  rcases h with h | ⟨-, h⟩
+  · exact onMain_of_notSentBack h
+  · exact (onMain_of_notSentBack h : onMain B = onMain (rejoinedTask A))
+
 end MergedNeverBack
 
-/-- Work on main is never sent back, over every event of the copy's `step`. -/
+/-- Work on main is never sent back, over every event of the copy's `step`: no task on main is sent back, but by the
+settle's rejoin of one that implements nothing (LEGION 2026-12-18 20:16Z). -/
 theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
   ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
 
-/-- Work on main is never sent back, over every run of events of the copy's `step`. -/
+/-- Work on main is never sent back, over every run of events of the copy's `step`: no task on main at the start is
+sent back at the end, but by the rejoins of one that implements nothing. -/
 theorem run_merged_never_back : RunMergedNeverBack step := by
   intro s es hc
   induction es generalizing s with
-  | nil => intro j _ _; exact ⟨rfl, rfl, rfl, rfl, rfl, Int64.le_refl _, id, id, id⟩
+  | nil => intro j _ _; exact ⟨0, Or.inl rfl, notSentBack_refl _⟩
   | cons e es ih =>
     obtain ⟨hlen, hc'⟩ := step_keeps_contract (e := e) hc
     have h1 := (step_merged_never_back s e hc).1
-    have h2 := ih (step s e).1 hc'
     intro j hj hm
     have n1 := h1 j hj hm
-    have n2 := h2 j (by rw [hlen]; exact hj) (by rw [onMain_of_notSentBack n1]; exact hm)
-    show NotSentBack _ ((runOf step s (e :: es)).tasks.getD j default)
+    have n2 := ih (step s e).1 hc' j (by rw [hlen]; exact hj) (by rw [onMain_of_step n1]; exact hm)
     have hr : runOf step s (e :: es) = runOf step (step s e).1 es := rfl
     rw [hr]
-    exact notSentBack_trans n1 n2
+    exact runNotBack_cons n1 (mout_line (mout_step s e hc) j) n2
 
 /-- info: 'Workflow.step_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_merged_never_back

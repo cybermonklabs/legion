@@ -3345,6 +3345,34 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
+			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
+			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at
+			// Pass 0, its join holding a at head-a, its own pull request merged to main. The settle's stale-join rejoin
+			// takes b, as main's engine does (workflow/attestation.go:672-677 at 689380f4): running at its test,
+			// waiting for its join at attempt 2, Pass 1, its pull request merged and passed head kept. A Go whose
+			// rejoin skips a task on main (!onMain(t), core/workflow/attest.go) leaves b passed at Pass 0.
+			name:   "on_main_stale_join_rejoins",
+			start:  onMainStaleJoin(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				b := states[0].Tasks[1]
+				if b.At != 1 || b.State != workflow.TaskRunning || b.Wait != workflow.WaitJoin || b.Pass != 1 ||
+					b.JoinAttempt != 2 || b.PullState != workflow.PullRequestMerged || b.PassedHead != "head-b" {
+					t.Errorf("the settle left b %s at %d waiting %q, Pass %d, attempt %d, pull request %q, passed head %q; "+
+						"want it running at 1, waiting for its join, Pass 1, attempt 2, merged, head-b",
+						b.State, b.At, b.Wait, b.Pass, b.JoinAttempt, b.PullState, b.PassedHead)
+				}
+				asked := false
+				for _, e := range effects[0] {
+					asked = asked || e.Kind == workflow.EffectJoin && e.Join.Task == "b" && e.Join.Attempt == 2
+				}
+				if !asked {
+					t.Errorf("the settle asked no join of b at attempt 2")
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -3487,6 +3515,32 @@ func firstStartWaits() workflow.State {
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Commit: "ha",
 			Verdict: workflow.VerdictPass, Completed: 50}},
 		LastEffect: 10,
+	}
+}
+
+// onMainStaleJoin is Faults/OnMainStaleJoinSkips.lean's classState, ClassifyB's state at the settle after a's pass
+// at head-a1: a implements and passed again at head-a1, its own head read; b tests a, passed at Pass 0, its join
+// holding a at head-a and its evidence a pass of a at head-a, its own pull request merged to main.
+func onMainStaleJoin() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl-a", Implements: true,
+		Type: workflow.TypeImplementation}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "test-b", Attests: true,
+		Type: workflow.TypeTesting}
+	return workflow.State{
+		Issue: "LEG-7", Tree: "LEG-1", Generation: 1, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, Pass: 1, PassedHead: "head-a1",
+				JoinedHead: "head-a1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "head-a1"}},
+				PullState: workflow.PullRequestOpen, PullHead: "head-a1"},
+			{ID: "b", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed, Needs: []string{"a"},
+				PassedHead: "head-b", JoinedHead: "head-b", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}},
+				JoinAttempt: 1, PullState: workflow.PullRequestMerged, PullHead: "head-b"},
+		},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "b", Position: 1, Entry: 1, SourceHead: "head-a",
+			ReadHead: "head-b", Verdict: workflow.VerdictPass, Report: "test-b-report"}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "impl-a", Entry: 2, Given: true},
+			{Task: "b", Place: 1, Role: workflow.Tester, Claim: "test-b", Entry: 1, Given: true}},
 	}
 }
 

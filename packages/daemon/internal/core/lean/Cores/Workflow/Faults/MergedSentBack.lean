@@ -2,7 +2,7 @@ import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.OnMainOutside
 
 /-!
-# MergedSentBack: four steps that send work on main back or take a failure of main, refuted by the guarantee
+# MergedSentBack: three steps that send work on main back or take a failure of main, refuted by the guarantee
 
 Each plant is `Workflow.step` except at one input, where it answers as the copy did before LEGION's rules of
 2026-12-17 22:52Z and 2026-12-18 00:51Z (INFRA-3570: no step changes a task whose work is on main, except to close it).
@@ -11,9 +11,11 @@ into the answer: the same trick as `RevokeOnMain.skipOut`.
 
 - `returnsMerged` (the model-coverage report's row 7): `b` implements, its own pull request merged to main, and its own
   tester fails it. The plant returns `b` to its implementation step, place 1, its count of returns 1.
-- `rejoinsMerged` (the stale-join rejoin): `i` implements nothing, passed, its own pull request merged to main, and its
-  join of `a` went stale when `a` passed again at `a2`. The plant's settle rejoins `i`: running, a join asked, its count
-  of returns 1.
+- `rejoinsMerged` (the stale-join rejoin), a control since LEGION's decision of 2026-12-18 20:16Z: `i` implements
+  nothing, passed, its own pull request merged to main, and its join of `a` went stale when `a` passed again at `a2`.
+  The plant's settle rejoins `i`: running, a join asked, its count raised. The decision made that rejoin the rule, as
+  main's engine has it (`workflow/attestation.go:672-677` at 689380f4): the plant's answer is now the copy's own, and
+  it meets the guarantee, `i` not sent back from its rejoin (`rejoins_control`).
 - `dropsMainFailure` (R7's refusal): `t`'s tester fails naming `a` and `c`, each on main by its own pull request. The
   plant takes the report and does nothing: no refusal. It sends nothing back, so only the refusal half of the
   guarantee (`MergedFailureRefused`) refutes it.
@@ -149,24 +151,16 @@ def rejoinsMerged (s : State) (e : Event) : State × List Effect :=
 theorem rejoins_at : rejoinsMerged (staleJoin PullRequestMerged) settleEvent = rejoinsOut := by
   simp only [rejoinsMerged, and_self, ↓reduceIte]
 
-/-- The plant fires: its settle takes `i`'s pass: running, a new join asked, its count of returns 1. -/
-theorem rejoins_fires :
+/-- **Control of LEGION's 2026-12-18 20:16Z rule**, the plant `rejoins_refuted` refuted before it: the copy's settle
+rejoins the merged `i`, as the plant does, so the plant's answer is the copy's own; `i` runs, waits for its join, its
+count raised, and it meets the guarantee: it implements nothing and is not sent back from its rejoin. -/
+theorem rejoins_control :
     onMain ((staleJoin PullRequestMerged).tasks.getD 1 default) = true ∧
+    rejoinsOut = step (staleJoin PullRequestMerged) settleEvent ∧
     (rejoinsOut.1.tasks.getD 1 default).state = TaskRunning ∧ (rejoinsOut.1.tasks.getD 1 default).wait = WaitJoin ∧
-    (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ ¬ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut := by
+    (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut ∧
+    RejoinedNotBack ((staleJoin PullRequestMerged).tasks.getD 1 default) (rejoinsOut.1.tasks.getD 1 default) := by
   decide +kernel
-
-/-- The copy's settle leaves `i` passed. -/
-theorem copy_keeps_stale :
-    NoneSentBack (staleJoin PullRequestMerged) (step (staleJoin PullRequestMerged) settleEvent) ∧
-    ((step (staleJoin PullRequestMerged) settleEvent).1.tasks.getD 1 default).state = TaskPassed := by
-  decide +kernel
-
-theorem rejoins_refuted : ¬ StepMergedNeverBack rejoinsMerged := by
-  intro h
-  have hn := (h _ settleEvent staleJoin_contract).1
-  rw [rejoins_at] at hn
-  exact rejoins_fires.2.2.2.2 hn
 
 /-! ## R7's refusal: a failure that names only merged work -/
 
@@ -289,10 +283,8 @@ theorem outside_refuted : ¬ StepMergedNeverBack returnsOutside := by
 #guard_msgs in #print axioms returns_refuted
 /-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_keeps_own
-/-- info: 'Workflow.Faults.MergedSentBack.rejoins_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoins_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps_stale
+/-- info: 'Workflow.Faults.MergedSentBack.rejoins_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rejoins_control
 /-- info: 'Workflow.Faults.MergedSentBack.drops_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms drops_refuted
 /-- info: 'Workflow.Faults.MergedSentBack.copy_refuses_main' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -726,8 +726,7 @@ func TestLean_run_merged_never_back(t *testing.T) {
 
 var saMergedSentBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedSentBack",
 	"Workflow.Faults.MergedSentBack.returns_fires", "Workflow.Faults.MergedSentBack.returns_refuted",
-	"Workflow.Faults.MergedSentBack.copy_keeps_own", "Workflow.Faults.MergedSentBack.rejoins_fires",
-	"Workflow.Faults.MergedSentBack.rejoins_refuted", "Workflow.Faults.MergedSentBack.copy_keeps_stale",
+	"Workflow.Faults.MergedSentBack.copy_keeps_own", "Workflow.Faults.MergedSentBack.rejoins_control",
 	"Workflow.Faults.MergedSentBack.drops_fires", "Workflow.Faults.MergedSentBack.drops_refuted",
 	"Workflow.Faults.MergedSentBack.copy_refuses_main", "Workflow.Faults.MergedSentBack.control",
 	"Workflow.Faults.MergedSentBack.outside_fires", "Workflow.Faults.MergedSentBack.outside_refuted",
@@ -742,14 +741,32 @@ func TestLean_Faults_MergedSentBack_returns_refuted(t *testing.T) {
 func TestLean_Faults_MergedSentBack_copy_keeps_own(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_own")
 }
-func TestLean_Faults_MergedSentBack_rejoins_fires(t *testing.T) {
-	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.rejoins_fires")
+func TestLean_Faults_MergedSentBack_rejoins_control(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.rejoins_control")
 }
-func TestLean_Faults_MergedSentBack_rejoins_refuted(t *testing.T) {
-	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.rejoins_refuted")
+
+var saOnMainRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.OnMainRejoin",
+	"Workflow.OnMainRejoin.rejoins_on_main")
+
+func TestLean_OnMainRejoin_rejoins_on_main(t *testing.T) {
+	saOnMainRejoin.Check(t, "Workflow.OnMainRejoin.rejoins_on_main")
 }
-func TestLean_Faults_MergedSentBack_copy_keeps_stale(t *testing.T) {
-	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_keeps_stale")
+
+var saOnMainStaleJoinSkips = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+	"Workflow.Faults.OnMainStaleJoinSkips.facts", "Workflow.Faults.OnMainStaleJoinSkips.controls",
+	"Workflow.Faults.OnMainStaleJoinSkips.refutes_skip", "Workflow.Faults.OnMainStaleJoinSkips.refutes_fields")
+
+func TestLean_Faults_OnMainStaleJoinSkips_facts(t *testing.T) {
+	saOnMainStaleJoinSkips.Check(t, "Workflow.Faults.OnMainStaleJoinSkips.facts")
+}
+func TestLean_Faults_OnMainStaleJoinSkips_controls(t *testing.T) {
+	saOnMainStaleJoinSkips.Check(t, "Workflow.Faults.OnMainStaleJoinSkips.controls")
+}
+func TestLean_Faults_OnMainStaleJoinSkips_refutes_skip(t *testing.T) {
+	saOnMainStaleJoinSkips.Check(t, "Workflow.Faults.OnMainStaleJoinSkips.refutes_skip")
+}
+func TestLean_Faults_OnMainStaleJoinSkips_refutes_fields(t *testing.T) {
+	saOnMainStaleJoinSkips.Check(t, "Workflow.Faults.OnMainStaleJoinSkips.refutes_fields")
 }
 func TestLean_Faults_MergedSentBack_drops_fires(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.drops_fires")

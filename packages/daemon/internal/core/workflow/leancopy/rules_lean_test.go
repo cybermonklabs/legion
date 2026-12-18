@@ -1840,15 +1840,15 @@ func TestLean_Faults_MergedRejection_copy_keeps(t *testing.T) {
 
 var faultsMergedStands = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedStands",
 	"Workflow.Faults.MergedStands.controls",
-	"Workflow.Faults.MergedStands.refutes_settle",
+	"Workflow.Faults.MergedStands.site1_control",
 	"Workflow.Faults.MergedStands.refutes_pull_request")
 
 func TestLean_Faults_MergedStands_controls(t *testing.T) {
 	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.controls")
 }
 
-func TestLean_Faults_MergedStands_refutes_settle(t *testing.T) {
-	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_settle")
+func TestLean_Faults_MergedStands_site1_control(t *testing.T) {
+	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.site1_control")
 }
 
 func TestLean_Faults_MergedStands_refutes_pull_request(t *testing.T) {

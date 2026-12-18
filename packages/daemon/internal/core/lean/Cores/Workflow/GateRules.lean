@@ -186,7 +186,7 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && !onMain t && ready &&
+  if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
@@ -252,12 +252,14 @@ def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
-/-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z: a stale join does not rejoin a merged task), past its first step, its join ready and no longer
-current, passed or running with no wait and an unblocked join. A task before its first step waits for its needs: its
-first start is the engine's (`workflow.startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
+/-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
+passed or running with no wait and an unblocked join, whether or not its own work is on main: main's engine rejoins
+such a task whose own pull request merged (`workflow/attestation.go:672-677` at 3161ca6b), and the rejoin sends none of
+its merged work back (LEGION 2026-12-18 20:16Z, which replaced the skip of 2026-12-17 22:52Z for this rejoin;
+`MergedNeverBack.lean`). A task before its first step waits for its needs: its first start is the engine's
+(`workflow.startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMain t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
