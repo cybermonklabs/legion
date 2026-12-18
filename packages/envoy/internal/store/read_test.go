@@ -100,28 +100,25 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
-// rewatchBeside starts reg.Rewatch onto conn on a goroutine of its own and returns where its
-// answer comes, for a test whose cache gate holds a hook (holdingCache, gatedRoleClaims) while
-// the Rewatch runs: the test opens its gates before it reads the answer (rewatched). A held hook
-// holds the watcher's applyMu, which every cache hook runs under and which Rewatch's watch takes
-// to install its watcher (kvwatch.Watcher.watch), and a recreated bucket reaches the gate through
-// the watcher's own read as well as through Rewatch's: the watcher's stream probe finds the
-// bucket's new creation time and reads the new bucket again by itself (confirmStream, armReread,
-// reread, watch), and that read can take the gate first. A test that waited for Rewatch with such
-// a hook held waited until the test binary's timeout. The cache the registry runs on blocks in no
-// hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a hook does its
-// in-memory work.
-func rewatchBeside(reg *Registry, conn *natsgo.Conn) <-chan error {
-	answer := make(chan error, 1)
-	go func() { answer <- reg.Rewatch(context.Background(), conn) }()
-	return answer
-}
-
-// rewatched reads the answer of a Rewatch rewatchBeside started, once the test has opened the
-// gates that could hold it, and fails t on an error.
-func rewatched(t *testing.T, answer <-chan error) {
+// rewatchWhileGated rewatches reg onto conn while the test's cache gates (holdingCache,
+// gatedRoleClaims) are armed and still closed, and fails t on an error. Rewatch runs on a goroutine
+// of its own (testwait.Returns): a hook held at a gate holds the watcher's applyMu, which every
+// cache hook runs under and which Rewatch's watch takes to install its watcher
+// (kvwatch.Watcher.watch), so a read other than Rewatch's that took a gate first would hold
+// Rewatch there for good, and the test then fails at the give-up naming Rewatch rather than hanging
+// until the test binary's timeout, as these tests did when the watcher's own stream probe re-read
+// a recreated bucket (confirmStream, armReread, reread, watch). The tests that call it turn that
+// probe off (kvwatch.WithStreamProbeInterval), so only Rewatch's read reaches the new bucket, and
+// Rewatch returns before that read's consumer reaches a gate. The cache the registry runs on
+// blocks in no hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a
+// hook does its in-memory work.
+func rewatchWhileGated(t *testing.T, reg *Registry, conn *natsgo.Conn) {
 	t.Helper()
-	if err := testwait.Receive(t, "Rewatch to return once the cache's gates are open", answer); err != nil {
+	var err error
+	testwait.Returns(t, "Rewatch to return while the cache's gates are still closed", func() {
+		err = reg.Rewatch(context.Background(), conn)
+	})
+	if err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
 }
@@ -452,7 +449,7 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	// still holds the old bucket's row and no revision of the new bucket's for it.
 	apply := held.holdApply(t, "ses_x")
 	completion := held.holdCompletion(t, nil)
-	rewatch := rewatchBeside(reg, conn)
+	rewatchWhileGated(t, reg, conn)
 	testwait.Receive(t, "a read of the new bucket to deliver ses_x", apply.reached)
 	if item, ok := reg.Cached("ses_x"); !ok || item.UpdatedAt != stale {
 		t.Fatalf("precondition: the copy holds %+v (%v), want the old bucket's stale row", item, ok)
@@ -470,7 +467,6 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	}
 	apply.open()
 	completion.open()
-	rewatched(t, rewatch)
 	row, _, err := reg.RefreshAt(context.Background(), "ses_x")
 	if err != nil || row.UpdatedAt != fresh {
 		t.Fatalf("the bucket's row after the pass = %+v (%v), want the fresh one", row, err)
