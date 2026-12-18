@@ -56,14 +56,15 @@ type meInbox struct {
 
 // meInboxEntry is one entry: an ask that waits on somebody, carrying the item GET /api/v1/inbox
 // answers for it, or a thread or agent conversation of the reader's, carrying the item GET
-// /api/v2/me/threads answers for it.
+// /api/v2/me/threads answers for it. An entry whose issue advances no live priority carries no
+// priority_rank, so the answer spends no bytes on a rank it does not have.
 type meInboxEntry struct {
 	Kind         string                   `json:"kind" enum:"ask,thread"`
 	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
 	At           string                   `json:"at"`
 	Ask          *meInboxAsk              `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
-	PriorityRank *meInboxPriorityRank     `json:"priority_rank"`
+	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
 }
 
 // meInboxAsk is an ask entry's item: the item GET /api/v1/inbox answers for the ask, with its
@@ -90,10 +91,10 @@ type meInboxCounts struct {
 	ByType        map[string]int `json:"by_type"`
 }
 
-// listMyInboxV2 answers GET /api/v2/me/inbox from one statement (inbox.Read): it reads the page's
-// rows, decodes each record with the scanner of the older read it was spliced from, and shapes the
-// rows with those reads' shape halves (shapeInboxAsks, shapeMyReplyRows), so an entry is the item
-// the older read answers.
+// listMyInboxV2 answers GET /api/v2/me/inbox from one read (inbox.Read), two statements side by
+// side over one snapshot: it reads the page's rows, decodes each record with the scanner of the
+// older read it was spliced from, and shapes the rows with those reads' shape halves
+// (shapeInboxAsks, shapeMyReplyRows), so an entry is the item the older read answers.
 func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {

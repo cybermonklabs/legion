@@ -22,11 +22,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"anyone. type keeps the entries of the types it names (question, decision, approval, thread), and " +
 			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
 			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
-			"limit and no offset. shape is list (the default) or counts, which answers the counts and total alone, read " +
-			"by a statement that builds no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
+			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +
+			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
-			"live priority its issue advances, own or inherited, or null. Entries are newest first by at, ids breaking " +
-			"ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer. as_of reads " +
+			"live priority its issue advances, own or inherited, which an entry of no priority leaves out. Entries " +
+			"are newest first by at, ids breaking ties; total counts the entries the query keeps. Dispatch-As-Of " +
+			"gives the time of the answer. as_of reads " +
 			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
 			meInboxAtACut,
 		Handler:  s.listMyInboxV2,

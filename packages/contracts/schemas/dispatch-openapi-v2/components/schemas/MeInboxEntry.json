@@ -15,14 +15,7 @@
       "type": "string"
     },
     "priority_rank": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/MeInboxPriorityRank"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/components/schemas/MeInboxPriorityRank"
     },
     "thread": {
       "$ref": "#/components/schemas/MyReplyRow"
@@ -40,8 +33,7 @@
   "required": [
     "kind",
     "type",
-    "at",
-    "priority_rank"
+    "at"
   ],
   "type": "object"
 }

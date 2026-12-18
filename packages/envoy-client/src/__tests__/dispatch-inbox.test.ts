@@ -186,13 +186,12 @@ function meInboxBody(
   threads: readonly Record<string, unknown>[]
 ): Record<string, unknown> {
   const items = [
-    ...asks.map((ask) => ({ kind: "ask", type: ask.kind, at: ask.created_at, ask, priority_rank: null })),
+    ...asks.map((ask) => ({ kind: "ask", type: ask.kind, at: ask.created_at, ask })),
     ...threads.map((thread) => ({
       kind: "thread",
       type: "thread",
       at: replyTime(thread),
       thread,
-      priority_rank: null,
     })),
   ];
   return {

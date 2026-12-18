@@ -136,7 +136,8 @@ func (s *statements) count() int {
 
 // TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, a read sends two
 // statements of the Inbox, side by side in two repeatable-read transactions, the second importing
-// the snapshot the first exports; the list and the counts alone, with and without trees.
+// the snapshot the first exports, with and without trees; the counts alone send the two counting
+// statements side by side and no transaction at all.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -171,9 +172,13 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 					begins++
 				}
 			}
-			if reads != 2 || exports != 1 || imports != 1 || begins != 2 {
-				t.Fatalf("counts only %t, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins; want 2, 1, 1, 2:\n%v",
-					countsOnly, trees, reads, exports, imports, begins, recorded.since(before))
+			wantExports, wantImports, wantBegins := 1, 1, 2
+			if countsOnly {
+				wantExports, wantImports, wantBegins = 0, 0, 0
+			}
+			if reads != 2 || exports != wantExports || imports != wantImports || begins != wantBegins {
+				t.Fatalf("counts only %t, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins; want 2, %d, %d, %d:\n%v",
+					countsOnly, trees, reads, exports, imports, begins, wantExports, wantImports, wantBegins, recorded.since(before))
 			}
 			if !countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
 				t.Fatalf("Read answered %d asks and %d threads, want 499 and at least 2,002", len(page.Asks), len(page.Threads))

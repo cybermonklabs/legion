@@ -18,7 +18,6 @@ function askEntry(id: string, key: string, type: string, waitingOn: string, ques
     kind: "ask",
     type,
     at: "2026-12-01T00:00:00Z",
-    priority_rank: null,
     ask: {
       id,
       author: { kind: "session", id: "ses-9" },
@@ -51,7 +50,6 @@ function mentionEntry(now: number) {
     kind: "thread",
     type: "thread",
     at,
-    priority_rank: null,
     thread: {
       kind: "comment",
       thread_id: "66666666-6666-4666-8666-666666666666",

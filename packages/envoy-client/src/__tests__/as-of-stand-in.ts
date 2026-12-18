@@ -624,7 +624,6 @@ function inbox(when: When): Answered {
     type: "question",
     at: iso(when.ms),
     ask: presentOnly(row, when, ["snoozed_until"]),
-    priority_rank: null,
   }));
   const threads =
     when.cut === undefined
@@ -633,7 +632,6 @@ function inbox(when: When): Answered {
           type: "thread",
           at: thread.reply.created_at,
           thread,
-          priority_rank: null,
         }))
       : [];
   const items = [...asks, ...threads];

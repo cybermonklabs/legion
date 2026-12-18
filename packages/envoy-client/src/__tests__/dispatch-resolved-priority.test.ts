@@ -245,7 +245,7 @@ const server = Bun.serve({
       const items = [
         inboxRow(CHILD_ASK, "ACME-2", CHILD_QUESTION),
         inboxRow(OWN_ASK, "ACME-3", OWN_QUESTION),
-      ].map((ask) => ({ kind: "ask", type: "question", at: AT, ask, priority_rank: null }));
+      ].map((ask) => ({ kind: "ask", type: "question", at: AT, ask }));
       return Response.json({
         items,
         counts: { asks_waiting: items.length, threads_unread: 0, needs_you: items.length, by_type: {} },

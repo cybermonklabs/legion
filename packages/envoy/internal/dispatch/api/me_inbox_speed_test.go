@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime/pprof"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -99,7 +101,12 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	}
 	t.Run("body", func(t *testing.T) { bench.checkBody(t) })
 	t.Run("the /api/v2 pair, reported", func(t *testing.T) {
-		pair := []string{"/api/v2/asks?state=open&waiting_on=me&include=thread&limit=200"}
+		// A list that renders each ask whole reads at most includedPageMax a page, so the asks are
+		// read in as many pages of that as the reader's waiting asks fill.
+		var pair []string
+		for offset := 0; offset < waiting; offset += includedPageMax {
+			pair = append(pair, fmt.Sprintf("/api/v2/asks?state=open&waiting_on=me&include=thread&limit=%d&offset=%d", includedPageMax, offset))
+		}
 		for page := range 4 {
 			pair = append(pair, fmt.Sprintf("/api/v2/me/threads?kind=reply,agent&state=inbox&limit=200&offset=%d", 200*page))
 		}
@@ -148,13 +155,16 @@ func newMeInboxBench(t *testing.T, database *store.Store) *meInboxBench {
 }
 
 // serve sends the reads of one arm together, as the page sends them, and answers the wall time
-// of the slowest and the database time of all of them; each read must answer 200.
+// of the slowest and the database time of all of them; each read must answer 200. Each read runs
+// under the pprof label reads, its arm's targets, which every goroutine it starts inherits, so a
+// CPU profile of the run (go test -cpuprofile) gives each arm's own CPU time (pprof -tagfocus).
 func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, time.Duration) {
 	t.Helper()
 	before := b.db.total.Load()
 	var wait sync.WaitGroup
 	codes := make([]int, len(targets))
 	started := time.Now()
+	arm := pprof.Labels("reads", strings.Join(targets, " "))
 	for index, target := range targets {
 		wait.Add(1)
 		go func() {
@@ -163,7 +173,7 @@ func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, tim
 			request.AddCookie(b.cookie)
 			request.Header.Set(displayTreesHeader, "1")
 			response := httptest.NewRecorder()
-			b.handler.ServeHTTP(response, request)
+			pprof.Do(request.Context(), arm, func(context.Context) { b.handler.ServeHTTP(response, request) })
 			codes[index] = response.Code
 		}()
 	}
@@ -247,9 +257,10 @@ func (b *meInboxBench) decide(t *testing.T, newer, older []string) meInboxVerdic
 	}
 }
 
-// checkBody holds the one read's body to the reads it replaces: no larger than GET
-// /api/v1/inbox?assignee=me's, the /api/v2/me/threads pages' and meInboxSpeedEntryBytes an entry
-// together, and smaller than GET /api/v1/inbox's, which answers every project's open asks.
+// checkBody holds the one read's body to the reads it replaces: no larger than the page's two
+// reads together, GET /api/v1/inbox and GET /api/v1/me/replies?kind=reply,agent&state=inbox, and
+// no larger than the items its entries equal, GET /api/v1/inbox?assignee=me's and the
+// /api/v2/me/threads pages', with meInboxSpeedEntryBytes an entry for what an entry adds.
 func (b *meInboxBench) checkBody(t *testing.T) {
 	t.Helper()
 	read := func(target string) []byte {
@@ -285,12 +296,12 @@ func (b *meInboxBench) checkBody(t *testing.T) {
 			break
 		}
 	}
-	every := len(read("/api/v1/inbox"))
-	bound := mine + threads + meInboxSpeedEntryBytes*len(entries.Items)
-	t.Logf("body: the one read %d bytes for %d entries; GET /api/v1/inbox?assignee=me %d, the threads pages %d, bound %d; GET /api/v1/inbox %d",
-		len(one), len(entries.Items), mine, threads, bound, every)
-	if len(one) > bound || len(one) >= every {
-		t.Errorf("the one read's body is %d bytes, want at most %d and fewer than GET /api/v1/inbox's %d", len(one), bound, every)
+	every, replies := len(read("/api/v1/inbox")), len(read("/api/v1/me/replies?kind=reply,agent&state=inbox"))
+	items := mine + threads + meInboxSpeedEntryBytes*len(entries.Items)
+	t.Logf("body: the one read %d bytes for %d entries; the page's reads %d (GET /api/v1/inbox %d, GET /api/v1/me/replies %d); the items %d (GET /api/v1/inbox?assignee=me %d, the threads pages %d, %d an entry)",
+		len(one), len(entries.Items), every+replies, every, replies, items, mine, threads, meInboxSpeedEntryBytes)
+	if len(one) > every+replies || len(one) > items {
+		t.Errorf("the one read's body is %d bytes, want at most the page's reads' %d and the items' %d", len(one), every+replies, items)
 	}
 }
 

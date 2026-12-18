@@ -19,9 +19,10 @@ import (
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // run side by side, each on its own connection, over one snapshot: the ask half's repeatable-read
 // transaction exports its snapshot and the thread half's imports it, so the two read one database
-// state, and Read refuses an answer whose halves report two snapshots. A read at the cut ctx
-// carries is the ask half alone, one statement on the pool: it answers the asks open at the cut and
-// no thread and no agent conversation, which user_threads and the agent marks keep no history of.
+// state, and Read refuses an answer whose halves report two snapshots. A read that counts runs its
+// halves side by side on the pool with no transaction (readCounts). A read at the cut ctx carries
+// is the ask half alone, one statement on the pool: it answers the asks open at the cut and no
+// thread and no agent conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		built, err := build(ctx, r, askHalf)
@@ -43,6 +44,9 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	threads, err := build(ctx, r, threadHalf)
 	if err != nil {
 		return Page{}, err
+	}
+	if r.CountsOnly {
+		return readCounts(ctx, pool, asks, threads)
 	}
 	exportCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
@@ -89,6 +93,33 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	}
 	if askPage.snapshot != threadPage.snapshot {
 		return Page{}, fmt.Errorf("the inbox read's halves read two snapshots, %s and %s", askPage.snapshot, threadPage.snapshot)
+	}
+	return mergeHalves(askPage, threadPage), nil
+}
+
+// readCounts runs the two halves' counting statements side by side, each on a connection of its
+// own and in no transaction, and sums their counts. Each count is the count at its own statement's
+// moment, as the two reads the Inbox number replaces each counted at theirs: a snapshot shared the
+// way Read shares one costs a transaction on each connection, the export and the import, four
+// round trips more than the statements themselves, which take a few milliseconds.
+func readCounts(ctx context.Context, pool *store.Pool, asks, threads statement) (Page, error) {
+	var askPage, threadPage Page
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, half := range []struct {
+		built statement
+		page  *Page
+	}{{asks, &askPage}, {threads, &threadPage}} {
+		group.Go(func() error {
+			readCtx, err := poolguard.ForConcurrentRead(groupCtx)
+			if err != nil {
+				return err
+			}
+			*half.page, err = readHalf(readCtx, pool, half.built)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return Page{}, err
 	}
 	return mergeHalves(askPage, threadPage), nil
 }
