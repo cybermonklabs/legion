@@ -1,0 +1,38 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -4010,7 +4010,8 @@
+   }
+ });
+ 
+-// SLOW(>=2s): a decision seeded and opened with its readiness held until its document placed it.
++// SLOW(>=2s): a decision seeded and opened with its readiness held until its document placed it
++// and the reader drafted an answer in the placed card.
+ test("a decision whose readiness answers after its document placed it keeps its placed card and draws no early form", async ({
+   browser,
+ }) => {
+@@ -4025,13 +4026,22 @@
+     await selectInboxRow(page, seeded.row);
+     const pane = inboxPane(page);
+     const card = pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"] [data-ask-card]`);
+-    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
++    await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
++    const box = card.locator("[data-ask-answer]");
++    await box.fill("Ledger first, the mirrors after.");
++    await box.evaluate((field) => {
++      if (!(field instanceof HTMLTextAreaElement)) throw new Error("the answer box is no textarea");
++      field.setSelectionRange(2, 6, "backward");
++    });
+     const answered = page.waitForResponse(READINESS);
+     releaseReadiness();
+     await answered;
+-    // A form the late answer drew would stand within frames of it.
++    // A form the late answer drew, or a card it put in place of the placed one, would stand within
++    // frames of it.
+     await pause(500);
+-    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
++    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
++    await expect(box).toHaveValue("Ledger first, the mirrors after.");
++    expect(await caretOf(box)).toEqual({ caret: [2, 6, "backward"], focused: true });
+     await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+     expect(await sawEarly()).toBe(false);
+   } finally {

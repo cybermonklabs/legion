@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1259,7 +1259,7 @@
+   const retirementRead = useQuery({
+     enabled: decision !== undefined && readiness.isError,
+     queryFn: ({ signal }) => api.artifactRetired(artifactId, signal),
+-    queryKey: ["artifact", artifactId, "retired"],
++    queryKey: ["artifact", "retired"],
+   });
+   const retiredOnFailure = !readiness.isError
+     ? undefined

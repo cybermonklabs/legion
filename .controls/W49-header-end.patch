@@ -1,0 +1,12 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -519,8 +519,7 @@
+         atMark.turns.length + atMark.folded === thread.length));
+   if (!complete) return "mark before the complete result";
+   if (endedOn === null) return "no kept ending entry";
+-  if (endedOn.holder !== null) return "ready";
+-  return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
++  return "ready";
+ }
+ 
+ /** A whole view keeps the original seed-order path only if it observed no deferred or incomplete

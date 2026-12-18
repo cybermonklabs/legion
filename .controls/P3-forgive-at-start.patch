@@ -1,0 +1,13 @@
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -406,8 +406,8 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+   if (since === undefined || query === undefined) {
+     return;
+   }
+-  const answered = state.answered.get(hash);
+-  if (answered !== undefined && answered > since) {
++  const begun = state.begun.get(hash);
++  if (begun !== undefined && begun > since) {
+     // An answer read by a fetch begun after the request has landed: it answers it, whoever started
+     // that fetch. One still out pays nothing until it lands, since it can still fail or be
+     // cancelled.
