@@ -1621,11 +1621,13 @@ func versionNumber(version any) (int64, bool) {
 // storedStatus reports whether an answer of this status is a key's answer. An outage
 // (httpoutage.Is: a 5xx, which says nothing of whether the write could succeed, a 408 or a 429)
 // and a 401 (a session that lapsed mid-write) say only that this attempt was not heard: each
-// leaves the next attempt to run the request again. keepsFailure is set for a run that kept its
-// failure (keepKeyedFailure): it has done what the next attempt must not do again, so a 5xx it
-// answers is the key's answer. Its 401, 408 and 429 still leave the next attempt to run the
-// request again. storedAnswer also keeps 503 CHECK_STATES_UNSETTLED by its code, independently of
-// this flag.
+// leaves the next attempt to run the request again, unless the run committed a write or left a
+// recovery point: the key's row keeps it (releaseRequestKey), and a repeat is answered from that
+// point or KEY_COMMITTED.
+// keepsFailure is set for a run that kept its failure (keepKeyedFailure): it has done what the
+// next attempt must not do again, so a 5xx it answers is the key's answer. Its 401, 408 and 429
+// still leave the next attempt to run the request again. storedAnswer also keeps 503
+// CHECK_STATES_UNSETTLED by its code, independently of this flag.
 func storedStatus(status int, keepsFailure bool) bool {
 	if keepsFailure && status >= http.StatusInternalServerError {
 		return true
@@ -1721,8 +1723,9 @@ func (s *server) settleRequestKey(
 // settlement a close runs before its own transaction (settleIssueBeforeClose) nor the stop
 // route's late withdrawals, which commit while the handler may still run, mark its key.
 //
-// Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
-// statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
+// Only a store transaction takes the step, whichever of Pool.Begin, Pool.BeginTx, BeginOn or
+// SnapshotOn opened it on the request's context: a write a handler makes as a bare pool statement
+// commits on its own and marks nothing, so a keyed route writes inside s.begin, which
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {

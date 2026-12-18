@@ -4045,7 +4045,7 @@ func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomReco
 // then reloads the persisted document into a new room state. A room without
 // state has nothing to recover, so this lookup must not allocate one.
 //
-// An operation inside a database transaction does not wait: it fails with
+// An operation inside a database transaction the ledger joined does not wait: it fails with
 // ErrServiceUnavailable, and the transaction rolls back. The eviction flushes and
 // compacts the document under its advisory lock, which the transaction may hold,
 // or which a transaction waiting on one of its locks may hold; Postgres cannot see

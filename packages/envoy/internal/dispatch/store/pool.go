@@ -840,9 +840,10 @@ func (p *Pool) Outbox() (*Pool, error) {
 }
 
 // compactionPoolSize bounds the pool a document's compaction reads and writes through. A
-// compaction holds one connection at a time - its read transaction, then, after a fold that holds
-// none, its write under the document's lock - so one would serve one compaction; two let a second
-// compaction (a room closing while another compacts) read while the first writes.
+// compaction holds one connection at a time - its read transaction, inside which a fold past
+// foldBufferBytes also runs, then its write under the document's lock - so one would serve one
+// compaction; two let a second compaction (a room closing while another compacts) read while the
+// first writes.
 const compactionPoolSize = 2
 
 // Compaction is where a document's compaction takes its connections: the repeatable-read
