@@ -415,3 +415,18 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 		}
 	}
 }
+
+// A handler can write any status net/http takes, 100 to 999, and each is labelled one of the five
+// classes: a status of 600 and above, which no standard names, is 5xx, so no status a handler
+// writes adds a code label of its own.
+func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
+	for status := 100; status <= 999; status++ {
+		want := "5xx"
+		if status < 600 {
+			want = strconv.Itoa(status/100) + "xx"
+		}
+		if got := statusClass(status); got != want {
+			t.Errorf("status %d is labelled %q, want %q", status, got, want)
+		}
+	}
+}

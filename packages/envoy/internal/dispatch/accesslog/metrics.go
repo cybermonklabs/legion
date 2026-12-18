@@ -31,8 +31,9 @@ const OtherMethod = "other"
 // not its route: one pattern answers a document version's JSON and a file version's bytes.
 //
 // Labels stay bounded: route is the mounted pattern the line names ("unmatched" and "refused"
-// included), method is one the router mounts or OtherMethod, and code is the status class the
-// line's status falls in (a client's close, the line's 499, is 4xx; a panic is 5xx).
+// included), method is one the router mounts or OtherMethod, and code is the class of the line's
+// status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx, unless the
+// response streams and was observed at its first byte, which keeps the class it had then).
 //
 // A request whose series exists takes no lock and allocates nothing: it reads the series from a
 // snapshot of every series made so far. The first request of a method, route and status class
@@ -115,12 +116,12 @@ func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 }
 
 // statusClasses are the class labels of a status by its hundreds digit, each a constant, so the
-// per-request observation allocates no label. net/http takes a status of 100 to 999, so a class
-// of 6 and above is one no standard names and no route of Dispatch writes.
-var statusClasses = [...]string{1: "1xx", 2: "2xx", 3: "3xx", 4: "4xx", 5: "5xx", 6: "6xx", 7: "7xx", 8: "8xx", 9: "9xx"}
+// per-request observation allocates no label.
+var statusClasses = [...]string{1: "1xx", 2: "2xx", 3: "3xx", 4: "4xx", 5: "5xx"}
 
-// statusClass is status's class as the series labels it: "2xx" for 204. A status outside what
-// net/http takes, which no answer carries, is a 5xx.
+// statusClass is status's class as the series labels it: "2xx" for 204. net/http takes a status
+// of 100 to 999, and one of 600 and above, which no standard names and no route of Dispatch
+// writes, is a 5xx, so code is one of the five classes whatever a handler writes.
 func statusClass(status int) string {
 	if class := status / 100; class >= 1 && class < len(statusClasses) {
 		return statusClasses[class]
