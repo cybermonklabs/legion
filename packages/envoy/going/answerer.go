@@ -221,28 +221,31 @@ type Request struct {
 // voids it first and the answer starts again (answerRun.replace). agentloop returns the reply to
 // that ask without the check, as it returns any last reply the run has no ask or no model call
 // left to ask again for, so once it has returned the server holds such a reply to rules of its
-// own (answerRun.lastRules): the one that refuses a whole number no read of the run returned and
-// a chart named beside no block the server draws, and, unless the sentence the run asked again
-// with invites the answer of no answer, which it then asked for where what that sentence names
-// holds none, the one that refuses an answer of no answer after a read returned rows of the kind
-// the words ask for. A reply they pass is the answer the stream carries and OnOutcome is told, as
-// a reply the check accepted is. A reply one of them refuses is not: a replace frame voids what
-// streamed of it, the answer is the server's own sentence (uncheckedAnswer), which streams after
-// that frame as an answer's text does, and the run ends as answered, with that sentence as the
-// answer OnOutcome is told, beside no block. A replace frame likewise voids the answer an earlier
-// model call of the run wrote beside a read it called, where a later call's answer goes back on
-// it (beginAgain), so the stream carries the answer the run accepts and never words the model
-// left behind. A service that refuses that request with a 400, or answers it with a reply that
-// does not fit the schema, is asked the same again for prose, whose text frames are the prose
-// itself; the run then has no block, and reports the refusal. Where that refusal came on the run's
-// last model call, no call is left to ask for prose with, and the run ends ANSWER_FAILED, as it
-// does where the service refuses the prose call too. But once the check refused a reply
-// and the run asked the model again, such a 400 or such a reply ends the run as a reply the
-// server's own rules refuse does, with the server's sentence beside no block after a replace frame
-// where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
-// the run asks for none (Answerer.refusedAgain). Where agentloop waits out a 429 before it makes
-// a model call again, the run writes a wait frame with the moment the wait ends as the wait
-// begins, and one with none once it ended (answerRun.waiting); neither changes any other frame.
+// own (answerRun.lastRules): it drops the block a reply writes where its title or a label writes a
+// number no read of the run returned, where the check would ask for that block again, and holds
+// the answer to the one that refuses a whole number no read of the run returned and a chart named
+// beside no block the server draws, and, unless the sentence the run asked again with invites the
+// answer of no answer, which it then asked for where what that sentence names holds none, the one
+// that refuses an answer of no answer after a read returned rows of the kind the words ask for. A
+// reply they pass is the answer the stream carries and OnOutcome is told, as a reply the check
+// accepted is, beside its block where the server kept it. A reply one of them refuses is not: a
+// replace frame voids what streamed of it, the answer is the server's own sentence
+// (uncheckedAnswer), which streams after that frame as an answer's text does, and the run ends as
+// answered, with that sentence as the answer OnOutcome is told, beside no block. A replace frame
+// likewise voids the answer an earlier model call of the run wrote beside a read it called, where
+// a later call's answer goes back on it (beginAgain), so the stream carries the answer the run
+// accepts and never words the model left behind. A service that refuses that request with a 400,
+// or answers it with a reply that does not fit the schema, is asked the same again for prose,
+// whose text frames are the prose itself; the run then has no block, and reports the refusal.
+// Where that refusal came on the run's last model call, no call is left to ask for prose with,
+// and the run ends ANSWER_FAILED, as it does where the service refuses the prose call too. But
+// once the check refused a reply and the run asked the model again, such a 400 or such a reply
+// ends the run as a reply the server's own rules refuse does, with the server's sentence beside
+// no block after a replace frame where some of that reply had streamed: prose runs with no check
+// and no rule of a last reply, so the run asks for none (Answerer.refusedAgain). Where agentloop
+// waits out a 429 before it makes a model call again, the run writes a wait frame with the moment
+// the wait ends as the wait begins, and one with none once it ended (answerRun.waiting); neither
+// changes any other frame.
 // However it ends, the run says the time of each of its steps in one log line as it returns
 // (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
@@ -257,6 +260,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		pacer:      a.pacer,
 		named:      KindsNamed(request.Words),
 		asked:      slices.Collect(answerNumbers(request.Words)),
+		blockAsked: slices.Collect(blockNumbers(request.Words)),
 		aboutLinks: asksOfLinks(request.Words, request.Page),
 		steps: answerSteps{
 			started: started,
@@ -307,27 +311,28 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// which leaves no step: a prose attempt has what is left of the run's calls.
 		calls -= run.steps.callsMade()
 		again := a.refusedAgain(run, result, runErr)
-		refusal := !again && a.refused(run, result, runErr)
-		prose = refusal && calls > 0
+		structuredRefused := !again && a.refused(run, result, runErr)
+		prose = structuredRefused && calls > 0
 		switch {
 		case prose:
 			// The status or the fault alone: the service's own error text, and the detail of a
 			// malformed reply, can echo the question's words.
 			slog.Warn("going: the model service refused this run's structured request, or its reply did not fit, so this run answers in prose",
 				"status", result.Status, "fault", result.Fault)
-		case refusal:
+		case structuredRefused:
 			// The refusal came on the run's last call, so no call is left to ask for prose
 			// with: the run ends as the attempt ended, ANSWER_FAILED (faultCode), as it ends
 			// where the service refuses the prose call too.
 		case runErr == nil && result.Fault == "":
 			// agentloop accepted the value as an object of finalSchema, every one of which
 			// reads as a Final. Where the check accepted no reply, agentloop returned this one
-			// without the check, and the server's own rules may refuse it with no ask left.
+			// without the check, and the server's own rules may refuse it with no ask left, or
+			// drop its block.
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
 			var refusal error
 			if !run.accepted {
-				refusal = run.lastRules(final)
+				final, refusal = run.lastRules(final)
 			}
 			if refusal == nil {
 				// The reader is given the answer whole: whatever of it the snapshots had not
@@ -647,10 +652,12 @@ type answerRun struct {
 	accepted        bool
 	noAnswerInvited bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
-	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
-	// issues (asksOfLinks), each found once for the run.
+	// write on their own (answerNumbers), blockAsked each one they write as a block's words are
+	// read (blockNumbers), and aboutLinks whether they ask about the blocks between issues
+	// (asksOfLinks), each found once for the run.
 	named      []string
 	asked      []int64
+	blockAsked []int64
 	aboutLinks bool
 	// input is the question with its items, as both calls are asked it; the structured call
 	// is asked it with the blocks it may draw besides (blockText).
