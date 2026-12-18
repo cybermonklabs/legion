@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -208,6 +210,68 @@ func (f *bunFixture) current(key, side, commit string, run int64, xml string, ru
 	return s
 }
 
+// emptyLeg adds the x86_64 test job's fourth leg of the commit as a leg of a validated empty part
+// uploads it (.github/scripts/ci-leg.sh validate): its empty-part, bound, and each extra entry.
+func (f *bunFixture) emptyLeg(key, commit string, run int64, extra ...string) sourceInput {
+	f.t.Helper()
+	return f.artifact(key, "bazel-bep-test-x86_64-4", commit, run, 704, "test-x86_64 (4)", nil,
+		map[string]string{bunEmptyPart: strings.Repeat("c", 64) + "\n"}, extra...)
+}
+
+// acquire writes each source's archive as a real zip, holding every entry the fixture says it holds
+// (a bound member's content, else a line of its own), sets the source's archive and member hashes
+// and lengths to those of the zip, and reads the sources back through acquireSources as diagnose
+// does, keeping the fixture's job listing.
+func (f *bunFixture) acquire() {
+	f.t.Helper()
+	captures := make(map[string]string)
+	for _, s := range f.m.Sources {
+		var archive bytes.Buffer
+		w := zip.NewWriter(&archive)
+		for _, entry := range f.files.archived[s.Key] {
+			content := []byte("unbound " + entry + "\n")
+			if file, ok := f.files.paths[inputRef{s.Key, entry}]; ok {
+				read, err := os.ReadFile(file)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				content = read
+				for i := range s.Artifact.Members {
+					if s.Artifact.Members[i].Path == entry {
+						s.Artifact.Members[i].SHA256, s.Artifact.Members[i].Bytes = sha(string(read)), int64(len(read))
+					}
+				}
+			}
+			out, err := w.Create(entry)
+			if err == nil {
+				_, err = out.Write(content)
+			}
+			if err != nil {
+				f.t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			f.t.Fatal(err)
+		}
+		name := filepath.Join(f.dir, s.Key+".zip")
+		if err := os.WriteFile(name, archive.Bytes(), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+		s.Artifact.SHA256, s.Artifact.Bytes = sha(archive.String()), int64(archive.Len())
+		captures[s.Key] = name
+	}
+	scratch := filepath.Join(f.dir, "acquired")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	files, err := acquireSources(context.Background(), f.m, scratch, captures, &invocation{output: scratch})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	files.runs, files.jobs = f.files.runs, f.files.jobs
+	f.files = files
+}
+
 func (f *bunFixture) store(side string) bunStoreRead {
 	f.t.Helper()
 	p, err := bunStore(f.m, f.files, side, filepath.Join(f.dir, side, "store"), nil)
@@ -340,6 +404,11 @@ func TestBunManifestValidatesACurrentLeg(t *testing.T) {
 			a := m.Sources[0].Artifact
 			a.Members = slices.DeleteFunc(a.Members, func(f memberInput) bool { return f.Path == "ordinary/"+bunStream })
 		}, "declares no member bep.json, ordinary/bep.json or fresh/bep.json"},
+		{"a leg of a validated empty part beside it", []string{"ordinary"}, func(m *proofManifest) {
+			m.Sources = append(m.Sources, sourceInput{Key: "head-empty", RunID: 2, Attempt: 1, HeadSHA: bunHeadSHA, JobID: 704, JobName: "test-x86_64 (4)",
+				Artifact: &artifactInput{ID: 7040, Name: "bazel-bep-test-x86_64-4", SHA256: strings.Repeat("a", 64), Bytes: 1,
+					Members: []memberInput{{Path: bunEmptyPart, SHA256: strings.Repeat("c", 64), Bytes: 65}}}})
+		}, ""},
 	} {
 		f := newBunFixture(t)
 		f.current("head-leg", "head", bunHeadSHA, 2, contractsJUnit, c.runs, executed(contractsLabel, contractsConfig, contractsXML))
@@ -769,38 +838,51 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 		status       int
 		want         []string
 		ordinaryOnly bool
-		refusal      string
+		// empty is nil for no head leg of an empty part, else the entries its archive holds
+		// beside empty-part.
+		empty []string
+		shows string
 	}{
 		{"a pass at both sides", []string{"ordinary"}, "", false, nil, 0, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
-		}, false, ""},
+		}, false, nil, ""},
 		{"a head failure in fresh/ alone", []string{"ordinary", "fresh"}, failed, false, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=fail,pass`,
 			"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
-		}, false, ""},
+		}, false, nil, ""},
 		{"a head failure in fresh/ alone, with only ordinary/ bound", []string{"ordinary", "fresh"}, failed, false, nil, 1, []string{
 			`LOST "packages/contracts/src/a.test.ts: group > works" head=absent`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=absent`,
 			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=2",
-		}, true, "UNSUPPORTED head head-leg: the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
+		}, true, nil, "UNSUPPORTED head head-leg: the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
 		{"a job that started after the Bazel command", []string{"ordinary"}, "", true, nil, 1, []string{
 			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 			`KEPT "packages/contracts/src/a.test.ts: top"`,
 			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2",
-		}, false, ""},
+		}, false, nil, ""},
 		{"the harnesses .github/scripts' family files declare, with no report", []string{"ordinary"}, "", false,
 			[]string{"//.github/scripts:bun_test_reports_test", "//.github/scripts:bun_test_steps_test"}, 0, []string{
 				`KEPT "packages/contracts/src/a.test.ts: group > works"`,
 				`KEPT "packages/contracts/src/a.test.ts: top"`,
 				"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
-			}, false, ""},
+			}, false, nil, ""},
 		{"a bun_test-named target no file declares with another rule, with no report", []string{"ordinary"}, "", false,
 			[]string{"//.github/scripts:bun_test_other_test"}, 1, []string{
 				"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4",
-			}, false, ""},
+			}, false, nil, ""},
+		{"a leg of a validated empty part beside the head leg", []string{"ordinary"}, "", false, nil, 0, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0",
+		}, false, []string{}, "artifact=bazel-bep-test-x86_64-4 empty-part"},
+		{"a leg bound as an empty part's whose archive also holds a run", []string{"ordinary"}, "", false, nil, 1, []string{
+			`KEPT "packages/contracts/src/a.test.ts: group > works"`,
+			`KEPT "packages/contracts/src/a.test.ts: top"`,
+			"KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=1",
+		}, false, []string{"ordinary/test-results.jsonl"}, "UNSUPPORTED head head-empty: the manifest binds the artifact as the leg of an empty part, and it holds ordinary/test-results.jsonl"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newBunFixture(t)
@@ -819,6 +901,9 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 				s.Artifact.Members = slices.DeleteFunc(s.Artifact.Members, func(m memberInput) bool { return strings.HasPrefix(m.Path, "fresh/") })
 				f.m.Reports = slices.DeleteFunc(f.m.Reports, func(r reportInput) bool { return r.BEP.Stream == inputRef{s.Key, "fresh/" + bunStream} })
 			}
+			if c.empty != nil {
+				f.emptyLeg("head-empty", head, 2, c.empty...)
+			}
 			if c.late {
 				for attempt, jobs := range f.files.jobs {
 					for i := range jobs {
@@ -827,6 +912,7 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 					f.files.jobs[attempt] = jobs
 				}
 			}
+			f.acquire()
 			src, err := newSourceRepo(context.Background(), f.dir, repo, false)
 			if err != nil {
 				t.Fatal(err)
@@ -846,8 +932,8 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			if err != nil || status != c.status || !slices.Equal(got, c.want) {
 				t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit %d and the rows\n%s", status, err, report, c.status, strings.Join(c.want, "\n"))
 			}
-			if c.refusal != "" && !strings.Contains(string(report), c.refusal) {
-				t.Errorf("report.txt:\n%s\nwant the row %q", report, c.refusal)
+			if c.shows != "" && !strings.Contains(string(report), c.shows) {
+				t.Errorf("report.txt:\n%s\nwant the row %q", report, c.shows)
 			}
 		})
 	}

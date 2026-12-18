@@ -519,9 +519,9 @@ The profile does not read the suite classes `ci.yaml` gives or the run's title: 
 
 Use `profile: "kept-bun-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `require_files`, the Bun artifacts of both sides as `sources`, a `bun-junit` report for each Bazel result, and optional `moves`.
 Each source is an artifact of `head_sha`, read on the head side, or of `base_sha` or the bound `measurement_commit`, read on the base side.
-It is either a wrapper artifact named `bun-test-reports-<its job_id>`, or a Bazel leg's `bazel-bep-*` artifact that declares the build events of at least one run: the member `bep.json`, `ordinary/bep.json` or `fresh/bep.json`.
+It is a wrapper artifact named `bun-test-reports-<its job_id>`, a Bazel leg's `bazel-bep-*` artifact that declares the build events of at least one run (the member `bep.json`, `ordinary/bep.json` or `fresh/bep.json`), or the `bazel-bep-*` artifact of a leg of a validated empty part, which declares `empty-part` and no run's build events.
 Any other source refuses the manifest, with a reason that names its case.
-The cases are a `bazel-results-*` or `bazel-cache-*` artifact, a per-invocation Bazel results or cache artifact, which no `ci.yaml` job uploads and the reader does not read; a `bun-test-reports-<n>` whose `n` is not its `job_id`; a `bazel-bep-*` artifact that declares none of those three members; and an artifact of any other name.
+The cases are a `bazel-results-*` or `bazel-cache-*` artifact, a per-invocation Bazel results or cache artifact, which no `ci.yaml` job uploads and the reader does not read; a `bun-test-reports-<n>` whose `n` is not its `job_id`; a `bazel-bep-*` artifact that declares none of those three members and no `empty-part`; and an artifact of any other name.
 Two sources of one side may not share an artifact name, since a side's store holds one directory for each name.
 
 A Bazel leg's artifact holds its Bazel runs in one of two layouts.
@@ -530,7 +530,8 @@ A run directory holds the run's build events `<run>/bep.json`, each target's `te
 The ledger also holds a copy of the run's build events, which the reader never reads.
 An older leg uploaded `bazel-bep-<job>-<unit>-<leg>`, with one run's `bep.json`, `targets.txt` and `testlogs/` at its root.
 The reader reads the artifact's root as a run where the archive holds a `bep.json` or a `targets.txt` there, or no entry under `ordinary/` or `fresh/`, and reads each of `ordinary/` and `fresh/` that holds an entry as a run of its own.
-A leg of a validated empty part runs no test and uploads only `empty-part` (`.github/scripts/ci-leg.sh`): the reader reads no run of it and prints nothing for it, and the profile refuses it as a source by name, since it declares no build events.
+A leg of a validated empty part runs no test and uploads only `empty-part` (`.github/scripts/ci-leg.sh`), so the reader reads no run of it and prints nothing for it.
+A manifest that binds every `bazel-bep-*` artifact of a run binds such a leg by its `empty-part`: the store holds that file alone, the leg gives a `REPORT` line and no test row or `UNSUPPORTED` row, and one whose archive also holds a `bep.json` or `targets.txt` at its root or an entry under `ordinary/` or `fresh/` is refused, since the reader reads that run.
 No current job uploads a wrapper artifact, but the profile still reads one of an older run, whole.
 
 A `bun-junit` report binds one result of one run of its leg.
@@ -566,10 +567,10 @@ A refusal of one run refuses the whole artifact.
 Every entry of a wrapper artifact's archive must be bound, since the reader reads every run it holds.
 A base source of the measurement commit needs the measurement checks above before anything is read.
 
-Each side's offline store holds `jobs.json`, `artifacts.json` and one directory for each accepted artifact, with only the bound members the reader reads, each at its path in the artifact: each run's `bep.json` and targets file, each report's `test.xml` and pattern, and a wrapper artifact whole.
+Each side's offline store holds `jobs.json`, `artifacts.json` and one directory for each accepted artifact, with only the bound members the reader reads, each at its path in the artifact: each run's `bep.json` and targets file, each report's `test.xml` and pattern, an empty part's `empty-part`, and a wrapper artifact whole.
 It never holds the ledger's copy of a run's build events.
 `jobs.json` lists the job of each of the side's sources with its attempt, conclusion, steps, start and end, from the live job listing of its attempt that a proof reads with its job token.
-A diagnostic has no job listing: its jobs have no conclusion, steps or times, so the reader matches no artifact to a job, prints an unknown line for each artifact, and the result fails.
+A diagnostic has no job listing: its jobs have no conclusion, steps or times, so the reader matches no artifact to a job, prints an unknown line for each artifact that holds a run, and the result fails.
 Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base_sha` or `head_sha`, of the package of each label named as a `bun_test` target in any run of its accepted legs, and each `.bzl` file of the main repository that BUILD file loads: they tell the reader the directory bun ran each target in, and which such names another rule declares.
 A measurement commit changes only `external` tags, so `base_sha`'s files stand for it.
 The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>`, with `--require-file` for each of `require_files`, once for each side, with no token in its environment.
@@ -584,7 +585,7 @@ A Bun move is `{"from": "<file>: <name at the base>", "to": "<file>: <name at th
 Each `from` appears once; the moves are the consumer's renames, and the provider does not choose them.
 `report.txt` prints:
 
-- `REPORT side=<side> run=<run>/<attempt> job=<job> commit=<commit> artifact=<artifact>` for each input a store holds, followed by `wrapper` for a wrapper artifact, and for a report by its run's build events, its name and its executed result: `events=<member> report=<name> result=<label> configuration=<id> bazel_run=<n> shard=<n> bazel_attempt=<n> executed`.
+- `REPORT side=<side> run=<run>/<attempt> job=<job> commit=<commit> artifact=<artifact>` for each input a store holds, followed by `wrapper` for a wrapper artifact, `empty-part` for a leg of a validated empty part, and for a report by its run's build events, its name and its executed result: `events=<member> report=<name> result=<label> configuration=<id> bazel_run=<n> shard=<n> bazel_attempt=<n> executed`.
   So the inputs of the `ordinary/` and `fresh/` runs of one leg differ in `events`.
 
 - Each `UNSUPPORTED` row.

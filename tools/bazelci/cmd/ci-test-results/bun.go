@@ -41,6 +41,10 @@ const (
 	// artifacts, which no ci.yaml job uploads and the reader does not read.
 	bunResultsPrefix = "bazel-results-"
 	bunCachePrefix   = "bazel-cache-"
+	// bunEmptyPart is the file .github/scripts/ci-leg.sh validate writes at a leg's root where the
+	// selection gave the leg no target: the leg runs no test, so its artifact holds this file and
+	// no Bazel run (EMPTY_PART in bun_test_reports.py).
+	bunEmptyPart = "empty-part"
 )
 
 // bunKinds are the BEP kinds of a bun_test target's public test (bazel/bun/defs.bzl): its sh_test,
@@ -98,21 +102,28 @@ func bunLeg(s sourceInput) bool {
 		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return bunEvents(f.Path) })
 }
 
+// bunEmptyLeg says the source is a Bazel leg's artifact of a validated empty part: it binds
+// empty-part and the build events of no run.
+func bunEmptyLeg(s sourceInput) bool {
+	return s.Artifact != nil && strings.HasPrefix(s.Artifact.Name, bunLegPrefix) && !bunLeg(s) &&
+		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return f.Path == bunEmptyPart })
+}
+
 // bunUnread says why the pinned reader does not read the source's artifact, or nil where it does:
-// the wrapper artifact of its own job, or a Bazel leg's artifact that binds the build events of a
-// run. The reader reads artifacts of no other name (BAZEL_PREFIX, stored_artifacts and
-// run_artifacts in bun_test_reports.py).
+// the wrapper artifact of its own job, a Bazel leg's artifact that binds the build events of a run,
+// or one of a validated empty part. The reader reads artifacts of no other name (BAZEL_PREFIX,
+// stored_artifacts and run_artifacts in bun_test_reports.py).
 func bunUnread(s sourceInput) error {
 	name := s.Artifact.Name
 	switch {
-	case bunWrapper(s), bunLeg(s):
+	case bunWrapper(s), bunLeg(s), bunEmptyLeg(s):
 		return nil
 	case strings.HasPrefix(name, bunResultsPrefix), strings.HasPrefix(name, bunCachePrefix):
 		return fmt.Errorf("source %s: %s is a per-invocation Bazel results or cache artifact, which no ci.yaml job uploads and the pinned reader does not read", s.Key, name)
 	case strings.HasPrefix(name, bunWrapperPrefix):
 		return fmt.Errorf("source %s: the reader reads %s as the wrapper artifact of job %s, and the source's job_id is %d", s.Key, name, strings.TrimPrefix(name, bunWrapperPrefix), s.JobID)
 	case strings.HasPrefix(name, bunLegPrefix):
-		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member bep.json, ordinary/bep.json or fresh/bep.json, the build events of a run the reader reads", s.Key, name)
+		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member bep.json, ordinary/bep.json or fresh/bep.json, the build events of a run the reader reads, and no %s, which marks a leg that ran no test", s.Key, name, bunEmptyPart)
 	}
 	return fmt.Errorf("source %s: the pinned reader reads only %s<job id> and %s* artifacts, not %s", s.Key, bunWrapperPrefix, bunLegPrefix, name)
 }
@@ -171,20 +182,21 @@ type bunArtifact struct {
 	Refusal *string `json:"refusal"`
 }
 
-// bunInput is an input a read takes: a wrapper artifact whole, or one bound executed Bazel result
-// with the member of the run's build events that holds it, since one leg's artifact can hold two
-// runs.
+// bunInput is an input a read takes: a wrapper artifact whole, the empty-part of a leg that ran no
+// test, or one bound executed Bazel result with the member of the run's build events that holds it,
+// since one leg's artifact can hold two runs.
 type bunInput struct {
-	Side     string        `json:"side"`
-	Source   string        `json:"source"`
-	RunID    int64         `json:"run_id"`
-	Attempt  int           `json:"attempt"`
-	JobID    int64         `json:"job_id"`
-	Commit   string        `json:"commit"`
-	Artifact string        `json:"artifact"`
-	Events   string        `json:"events,omitempty"`
-	Report   string        `json:"report,omitempty"`
-	Result   *bep.ResultID `json:"result,omitempty"`
+	Side      string        `json:"side"`
+	Source    string        `json:"source"`
+	RunID     int64         `json:"run_id"`
+	Attempt   int           `json:"attempt"`
+	JobID     int64         `json:"job_id"`
+	Commit    string        `json:"commit"`
+	Artifact  string        `json:"artifact"`
+	EmptyPart bool          `json:"empty_part,omitempty"`
+	Events    string        `json:"events,omitempty"`
+	Report    string        `json:"report,omitempty"`
+	Result    *bep.ResultID `json:"result,omitempty"`
 }
 
 func bunInputOf(s sourceInput) bunInput {
@@ -194,7 +206,10 @@ func bunInputOf(s sourceInput) bunInput {
 func (in bunInput) line() string {
 	line := fmt.Sprintf("REPORT side=%s run=%d/%d job=%d commit=%s artifact=%s", in.Side, in.RunID, in.Attempt, in.JobID, in.Commit, in.Artifact)
 	r := in.Result
-	if r == nil {
+	switch {
+	case in.EmptyPart:
+		return line + " " + bunEmptyPart
+	case r == nil:
 		return line + " wrapper"
 	}
 	return line + fmt.Sprintf(" events=%s report=%s result=%s configuration=%s bazel_run=%d shard=%d bazel_attempt=%d executed", in.Events, in.Report, r.Label, r.Configuration, r.Run, r.Shard, r.Attempt)
@@ -236,6 +251,21 @@ func wrapperInput(files *sourceFiles, s sourceInput) bunArtifactRead {
 		}
 	}
 	return r
+}
+
+// emptyLegInput takes a leg of a validated empty part as the reader reads one (leg_lines): its
+// archive holds empty-part, and no bep.json or targets.txt at its root and no entry under a run
+// directory, so the reader reads no run of it and prints nothing for it. The store holds its
+// empty-part alone. An archive that holds a run beside it is refused, since the reader reads that run.
+func emptyLegInput(files *sourceFiles, s sourceInput) bunArtifactRead {
+	for _, name := range files.archived[s.Key] {
+		if name == bunStream || name == bunTargets || slices.ContainsFunc(bunRuns, func(run string) bool { return strings.HasPrefix(name, run+"/") }) {
+			return bunArtifactRead{refused: []bunRefusal{{Subject: s.Key, Reason: fmt.Sprintf("the manifest binds the artifact as the leg of an empty part, and it holds %s, so the reader reads a run of it", name)}}}
+		}
+	}
+	in := bunInputOf(s)
+	in.EmptyPart = true
+	return bunArtifactRead{inputs: []bunInput{in}, members: []inputRef{{s.Key, bunEmptyPart}}}
 }
 
 // readerKey is a result as the reader names it: its label, run, shard and attempt, with no
@@ -462,9 +492,12 @@ func bunStore(m *proofManifest, files *sourceFiles, side, store string, harness 
 			jobs = append(jobs, bunJobOf(files, s))
 		}
 		var a bunArtifactRead
-		if bunWrapper(s) {
+		switch {
+		case bunWrapper(s):
 			a = wrapperInput(files, s)
-		} else {
+		case bunEmptyLeg(s):
+			a = emptyLegInput(files, s)
+		default:
 			var err error
 			if a, err = legInput(m, files, s, harness); err != nil {
 				return p, err
