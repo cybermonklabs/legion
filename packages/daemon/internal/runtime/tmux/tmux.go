@@ -719,7 +719,7 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 // released by stopping that process within the stop grace. What the runtime holds for the claim
 // is its watch, and Release lets go of all of it whether or not the stop succeeds: a pane Release
 // could not stop, or one a failed Suspend left running before the claim's Release with no locator,
-// is then the orphan sweep's once the daemon retires the claim, never protected by the watch until
+// is then the orphan sweep's once the daemon knows the claim with no locator, never protected by the watch until
 // it ends itself. A claim the daemon still knows with its locator — a stop the operator will ask
 // again — is watched again at the next sweep, which adopts exactly the located known claims.
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {

@@ -14,8 +14,8 @@
 // session was ever on it, so the close leaves the issue nothing and its next launch makes
 // Sandbox, pod and disk afresh. Re-admission finds no Sandbox and creates one, while an
 // individual role's recovery in a healthy pod does not replace that pod. The controller's Sandbox
-// is the controller's claim's, and goes with its Release or, once the claim is retired, with the
-// orphan sweep.
+// is the controller's claim's, and goes with its Release or, once the daemon knows the claim no
+// more, with the orphan sweep.
 //
 // The Sandbox structs are Legion's own (types.go): importing sigs.k8s.io/agent-sandbox would move
 // grpc, otel, and controller-runtime for every module under go.work.

@@ -3746,7 +3746,7 @@ func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Dura
 // (supervise's letGo calls clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
 // after this boot — a turn that was in flight when the daemon restarted — is refused as
 // supervise's podUpdateSignalled already refuses an answer for a round its claim is not in:
-// nothing is recorded, and the claim is neither failed nor retired for it.
+// nothing is recorded, and the claim does not fail for it.
 //
 // One line is written for the pass, with the number of claims it found, because that number is
 // what an operator reads this boot's inheritance by; a daemon that finds none writes nothing,

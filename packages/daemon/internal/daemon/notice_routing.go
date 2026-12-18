@@ -377,7 +377,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not failed or retired), and that decision is not
+// rule holds (supervise.HoldsRole: it has not failed), and that decision is not
 // stopping its process (supervise.ClaimView's Stopping) — an end, a failure, a release. The owner
 // walk reads it (ownerRuns), so no notice but a catch-up is routed to a sub-architect whose session
 // is being stopped: such a notice goes on up the tree while the stop runs, since a notice published
@@ -537,22 +537,22 @@ func (r *outbox) liveOwnerRuns(ctx context.Context, tx pgx.Tx, project string, t
 }
 
 // architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
-// or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
-// closed tree's retired, until re-admission, which starts each with the tree's record rather than
-// the notices of its close. The caller then asks architectComing whether the architect is coming
+// or "" when its claim can hold the role again: a lingering or closed tree's architects are queued
+// with their sessions kept until re-admission, which starts each with the tree's record rather
+// than the notices of its close. The caller then asks architectComing whether the architect is coming
 // all the same.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
 		return "its tree lingers or has closed"
 	}
 	if record.ClaimEnded(state) {
-		return "its claim has failed, retired, or is not supervised"
+		return "its claim has failed or is not supervised"
 	}
 	return ""
 }
 
 // architectComing says whether the owning architect named by token, whose claim has ended at
-// state (record.ClaimEnded: this daemon supervises none, or it failed or retired), is coming all
+// state (record.ClaimEnded: this daemon supervises none, or it failed), is coming all
 // the same: its tree does not linger, and a start of it that brings work is still queued
 // (workflow.ArchitectStartPending, read with no claim, which asks the same question of the sweep:
 // is the addressee coming, not is it here). A failed child architect is such a case: its child's

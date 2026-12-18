@@ -5941,8 +5941,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed or retired
-// claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed claim holds
+// none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {
@@ -5967,7 +5967,7 @@ type RoleHolder struct {
 // RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
 // state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and that
 // is not over. An over claim, queued on an issue that left the workflow for good, publishes no
-// holder, as a retired claim published none, and the boot republishes no issue for it
+// holder, and the boot republishes no issue for it
 // (RecentClaimIssues). It is what a role-holder publication sends.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session

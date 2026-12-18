@@ -292,7 +292,7 @@ type outbox struct {
 	controllerLaunched bool
 	// beforeUndeliveredEnd, where a test sets it, runs on a held message's row between the read
 	// that ends the row undelivered - the workflow's rule of a merge-forward message
-	// (mergeForwardMessage), or a claim that failed or retired (deliverHeld) - and the end
+	// (mergeForwardMessage), or a claim that failed (deliverHeld) - and the end
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
@@ -396,7 +396,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // newOutbox is given, so every executor, and every test that builds an outbox, publishes through
 // it. A kept publish is held as much as any other: its copy waits on the role's kept lane for the
 // role's next live holder, and while the unheld session's process lives, that holder is it. A
-// claim's role topics are held whatever its state: a retired or failed claim's unheld session may
+// claim's role topics are held whatever its state: a queued or failed claim's unheld session may
 // still be a live process the daemon no longer manages, and the Envoy listener does not yet
 // withhold the role from it, so the daemon withholds its own messages. A topic of no claim this
 // daemon supervises, and every other topic, is published as made.
@@ -2714,7 +2714,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		// A child out of the workflow (record.InWorkflow: by its status, or done, as a parked child
 		// stays when a person writes a running status on it without a todo) has its architect
-		// suspended or retired with its launch and its generation kept, so nothing supersedes the
+		// queued with its session, its launch and its generation kept, so nothing supersedes the
 		// row. It finishes here, before any publish, since no ready queues a catch-up while the
 		// child is out of the workflow (workflow's claimReady, the same rule) and its next launch
 		// writes a fresh one. A root's catch-up is not judged by this check: besides the endings
@@ -3911,7 +3911,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.finishCheckerWake(row, issue.Key, token, "no supervising machine")
 		}
 		if checkerWakeEnded(payload, machine.Claim().State) {
-			return r.finishCheckerWake(row, issue.Key, token, "claim failed or retired")
+			return r.finishCheckerWake(row, issue.Key, token, "claim failed")
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -4355,7 +4355,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if checkerWakeEnded(payload, machine.Claim().State) {
-			return r.finishCheckerWake(row, issue.Key, token, "claim failed or retired while the row ran")
+			return r.finishCheckerWake(row, issue.Key, token, "claim failed while the row ran")
 		}
 		// Mark sign-off before any decision can launch the merger.
 		carriesSignOff, err := r.markSignOff(ctx, machine, token, row, payload, issue.Key, machine.Claim())
@@ -4988,10 +4988,10 @@ func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 // does so before any stale-close fence. A close reserves only while the root still lingers at the
 // close's generation. Once it has, a re-admission that ends that linger cannot open the tree's next
 // epoch until the cleanup confirms, so every close row of the tree, however stale its own or its
-// root's generation has become, still retires its claim and drives the cleanup; were the fences to
-// finish those rows without acting, the reservation would never confirm and the re-admitted tree
-// would wait forever. The cleanup (store.CleanupReservedTree) waits until every stored claim of the
-// tree has retired, then has the runtime release what it holds for the tree and confirms the
+// root's generation has become, still ends its claim's session and drives the cleanup; were the
+// fences to finish those rows without acting, the reservation would never confirm and the
+// re-admitted tree would wait forever. The cleanup (store.CleanupReservedTree) waits until no stored
+// claim of the tree runs or is launching, then has the runtime release what it holds for the tree and confirms the
 // reservation. It reports false, acting on nothing, when the tree holds no unconfirmed
 // reservation and this close could not take one; the ordinary fences then decide. A cleanup that
 // finished ends the pods of the tree's issues (endTreePods).
