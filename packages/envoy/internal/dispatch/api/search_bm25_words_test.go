@@ -146,12 +146,7 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	t.Parallel()
 	w := newConditionWorld(t, "CONDWORDS", 3)
 	ctx := context.Background()
-	if _, err := w.database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}', 'the keeper ' || n || ' lit a lantern ' || md5(n::text)
-		  from generate_series(1, 5000) n`, w.issue); err != nil {
-		t.Fatalf("write 5,000 comments that hold both words apart: %v", err)
-	}
-	drainThenAnalyze(t, ctx, w.database, "analyze search_items")
+	writeLanternComments(t, ctx, w, 5000)
 	comments, _ := parseSearchKinds([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	ofComments.kinds = comments
