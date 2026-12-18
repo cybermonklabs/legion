@@ -38,8 +38,8 @@
 --
 -- Each issue-keyed function but the unlocked one reads the issue it keys from `for key share`, as a
 -- foreign key's check does, so a first insert and an issue's move to another project serialize. A
--- move updates project_key, a column of the unique index issues (key, project_key)
--- (20261217062944), so it takes the issue row's FOR UPDATE lock, which conflicts with FOR KEY SHARE:
+-- move updates project_key, a column of main's unique index issues (project_key, number)
+-- (0001_init), so it takes the issue row's FOR UPDATE lock, which conflicts with FOR KEY SHARE:
 -- an insert after the move reads the new project, and a move after an uncommitted insert waits for
 -- it to commit, after which issues_rekey_children (20261217063010) sees the row and re-keys it.
 -- Without the lock, an uncommitted insert keyed by the old project would commit after the move's

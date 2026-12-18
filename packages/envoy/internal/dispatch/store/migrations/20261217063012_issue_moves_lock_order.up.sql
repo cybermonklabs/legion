@@ -3,8 +3,8 @@
 --
 -- Each key trigger reads its issue `for key share` (20261217062945), so a writer of a keyed table
 -- takes that table's ROW EXCLUSIVE lock and then an issue row's KEY SHARE. A move takes the issue
--- row's FOR UPDATE lock (it writes project_key, a column of the unique index issues (key,
--- project_key)) and then, through issues_rekey_children (20261217063010), the ROW EXCLUSIVE lock of
+-- row's FOR UPDATE lock (it writes project_key, a column of main's unique index issues
+-- (project_key, number)) and then, through issues_rekey_children (20261217063010), the ROW EXCLUSIVE lock of
 -- each table it re-keys: the opposite order. A writer that holds a table lock conflicting with ROW
 -- EXCLUSIVE while its insert waits for the issue row closes the cycle. The release before this one
 -- holds one such lock: the issue_sessions fill takes EXCLUSIVE on issue_sessions and then inserts a

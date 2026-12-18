@@ -27,10 +27,16 @@ const keyHandoffsVersion = 20261217062953
 // The store runs under production's Timeout on a fake clock, as
 // TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks does: the migration sets its
 // own 500 ms, and the runner's pause before its next attempt runs on the store's clock, which the
-// test moves past once the runner has armed it (movePastThePause) and the write has committed.
+// test moves past once the runner has armed it and the write has committed. The wait for that
+// pause also watches the runner's result (movePastThePauseOrFail): a runner that returned first,
+// with an error it does not retry, fails the test at once.
 //
-// Control: the handoffs key migration without its `set local lock_timeout = '500ms'` fails it, the
-// write's update or the run answering 40P01.
+// Control: the handoffs key migration without its `set local lock_timeout = '500ms'` fails it in
+// seconds. Postgres runs its deadlock check in the backend that began to wait first, the
+// migration's, about 1 s after it began, and aborts it with 40P01 once the write's update has
+// closed the cycle; the runner returns that error, and the wait for the pause fails naming it. Where
+// the write's update comes after the migration's check, the write's own check aborts it instead, and
+// the test fails at that update.
 func TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when the handoffs key migration gives up its first attempt.
 	ctx := context.Background()
@@ -62,7 +68,7 @@ func TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks(t *tes
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the handoff write: %v", err)
 	}
-	movePastThePause(t, fake, 1)
+	movePastThePauseOrFail(t, fake, 1, migrated)
 	if err := testwait.Receive(t, "the runner to return once the handoff write ended", migrated); err != nil {
 		t.Fatalf("the runner should have applied the handoffs key migration on a later attempt once the handoff write ended, got: %v", err)
 	}
