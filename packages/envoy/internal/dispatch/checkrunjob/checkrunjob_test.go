@@ -1,6 +1,5 @@
 package checkrunjob
 
-//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile, TestAStripOfEveryNameFailsTheAloneRow and TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
 
 import (
@@ -51,25 +50,49 @@ func repositoryFile(t *testing.T, path string) []byte {
 	return content
 }
 
-// envoyGoJobs is the jobs of the repository's own .github/workflows/ci-job-envoy-go.yaml, read
-// from the repository root: its one matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and
-// `envoy-go (alone share)` is one of its jobs with no matrix. No matrix job named plainly or job
-// with no matrix named `envoy-go` may be present. It fails the test, naming the file, where the
-// file no longer holds what the rows lean on.
+// envoyGoFile is a called workflow file of the shape of the native Go job file ci.yaml once called:
+// its one matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and `envoy-go (alone share)` and
+// `envoy-go (natslive share)` are jobs with no matrix. No matrix job named plainly or job with no
+// matrix named `envoy-go` is in it.
+const envoyGoFile = `name: envoy-go
+on:
+  workflow_call:
+jobs:
+  envoy-go-legs:
+    name: envoy-go (leg ${{ matrix.leg }})
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test ./...
+  alone:
+    name: envoy-go (alone share)
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test ./...
+  natslive:
+    name: envoy-go (natslive share)
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test ./...
+`
+
+// envoyGoJobs is the jobs of envoyGoFile. It fails the test where the file does not read as the
+// rows lean on.
 func envoyGoJobs(t *testing.T) Jobs {
 	t.Helper()
-	const path = ".github/workflows/ci-job-envoy-go.yaml"
-	jobs := ReadJobs(repositoryFile(t, path))
+	jobs := ReadJobs([]byte(envoyGoFile))
 	if jobs.Problem != "" || !slices.Equal(jobs.MatrixExpressions, []string{"envoy-go (leg ${{ matrix.leg }})"}) || len(jobs.Matrix) != 0 ||
 		!slices.Contains(jobs.Plain, "envoy-go (alone share)") || slices.Contains(jobs.Plain, "envoy-go") {
-		t.Fatalf("%s reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), no matrix jobs named plainly, and envoy-go (alone share) and no envoy-go among its jobs with no matrix", path, jobs)
+		t.Fatalf("envoyGoFile reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), no matrix jobs named plainly, and envoy-go (alone share) and no envoy-go among its jobs with no matrix", jobs)
 	}
 	return jobs
 }
 
-// envoyGoRows are R5's examples over ci-job-envoy-go.yaml (Verification's c-r-signin), the name
-// of its leg in large-pr-lanes.yaml's run, where `approval` calls ci.yaml and ci.yaml's job
-// `envoy-go` calls the file, and names in parentheses that no matrix job of the file makes.
+// envoyGoRows are R5's examples over envoyGoFile (Verification's c-r-signin), the name of its leg
+// in large-pr-lanes.yaml's run, where `approval` calls ci.yaml and ci.yaml's job `envoy-go` calls
+// the file, and names in parentheses that no matrix job of the file makes.
 var envoyGoRows = []row{
 	{"envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
 	{"envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
@@ -81,7 +104,7 @@ var envoyGoRows = []row{
 	{"envoy-go / envoy-go", ""},
 }
 
-// R5's three steps over the repository's own ci-job-envoy-go.yaml: a leg of the matrix job named
+// R5's three steps over envoyGoFile: a leg of the matrix job named
 // by an expression maps to the job without its leg, a job with no matrix whose name ends in
 // parentheses maps to itself, a calling chain of two jobs is kept whole before the job's own name,
 // and a name in parentheses that no matrix job of the file makes maps to no job.
@@ -635,12 +658,13 @@ func TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression(t *testing.T) {
 	}
 }
 
-// ciYamlRows are Verification's names of ci.yaml's own jobs.
+// ciYamlRows are names of ci.yaml's own jobs: two with no matrix and no name, and a leg of each of
+// two matrix jobs with no name, which maps to the job.
 var ciYamlRows = []row{
-	{"changes", "changes"},
-	{"priority-conflicts", "priority-conflicts"},
-	{"changelog-fragments", "changelog-fragments"},
-	{"cancel-started", "cancel-started"},
+	{"targets", "targets"},
+	{"daily-report", "daily-report"},
+	{"test-arm64 (2)", "test-arm64"},
+	{"test-x86_64 (7)", "test-x86_64"},
 }
 
 // A file that does not read as a workflow file maps every name to no job, and says why.
@@ -673,8 +697,8 @@ jobs:
     uses: ./.github/workflows/ci.yaml
 `
 
-// JobOfCalled over largePRLanes, whose job approval calls ci.yaml, and ci-job-envoy-go.yaml, the
-// file ci.yaml's envoy-go calls: a check run of its pull_request_review run maps as a check run of
+// JobOfCalled over largePRLanes, whose job approval calls ci.yaml, and envoyGoFile, a file
+// ci.yaml's envoy-go calls: a check run of its pull_request_review run maps as a check run of
 // a run of ci.yaml, after `approval / `, and a name that does not start so maps to no job, the
 // name of a run of ci.yaml itself among them.
 func TestJobOfCalledReadsLargePRLanes(t *testing.T) {

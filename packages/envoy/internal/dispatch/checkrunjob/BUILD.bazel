@@ -13,7 +13,6 @@ go_test(
     srcs = ["checkrunjob_test.go"],
     data = [
         "//:.github/workflows/ci.yaml",  # keep
-        "//:.github/workflows/ci-job-envoy-go.yaml",  # keep
     ],
     embed = [":checkrunjob"],
 )

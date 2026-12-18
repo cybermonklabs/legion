@@ -3,7 +3,7 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-The jobs of `ci.yaml` that run their Go tests natively, `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) and `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), run it as their last step.
+The legs of `ci.yaml`'s Bazel test jobs, `test-arm64`, `test-x86_64` and `test-browser`, run it as their last step.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
