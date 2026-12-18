@@ -113,18 +113,32 @@ type windowTestGitHub struct {
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
-	failListOf    string       // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool         // The list refuses its first node's stack fields.
-	directRefused bool         // GitHub refuses every direct read as a whole
-	omitDirect    map[int]bool // omit the alias entirely, without a GraphQL error
-	beforeQuery   func()
-	beforeQueue   func()
-	beforeDirect  func() // called before the fake answers a direct read, outside its lock
-	beforeREST    func() // called before the fake answers a head read, outside its lock
-	queue         []any  // the merge queue's entries; none when nil
-	directReads   int
-	queueReads    int  // reads of the merge queue
-	queueRefused  bool // GitHub refuses every read of the merge queue
+	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused  bool   // The list refuses its first node's stack fields.
+	directRefused bool   // GitHub refuses every direct read as a whole
+	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
+	// before it answers the rest.
+	refuseDirectReads int
+	// approvalCheckRefused refuses the approval check fields of the list's first node.
+	approvalCheckRefused bool
+	// refuseInternal has the refusal of a page of reviews (reviewsRefused), of a stack
+	// (stackRefused) and of an approval check (approvalCheckRefused) answer INTERNAL, with
+	// internal's message, in place of FORBIDDEN.
+	refuseInternal bool
+	// nodeRefused is, by number, the field of that pull request GitHub refuses, INTERNAL with
+	// internal's message, in its node of the list and in its alias of a direct read. GitHub nulls
+	// the nearest field its schema lets be null: a field held non-null, such as mergeable, nulls the
+	// pull request, and latestOpinionatedReviews nulls itself alone.
+	nodeRefused  map[int]string
+	omitDirect   map[int]bool // omit the alias entirely, without a GraphQL error
+	beforeQuery  func()
+	beforeQueue  func()
+	beforeDirect func() // called before the fake answers a direct read, outside its lock
+	beforeREST   func() // called before the fake answers a head read, outside its lock
+	queue        []any  // the merge queue's entries; none when nil
+	directReads  int
+	queueReads   int  // reads of the merge queue
+	queueRefused bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
@@ -171,6 +185,28 @@ func (g *windowTestGitHub) internal() string {
 		return "Something went wrong while executing your query."
 	}
 	return "Something went wrong while executing your query. Please include `" + g.requestID + "` when reporting this issue."
+}
+
+// refusal is the fake's refusal of a part of a read at path, FORBIDDEN unless refuseInternal. The
+// caller holds mu.
+func (g *windowTestGitHub) refusal(path ...any) map[string]any {
+	if g.refuseInternal {
+		return map[string]any{"type": "INTERNAL", "message": g.internal(), "path": path}
+	}
+	return map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path}
+}
+
+// refuseNode answers pull, a node of a read at path, as GitHub answers it where it refuses field
+// of it (nodeRefused): null where the schema holds field non-null, else pull with field null, and
+// the error. The caller holds mu.
+func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ...any) (any, map[string]any) {
+	refusal := map[string]any{"type": "INTERNAL", "message": g.internal(), "path": append(path, field)}
+	if field != "latestOpinionatedReviews" {
+		return nil, refusal
+	}
+	refused := maps.Clone(pull)
+	refused[field] = nil
+	return refused, refusal
 }
 
 // restReadCount sums the requests recorded by the fake. The caller holds mu.
@@ -290,7 +326,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
-			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
 			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
 			state.reviewPages++
@@ -318,20 +354,38 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)
+				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
+					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
+					if refused != nil {
+						// The window reads the number of a node GitHub answers, its reviews refused.
+						state.initialReads[number]++
+					}
+					nodes[i], errs = refused, append(errs, refusal)
+					continue
+				}
 				if number, read := windowListRead(node); read {
 					state.initialReads[number]++
 				}
 				nodes[i] = node
 			}
-			if state.stackRefused && len(nodes) > 0 {
+			if state.stackRefused && len(nodes) > 0 && nodes[0] != nil {
 				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
-				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"repository", "pullRequests", "nodes", 0, "stack"}})
+				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "stack"))
+			}
+			if state.approvalCheckRefused && len(nodes) > 0 && nodes[0] != nil {
+				refused := maps.Clone(nodes[0].(map[string]any))
+				refused["approvalCheck"] = nil
+				nodes[0] = refused
+				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
-		case state.directRefused:
+		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
+			if !state.directRefused {
+				state.refuseDirectReads--
+			}
 			state.directReads++
 			for _, n := range windowAliasNumbers(body.Variables) {
 				state.initialReads[n]++
@@ -345,6 +399,15 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				state.initialReads[n]++
 				alias := fmt.Sprintf("p%d", i)
 				if state.omitDirect[n] {
+					continue
+				}
+				if field := state.nodeRefused[n]; field != "" {
+					pull := state.direct[n]
+					if pull == nil {
+						pull = windowTestPull(n, "main")
+					}
+					refused, refusal := state.refuseNode(windowWritersPull(body.Query, pull, state.readers), field, "repository", alias)
+					repository[alias], errs = refused, append(errs, refusal)
 					continue
 				}
 				if pull, found := state.direct[n]; found {

@@ -501,7 +501,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 	}
 	if direct := asks.with(approvals); len(direct) > 0 {
 		err := r.readDirect(ctx, repo, direct, cost)
-		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, err, cost); answerErr != nil {
+		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, cost); answerErr != nil {
 			errs = append(errs, fmt.Errorf("merge window approval check reads %s: %w", repo.full, answerErr))
 		}
 		if err != nil && failed("approvals", err) {
@@ -569,37 +569,44 @@ func (r *WindowReconcile) approvalCheckAsks(ctx context.Context, repo string) (w
 // holds the ask the refresh took, and marks the approval check of each such row unread
 // (mergewindow.UnreadApprovalCheck): the refresh's write of each open pull request it read has
 // ended that pull request's ask already (writePull), so an ask still as the refresh took it is
-// one no read of an open pull request answered: the read failed (readErr) or was cut short, or
-// GitHub answered no pull request or a closed one. The mark keeps the check unread, with the
-// read's failure or that answer as its cause, until a read answers it (windowApprovalCheck), and
-// the complete pass reads it (readRetained) rather than each wake. A
+// one no read of an open pull request answered: its read failed or was cut short, or GitHub
+// answered no pull request or a closed one. The mark keeps the check unread until a read answers
+// it (windowApprovalCheck), and the complete pass reads it (readRetained) rather than each wake.
+// Its cause is that pull request's own: the answer or failure the read left its reviews unread
+// for, which the direct read records of each pull request it does not write (cost), else that
+// GitHub answered no open pull request for it; never another pull request's failure. A
 // settlement that asked again during the read, or an event that fenced the read off and stamped
 // the ask again (writePull), keeps its ask due and gets no mark. It writes on a context of its
 // own, as markReviewsUnread does, so a read cut short by its deadline still ends the asks it took
 // and asks nothing more, and it leaves updated_at as it is: the mark is no read of the pull
 // request.
-func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo string, asks windowApprovalCheckAsks, readErr error, cost *windowPassCost) error {
+func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo string, asks windowApprovalCheckAsks, cost *windowPassCost) error {
 	if len(asks.numbers) == 0 {
 		return nil
 	}
-	cause := "GitHub answered no open pull request for it"
-	if readErr != nil {
-		cause = fmt.Sprintf("the read of it failed: %v", readErr)
+	causes := make(map[int]string, len(asks.numbers))
+	stored := make([]string, len(asks.numbers))
+	for i, number := range asks.numbers {
+		causes[number] = "GitHub answered no open pull request for it"
+		if failure := cost.unread[windowPull{repo, number}][mergewindow.UnreadReviews]; failure != "" {
+			causes[number] = "the read of it failed: " + failure
+		}
+		stored[i] = windowStoredCause(causes[number])
 	}
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	rows, err := r.pool.Query(writeCtx, `
-		update pull_request_window_facts f set approval_check_asked_at = null, `+unreadSetOf("f.", "$4", "$5", "$6")+`
-		from unnest($2::integer[], $3::timestamptz[]) as asked(number, at)
+		update pull_request_window_facts f set approval_check_asked_at = null, `+unreadSetOf("f.", "$4", "$5", "jsonb_build_object($6::text, asked.cause)")+`
+		from unnest($2::integer[], $3::timestamptz[], $7::text[]) as asked(number, at, cause)
 		where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at
 		returning f.number`,
-		repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames(), windowCauses(cause, mergewindow.UnreadApprovalCheck))
+		repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames(), mergewindow.UnreadApprovalCheck, stored)
 	if err != nil {
 		return err
 	}
 	marked, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	for _, number := range marked {
-		cost.leftUnread(repo, number, cause, mergewindow.UnreadApprovalCheck)
+		cost.leftUnread(repo, number, causes[number], mergewindow.UnreadApprovalCheck)
 	}
 	return err
 }
@@ -1044,7 +1051,9 @@ type windowStack struct {
 // UNKNOWN, "" where the answer holds none. ApprovalCheck is its answer to
 // windowApprovalCheckSelection, nil where the read asked none or GitHub answered null, and
 // ApprovalCheckUnread is set when GitHub refused a part of it (acceptWindowErrors). Causes is, by
-// the name of each fact this read left unread (leave), the answer that left it so.
+// the name of each fact this read left unread (leave), the answer that left it so. Refused is
+// GitHub's answer where it refused another part of this pull request in the list
+// (acceptWindowErrors): the node is no read of it, and nothing else of it is read.
 type windowGitHubPull struct {
 	Number              int                        `json:"number"`
 	State               string                     `json:"state"`
@@ -1062,6 +1071,7 @@ type windowGitHubPull struct {
 	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
 	ApprovalCheckUnread bool                       `json:"-"`
 	Causes              map[string]string          `json:"-"`
+	Refused             string                     `json:"-"`
 }
 
 // approved is whether p holds an opinionated approval at any commit.
@@ -1088,8 +1098,8 @@ type windowOpenRead struct {
 }
 
 // windowDirectRead is a direct read's answer: the repository's name as GitHub spells it, and each
-// aliased pull request, nil where GitHub answered null, with GitHub's answer for it in refusals
-// (acceptWindowErrors).
+// aliased pull request, nil where GitHub answered null, with GitHub's answer for it in refusals,
+// and the error of each pull request GitHub refused a part of in failures (acceptWindowErrors).
 type windowDirectRead struct {
 	Repository *windowDirectRepository `json:"repository"`
 }
@@ -1098,6 +1108,7 @@ type windowDirectRepository struct {
 	NameWithOwner string
 	Pulls         map[string]*windowGitHubPull
 	refusals      map[string]string
+	failures      map[string]error
 }
 
 // UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
@@ -1133,11 +1144,14 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // A pull request whose read fails does not stop the list: readPull has recorded what it could of
 // it, its reviews unread where a page of them failed, and readOpen reads and records every pull
 // request listed after it, so one that fails on every pass hides none of them from the window.
-// Once the list is read, readOpen answers each such failure, joined, beside the numbers, and the
-// pass fails. A rate limit or the end of the read's context stops the list at the pull request
-// whose read met it, since every read after it would meet it too, and a page of the list that
-// fails stops it there, answering no numbers; either answers the failures before it first, then
-// its own.
+// A node GitHub refused a part of (Refused, acceptWindowErrors) is no read of its pull request,
+// and does not stop the list either: where GitHub names its number, its state and reviews are
+// marked unread with GitHub's answer (markUnread), and it is among the numbers answered, so the
+// pass reads it no further. Once the list is read, readOpen answers each such failure, joined,
+// beside the numbers, and the pass fails. A rate limit or the end of the read's context stops the
+// list at the pull request whose read met it, since every read after it would meet it too, and a
+// page of the list that fails stops it there, answering no numbers; either answers the failures
+// before it first, then its own.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
 	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
 	seen = map[int]bool{}
@@ -1166,6 +1180,21 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 		}
 		pulls := data.Repository.PullRequests
 		for _, pull := range pulls.Nodes {
+			if pull.Refused != "" {
+				if pull.Number <= 0 {
+					failed = append(failed, fmt.Errorf("the list's read of a pull request: %s", pull.Refused))
+					continue
+				}
+				failed = append(failed, fmt.Errorf("the list's read of #%d: %s", pull.Number, pull.Refused))
+				seen[pull.Number] = true
+				marked, err := r.markUnread(ctx, answered, pull.Number, started, pull.Refused, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				if err != nil {
+					failed = append(failed, err)
+				} else if marked {
+					cost.leftUnread(answered.full, pull.Number, pull.Refused, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				}
+				continue
+			}
 			if pull.Number <= 0 {
 				return nil, errors.New("the open pull request list returned a node that is no pull request")
 			}
@@ -1263,15 +1292,18 @@ const windowRetainedCheckArms = `
 // reconcile's selection (WindowReconcile.selection) beside the repository's nameWithOwner, and
 // records each pull request GitHub answers (readPull) under that name, which the listener keys its
 // CI records by. A pull request GitHub answers null for has its state and reviews marked unread,
-// with GitHub's answer for it, unless an event reached its row since the read began (markUnread).
-// A pull request whose read fails has its reviews unread, with that failure, and the read goes on
-// to the next one, as readOpen goes on down the list, so one that fails on every pass keeps no
-// other unread; the failures come back joined. A query that fails whole, a rate limit, the end of
-// ctx, a failed mark or an answer of another pull request stops the read there and marks unread
-// the reviews of every number this read did not write, the rest of its batch and every later batch
-// included, with that error (markReviewsUnread): what it would have read is unknown, never an
-// answer that no writer approved. A pull request written before the error keeps what its
-// writers-only read returned.
+// with GitHub's answer for it, unless an event reached its row since the read began (markUnread),
+// and so has one GitHub refused a part of other than its stack or its approval check
+// (acceptWindowErrors), whose refusal is a failure of the read. A pull request whose read fails
+// has its reviews unread, with that failure (readPull), and the read goes on to the next one, as
+// readOpen goes on down the list, so one that fails on every pass keeps no other unread; the
+// failures come back joined. A query GitHub refuses whole, or answers with no repository or
+// another one, marks unread the reviews of its own batch, with that error, and the read goes on to
+// the next batch. A rate limit, the end of ctx, a failed mark or an answer of another pull request
+// stops the read there and marks unread the reviews of every number this read did not write, the
+// rest of its batch and every later batch included, with that error (markReviewsUnread): what it
+// would have read is unknown, never an answer that no writer approved. A pull request written
+// before the error keeps what its writers-only read returned.
 func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
 	const perQuery = 20
 	var failed []error
@@ -1295,17 +1327,27 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			answered, err = repo.spelledAs(data.Repository.NameWithOwner)
 		}
 		if err != nil {
-			return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start:]...))...)
+			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start:]...))...)
+			}
+			failed = append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), batch...))
+			continue
 		}
 		for i, number := range batch {
 			rest := numbers[start+i+1:]
 			alias := "p" + strconv.Itoa(i)
 			pull := data.Repository.Pulls[alias]
 			if pull == nil {
+				if failure := data.Repository.failures[alias]; failure != nil {
+					failed = append(failed, fmt.Errorf("the direct read of #%d: %w", number, failure))
+				}
 				cause := cmp.Or(data.Repository.refusals[alias], "GitHub answered no pull request")
-				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
-				if err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState, mergewindow.UnreadReviews); err != nil {
+				marked, err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				if err != nil {
 					return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), numbers[start+i:]...))...)
+				}
+				if marked {
+					cost.leftUnread(repo.full, number, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
 				}
 				continue
 			}
@@ -1313,16 +1355,11 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
 				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start+i:]...))...)
 			}
-			wrote, err := r.readPull(ctx, answered, *pull, started, cost)
-			if err == nil {
-				continue
-			}
-			failed = append(failed, err)
-			if !wrote {
-				failed = append(failed, r.markReviewsUnread(ctx, repo, cost, err.Error(), number))
-			}
-			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-				return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), rest...))...)
+			if _, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
+				failed = append(failed, err)
+				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+					return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), rest...))...)
+				}
 			}
 		}
 	}
@@ -1374,9 +1411,11 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // event that reached the row since started, except that a query of its reviews that fails also
 // marks the reviews unread over it (markReviewsUnread). That failure is the first error
 // readPull returns, after these writes, and no checks are read after it; each other case of
-// reviews unread returns none, so the read goes on to the next pull request. Each fact of an open
-// pull request this read leaves unread, its stack and its approval check included, goes into the
-// pass's WARN line with its cause (windowPassCost.leftUnread). The head row is
+// reviews unread returns none, so the read goes on to the next pull request. A write of the facts
+// that fails marks the reviews of an open pull request unread, with that failure, since nothing of
+// the read stands. Each fact of an open pull request the write left unread, its stack and its
+// approval check included, goes into the pass's WARN line with its cause
+// (windowPassCost.leftUnread); a write an event fenced off leaves none so. The head row is
 // written or repaired after a failure (headRow) only while the read's context is live, the failure
 // is no rate limit and the write of the facts did not fail: headRow writes a missing row only from
 // a GitHub read of the pull request, so once the read's context ended or a rate limit ended the
@@ -1433,11 +1472,6 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 			p.leave(mergewindow.UnreadApprovalCheck, unread)
 		}
 	}
-	if open {
-		for fact, cause := range p.Causes {
-			cost.leftUnread(repo.full, p.Number, cause, fact)
-		}
-	}
 	writeCtx := ctx
 	if p.ReviewsUnread {
 		var cancel context.CancelFunc
@@ -1445,6 +1479,11 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		defer cancel()
 	}
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
+	if open && wrote {
+		for fact, cause := range p.Causes {
+			cost.leftUnread(repo.full, p.Number, cause, fact)
+		}
+	}
 	if failed != nil {
 		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, cost, p.Causes[mergewindow.UnreadReviews], p.Number)}
 		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil && ctx.Err() == nil {
@@ -1453,6 +1492,10 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		return wrote, errors.Join(errs...)
 	}
 	if err != nil {
+		// Nothing of the read stands, so what it would have read of the reviews is unknown.
+		if open {
+			err = errors.Join(err, r.markReviewsUnread(ctx, repo, cost, err.Error(), p.Number))
+		}
 		return wrote, err
 	}
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
@@ -1499,7 +1542,10 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // A read that did not reach the end of an open pull request's reviews (ReviewsUnread) leaves its
 // review rows as they were and marks its reviews unread, and writes its head and facts as any
 // other read does. Each fact the write marks unread keeps the answer that left it so (p.Causes,
-// unread_causes), and each fact it clears loses its answer.
+// unread_causes), and each fact it clears loses its answer. It takes the state of an open pull
+// request from unread only where an open head row holds the head this read answered: else the
+// head row's repair, after this write, decides the state (headRow), and a failed repair's reason
+// stays beside the state in this write, so no reader between the two sees the state without it.
 //
 // A read that answers the pull request closed or merged also records the head it answered that
 // at (closed_head), in the same fenced write, which keeps the pull request out of every chain
@@ -1546,12 +1592,14 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	// A row this read inserted is its own; an existing one must predate the read.
-	var older, queueBaseChanged bool
+	var older, queueBaseChanged, headApart bool
 	if err := tx.QueryRow(ctx, `
 		select updated_at < $3,
-			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4
+			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4,
+			not exists (select from pull_request_heads h
+				where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $5)
 		from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started, p.BaseRef).Scan(&older, &queueBaseChanged); err != nil {
+		repo.full, p.Number, started, p.BaseRef, p.Head).Scan(&older, &queueBaseChanged, &headApart); err != nil {
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
@@ -1592,7 +1640,10 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	keepStack := !open || p.StackUnread
 	// The base can be read even when GitHub refuses the stack field.
 	refreshQueue := queueBaseChanged && open && p.BaseRef != ""
-	add, clear := windowNames(), windowNames(mergewindow.UnreadState)
+	add, clear := windowNames(), windowNames()
+	if !open || !headApart {
+		clear = append(clear, mergewindow.UnreadState)
+	}
 	if reviewsRead {
 		clear = append(clear, mergewindow.UnreadReviews)
 	} else {
@@ -1703,22 +1754,28 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 //     disagree with, which is an answer GitHub refused a part of (acceptWindowErrors), not an
 //     answer about the row.
 //
-// A rate limit ends the repository's read (Pass); any other failure is logged. The next pass
-// tries an open pull request again, since the list or the direct read returns it again. A pull
-// request this read answered closed or merged is not read again: its reviews went with this
+// A rate limit ends the repository's read (Pass). Any other failure of the repair of an open pull
+// request's row, while the row and the facts this read wrote hold different heads, marks the
+// state unread with that failure as its reason, and that pull request's next read writes its
+// facts with the state and its reason as they are (writePull), so the reason stands until a repair
+// succeeds or the head row agrees with a read, either of which takes the state and its reason
+// from unread; the same failure on a later pass writes nothing. Any other failure is logged. The
+// next pass tries an open pull request again, since the list or the direct read returns it again.
+// A pull request this read answered closed or merged is not read again: its reviews went with this
 // read. So a read that leaves its open row as it is (refused, a 404, a server error) or writes it
 // open stays as it is until an event, and the window holds this read's own answer instead
 // (closed_head, writePull), which keeps the pull request out of every chain. A read that answers a
 // head other than this read's leaves the row and the facts apart, which the window reads as a
 // state it has not read whole, never as a verdict.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
-	var differs, linkOwed bool
+	var differs, linkOwed, stateUnread bool
 	err := r.pool.QueryRow(ctx, `
 		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5,
-			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
+			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2),
+			exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and $6 = any(f.unread))
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, mergewindow.UnreadState).Scan(&differs, &linkOwed, &stateUnread)
 	// An open row is stored: past the switch below, this read disagrees with it, so the read of
 	// the pull request that follows repairs it rather than writing the pull request's first row.
 	stored := err == nil
@@ -1731,7 +1788,12 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		return err
 	case !wrote || linkOwed:
 		return nil
-	case open && (!differs || p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
+	case open && (p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
+		return nil
+	case open && !differs:
+		if stateUnread {
+			return r.answerState(ctx, repo, p.Number)
+		}
 		return nil
 	}
 	started, err := r.windowClock(ctx)
@@ -1746,17 +1808,28 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
-			tag, markErr := r.pool.Exec(writeCtx, `
-				update pull_request_window_facts f set `+unreadSetOf("f.", "$5", "'{}'", "$6")+`
-				where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.updated_at < $4
-					and not exists (
-						select from pull_request_heads h where lower(h.repo) = lower(f.repo)
-							and h.number = f.number and h.state = 'open' and h.head_sha = f.head_sha)`,
-				repo.full, p.Number, p.Head, started, windowNames(mergewindow.UnreadState), windowCauses(cause, mergewindow.UnreadState))
+			// The facts this read wrote and the head row still hold different heads: the state
+			// takes this failure as its reason, and keeps one it holds already as it is, so the
+			// same failure on each pass writes nothing.
+			markErr := r.pool.QueryRow(writeCtx, `
+				with apart as (
+					select f.repo, f.number from pull_request_window_facts f
+					where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.updated_at < $4
+						and not exists (
+							select from pull_request_heads h where lower(h.repo) = lower(f.repo)
+								and h.number = f.number and h.state = 'open' and h.head_sha = f.head_sha)
+				), marked as (
+					update pull_request_window_facts f set `+unreadSetOf("f.", "$5", "'{}'", "$6")+`
+					from apart where f.repo = apart.repo and f.number = apart.number
+						and (not ($7 = any(f.unread)) or f.unread_causes->>$7 is distinct from $8)
+				)
+				select exists (select from apart)`,
+				repo.full, p.Number, p.Head, started, windowNames(mergewindow.UnreadState), windowCauses(cause, mergewindow.UnreadState),
+				mergewindow.UnreadState, windowStoredCause(cause)).Scan(&marked)
 			if markErr != nil {
 				return errors.Join(err, markErr)
 			}
-			if marked = tag.RowsAffected() != 0; marked {
+			if marked {
 				cost.leftUnread(repo.full, p.Number, cause, mergewindow.UnreadState)
 			}
 		}
@@ -1779,6 +1852,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		cost.headsWritten++
 	}
 	if open {
+		if err := r.answerState(ctx, repo, p.Number); err != nil {
+			return err
+		}
 		// The facts write can wake the window before the canonical head is readable.
 		// Wake it again only if the head row now agrees. A refused read can stamp a row
 		// without changing it.
@@ -1792,6 +1868,19 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 				and head_sha = $3 and head_ref = $4 and base_ref = $5)`,
 			repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, mergewindow.MergeWindowChannel, MergeWindowRefreshChannel)
 	}
+	return err
+}
+
+// answerState takes the state of #number's facts, and its reason, from unread, where a read of
+// it wrote its facts and its open head row agrees with that read or was repaired since: no failed
+// repair keeps the state unread then (writePull leaves the state to headRow while no open head
+// row holds the read's head). It leaves updated_at as it is: the write is no read of the pull
+// request.
+func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
+	_, err := r.pool.Exec(ctx, `
+		update pull_request_window_facts set `+unreadSet("'{}'", "$3", "null")+`
+		where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4)`,
+		repo.full, number, windowNames(mergewindow.UnreadState), mergewindow.UnreadState)
 	return err
 }
 
@@ -2149,11 +2238,11 @@ func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo,
 // rechecks nor the snapshot its fence reads. A mark that event fenced off asks for another refresh
 // while the entries name the reviews (notifyFencedReviewRead): an event that touches the row again
 // fences that read too, so the reads go on only while events do. A pull request with no facts row
-// is left as it is, and asks for nothing.
-func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) error {
+// is left as it is, and asks for nothing. It answers whether it marked the entries.
+func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	var older bool
@@ -2161,9 +2250,9 @@ func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, numbe
 		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
 		repo.full, number, started).Scan(&older); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil
+		return false, nil
 	case err != nil:
-		return err
+		return false, err
 	}
 	switch {
 	case older:
@@ -2174,9 +2263,9 @@ func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, numbe
 		err = notifyFencedReviewRead(ctx, tx, repo, number)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return older, tx.Commit(ctx)
 }
 
 // nextWindowCursor is the cursor of the page after page, refusing one that does not advance.
@@ -2187,58 +2276,94 @@ func nextWindowCursor(cursor *string, page windowPage) (*string, error) {
 	return new(page.EndCursor), nil
 }
 
-// acceptWindowErrors keeps a read whose errors name one pull request's part of it.
-// A refused stack field marks that pull request's stack unread, and a refused part of its approval
-// check that check (windowApprovalCheckOf), each with GitHub's answer as its cause. A direct read's
-// null pull request stays nil, with GitHub's answer for it kept, and readDirect marks it unread.
-// Any other error refuses the read.
+// acceptWindowErrors keeps a read whose errors name one pull request's part of it, so GitHub's
+// refusal of one pull request leaves the others read. A refused stack field marks that pull
+// request's stack unread, and a refused part of its approval check that check
+// (windowApprovalCheckOf), each with GitHub's answer as its cause. A refusal of any other part of
+// a pull request of the list, at any depth, a node GitHub answered null for it included, keeps
+// GitHub's answer as the node's Refused, and readOpen takes the node as no read of it. A direct
+// read's null pull request stays nil, with GitHub's answer for it kept, and readDirect marks it
+// unread; so does one GitHub refused any other part of, at any depth, whose refusal is also kept
+// as a failure of the read. Any other error, one that names no pull request of the read, refuses
+// the read.
 func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 	for _, e := range errs {
-		var pull *windowGitHubPull
-		// part is the part of one pull request that the path names at i, "" for any other field.
+		// part is the field the path names at i, "" where it names none.
 		part := func(i int) string {
 			if len(e.Path) > i {
-				if field, _ := e.Path[i].(string); field == "stack" || field == "approvalCheck" {
-					return field
-				}
+				field, _ := e.Path[i].(string)
+				return field
 			}
 			return ""
 		}
+		var pull *windowGitHubPull
 		var refused string
 		switch data := dest.(type) {
 		case *windowOpenRead:
-			if len(e.Path) >= 5 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" &&
+			if len(e.Path) >= 4 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" &&
 				data.Repository != nil && data.Repository.PullRequests != nil {
 				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.PullRequests.Nodes) {
 					pull, refused = &data.Repository.PullRequests.Nodes[int(i)], part(4)
 				}
+			}
+			switch {
+			case pull == nil:
+				return windowGraphQLRefusal(e)
+			case pull.Refused != "":
+				continue
+			case pull.Number <= 0 || refused != "stack" && refused != "approvalCheck":
+				pull.Refused = e.answer()
+				continue
 			}
 		case *windowDirectRead:
 			alias, ok := "", len(e.Path) >= 2 && e.Path[0] == "repository" && data.Repository != nil
 			if ok {
 				alias, ok = e.Path[1].(string)
 			}
-			if ok && len(e.Path) == 2 && data.Repository.Pulls[alias] == nil {
-				if data.Repository.refusals == nil {
-					data.Repository.refusals = map[string]string{}
-				}
-				data.Repository.refusals[alias] = e.answer()
+			if !ok {
+				return windowGraphQLRefusal(e)
+			}
+			var named bool
+			pull, named = data.Repository.Pulls[alias]
+			refused = part(2)
+			switch {
+			case data.Repository.failures[alias] != nil:
 				continue
+			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+			case len(e.Path) == 2 && pull == nil:
+				data.Repository.refuse(alias, e.answer(), nil)
+				continue
+			case named:
+				data.Repository.refuse(alias, e.answer(), windowGraphQLRefusal(e))
+				continue
+			default:
+				return windowGraphQLRefusal(e)
 			}
-			if ok {
-				pull, refused = data.Repository.Pulls[alias], part(2)
-			}
-		}
-		switch {
-		case pull == nil || refused == "":
+		default:
 			return windowGraphQLRefusal(e)
-		case refused == "stack":
+		}
+		if refused == "stack" {
 			pull.StackUnread = true
 			pull.leave(mergewindow.UnreadStack, e.answer())
-		default:
+		} else {
 			pull.ApprovalCheckUnread = true
 			pull.leave(mergewindow.UnreadApprovalCheck, e.answer())
 		}
 	}
 	return nil
+}
+
+// refuse takes the pull request of alias as null, for GitHub's answer, with failure, where it is
+// not nil, as the read's failure of it.
+func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
+	if d.refusals == nil {
+		d.refusals = map[string]string{}
+	}
+	d.Pulls[alias], d.refusals[alias] = nil, answer
+	if failure != nil {
+		if d.failures == nil {
+			d.failures = map[string]error{}
+		}
+		d.failures[alias] = failure
+	}
 }

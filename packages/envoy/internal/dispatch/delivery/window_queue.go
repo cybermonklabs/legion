@@ -65,7 +65,9 @@ const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue wit
 // A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
 // as queued or waiting for a read unread, with the failure as its cause, keeps each row's last
 // answer, and holds the repository's refreshes off (queue_retry_at) until the next complete pass
-// reads the queue, or until GitHub's own wait after a rate limit if that is later.
+// reads the queue, or until GitHub's own wait after a rate limit if that is later. A read that
+// answers takes that mark and cause off each row whose move an event recorded after the read
+// began: the move waits for the next read, and an earlier read's failure is no answer about it.
 func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
 	defer func() {
 		if err == nil {
@@ -200,6 +202,14 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			repo.full, number, head, windowNames(), windowNames(mergewindow.UnreadQueue), answered); err != nil {
 			return read, err
 		}
+	}
+	// A move an event recorded after the read began waits for the next read, and names no reason:
+	// the failure of a read before this one is no answer about it.
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_facts set `+unreadSet("'{}'", "$2", "null")+`
+		where repo = $1 and queue_request > $3 and $2::text[] && unread`,
+		repo.full, windowNames(mergewindow.UnreadQueue), answered); err != nil {
+		return read, err
 	}
 	// The rows no entry names: out of the queue when every entry named its pull request, each move
 	// recorded before the read answered; when one entry did not, each row held as queued has its
