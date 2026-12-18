@@ -1,5 +1,210 @@
 # Envoy diagnostic scripts
 
+## audit-check.sh
+
+Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
+driver against the head and each declared causal control.
+Its modes are `build`, `maintenance`, `locks` and `schema`.
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh maintenance \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+```
+
+Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
+A scenario mode takes `LEGION_BASE_SHA`, the change base a CI leg exports, where `BASELINE_SHA`
+is unset.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+All path arguments are absolute.
+The full build, cross-release rows, two-command proof, long build and control runs do not run in
+an issue pod.
+CI runs the three scenario tests below in
+`//packages/envoy/cmd/cipherd:cipherd_audit_scenarios_test`, outside the Bazel sandbox, with the
+host go, the checkout's git history and network access, against the Postgres the target starts.
+It runs on merge groups and the daily run, never on a pull request (`merge-group-placement`).
+`//packages/envoy/cmd/cipherd:cipherd_multiprocess_test` runs the package's other multiprocess
+tests in the sandbox and skips these three.
+Both targets take the three names from one list in `packages/envoy/cmd/cipherd/BUILD.bazel`.
+`build --broker-only` builds the broker and agent-secrets without a driver or controls.
+
+`maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
+that builds pending `0061`/`0062` under `8330002`, rechecks their recorded state under that key,
+and leaves a pending timestamped concurrent-index file unexecuted and unrecorded, a failed or interrupted
+build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
+serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
+real grant-log work-pool saturation and connection hooks, work redial after a
+password-authenticated role's token changes (the first token refused with 28P01 on the work
+pool's route, each of two held new work backends minting and signing in with the changed one),
+two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner
+hold does, and keeps it until a monitor sample reads the build with its
+`pg_stat_progress_create_index` row.
+Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after
+health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
+During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
+`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace,
+and the first post-health sample without that grace, then captures every statement of another
+boot on the fully recorded database; that record must hold no advisory-lock statement on
+`8330002` in any form, and without a failure a record with no version-table statement is UNKNOWN.
+Each boot's log up to its listening line says which loader it ran: every parsing `pgmigrate.Load`
+logs `pgmigrate: parsed each non-transactional migration of the set` with its `dir` and
+`non_transactional` files, and the serving boot logs `broker: the serving boot parsed the migration
+set, since a file of the closed numbered set is pending`, naming that file in `migration`.
+`closed-set-boot-lock` fails unless the held boot's log holds both lines, the second naming `0061`
+or `0062`; `closed-set-boot-release` fails if the fully recorded boot's log holds either line, and
+a log holding neither shows `LoadBuilt` only beside the held boot's two lines, else it is UNKNOWN.
+`serving-boot-skips-concurrent` fails if its boot's log holds either line.
+A boot log with no listening line makes the loader clause UNKNOWN.
+The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061`
+build has a progress row.
+The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or
+version statement while the key is held, and none after explicit migrate records `0061`.
+Explicit migrate's record must precede its unlock.
+A version-table insert's bound version alone names its file, so an insert of `0061`'s version on
+any connection is a `0061` version statement; without a failure, an insert whose version the record
+does not hold inside a recheck, exclusion or idle-retry window makes that property UNKNOWN.
+`closed-set-builder-exclusion` runs both start orders against the predecessor.
+Each first builder's `0061` build is held database-side; the second starts after its progress row.
+Both builders' complete statement records, not samples or final index state, decide exclusion.
+In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled
+ungranted `8330002`, no open statement or transaction between tries, no cleanup of the
+in-progress INVALID index and no `0061` build after the boot's record; without a failure, no
+committed `0061` record of the boot makes it UNKNOWN.
+It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit
+transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
+The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and
+the PostgreSQL result of each try; they keep Bind parameter values only of version-table inserts.
+`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no
+granted or waiting `8330002` on any session of B's application while B retries the
+migration-runner class.
+Runner A's held build is the timestamped fixture, not a closed-set file.
+Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key,
+block on the mixed key, retain it during the long unrelated build, take it before the runner
+class, read the whole set with the parsing `Load` at boot, or never switch to it for a pending
+closed-set file; only the corresponding sampled, statement-recorded or logged cause catches each
+control.
+During the long timestamped build, the predecessor's boot serves within its 300-second bound while
+explicit `migrate` holds `8330002` only around the closed-set files
+(`old-boot-progress-unrelated-build`).
+The predecessor is the `BASELINE_SHA` broker the release builder makes; its own `0061`/`0062` must
+match head's byte for byte, and its build stamp must name that commit.
+The previous serving broker starts once the builder's `pg_stat_progress_create_index` row shows
+the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the
+route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or
+failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the
+builder's start until the concurrent statement ends, at its version record or by an end of its
+own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the
+evidence records as `statement_end`: a gap above 100 ms, a failed sample query or a monitor that
+stopped while the statement still ran is UNKNOWN.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old
+boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and
+a `55P03` other than a retried version-table step that later succeeds.
+A gap, a failed sample query or no sample of the concurrent statement makes both race properties
+UNKNOWN, even beside such a failure, so that run never catches a control.
+Beside its counts, each monitor records every gap that leaves its observation UNKNOWN, measured as
+its verdict measures it (`gaps_over_bound`, and `sample_gaps` from `closedGapRecords` over each
+closed-set property's window): a gap above 100 ms, a gap holding a failed sample with that sample's
+error, and a gap the monitor ended inside with why.
+It keeps its 16 largest by start, counts the rest and the intervals above 50 ms, and decides no
+verdict.
+A record splits its gap into tick to send, send to the server's `transaction_timestamp()`, the
+server's time from `transaction_timestamp()` to the query's last `clock_timestamp()`, and the
+return, with the residual.
+The server's time starts at `transaction_timestamp()` because PostgreSQL sets
+`statement_timestamp()` again at Execute, after Bind has waited for the plan's locks, so
+`statement_timestamp()` would put a server lock wait on the way to the server;
+`bind_to_statement_start_ms` measures that wait inside the server's time.
+A split whose connection was in a transaction before the send, whose `transaction_timestamp()` is
+more than 1 ms before the send, or whose server times run out of order keeps its values with
+`split_known` false.
+The record gives how the test container's and the PostgreSQL container's `cpu.stat`
+(`nr_throttled`, `throttled_usec`, `usage_usec`) and CPU, memory and I/O pressure totals rose over
+the gap, and the driver's GC pauses and scheduling latency; PostgreSQL reads its files with
+`pg_read_file` only when the monitor's role may, and a counter that could not be read is named
+missing with its error, never 0.
+The race's evidence holds `driver_events` (the sampled scan phase, the old broker's start, listen,
+health 200 and authenticated route, and the explicit runner's exit), and the mixed-key observation
+holds `predecessor_events`.
+`TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the server's statement, behind a lock on `broker_schema_migrations`, and before a send while busy processes use up the `cpu.max` quota, and requires a record over each stall that holds it in its own part, an UNKNOWN verdict, and no record for a run with no stall.
+The record of the wait alone shows the test container's `cpu.stat` `nr_throttled` and `throttled_usec` unchanged where that file is readable, and the record of the wait among the busy processes shows both risen, beside a rise of `throttled_usec` over the whole burn.
+On the proof's Job class (a 4-CPU quota over a 100 ms CFS period, 8 CPUs visible), 12 busy processes alone gave largest gaps of 64-65 ms, since a throttled cgroup ran again within the period; that one configuration says nothing of others, so the injected wait makes the gap and its record shows whether the throttling fell inside it.
+The busy-process case runs only where `AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA=1`, which the `route.sh` that runs the proof's Job sets, and fails there without a usable quota.
+A CI leg gives a test no such quota, and the database-skip count of `cipherd_multiprocess_test` refuses a skip, so the case is not run there.
+The disposal target is a compiled test executable of the actual command source.
+It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
+cannot hide a backend incorrectly returned to a pool.
+The disposal property also drops the answer to `8330002`'s unlock after `0061` and requires the reported error, the closed backend, and no `0062` statement or `DISCARD ALL` after it.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after
+PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
+the runner class before the connection closes.
+Every mutant gets its own compiled target from its retained source, never the head driver's Store.
+The previous serving broker is the one production runs during the roll: `build` extracts it from
+the image `testdata/audit-previous-broker-image` pins, with `crane export` where `crane` is on
+`PATH` (the CI target declares it) and else with `docker`, records the image and digest in
+`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
+Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
+
+`locks` drives each release's actual flow for all ten deployed advisory classes and proves
+`TryHold` is nonblocking on real PostgreSQL.
+The `mixed-migration` row runs the merge-base release's serving boot and the head's explicit
+`migrate` on pending closed numbered concurrent files.
+It observes repeated idle tries with no open transaction, snapshot or advisory waiter, rather than
+requiring a blocked `pg_locks` waiter.
+Explicit migrate holds the canonical `MigrationRunner()` class for its whole run and takes
+`MixedMigration()` (`8330002`) second only across each shared `0061`/`0062` check, build and record.
+Serving boot builds those two under `MixedMigration()` when still pending; both runners leave
+timestamped concurrent builds to `envoy-broker migrate`.
+The explicit runner acknowledges the compatibility unlock before unrelated index or initialization
+work, so a merge-base boot can progress while that later work runs.
+The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
+The onepassword-budget row runs each release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
+`schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+CI's change base is `.github/scripts/edited-migrations-base.sh`'s answer, which each test leg
+exports as `LEGION_BASE_SHA`; the scenario modes take it as `BASELINE_SHA`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
+This lock/schema identity is separate from the shared audit harness's pinned previous-serving
+image, whose exact digest remains in `testdata/audit-previous-broker-image`.
+
+The build records each binary's digest, flags and actual source root.
+The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
+as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does,
+and keep each symbolic link as a link.
+Head runs every required property of its mode.
+A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
+unrelated control does not repeat the 305-second observation.
+Each required named test must emit its own terminal event and every required property must
+have evidence; missing input, a skip or a package-only pass is unjudged.
+`cipherd_audit_scenarios_test` requires `TestAuditRuntimeMaintenancePrerequisite`,
+`TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
+`TestTheMergeBaseBrokerServesOnTheHeadSchema` each to pass in
+`github.com/sjawhar/envoy/cmd/cipherd`; the target reads the network and the checkout, so Bazel
+never answers it from a cached result.
+Under Bazel the evidence goes to the test's undeclared outputs, which the CI leg keeps with its
+`test.log`, unless `AUDIT_EVIDENCE` names a directory.
+An unrelated failure or an unfinished scenario cannot count as a caught control.
+The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
+not raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its
+allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new
+backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
+
+Exit codes: 0 means all required observations passed and causal controls were caught;
+1 means failure; 2 means usage; 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers against the original real test2json captures
+without a broker, database or build.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

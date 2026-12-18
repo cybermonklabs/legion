@@ -77,6 +77,9 @@ type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 	// QueryRow runs a query of one row with args; its Scan reads the row's columns into dest.
 	QueryRow(ctx context.Context, sql string, args ...any) Row
+	// LockRequestCount serializes replicas' read-and-add of the shared 1Password request count
+	// until the transaction ends. The Database owns the key so store packages name no lock.
+	LockRequestCount(ctx context.Context) error
 }
 
 // Row is one row a Tx's QueryRow answered.

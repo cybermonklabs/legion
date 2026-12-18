@@ -578,6 +578,13 @@ func noAWSEnv(t *testing.T) []string {
 // cmdtest takes the declared :cipherd instead (ENVOY_TEST_BINARIES).
 func buildBroker(t *testing.T) string {
 	t.Helper()
+	if dir := os.Getenv("AUDIT_BINARIES"); dir != "" {
+		binary := filepath.Join(dir, "broker")
+		if info, err := os.Stat(binary); err != nil || info.Mode()&0o111 == 0 {
+			t.Fatalf("AUDIT_BINARIES has no executable head broker: %v", err)
+		}
+		return binary
+	}
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})
 }
 

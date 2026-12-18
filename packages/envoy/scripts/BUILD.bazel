@@ -83,6 +83,14 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-arm64: the parser and verdict tests for audit-check.sh (captured test2json events; no
+# broker, database or build).
+harness_test(
+    name = "audit_check_test",
+    src = "audit-check.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the count test for backend-count.sh (a stub go; no Go test runs). It reads the
 # backends the counter names from the secret store's backend list.
 harness_test(
