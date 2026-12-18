@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -122,9 +123,18 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 //
 // Each line it logs is one class of statement of one pass, which the pull request's table holds,
 // and the six statements of the pass that read the most buffers.
+//
+// It is one arm of a main/head pair, so it takes the pair's one clock (farmClockEnv) and fails
+// without it: an arm that chose its own clock would settle the seed and stamp its inputs at a
+// moment of its own. It logs what makes the two arms' inputs comparable byte for byte: the clock, a
+// digest of the stored facts after the settling pass (each row less its write moment), and each
+// row of legion_observations and events each step writes, every column as text (logInputs).
 func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	// Not parallel: it reads and resets pg_stat_statements, which every statement of the instance
 	// writes, and mutates one disposable seed.
+	if os.Getenv(benchtime.DatabaseURLEnv) != "" && os.Getenv(farmClockEnv) == "" {
+		t.Fatalf("%s must name the one clock both arms of the main/head pair take, chosen once before either arm runs", farmClockEnv)
+	}
 	m := openFarmMeasurementOn(t, os.Getenv(benchtime.DatabaseURLEnv), nil)
 	pool := m.run.database.Pool
 	if _, err := pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
@@ -132,6 +142,14 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	}
 	m.measuredPass(t, "untimed seed settling pass", 0)
 	m.catchUp(t)
+	var facts string
+	var rows int
+	if err := pool.QueryRow(t.Context(), `
+		select md5(coalesce(string_agg((to_jsonb(fact) - 'updated_at')::text, E'\n' order by fact.project_key, fact.issue_key), '')), count(*)::int
+		from issue_facts fact`).Scan(&facts, &rows); err != nil {
+		t.Fatalf("digest the stored facts after the settling pass: %v", err)
+	}
+	t.Logf("input | settled issue_facts | rows=%d md5=%s (each row less updated_at)", rows, facts)
 
 	var root, issue string
 	var size int
@@ -169,7 +187,9 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 		{"the second admission pass", func() { m.moveAdmission(t) }},
 	} {
 		m.run.at = m.run.at.Add(time.Second)
+		observed, logged := m.run.head(t, `select coalesce(max(id), 0) from legion_observations`), m.run.head(t, `select coalesce(max(id), 0) from events`)
 		step.write()
+		logInputs(t, m, step.name, observed, logged)
 		if _, err := m.run.deps.Horizon.Await(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -178,5 +198,32 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 			events = 1
 		}
 		passCost(t, m, step.name, events)
+	}
+}
+
+// logInputs logs, a line each, every row of legion_observations after id observed and of events
+// after id logged, every column as text, so the log of main's arm and the head's can be compared
+// line for line: the inputs step wrote.
+func logInputs(t *testing.T, m *farmMeasurement, step string, observed, logged int64) {
+	t.Helper()
+	for _, read := range []struct{ table, query string }{
+		{"legion_observations", `select row_to_json(row)::text from (select * from legion_observations where id > $1 order by id) row`},
+		{"events", `select row_to_json(row)::text from (select * from events where id > $1 order by id) row`},
+	} {
+		after := observed
+		if read.table == "events" {
+			after = logged
+		}
+		rows, err := m.run.database.Pool.Query(t.Context(), read.query, after)
+		if err != nil {
+			t.Fatalf("read the %s rows %s wrote: %v", read.table, step, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the %s rows %s wrote: %v", read.table, step, err)
+		}
+		for _, line := range lines {
+			t.Logf("input | %s | %s | %s", step, read.table, line)
+		}
 	}
 }
