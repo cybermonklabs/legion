@@ -2464,26 +2464,56 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 // no issue carries has no entry.
 func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
+	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	return issues, err
+}
+
+// loadIssueEventPayloads reads the payload of an issue.updated on each issue of keys, which names
+// each key once, as newIssueEventPayload builds one that moves no reference: the issue as
+// loadIssues reads it, with its ancestors. It reads every issue and every chain in one statement
+// (issueEventRowsStatement), rather than a read and an ancestor walk per issue, for a write that
+// appends an event on each of many issues that no one descent links (appendRankRunEvents). A key
+// no issue carries has no entry.
+func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+	payloads := make(map[string]model.IssueEventPayload, len(keys))
+	var ancestors []string
+	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		// A root's chain is the empty array, which issueAncestors answers as [], never null.
+		payload.Ancestors = ancestors
+		if payload.Ancestors == nil {
+			payload.Ancestors = []string{}
+		}
+		payloads[issue.Key] = payload
+	}, &ancestors)
+	return payloads, err
+}
+
+// readIssueRows runs statement, issueRowsStatement or a form of it with more columns after the
+// external links, over keys, and hands each issue it answers to each, once its row is scanned, its
+// links decoded and the columns after them scanned into extra.
+func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
-		return issues, nil
+		return nil
 	}
-	rows, err := q.Query(ctx, issueRowsStatement, keys)
+	rows, err := q.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
+	var links []byte
+	columns := append([]any{&links}, extra...)
 	for rows.Next() {
-		var links []byte
-		issue, _, err := scanIssueRow(rows, &links)
+		issue, _, err := scanIssueRow(rows, columns...)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return nil, fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
+			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
 		}
-		issues[issue.Key] = issue
+		each(issue)
 	}
-	return issues, rows.Err()
+	return rows.Err()
 }
 
 // issueRowStatement reads one issue with its progress, $1 its key; scanIssueRow decodes it. It
@@ -2522,6 +2552,14 @@ func issueRowStatementAt(ctx context.Context) string {
 // form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueEventRowsStatement is issueRowsStatement with each issue's ancestors after its external
+// links, parent first up to the root (refs.IssueAncestorsTerm over the issue's parent, the one
+// ancestor walk), so a write that appends an event on each of many issues reads every payload,
+// chains included, in one statement (loadIssueEventPayloads).
+var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn+`,
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,

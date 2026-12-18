@@ -65,11 +65,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 }
 
-// probeEqualMove is a move's rollout refusal (boardrank.ProbeOlderRelease): a move between equal
-// neighbours while a live process of an earlier release serves answers 409 RANK_CONTENDED. Each
-// attempt runs it first, on a plan read outside its transaction, before a close's settlement
-// commits anything, so a refused attempt has written nothing. A plan this read cannot make
-// leaves its answer to the attempt's own plan. A write that moves nothing reads nothing.
+// probeEqualMove is the rollout refusal (boardrank.ProbeOlderRelease) of a move that closes the
+// issue: a move between equal neighbours while a live process of an earlier release serves
+// answers 409 RANK_CONTENDED. Such an attempt runs it first, on a plan read outside its
+// transaction, before the close's settlement commits anything, so a refused close has written
+// nothing. Every other attempt plans once, in its transaction (planBoardMove). A plan this read
+// cannot make leaves its answer to the attempt's own plan. A write that moves nothing reads nothing.
 func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error {
 	move := call.fields.Rank
 	if move == nil {
@@ -88,8 +89,8 @@ func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error 
 
 // planBoardMove is the first step of a move in the attempt's transaction, before any lock: where
 // the issue lands (boardrank.PlanMove), with its refusals, and for a move between equal neighbours
-// the rollout refusal again, since this plan, not probeEqualMove's earlier read, picks the equal
-// path. A write that moves nothing plans nothing (the zero Plan).
+// the rollout refusal, since this plan, not the earlier read of a close (probeEqualMove), picks
+// the equal path. A write that moves nothing plans nothing (the zero Plan).
 func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardrank.Plan, error) {
 	move := call.fields.Rank
 	if move == nil {
@@ -107,7 +108,8 @@ func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardra
 // changed is rank, its actor the move's writer and its cause the moved issue
 // (model.IssueEventCause), so it names no other issue of the run and a reader of a project the
 // writer may not see learns no more than the move's key. The writer holds each issue's owner lock
-// (boardrank.Plan.Owners).
+// (boardrank.Plan.Owners). It reads every payload, ancestors included, in one statement
+// (loadIssueEventPayloads), however many issues the run holds.
 func (s *server) appendRankRunEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, moved string, rewritten []boardrank.Position, appended []*model.Event,
 ) ([]*model.Event, error) {
@@ -118,22 +120,16 @@ func (s *server) appendRankRunEvents(
 	for i, issue := range rewritten {
 		keys[i] = issue.Key
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	payloads, err := loadIssueEventPayloads(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
 	for _, key := range keys {
-		issue, stored := issues[key]
+		payload, stored := payloads[key]
 		if !stored {
 			continue
 		}
-		ancestors, err := issueAncestors(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = []string{"rank"}
-		payload.Ancestors = ancestors
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {

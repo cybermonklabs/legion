@@ -431,15 +431,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The two fields of the write that its p0 checks judge (p0_scope.go): the issue's own priority
 	// and its parent.
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
-	if err := s.probeEqualMove(ctx, call); err != nil { // before the settlement below commits anything
-		return issueWriteResult{}, err
-	}
 	// A close that makes the issue's own priority 0, or that clears it or moves the issue so that
 	// the issue or an issue under it takes P0 from above, from a credential without p0, is refused
 	// here, on a read of the issue's priorities, before the settlement below writes the issue's
 	// document versions and asks; the checks under the owner lock decide each close this read lets
-	// through (refuseP0BeforeSettlement).
+	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
+	// an earlier release serves is refused before them too (probeEqualMove).
 	if closes {
+		if err := s.probeEqualMove(ctx, call); err != nil {
+			return issueWriteResult{}, err
+		}
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -775,6 +776,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
+	// The move's placement is read here, under every lock it took (boardrank.Allocate), and only
+	// read: a move between equal neighbours writes its run's new ranks in the write phase below.
 	var rankPlaced boardrank.Placed
 	if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
@@ -879,6 +882,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The write phase: the statements from here on run back to back.
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
+	// after them: the transaction takes its id here, in the write phase, and holds none through the
+	// document work, the advice and the link read above.
+	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 		return issueWriteResult{}, err
 	}
 	if changed {

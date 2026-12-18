@@ -3692,7 +3692,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_issues",
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
-      "List a project's issues for a roadmap or backlog pass, or with no project every project's issues in the one board order (rank, then creation time, then key), each line naming its issue's project: every issue in one project, each carrying " +
+      "List a project's issues for a roadmap or backlog pass, or, with no project, every project's issues in the one board order (rank, then creation time, then key), each line naming its project. Each issue carries " +
       "its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and " +
       "its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has " +
       "any), and route with whether it reaches anyone (a row's text names a route only when no live " +

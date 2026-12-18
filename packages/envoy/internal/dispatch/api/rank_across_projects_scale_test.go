@@ -1,8 +1,8 @@
 package api
 
-// Subtests (f) and (p) of TestRankAcrossProjects (INFRA-8196's c-rows): the plan of a page of the
-// one board order at 221,230 issues, and the one order's key term in byte order on a database
-// whose key comparison weighs punctuation last.
+// Subtests (f) and (p) of TestRankAcrossProjects: the plan of a page of the one board order at
+// 221,230 issues, and the one order's key term in byte order on a database whose key comparison
+// weighs punctuation last.
 
 import (
 	"context"

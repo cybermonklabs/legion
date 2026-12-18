@@ -58,9 +58,10 @@ var everyProject = access.VisibilityArgument(model.Viewer{All: true})
 
 // PlanMove of an issue between two neighbours of other projects that share a rank plans a move
 // between equal neighbours: the run is every issue of that rank from the second neighbour on, of
-// any project, whose owners join the writer's and whose projects' rank keys it tries; Allocate
-// then writes the run's new ranks and places the issue between its neighbours, every other issue
-// in its place.
+// any project, whose owners join the writer's and whose projects' rank keys it tries. Allocate
+// then answers the run's new ranks and writes nothing, so the writer's transaction still has no
+// id; WriteRun writes them, and the issue lands between its neighbours, every other issue in its
+// place.
 func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -83,6 +84,13 @@ func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T)
 	tx := begin(t, database)
 	placed, err := Allocate(ctx, tx, everyProject, plan)
 	if err != nil {
+		t.Fatal(err)
+	}
+	var xid *string
+	if err := tx.QueryRow(ctx, `select pg_current_xact_id_if_assigned()::text`).Scan(&xid); err != nil || xid != nil {
+		t.Fatalf("the transaction's id after Allocate: %v (%v), want none: Allocate writes nothing", xid, err)
+	}
+	if err := WriteRun(ctx, tx, placed.Rewritten); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set rank = $2 where key = $1`, "PP-1", placed.Rank); err != nil {

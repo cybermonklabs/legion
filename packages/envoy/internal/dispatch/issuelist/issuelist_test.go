@@ -1,39 +1,63 @@
 package issuelist
 
 import (
-	"strings"
+	"context"
+	"os"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Terms writes order by terms only for the order rank, which every route leaves to its listing
-// otherwise; its descending terms are its ascending terms with every direction reversed, over the
-// same expressions in the same order, so a descending page is the ascending order read backwards;
-// and the key term compares as bytes (collate "C"), as the indexes of the one order hold it.
-func TestTermsReadTheOneOrderAndReverseEveryTerm(t *testing.T) {
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+
+// Rows that Terms of the order rank orders come by rank, then by creation time where ranks tie,
+// then by key as bytes where both tie, and its descending terms read the same rows exactly
+// backwards. Every other order has no terms of its own: the listing writes it.
+func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	t.Parallel()
 	for _, keys := range []Keys{{}, {Sort: SortStatus}, {Sort: SortStatus, Descending: true}} {
 		if got := Terms(keys); got != "" || keys.Rank() {
 			t.Errorf("Terms(%+v) = %q, Rank %t; want no terms of its own", keys, got, keys.Rank())
 		}
 	}
-	split := func(terms string) (expressions, directions []string) {
-		for _, term := range strings.Split(terms, ", ") {
-			at := strings.LastIndex(term, " ")
-			expressions, directions = append(expressions, term[:at]), append(directions, term[at+1:])
+	database := storetest.Open(t)
+	read := func(keys Keys) []string {
+		t.Helper()
+		// The rows as the issues table holds them: rank in the C collation its column carries.
+		rows, err := database.Pool.Query(context.Background(), `select i.key from (
+			select rank collate "C" as rank, created_at, key from (values
+				('N', timestamptz '2026-01-01 00:00:01+00', 'AA-1'),
+				('M', timestamptz '2026-01-01 00:00:03+00', 'BB-1'),
+				('M', timestamptz '2026-01-01 00:00:02+00', 'CC-2'),
+				('M', timestamptz '2026-01-01 00:00:02+00', 'CC-10'),
+				('a', timestamptz '2026-01-01 00:00:00+00', 'DD-1'),
+				('Z', timestamptz '2026-01-01 00:00:04+00', 'EE-1')
+			) as v(rank, created_at, key)) as i
+			order by `+Terms(keys))
+		if err != nil {
+			t.Fatalf("order the rows by %q: %v", Terms(keys), err)
 		}
-		return expressions, directions
-	}
-	ascending, up := split(Terms(Keys{Sort: SortRank}))
-	descending, down := split(Terms(Keys{Sort: SortRank, Descending: true}))
-	if strings.Join(ascending, "|") != strings.Join(descending, "|") || len(ascending) != 3 {
-		t.Fatalf("ascending terms over %v, descending over %v; want the same three expressions", ascending, descending)
-	}
-	for i := range up {
-		if up[i] != "asc" || down[i] != "desc" {
-			t.Errorf("term %d reads %s ascending and %s descending; want asc and desc", i, up[i], down[i])
+		defer rows.Close()
+		var order []string
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			order = append(order, key)
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return order
 	}
-	if ascending[0] != "i.rank" || ascending[1] != "i.created_at" || ascending[2] != `i.key collate "C"` {
-		t.Errorf("the one order's terms are %v; want rank, then creation time, then the key as bytes", ascending)
+	want := []string{"CC-10", "CC-2", "BB-1", "AA-1", "EE-1", "DD-1"}
+	if got := read(Keys{Sort: SortRank}); !slices.Equal(got, want) {
+		t.Errorf("the order rank reads %v, want %v", got, want)
+	}
+	slices.Reverse(want)
+	if got := read(Keys{Sort: SortRank, Descending: true}); !slices.Equal(got, want) {
+		t.Errorf("the order rank read backwards reads %v, want %v", got, want)
 	}
 }
