@@ -59,6 +59,7 @@ func TestQueueSettingsFromFile(t *testing.T) {
 		{"groups-unrecorded", 3, "holds no read of the merge bot's groups"},
 		{"group-member-unrecorded", 3, "holds no read of pull request #11"},
 		{"other-write-in-after-window", 1, "no reading whose window starts after it and ends before the next write of the ruleset at 2026-12-20T00:00:00Z"},
+		{"first-land-group-empty", 1, "group group-1 merged at 2026-12-19T13:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
