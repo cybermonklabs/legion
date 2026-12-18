@@ -141,13 +141,14 @@ instance (T : Task) (p : PullRequestEvent) : Decidable (WorkOnMain T p) := by un
 /-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570), which doc.go:667-674 does not hold yet: where the pull request
 is settled against row's Commit, the tree does not linger and T's work is on main (`WorkOnMain`), the hold ends by
 applying T's step as work on main (R7: no more work is asked of a merged task): from the state where PullRequest is
-p's and MovedAt is t, T moves on as a report's move does, carrying row's report at the head on main (`mainHead`),
-telling Owner phase-finished and ending row's run, and its passed head is that head (`applyOnMain`). Row, and its
-Commit, stay: the held commit, on no merged head, which the close's unmerged heads read. -/
+p's and MovedAt is t, T moves on as a report's move does, carrying row's report as the record holds it, under the
+implement word (so the runner finds its row), telling Owner phase-finished and ending row's run, and its passed head is
+the head on main (`mainHead`, `applyOnMain`). Row, and its Commit, stay: the held commit, on no merged head, which the
+close's unmerged heads read. -/
 def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
   let st := applyOnMain { s := recorded s p, effects := [], «at» := t } t ti
-    { carried row with head := mainHead T p.pullRequest } (phaseFinished s T row) (rowRun s T row)
+    (carried row) (phaseFinished s T row) (rowRun s T row)
     (mainHead T p.pullRequest)
   (st.s, st.effects)
 

@@ -523,9 +523,10 @@ def mainHead (t : Task) (pr : PullRequest) : String :=
 
 /-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is on main ends by applying the
 task's step as work on main (R7: no more work is asked of a merged task, LEGION 15:49Z). The task at `ti` moves on as
-a report's move does (`carried`, `ended`, `worked`), and its passed head is the head on main (`head`). The held commit,
-on no merged head, stays in the implementer's row (`Row.commit`) and the run's end (`worked.commit`), where the loader
-reads it for the close's unmerged heads. -/
+a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
+`worked`), and its passed head is the head on main (`head`). The held commit, on no merged head, stays in the
+implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
+loader reads it for the close's unmerged heads. -/
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
     (head : String) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
@@ -556,9 +557,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
-        let head := mainHead t pr
-        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session, head,
-                                       verdict := row.verdict, summary := row.summary, body := row.report } ended worked head
+        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                       head := row.commit, verdict := row.verdict, summary := row.summary,
+                                       body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2

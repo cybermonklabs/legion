@@ -530,7 +530,7 @@ theorem onMainApplied_passedHead (s : State) (t : Core.Time) (p : PullRequestEve
   unfold PullRequestRules.onMainApplied applyOnMain
   have hids := (SettleFrame.moveOn_frame
     { s := { PullRequestRules.recorded s p with movedAt := t }, effects := [], «at» := t } ti
-    { PullRequestRules.carried row with head := mainHead T p.pullRequest } (PullRequestRules.phaseFinished s T row)
+    (PullRequestRules.carried row) (PullRequestRules.phaseFinished s T row)
     (PullRequestRules.rowRun s T row) hti hN).1.1.2.2.1
   have hlen := congrArg List.length hids
   simp only [List.length_map] at hlen
