@@ -588,13 +588,10 @@
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
 //
-// github_repository.invalidated carries repository_ids and every_repository. This release appends
-// none: its rollback target, legion-envoy-v37.0.0, knows no such type, so the delivery intake
-// withholds it (delivery's applyGitHubAuthority) and a page keeps its snippet copies until it
-// reloads. A release that appends it again does so as the system actor github-events, in the
-// transaction that applies a verified GitHub authority event naming repositories by numeric id or
-// naming every repository; a delivery applied before appends nothing, and an authorization
-// revocation appends no such event.
+// github_repository.invalidated carries repository_ids and every_repository. The delivery intake
+// appends it as the system actor github-events, in the transaction that applies a verified GitHub
+// authority event naming repositories by numeric id or naming every repository. A delivery applied
+// before appends nothing, and an authorization revocation appends no such event.
 //
 // repository_ids lists the numeric GitHub repository ids as decimal strings, the ids the snippet
 // route sends in X-Dispatch-Snippet-Repository-ID. With every_repository: true the event names
