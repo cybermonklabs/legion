@@ -120,12 +120,13 @@ const storeMigrationsDir = "../../internal/dispatch/store"
 const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
 // closedSupertags is the root's closed list of types (R21 of the parent change's specification
-// and R6 of this change's): the twenty-seven this change creates, and the one of a later change
+// and R6 of this change's): the twenty-seven this change creates, and the two of later changes
 // this tree holds. `proposed` is a value of a node's state and no type, and the role is the agent,
 // so neither is a supertag. The store holds one supertag node for each and no other. Each later
 // change that creates a kind adds it to this list in its own pull request: the change that gives
 // an issue's blocks the fields of a change request adds `conclusion`
-// (20261130044849_graph_supertags_change_request), the change that moves lenses and lens kinds
+// (20261130044849_graph_supertags_change_request), the change that holds the approved spec adds
+// `spec_node` (20261130064833_graph_supertags_spec_node), the change that moves lenses and lens kinds
 // adds `lens_kind`, the change that moves issues and their documents adds `query` and `query
 // version`, the change that moves handoffs adds `handoff`, and the root adds `priority`, `step`
 // and `plan`. The list is written here as the test's own copy, so a seed that adds or drops a name
@@ -135,7 +136,7 @@ var closedSupertags = []string{
 	"plan_task", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
-	"conclusion",
+	"conclusion", "spec_node",
 }
 
 // TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt proves that a type is data: the seed

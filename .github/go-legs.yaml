@@ -284,6 +284,7 @@ packages/envoy:
       - internal/dispatch/processes             # 23 s
       - internal/dispatch/workflowstore         # 21 s
       - internal/dispatch/events                # 17 s
+      - internal/dispatch/specstore             # 10 s (a dev box's run, not CI's)
       - internal/dispatch/access                # 9 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
