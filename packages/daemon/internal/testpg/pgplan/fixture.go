@@ -17,8 +17,9 @@ var historyClaims string
 // HistoryFixture writes historyClaims alone: the fixture's over claims of other issues and trees
 // with their done issues, and its claims of project other, for a test that seeds the live claims
 // and the issues of its own beside them, on keys below LEGION-1000 (internal/daemon's claims-read
-// tests). A test key whose tokens sort after LEGION-1099's keeps its over claims out of
-// PoisonClaims' 500 (LEGION-208, not LEGION-1 or LEGION-101).
+// tests). PoisonClaims takes only over claims of keys numbered from 1000 up, so a test's own key
+// below LEGION-1000 is never poisoned, whatever its tokens' order, and neither is a key whose
+// tokens sort after LEGION-1099's (LEGION-2000).
 var HistoryFixture = historyClaims + "analyze claims;\nanalyze issues"
 
 // liveFixture is what ClaimsFixture writes after historyClaims: its live claims and its issues
@@ -46,9 +47,10 @@ const (
 	FixtureLegion = FixtureRetired + FixtureLive
 )
 
-// PoisonClaims makes ClaimsFixture "poisoned": 500 of the over claims of other issues carry a
-// locator that names the tmux runtime and holds no tmux member, which the store's scanClaim
-// refuses, so a statement that returns one of them to Go fails, naming its token.
+// PoisonClaims makes ClaimsFixture "poisoned": 500 of the over claims of other issues, the first in
+// token order of the keys numbered from 1000 up (LEGION-1000 to LEGION-1099), carry a locator that
+// names the tmux runtime and holds no tmux member, which the store's scanClaim refuses, so a
+// statement that returns one of them to Go fails, naming its token.
 //
 //go:embed testdata/poison-claims.sql
 var PoisonClaims string
