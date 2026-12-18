@@ -13,7 +13,8 @@ import (
 )
 
 // NewMergeGroups discovers a bounded batch of head intents before returning unseen merge groups.
-// Head intent uniqueness makes simultaneous discovery by two pods harmless.
+// Head intent uniqueness makes simultaneous discovery by two pods harmless. A passed follower's
+// heads wait until its group ahead landed: only then does the follower stand first in the chain.
 func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]mergebot.MergeGroup, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -22,6 +23,8 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `select s.id, s.sha, s.members from merge_bot_stagings s
 		where s.repo=$1 and s.ended_mode='land' and `+stagingAuthoritySQL+` and s.tree_heads_recorded_at is null
+		and (s.ahead is null or exists(select 1 from merge_bot_stagings a where a.repo=s.repo and a.id=s.ahead
+		and a.ended_at is not null and a.ended_mode='land' and a.discarded_at is null and a.verdict in ('passed','lands')))
 		order by `+stagingPassedAtSQL+`,s.id limit $2 for update skip locked`, repo, limit)
 	if err != nil {
 		return nil, err
