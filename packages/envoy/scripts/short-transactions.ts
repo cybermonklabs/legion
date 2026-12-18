@@ -6723,42 +6723,6 @@ export const SITES: Site[] = [
     }),
     proof: wrote("agent"),
   },
-  // A move between equal neighbours: the second issue and an issue of the other project at its
-  // rank (equal-rank-run). The move holds its owners and the run's before its transaction begins
-  // and tries the run project's rank key inside after them; a held key rolls it back to wait for
-  // the key alone outside any transaction.
-  {
-    id: "issue-patch-equal-rank",
-    site: "boardrank.WaitKey, a move between equal neighbours whose try of its run's project's rank key met it held (PATCH /api/v1/issues/{key} with rank; boardrank.TryRankKeys, api.writeIssue)",
-    lock: "rank",
-    key: (c) => c.otherProject,
-    baseAbsent:
-      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
-    setup: ["issue", "second-issue", "equal-rank-run"],
-    request: (c) => ({
-      method: "PATCH",
-      path: `/api/v1/issues/${c.o.key}`,
-      as: "agent",
-      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
-    }),
-    proof: wrote("agent"),
-  },
-  {
-    id: "issue-patch-equal-run-owner",
-    site: "api.writeIssueAttempt's patchHold, the owner of the run issue a move between equal neighbours rewrites (PATCH /api/v1/issues/{key} with rank; holdPlanOfMove)",
-    lock: "owner",
-    key: (c) => `issue:${c.o.runKey}`,
-    baseAbsent:
-      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
-    setup: ["issue", "second-issue", "equal-rank-run"],
-    request: (c) => ({
-      method: "PATCH",
-      path: `/api/v1/issues/${c.o.key}`,
-      as: "agent",
-      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
-    }),
-    proof: wrote("agent"),
-  },
   {
     id: "issue-patch-dependencies",
     site: "api.writeIssue's patchHold, the project's dependency lock (PATCH /api/v1/issues/{key} with blocked_by)",
@@ -11026,6 +10990,43 @@ export const SITES: Site[] = [
       ),
     writer: [REPAIR_STATEMENT],
     timedLike: "window-item",
+  },
+  // A move between equal neighbours: the second issue and an issue of the other project at its
+  // rank (equal-rank-run). The move holds its owners and the run's before its transaction begins
+  // and tries the run project's rank key inside after them; a held key rolls it back to wait for
+  // the key alone outside any transaction. They stand last, so every site before them keeps its
+  // place in the table, by which the recipe's tests stage each site's waiter (baselineTransactions).
+  {
+    id: "issue-patch-equal-rank",
+    site: "boardrank.WaitKey, a move between equal neighbours whose try of its run's project's rank key met it held (PATCH /api/v1/issues/{key} with rank; boardrank.TryRankKeys, api.writeIssue)",
+    lock: "rank",
+    key: (c) => c.otherProject,
+    baseAbsent:
+      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
+    setup: ["issue", "second-issue", "equal-rank-run"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch-equal-run-owner",
+    site: "api.writeIssueAttempt's patchHold, the owner of the run issue a move between equal neighbours rewrites (PATCH /api/v1/issues/{key} with rank; holdPlanOfMove)",
+    lock: "owner",
+    key: (c) => `issue:${c.o.runKey}`,
+    baseAbsent:
+      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
+    setup: ["issue", "second-issue", "equal-rank-run"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
+    }),
+    proof: wrote("agent"),
   },
 ];
 
