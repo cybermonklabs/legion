@@ -227,6 +227,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+	reportSent := publish(t, admin, noticeReportSubject(spec.Project), reportJSON(t, "report-grant", "envoy",
+		"envoy.dead-letter.legion-capture-CAPTURE-1-architect.7", "legion-outbox:13", time.Now().UTC()))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -240,8 +242,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(reportSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, reportSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
@@ -262,6 +264,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[3], reportSent)
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
