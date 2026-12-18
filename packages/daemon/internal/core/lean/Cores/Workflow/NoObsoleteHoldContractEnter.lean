@@ -207,7 +207,7 @@ theorem CK.passAttested {x : Stepping} {ti : Nat} (h : CK x) (hm : MoveStands x 
     CK.put h rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => by
       have := TaskW.same (i := ti) (T := { U with passedHead := ph, joinedHead := jh }) hck hi
       rw [hU] at this
-      exact this rfl rfl rfl rfl rfl rfl rfl
+      exact this rfl rfl rfl rfl rfl rfl rfl rfl
   generalize hY : { x with s.tasks := putTask x.s.tasks ti { U with passedHead := ph, joinedHead := jh } } = Y at hP
   have hYt : Y.s.tasks.getD ti default = { U with passedHead := ph, joinedHead := jh } := by
     rw [← hY]; exact getD_set_self' hti
@@ -241,12 +241,13 @@ theorem CK.passAttested {x : Stepping} {ti : Nat} (h : CK x) (hm : MoveStands x 
         exact workStands_congr hMr (stands_congr rfl rfl rfl (hm hr))
       · rw [he] at hr; exact absurd hr (by show TaskDone ≠ TaskRunning; decide)
     · split
-      · exact CK.put hM rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => TaskW.idle hck hi rfl rfl (Or.inl rfl)
+      · exact CK.put hM rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => TaskW.idle hck hi rfl rfl (Or.inl ⟨rfl, rfl⟩)
       · exact hM
   · split
     · refine CK.put h rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => ?_
-      refine TaskW.idle hck hi ?_ rfl (Or.inl ?_)
+      refine TaskW.idle hck hi ?_ rfl (Or.inl ⟨?_, ?_⟩)
       · rw [hU]; try rfl
+      · rw [hU]
       · rw [hU]
     · exact h
 
@@ -273,7 +274,7 @@ theorem CK.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Step
   repeat' ck_step
   all_goals first
     | assumption
-    | exact TaskW.idle (by assumption) (by assumption) rfl (hcl (Bool.eq_false_iff.mpr (by assumption))) (Or.inl rfl)
+    | exact TaskW.idle (by assumption) (by assumption) rfl (hcl (Bool.eq_false_iff.mpr (by assumption))) (Or.inl ⟨rfl, rfl⟩)
     | exact TaskW.doneState (by rw [SettleFrame.forgetRunningAgent_tasks]; rfl) rfl (forget_fields _ _).2.2.1.symm
     | exact enterPre_put hP hPl rfl (fun _ => hcl (Bool.eq_false_iff.mpr (by assumption)))
 
@@ -359,7 +360,7 @@ theorem CK.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reas
   repeat' ck_step
   all_goals first
     | assumption
-    | exact TaskW.idle (by assumption) (by assumption) rfl rfl (Or.inl rfl)
+    | exact TaskW.idle (by assumption) (by assumption) rfl rfl (Or.inl ⟨rfl, rfl⟩)
     | exact enterPre_put hr (by rw [hf (Bool.eq_false_iff.mpr (by assumption))]; exact hti) rfl (fun _ => rfl)
 
 theorem MoveStands.evidence {x p : Stepping} {ti : Nat} (hE : EvidenceOnly x p) (hm : MoveStands x ti) :

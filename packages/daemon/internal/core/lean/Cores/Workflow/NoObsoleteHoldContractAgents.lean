@@ -57,12 +57,13 @@ the task waits for its agent with no held start, so the two are read as one: the
 start, which then fits no task waiting for its agent. -/
 theorem CK.release {y : Stepping} {i ti : Nat} {T : Task} (h : CK y) (hti : ti < y.s.tasks.length)
     (hsh : shape T = shape (y.s.tasks.getD ti default)) (hw : T.wait = "")
-    (hs : T.state = (y.s.tasks.getD ti default).state) (hid : (y.s.agentWaiters.getD i default).task = T.id) :
+    (hs : T.state = (y.s.tasks.getD ti default).state)
+    (hc : T.stopCause = (y.s.tasks.getD ti default).stopCause) (hid : (y.s.agentWaiters.getD i default).task = T.id) :
     CK { s := { (Workflow.removeAgentWait y i).s with tasks := putTask (Workflow.removeAgentWait y i).s.tasks ti T }
          effects := (Workflow.removeAgentWait y i).effects
          «at» := (Workflow.removeAgentWait y i).«at» } := by
   have hZ : CK { y with s.tasks := putTask y.s.tasks ti T } :=
-    CK.put h rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => TaskW.idle hck hi hsh hw (Or.inl hs)
+    CK.put h rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => TaskW.idle hck hi hsh hw (Or.inl ⟨hs, hc⟩)
   have hN : ((putTask y.s.tasks ti T).map (·.id)).Nodup := hZ.ids
   have hm : T ∈ putTask y.s.tasks ti T := by
     rw [putTask, List.mem_iff_getElem]
@@ -112,7 +113,7 @@ local macro "release_pass" : tactic => `(tactic| (
     have hti := SettleFrame.taskIndex_bound hf
     have hid := SettleFrame.taskIndex_found hf
     refine CK.enterReady ?_ (enterReadyPre_put hz.ids rfl hti rfl rfl)
-    exact CK.release (CK.emit hz) hti rfl rfl rfl hid.symm))
+    exact CK.release (CK.emit hz) hti rfl rfl rfl rfl hid.symm))
 
 theorem CK.agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (p : Option WorkPoint) (h : HoldContract s) :
     CK { s := (Workflow.agentAvailable s at_ g p).1, effects := (Workflow.agentAvailable s at_ g p).2, «at» := at_ } := by

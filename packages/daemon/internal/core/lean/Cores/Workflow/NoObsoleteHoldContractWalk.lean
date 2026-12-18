@@ -23,10 +23,12 @@ set_option linter.unusedSimpArgs false
 /-- A task's own parts of the contract, on a plan that attests or not: its state, its wait, the step its join is asked
 at, and that it is passed or waits for its attestation only on a plan that attests. -/
 def Good (attests : Bool) (t : Task) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+    t.state = TaskHeld) ∧
   (t.state = TaskRunning → t.wait = "" ∨ t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∧
   (t.state = TaskRunning → t.wait = WaitJoin → (stepAt t t.«at»).2 = true) ∧
-  ((t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation) → attests = true)
+  ((t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation) → attests = true) ∧
+  (t.state = TaskHeld → t.stopCause = StopOwner ∨ t.stopCause = StopLostRole)
 
 /-- The held start `w` fits the task `t`: of the current generation, at `t`'s place, and wanted by `t`'s step there. -/
 def Fits (s : State) (t : Task) (w : AgentWaiter) : Prop :=
@@ -142,7 +144,7 @@ theorem getD_mem {l : List AgentWaiter} {j : Nat} (h : j < l.length) : l.getD j 
 theorem CK.of_contract {s : State} (h : HoldContract s) (E : List Effect) (t : Core.Time) :
     CK { s, effects := E, «at» := t } where
   ids := h.ids
-  good := fun u hu => ⟨h.states u hu, h.waits u hu, h.joins u hu, h.attesting u hu⟩
+  good := fun u hu => ⟨h.states u hu, h.waits u hu, h.joins u hu, h.attesting u hu, h.stopped u hu⟩
   backed := fun u hu hr hw => by
     obtain ⟨j, hj, hj', hid, hp, -, hg, hst⟩ := h.backed u hu hr hw
     exact ⟨_, getD_mem hj, fits_of_stale h.ids hu hid hp hg hst⟩
@@ -179,7 +181,8 @@ theorem CK.contract {x : Stepping} (h : CK x) (hpos : ∀ f ∈ x.effects, 0 < f
     exact ⟨hf.2.1, hf.2.2.1, hep, hf.1, stale_of_fits h.ids hu hr hw hf⟩
   joins := fun u hu => (h.good u hu).2.2.1
   stands := h.stands
-  attesting := fun u hu => (h.good u hu).2.2.2
+  attesting := fun u hu => (h.good u hu).2.2.2.1
+  stopped := fun u hu => (h.good u hu).2.2.2.2
   merge := h.merge
   episodes := fun w hw => by
     rcases h.episodes w hw with he | he
@@ -375,14 +378,16 @@ theorem TaskW.same {x : Stepping} (h : CK x) {i : Nat} {T : Task} (hi : i < x.s.
     (h1 : T.id = (x.s.tasks.getD i default).id) (h2 : T.needs = (x.s.tasks.getD i default).needs)
     (h3 : T.line = (x.s.tasks.getD i default).line) (h4 : T.«at» = (x.s.tasks.getD i default).«at»)
     (h5 : T.state = (x.s.tasks.getD i default).state) (h6 : T.wait = (x.s.tasks.getD i default).wait)
-    (h7 : T.ownersRetro = (x.s.tasks.getD i default).ownersRetro) : TaskW x i T := by
+    (h7 : T.ownersRetro = (x.s.tasks.getD i default).ownersRetro)
+    (h8 : T.stopCause = (x.s.tasks.getD i default).stopCause) : TaskW x i T := by
   have hm := getD_mem_task hi
   unfold TaskW
-  generalize x.s.tasks.getD i default = U at hm h1 h2 h3 h4 h5 h6 h7 ⊢
+  generalize x.s.tasks.getD i default = U at hm h1 h2 h3 h4 h5 h6 h7 h8 ⊢
   have hst : stepAt T T.«at» = stepAt U U.«at» := by rw [h4]; exact stepAt_congr h3 _
   refine ⟨by unfold shape; rw [h1, h2, h3], ?_, ?_, ?_⟩
-  · obtain ⟨g1, g2, g3, g4⟩ := h.good U hm
-    refine ⟨h5 ▸ g1, fun hr => h6 ▸ g2 (h5 ▸ hr), fun hr hw => hst ▸ g3 (h5 ▸ hr) (h6 ▸ hw), fun hp => g4 ?_⟩
+  · obtain ⟨g1, g2, g3, g4, g5⟩ := h.good U hm
+    refine ⟨h5 ▸ g1, fun hr => h6 ▸ g2 (h5 ▸ hr), fun hr hw => hst ▸ g3 (h5 ▸ hr) (h6 ▸ hw), fun hp => g4 ?_,
+      fun hh => h8 ▸ g5 (h5 ▸ hh)⟩
     rw [← h5, ← h6]; exact hp
   · intro hr hw
     obtain ⟨w, hw', hf⟩ := h.backed U hm (h5 ▸ hr) (h6 ▸ hw)
@@ -395,41 +400,48 @@ theorem TaskW.same {x : Stepping} (h : CK x) {i : Nat} {T : Task} (hi : i < x.s.
     rw [hst, h1, h4]
     exact b
 
-/-- A task written waiting for nothing, in the state it had or running. -/
+/-- A task written waiting for nothing, in the state it had, with the cause it had, or running. -/
 theorem TaskW.idle {x : Stepping} (h : CK x) {i : Nat} {T : Task} (hi : i < x.s.tasks.length)
     (hsh : shape T = shape (x.s.tasks.getD i default)) (hw : T.wait = "")
-    (hs : T.state = (x.s.tasks.getD i default).state ∨ T.state = TaskRunning) : TaskW x i T := by
+    (hs : T.state = (x.s.tasks.getD i default).state ∧
+        T.stopCause = (x.s.tasks.getD i default).stopCause ∨ T.state = TaskRunning) : TaskW x i T := by
   have hm := getD_mem_task hi
-  obtain ⟨g1, -, -, g4⟩ := h.good _ hm
-  refine ⟨hsh, ⟨?_, fun _ => Or.inl hw, fun _ hj => absurd (hw.symm.trans hj) (by decide), fun hp => ?_⟩,
+  obtain ⟨g1, -, -, g4, g5⟩ := h.good _ hm
+  refine ⟨hsh, ⟨?_, fun _ => Or.inl hw, fun _ hj => absurd (hw.symm.trans hj) (by decide), fun hp => ?_, ?_⟩,
     fun _ hj => absurd (hw.symm.trans hj) (by decide), fun _ hj => absurd (hw.symm.trans hj) (by decide)⟩
-  · rcases hs with hs | hs
+  · rcases hs with ⟨hs, -⟩ | hs
     · rw [hs]; exact g1
     · exact Or.inl hs
   · rcases hp with hp | ⟨-, hp⟩
-    · rcases hs with hs | hs
+    · rcases hs with ⟨hs, -⟩ | hs
       · exact g4 (Or.inl (hs ▸ hp))
       · rw [hs] at hp; exact absurd hp (by decide)
     · exact absurd (hw.symm.trans hp) (by decide)
+  · intro hh
+    rcases hs with ⟨hs, hc⟩ | hs
+    · rw [hc]; exact g5 (hs ▸ hh)
+    · rw [hs] at hh; exact absurd hh (by decide)
 
 /-- A task written done or verifying. -/
 theorem TaskW.finished {x : Stepping} {i : Nat} {T : Task} (hsh : shape T = shape (x.s.tasks.getD i default))
     (hs : T.state = TaskDone ∨ T.state = TaskVerifying) : TaskW x i T := by
   have hr : T.state ≠ TaskRunning := by rcases hs with hs | hs <;> rw [hs] <;> decide
-  refine ⟨hsh, ⟨?_, fun h => absurd h hr, fun h => absurd h hr, fun hp => ?_⟩, fun h => absurd h hr,
-    fun h => absurd h hr⟩
+  refine ⟨hsh, ⟨?_, fun h => absurd h hr, fun h => absurd h hr, fun hp => ?_, fun hh => ?_⟩,
+    fun h => absurd h hr, fun h => absurd h hr⟩
   · rcases hs with hs | hs
-    · exact Or.inr (Or.inr (Or.inr hs))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl hs)))
     · exact Or.inr (Or.inr (Or.inl hs))
   · rcases hp with hp | ⟨hp, -⟩
     · rcases hs with hs | hs <;> rw [hs] at hp <;> exact absurd hp (by decide)
     · exact absurd hp hr
+  · rcases hs with hs | hs <;> rw [hs] at hh <;> exact absurd hh (by decide)
 
 /-- A task written passed on a plan that attests, waiting for nothing. -/
 theorem TaskW.passed {x : Stepping} {i : Nat} {T : Task} (hsh : shape T = shape (x.s.tasks.getD i default))
     (hs : T.state = TaskPassed) (ha : x.s.attests = true) : TaskW x i T := by
   have hr : T.state ≠ TaskRunning := by rw [hs]; decide
-  exact ⟨hsh, ⟨Or.inr (Or.inl hs), fun h => absurd h hr, fun h => absurd h hr, fun _ => ha⟩,
+  exact ⟨hsh, ⟨Or.inr (Or.inl hs), fun h => absurd h hr, fun h => absurd h hr, fun _ => ha,
+      fun hh => absurd (hs.symm.trans hh) (by decide)⟩,
     fun h => absurd h hr, fun h => absurd h hr⟩
 
 /-- A task written in the state `doneState` gives it. -/

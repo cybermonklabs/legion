@@ -539,7 +539,8 @@ theorem agent_ne_attestation : WaitAgent ≠ WaitAttestation := by decide
 
 theorem TaskW.rejoin {x : Stepping} {i : Nat} {T : Task} (hsh : shape T = shape (x.s.tasks.getD i default))
     (hs : T.state = TaskRunning) (hw : T.wait = WaitJoin) (hok : (stepAt T T.«at»).2 = true) : TaskW x i T := by
-  refine ⟨hsh, ⟨Or.inl hs, fun _ => Or.inr (Or.inr (Or.inl hw)), fun _ _ => hok, fun hp => ?_⟩, fun _ hj => ?_,
+  refine ⟨hsh, ⟨Or.inl hs, fun _ => Or.inr (Or.inr (Or.inl hw)), fun _ _ => hok, fun hp => ?_,
+      fun hh => absurd (hs.symm.trans hh) (by decide)⟩, fun _ hj => ?_,
     fun _ hj => ?_⟩
   · rcases hp with hp | ⟨-, hp⟩
     · rw [hs] at hp; exact absurd hp (by decide)
@@ -559,12 +560,12 @@ theorem CK.keepAttestations {x : Stepping} {ti : Nat} {r : Report} {kept : List 
   · exact hE
   · refine CK.put hE rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => ?_
     rw [joinedOf_eq]
-    exact TaskW.same hck hi rfl rfl rfl rfl rfl rfl rfl
+    exact TaskW.same hck hi rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem CK.joinCarried {x : Stepping} (h : CK x) : CK (Workflow.joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' ck_step
-  all_goals exact TaskW.same (by assumption) (by assumption) rfl rfl rfl rfl rfl rfl rfl
+  all_goals exact TaskW.same (by assumption) (by assumption) rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem CK.finishPass {x : Stepping} (h : CK x) : CK (Workflow.finishPass x) := by
   ok_unfold [Workflow.finishPass]
@@ -628,13 +629,14 @@ theorem CK.waitAttestation {x : Stepping} {ti : Nat} (h : CK x) (hp : WaitPre x 
       Core.EntrySuperseded (x.s.tasks.getD ti default).id
     rw [e1] at hi
     have hm := getD_mem_task hi
-    obtain ⟨g1, -, -, g4⟩ := h.good _ hm
+    obtain ⟨g1, -, -, g4, g5⟩ := h.good _ hm
     refine ⟨by rw [e1]; rfl, ⟨g1, fun _ => Or.inr (Or.inr (Or.inr rfl)), fun _ hj => absurd hj attestation_ne_join,
-      fun hq => ?_⟩, fun _ hj => absurd hj attestation_ne_agent, fun hr _ => ?_⟩
+      fun hq => ?_, fun hh => ?_⟩, fun _ hj => absurd hj attestation_ne_agent, fun hr _ => ?_⟩
     · rw [e2]
       rcases hq with hq | ⟨hq, -⟩
       · exact g4 (Or.inl hq)
       · exact (hp hq).2.2
+    · exact g5 hh
     · obtain ⟨a, b, -⟩ := hp hr
       refine ⟨a, workStands_congr e3 ?_⟩
       exact b
@@ -753,13 +755,15 @@ theorem CK.waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {
     rw [e1] at hi ⊢
     rw [hgt]
     have hm := hp.mem
-    obtain ⟨g1, g2, -, g4⟩ := h.good t hm
-    refine ⟨rfl, ⟨g1, fun _ => Or.inr (Or.inl rfl), fun _ hj => absurd hj agent_ne_join, fun hq => ?_⟩,
+    obtain ⟨g1, g2, -, g4, g5⟩ := h.good t hm
+    refine ⟨rfl, ⟨g1, fun _ => Or.inr (Or.inl rfl), fun _ hj => absurd hj agent_ne_join, fun hq => ?_,
+        fun hh => ?_⟩,
       fun _ _ => ⟨⟨_, mem_put_self _ _ _, ?_⟩, ?_⟩, fun _ hj => absurd hj agent_ne_attestation⟩
     · rw [e5]
       rcases hq with hq | ⟨-, hq⟩
       · exact g4 (Or.inl hq)
       · exact absurd hq agent_ne_attestation
+    · exact g5 hh
     · refine ⟨by rw [e2, f2], rfl, rfl, ?_⟩
       unfold WantsWait
       dsimp only
