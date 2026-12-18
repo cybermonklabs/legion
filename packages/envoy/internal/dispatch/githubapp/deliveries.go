@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // Delivery is one attempt GitHub recorded for the App's webhook
@@ -216,28 +215,19 @@ func AsRateLimit(err error) (*RateLimitError, bool) {
 	return limited, ok
 }
 
-// RateLimit reads a rate-limited answer, as GitHub's REST rate-limit documentation describes one:
-// a 429, or a 403 with no requests remaining, a Retry-After, or a message naming a rate limit
-// (any other 403 is a refusal of that request). The wait is Retry-After's, in seconds or as an
-// HTTP date, else the time until x-ratelimit-reset when no requests remain, else the one minute
-// GitHub asks for when it gives neither (rateLimitWait). Exported so other GitHub-calling packages
-// (delivery's reconcile) can reuse the same detection this client already has, instead of treating
-// every non-2xx the same. The wait is read against time.Now; a Client reads it against its own
-// clock (WithRateLimitClock, rateLimitAt).
+// RateLimit reads a GitHub REST rate limit and its wait against the wall clock.
+// A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
 // rateLimitAt is RateLimit with the wait read against now.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	if status != http.StatusTooManyRequests && status != http.StatusForbidden {
+	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+	if kind == githubrate.NoLimit {
 		return nil
 	}
-	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
-	if status == http.StatusForbidden && header.Get("Retry-After") == "" && !exhausted && !githubrate.ContainsFold(body, rateLimitPhrase) {
-		return nil
-	}
-	return answeredLimit(status, header, body, rateLimitWait(header, now))
+	return answeredLimit(status, header, body, wait)
 }
 
 // answeredLimit builds the error for a limit GitHub answered with status, header and body.
@@ -269,7 +259,7 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 //
 // Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
 // gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
-// asks for when it gives neither (rateLimitWait).
+// asks for when it gives neither (githubrate.LimitWait).
 //
 // RateLimit reads the answer first: it covers the two statuses GitHub answers a REST-style
 // limit with, 403 and 429, and answers nil at every other status, 200 among them. What it
@@ -310,7 +300,7 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 		if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 			return nil, false
 		}
-		limited = answeredLimit(status, header, body, rateLimitWait(header, now))
+		limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
 	}
 	switch {
 	case worded:
@@ -444,22 +434,9 @@ func graphQLLimitWording(header http.Header, body []byte) string {
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
 const (
-	rateLimitPhrase          = "rate limit"
 	secondaryRateLimitPhrase = "secondary rate limit"
 	graphQLRateLimitedType   = "RATE_LIMITED"
 )
-
-// rateLimitWait is how long GitHub asks for before the next request under a limit it answered
-// with, read at now through serverwait.Read, else the one minute GitHub asks for when the answer
-// names no wait. A limit is recorded in github_rate_limits under the call's scope, so a wait of
-// an hour stops every Dispatch process's calls under that scope for that hour: every App-JWT
-// call, for a limit an App-JWT call met.
-func rateLimitWait(header http.Header, now time.Time) time.Duration {
-	if wait, named := serverwait.Read(header, now); named {
-		return wait
-	}
-	return time.Minute
-}
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
 // reading.
