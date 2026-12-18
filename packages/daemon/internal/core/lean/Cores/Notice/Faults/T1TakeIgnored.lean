@@ -37,8 +37,8 @@ theorem refutes : ¬ NoEscalationAfterTake step := by
     intro i' h1 h2
     obtain rfl : i' = 5 := by omega
     decide
-  have h5 : effectsAt step l evs 5 = [.escalate 1 2] := by decide
-  exact absurd (h.2 l evs 4 1 r1 5 5 (by decide) (by decide) hfresh (.escalate 1 2)
+  have h5 : effectsAt step l evs 5 = [.escalate 1 2 10] := by decide
+  exact absurd (h.2 l evs 4 1 r1 5 5 (by decide) (by decide) hfresh (.escalate 1 2 10)
     (by rw [h5]; simp)).1 (by decide)
 
 /--

@@ -126,7 +126,8 @@ var expiryRows = leanlink.NewTheorems(project, "Cores.Notice.ExpiryRows",
 	"Notice.ExpiryRows.taken_before_expiry", "Notice.ExpiryRows.controller_dead_letter",
 	"Notice.ExpiryRows.taken_at_controller", "Notice.ExpiryRows.dead_letter_while_awaiting",
 	"Notice.ExpiryRows.holder_receipt_ends", "Notice.ExpiryRows.holder_dead_letter_escalates",
-	"Notice.ExpiryRows.republish_keeps_time_left", "Notice.ExpiryRows.no_publish_without_keep_left")
+	"Notice.ExpiryRows.republish_keeps_time_left", "Notice.ExpiryRows.no_publish_without_keep_left",
+	"Notice.ExpiryRows.controller_republish_keeps_time_left")
 
 func TestLean_ExpiryRows_dead_letter_in_time(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.dead_letter_in_time")
@@ -174,6 +175,10 @@ func TestLean_ExpiryRows_republish_keeps_time_left(t *testing.T) {
 
 func TestLean_ExpiryRows_no_publish_without_keep_left(t *testing.T) {
 	expiryRows.Check(t, "Notice.ExpiryRows.no_publish_without_keep_left")
+}
+
+func TestLean_ExpiryRows_controller_republish_keeps_time_left(t *testing.T) {
+	expiryRows.Check(t, "Notice.ExpiryRows.controller_republish_keeps_time_left")
 }
 
 var exactlyOne = leanlink.NewTheorems(project, "Cores.Notice.ExactlyOne",
@@ -232,7 +237,8 @@ var (
 	t1TakeIgnored             = fault("T1TakeIgnored")
 	a1MoveWhileAwaiting       = fault("A1MoveWhileAwaiting")
 	h1HolderReached           = fault("H1HolderReached", "refutes_reach", "control_reach")
-	k1FullKeepRepublish       = fault("K1FullKeepRepublish", "control_no_publish")
+	k1FullKeepRepublish       = fault("K1FullKeepRepublish", "control_no_publish", "refutes_ctl",
+		"control_ctl")
 )
 
 func TestLean_Faults_F1UnheldWaits_refutes(t *testing.T) {
@@ -512,4 +518,12 @@ func TestLean_Faults_K1FullKeepRepublish_control(t *testing.T) {
 
 func TestLean_Faults_K1FullKeepRepublish_control_no_publish(t *testing.T) {
 	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.control_no_publish")
+}
+
+func TestLean_Faults_K1FullKeepRepublish_refutes_ctl(t *testing.T) {
+	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.refutes_ctl")
+}
+
+func TestLean_Faults_K1FullKeepRepublish_control_ctl(t *testing.T) {
+	k1FullKeepRepublish.Check(t, "Notice.Faults.K1FullKeepRepublish.control_ctl")
 }

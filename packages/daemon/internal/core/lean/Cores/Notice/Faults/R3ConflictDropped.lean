@@ -56,7 +56,7 @@ sends it to the controller. The plant keeps it at the role and sends it nowhere.
 theorem control : find 1 noHolder.notices = none ∧
     ¬ MayWait (Notice.step l noHolder raise).1 r1 .plain ∧
     MovesOn 1 r1 .plain (Notice.step l noHolder raise).2 ∧
-    (Notice.step l noHolder raise).2 = [.escalate 1 1] ∧
+    (Notice.step l noHolder raise).2 = [.escalate 1 1 10] ∧
     ¬ MayWait (step l noHolder raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l noHolder raise).2 ∧
     find 1 (step l noHolder raise).1.notices ≠ none := by
   decide
@@ -81,7 +81,7 @@ info: 'Notice.Faults.R3ConflictDropped.refutes_drop' depends on axioms: [propext
 plant holds nothing and writes nothing. -/
 theorem control_drop : find 1 failedClaim.notices = none ∧
     find 1 (Notice.step l failedClaim raise).1.notices ≠ none ∧
-    (Notice.step l failedClaim raise).2 = [.escalate 1 1] ∧
+    (Notice.step l failedClaim raise).2 = [.escalate 1 1 10] ∧
     find 1 (step l failedClaim raise).1.notices = none ∧ (step l failedClaim raise).2 = [] := by
   decide
 

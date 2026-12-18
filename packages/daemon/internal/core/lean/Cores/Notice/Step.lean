@@ -67,11 +67,12 @@ def keepLeft (l : Limits) (s : State) (x : Notice) : Time := x.sent + l.keep - s
 (`onResult`'s `failed`). -/
 def hasKeepLeft (l : Limits) (s : State) (x : Notice) : Bool := decide (s.now < x.sent + l.keep)
 
-/-- The publish of `x`'s current attempt to its current target, with the keep Envoy is asked for. -/
+/-- The publish of `x`'s current attempt to its current target, with the keep Envoy is asked for:
+at either target, the time left of the keep from `x`'s first publish there. -/
 def sendTo (l : Limits) (s : State) (x : Notice) : List Effect :=
   match x.target with
   | .role r => [.deliver x.id r x.attempts (keepLeft l s x)]
-  | .controller => [.escalate x.id x.attempts]
+  | .controller => [.escalate x.id x.attempts (keepLeft l s x)]
 
 /-- A start of `x`'s target for `x`, where its holder is startable. -/
 def startFor (s : State) (x : Notice) : List Effect :=

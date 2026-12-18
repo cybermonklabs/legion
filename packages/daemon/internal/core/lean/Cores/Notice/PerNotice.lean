@@ -17,7 +17,7 @@ structure Dec (σ : State) (x : Notice) (p : Option Notice × List Effect) : Pro
   keeps : Keeps x p
   issue : (Effect.issue x.id ∈ p.2 ∨ Effect.alert x.id ∈ p.2) →
     x.kind = .upgrade ∧ p = (none, [.issue x.id, .alert x.id])
-  escalate : ∀ a, Effect.escalate x.id a ∈ p.2 → x.kind = .plain
+  escalate : ∀ a kf, Effect.escalate x.id a kf ∈ p.2 → x.kind = .plain
   outage : Effect.outage x.id ∈ p.2 → x.kind = .plain
   sent : ∀ y, p.1 = some y → (y.target = x.target ∧ y.attempts = x.attempts ∧ y.sent = x.sent) ∨ Sends y p.2
   ended : p.1 = none → EndEffects x p.2
@@ -28,7 +28,7 @@ theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l �
         ⟨hk, -, -, he⟩ <;> rw [he] <;> intro h
     · exact ⟨hk, rfl⟩
     all_goals first | (simp at h; done) | (split at h <;> simp at h)
-  · intro a ha
+  · intro a kf ha
     rcases moveOn_cases l σ x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
         ⟨hk, -, -, he⟩ <;> rw [he] at ha <;> first | exact hk | simp at ha
   · intro ha
@@ -37,8 +37,9 @@ theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l �
   · intro y hy
     obtain ⟨rfl, -, -, -, he⟩ := moveOn_some hy
     refine Or.inr ?_
-    rw [he]
-    unfold Sends; rw [toController_target]; simp [toController]
+    unfold Sends; rw [toController_target, he]
+    exact ⟨.escalate x.id (x.attempts + 1) l.keep, List.mem_append_left _ (List.mem_singleton_self _),
+      by simp [Effect.escalatesAttempt, toController]⟩
 
 theorem sendTo_not (l : Limits) (σ : State) (x : Notice) (m : Id) :
     Effect.issue m ∉ sendTo l σ x ∧ Effect.alert m ∉ sendTo l σ x ∧
@@ -47,11 +48,11 @@ theorem sendTo_not (l : Limits) (σ : State) (x : Notice) (m : Id) :
 
 theorem startFor_not (σ : State) (x : Notice) (m : Id) :
     Effect.issue m ∉ startFor σ x ∧ Effect.alert m ∉ startFor σ x ∧ Effect.outage m ∉ startFor σ x ∧
-      ∀ a, Effect.escalate m a ∉ startFor σ x := by
+      ∀ a kf, Effect.escalate m a kf ∉ startFor σ x := by
   unfold startFor; split <;> simp
 
-theorem escalate_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {a : Nat}
-    (h : Effect.escalate m a ∈ sendTo l σ x) : x.target = .controller := by
+theorem escalate_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {a : Nat} {kf : Time}
+    (h : Effect.escalate m a kf ∈ sendTo l σ x) : x.target = .controller := by
   unfold sendTo at h; split at h <;> simp_all
 
 theorem plain_of_canSend_controller {σ : State} {x : Notice} (h : canSend σ x = true)
@@ -75,11 +76,11 @@ theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l
       · exact absurd hi hf.1
       · exact absurd hi hs.2.1
       · exact absurd hi hf.2.1
-    · intro a ha
+    · intro a kf ha
       simp only [List.mem_append] at ha
       rcases ha with ha | ha
       · exact plain_of_canSend_controller h (escalate_sendTo (x := bump x) ha)
-      · exact absurd ha (hf.2.2.2 a)
+      · exact absurd ha (hf.2.2.2 a kf)
     · intro ha
       simp only [List.mem_append] at ha
       rcases ha with ha | ha
@@ -95,7 +96,7 @@ theorem dec_settle (l : Limits) (σ : State) (x : Notice) : Dec σ x (settle l �
   · rw [settle_of_stay h]
     refine ⟨keeps_settle l σ x |> fun k => by rw [settle_of_stay h] at k; exact k, ?_, ?_, ?_, ?_, ?_⟩
     · intro hi; simp at hi
-    · intro a ha; simp at ha
+    · intro a kf ha; simp at ha
     · intro ha; simp at ha
     · intro y hy; simp at hy; subst hy; exact Or.inl ⟨rfl, rfl, rfl⟩
     · intro hn; simp at hn

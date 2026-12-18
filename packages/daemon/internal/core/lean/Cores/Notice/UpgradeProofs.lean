@@ -358,9 +358,9 @@ theorem mid_no_upgrade_controller (l : Limits) (s : State) (e : Event)
 /-- `upgrade_notice_never_to_controller`. -/
 theorem upgradeNoticeNeverToController : UpgradeNoticeNeverToController step := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro l s e n a hu hg
+  · intro l s e n a kf hu hg
     obtain ⟨k, hk, hp⟩ := named_kind (l := l) (e := e) hu hg rfl (by intro t h; cases h)
-      (fun k => k = .plain) (fun σ x p hd hxn hm => hd.escalate a (hxn ▸ hm))
+      (fun k => k = .plain) (fun σ x p hd hxn hm => hd.escalate a kf (hxn ▸ hm))
     exact hk.trans (congrArg some hp)
   · intro l s e hpre y hy hk ht
     have hy' : y ∈ sweepNotices (settle l (mid l s e).1) (mid l s e).1.notices := hy

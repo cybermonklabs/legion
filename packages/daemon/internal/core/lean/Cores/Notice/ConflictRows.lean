@@ -95,7 +95,7 @@ theorem not_delivered_publishes_again :
     waiting (raised ++ [.result 1 1 .failed 1]) = [(1, r1)] ∧
     lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14]) = [] ∧
     lastEffects (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14, .tick 15]) =
-      [.escalate 1 3] ∧
+      [.escalate 1 3 10] ∧
     waiting (raised ++ [.result 1 1 .failed 1, .result 1 2 .held 2, .tick 14, .tick 15]) =
       [(1, .controller)] := by
   decide
@@ -109,7 +109,7 @@ info: 'Notice.ConflictRows.not_delivered_publishes_again' does not depend on any
 `stall_model_delivery_test.go:751-752`). Core input: Envoy's answer `refused mode`. The core sends
 the notice to the controller at once, where it waits. -/
 theorem holder_refusal_to_controller :
-    lastEffects (raised ++ [.result 1 1 (.refused .mode) 1]) = [.escalate 1 2] ∧
+    lastEffects (raised ++ [.result 1 1 (.refused .mode) 1]) = [.escalate 1 2 10] ∧
     waiting (raised ++ [.result 1 1 (.refused .mode) 1]) = [(1, .controller)] := by
   decide
 
@@ -122,7 +122,7 @@ info: 'Notice.ConflictRows.holder_refusal_to_controller' does not depend on any 
 `stall_model_delivery_test.go:753-754`). Core input: Envoy's answer `refused denied`. The core sends
 the notice to the controller at once, where it waits. -/
 theorem denied_to_controller :
-    lastEffects (raised ++ [.result 1 1 (.refused .denied) 1]) = [.escalate 1 2] ∧
+    lastEffects (raised ++ [.result 1 1 (.refused .denied) 1]) = [.escalate 1 2 10] ∧
     waiting (raised ++ [.result 1 1 (.refused .denied) 1]) = [(1, .controller)] := by
   decide
 
@@ -141,7 +141,7 @@ theorem no_subscriber_kept_then_controller :
     lastEffects (raised ++ [.result 1 1 .held 1]) = [] ∧
     waiting (raised ++ [.result 1 1 .held 1]) = [(1, r1)] ∧
     lastEffects (raised ++ [.result 1 1 .held 1, .tick 14]) = [] ∧
-    lastEffects (raised ++ [.result 1 1 .held 1, .tick 14, .tick 15]) = [.escalate 1 2] ∧
+    lastEffects (raised ++ [.result 1 1 .held 1, .tick 14, .tick 15]) = [.escalate 1 2 10] ∧
     waiting (raised ++ [.result 1 1 .held 1, .tick 14, .tick 15]) = [(1, .controller)] := by
   decide
 
@@ -155,9 +155,9 @@ controller at once: at the raise (attempt 1), and when the claim goes while the 
 role, its publish answered (attempt 2). -/
 theorem no_claim_to_controller :
     (∀ el ∈ [false, true],
-      lastEffects [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+      lastEffects [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [.escalate 1 1 10] ∧
       waiting [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [(1, .controller)] ∧
-      lastEffects (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [.escalate 1 2] ∧
+      lastEffects (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [.escalate 1 2 10] ∧
       waiting (answered ++ [.holder r1 ⟨.none, el⟩ 2]) = [(1, .controller)]) := by
   decide
 
@@ -191,9 +191,9 @@ the controller at once: at the raise, and when the pause comes while the notice 
 its publish answered. -/
 theorem paused_to_controller :
     (∀ st ∈ states,
-      lastEffects [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
+      lastEffects [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [.escalate 1 1 10] ∧
       waiting [ctlUp, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] = [(1, .controller)] ∧
-      lastEffects (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [.escalate 1 2] ∧
+      lastEffects (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [.escalate 1 2 10] ∧
       waiting (answered ++ [.holder r1 ⟨st, false⟩ 2]) = [(1, .controller)]) := by
   decide
 
@@ -241,7 +241,7 @@ info: 'Notice.ConflictRows.paused_controller_first_never_published' depends on a
 the notice to the paused controller (attempt 2), and once Envoy answers that publish, the notice
 goes into the outage item. -/
 theorem paused_owner_first_publishes :
-    lastEffects (answered ++ [rolePaused]) = [.escalate 1 2] ∧
+    lastEffects (answered ++ [rolePaused]) = [.escalate 1 2 10] ∧
     lastEffects (answered ++ [rolePaused, ctlPaused]) = [] ∧
     lastEffects (answered ++ [rolePaused, ctlPaused, .result 1 2 .held 2]) = [.outage 1] ∧
     waiting (answered ++ [rolePaused, ctlPaused, .result 1 2 .held 2]) = [] := by

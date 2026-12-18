@@ -24,10 +24,9 @@ theorem sends_congr {y z : Notice} {effs : List Effect} (h : Sends z effs) (hid 
 theorem sends_mono {y : Notice} {a b : List Effect} (h : Sends y a) (hsub : ∀ g ∈ a, g ∈ b) :
     Sends y b := by
   unfold Sends at h ⊢
-  cases ht : y.target <;> rw [ht] at h
+  cases ht : y.target <;> rw [ht] at h <;>
   · obtain ⟨f, hf, hd⟩ := h
     exact ⟨f, hsub f hf, hd⟩
-  · exact hsub _ h
 
 theorem fresh_target (s : State) (n : Id) (t : Target) (k : Kind) : (fresh s n t k).target = t := by
   simp [fresh, Notice.target]

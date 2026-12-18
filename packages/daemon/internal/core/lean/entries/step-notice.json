@@ -245,6 +245,11 @@
       "test": "TestLean_ExpiryRows_no_publish_without_keep_left"
     },
     {
+      "name": "Notice.ExpiryRows.controller_republish_keeps_time_left",
+      "module": "Cores.Notice.ExpiryRows",
+      "test": "TestLean_ExpiryRows_controller_republish_keeps_time_left"
+    },
+    {
       "name": "Notice.ExactlyOne.two_clock_case",
       "module": "Cores.Notice.ExactlyOne",
       "test": "TestLean_ExactlyOne_two_clock_case"
@@ -620,6 +625,16 @@
       "test": "TestLean_Faults_K1FullKeepRepublish_refutes",
       "valid": "Notice.Faults.K1FullKeepRepublish.control_no_publish",
       "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_no_publish"
+    },
+    {
+      "id": "k1-full-keep-republish-controller",
+      "kind": "lean",
+      "module": "Cores.Notice.Faults.K1FullKeepRepublish",
+      "refutes": "Notice.kept_within_bound",
+      "witness": "Notice.Faults.K1FullKeepRepublish.refutes_ctl",
+      "test": "TestLean_Faults_K1FullKeepRepublish_refutes_ctl",
+      "valid": "Notice.Faults.K1FullKeepRepublish.control_ctl",
+      "valid_test": "TestLean_Faults_K1FullKeepRepublish_control_ctl"
     }
   ]
 }
