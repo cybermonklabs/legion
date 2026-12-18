@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,7 +199,7 @@ func standInRepo(r *http.Request) string {
 
 // isCommitSHA is whether name is a commit, as a result's commit is spelled, and not a branch.
 func isCommitSHA(name string) bool {
-	return resultCommitSHA.MatchString(name)
+	return commitid.Valid(name)
 }
 
 // compareSides is the base and the head a compare read names.

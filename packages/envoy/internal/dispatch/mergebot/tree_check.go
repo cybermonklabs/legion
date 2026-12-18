@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -193,7 +194,7 @@ func (b *treePass) eachOldest(ctx context.Context, repo string, seen map[uuid.UU
 	return nil
 }
 
-var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$`)
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-` + commitid.Hex + `$`)
 
 func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (TreeCheck, bool, error) {
 	read, found, err := b.TreeChecks.QueueReadHolding(ctx, c.Repo, c.HeadSHA)

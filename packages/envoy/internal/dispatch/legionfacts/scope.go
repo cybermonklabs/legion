@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -146,7 +146,7 @@ type projectStanding struct {
 // The build the pass compares is the one the process runs under. The server gives it to the
 // loop (Deps.Build), and the pass carries it both to this read and to the record it writes
 // (markComputedWhole). In the image it is the commit the image build stamped into the binary:
-// 40 hex characters, which packages/envoy/docker/Dockerfile refuses to leave short. Two releases
+// a full commit id, which packages/envoy/docker/Dockerfile refuses to leave short. Two releases
 // are two commits, so a release compares different from the record the release before it left,
 // and reads each project whole once under its own commit.
 //
@@ -186,12 +186,12 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 	}
 	serving := map[string]bool{}
 	stamped := map[string]bool{}
-	if releaseCommit.MatchString(self.build) {
+	if releaseCommit(self.build) {
 		stamped[self.build] = true
 	}
 	for _, one := range live {
 		serving[one.Commit] = true
-		if releaseCommit.MatchString(one.Commit) {
+		if releaseCommit(one.Commit) {
 			stamped[one.Commit] = true
 		}
 	}
@@ -218,7 +218,7 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 		}
 		// The yield ends where the registry can judge the record's build, a stamped commit
 		// recorded registryLag or more before now, and no live process serves it.
-		if standing.yielded && aged && releaseCommit.MatchString(recorded) && !serving[recorded] {
+		if standing.yielded && aged && releaseCommit(recorded) && !serving[recorded] {
 			standing = projectStanding{whole: true, taken: recorded}
 		}
 		projects[key] = standing
@@ -280,12 +280,12 @@ cross join lateral (
   offset 0) held
 where held.daemon or held.observed or held.stored`
 
-// releaseCommit is the build a stamped release runs under: the commit the image build stamped
-// into the binary, 40 hex characters (packages/envoy/docker/Dockerfile), which the registry of
-// live processes records for each process (processes.Instance.Commit). A build no release stamped
-// answers a string of its process that is no commit (cmd/dispatch's processBuild) and registers
-// none.
-var releaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// releaseCommit reports whether build is one a stamped release runs under: the commit the image
+// build stamped into the binary, a full commit id (packages/envoy/docker/Dockerfile), which the
+// registry of live processes records for each process (processes.Instance.Commit). A build no
+// release stamped answers a string of its process that is no commit (cmd/dispatch's processBuild)
+// and registers none.
+func releaseCommit(build string) bool { return commitid.Valid(build) }
 
 // registryLag is how long after a process's first pass the registry of live processes may still
 // not name it: Register writes a process's row only once it serves, and waits up to LiveWindow

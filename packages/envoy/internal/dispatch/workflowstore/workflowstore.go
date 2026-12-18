@@ -219,8 +219,8 @@ type StepExperiment struct {
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
 // Only a retro takes a Rating. Any run takes an Experiment. Answers pointing to an empty list
 // states a run whose agent made no call, which a nil Answers does not: it states nothing. A commit
-// is 40 lowercase hexadecimal digits, and only a run of kind step takes a FixCheck, which has the
-// form of a block id.
+// is a full lowercase hex commit id (commitid.Valid), and only a run of kind step takes a FixCheck,
+// which has the form of a block id.
 type StepWrite struct {
 	ID, Issue                                                                                 string
 	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -184,7 +186,7 @@ func (c *Client) MergeBase(ctx context.Context, token, owner, repo, head string)
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return "", fmt.Errorf("decode merge base: %w", ShownErr(err))
 	}
-	if !commitSHA.MatchString(comparison.MergeBase.SHA) {
+	if !commitid.Valid(comparison.MergeBase.SHA) {
 		return "", fmt.Errorf("GitHub answered no whole merge base for %s", head)
 	}
 	return comparison.MergeBase.SHA, nil

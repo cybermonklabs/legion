@@ -17,8 +17,8 @@ var _ = declareRoute(routeDecl{
 		"config_fingerprint?} directly to this route. generation is an integer of 1 or more; each of the three is " +
 		"optional, and a value that breaks its rule is 400 DEPLOY_INPUT.\n\n" +
 		"Use owner/repo for repo. Dispatch converts it to lowercase.\n\n" +
-		fmt.Sprintf("program must match %s. commit must have %d lowercase hexadecimal characters.\n\n",
-			deployProgram.String(), resultCommitHexLength) +
+		fmt.Sprintf("program must match %s. commit must be a full lowercase hex commit id.\n\n",
+			deployProgram.String()) +
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +

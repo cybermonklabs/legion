@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
@@ -29,19 +30,19 @@ import (
 // 128 characters (contracts.StepAgentTextPattern), since `dispatch steps` joins a record's fields
 // with spaces. So are the set model and each model of the answers. An experiment and its variant
 // are a name the daemon's settings declare, under the daemon's rule for those names. A commit is a
-// whole commit id, as a check result's (commitRule).
+// whole commit id, as a check result's (commitid.Valid, commitRule).
 var (
-	taskForm   = regexp.MustCompile(contracts.StepTaskPattern)
-	roleForm   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	nameForm   = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-	commitForm = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	taskForm = regexp.MustCompile(contracts.StepTaskPattern)
+	roleForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	nameForm = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 )
 
-// taskRule, roleRule and commitRule are taskForm, roleForm and commitForm as a refusal states them.
+// taskRule, roleRule and commitRule are taskForm, roleForm and commitid.Valid as a refusal states
+// them.
 const (
 	taskRule   = contracts.StepTaskRule
 	roleRule   = "a lowercase letter, then lowercase letters, digits and hyphens, at most 32"
-	commitRule = "40 lowercase hexadecimal digits"
+	commitRule = "a full lowercase hex commit id"
 )
 
 var (
@@ -437,7 +438,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		name  string
 		value *string
 	}{{AttributeStartCommit, write.StartCommit}, {AttributeEndCommit, write.EndCommit}} {
-		if commit := text(field.name, field.value); commit != "" && !commitForm.MatchString(commit) {
+		if commit := text(field.name, field.value); commit != "" && !commitid.Valid(commit) {
 			return "", nil, refusal(ErrStepInput, "%s %q is not a commit: %s", field.name, commit, commitRule)
 		}
 	}

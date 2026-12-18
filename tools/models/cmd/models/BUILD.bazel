@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/cmd/models",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/commitid",
         "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",

@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -97,7 +98,7 @@ func buildOrigin(dir string) (map[string]string, error) {
 	shas := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && len(fields[1]) == 40 {
+		if len(fields) == 2 && commitid.Valid(fields[1]) {
 			shas[fields[0]] = fields[1]
 		}
 	}

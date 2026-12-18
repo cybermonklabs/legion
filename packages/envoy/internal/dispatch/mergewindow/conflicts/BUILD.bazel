@@ -13,6 +13,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/commitid"],
 )
 
 go_test(
@@ -24,11 +25,13 @@ go_test(
         "main_test.go",
         "maintain_test.go",
         "method_test.go",
+        "object_format_test.go",
         "stage_test.go",
         "worker_test.go",
     ],
     embed = [":conflicts"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",

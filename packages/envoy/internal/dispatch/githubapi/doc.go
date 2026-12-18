@@ -12,7 +12,7 @@
 // The proxy serves only repos/{owner}/{repo}/pulls/{number}, repos/{owner}/{repo}/issues/{number},
 // repos/{owner}/{repo}/commits/{sha}/check-runs and repos/{owner}/{repo}/actions/runs. Pull and
 // issue reads take no query. Check and workflow reads take numeric per_page and page at most once.
-// Workflow reads also require a full 40-hex head_sha.
+// Workflow reads also require a head_sha that is a full commit id, in either case.
 //
 // The dashboard joins checks to workflow runs by check suite. It keeps only the newest run for
 // each check. It counts workflow checks for push, pull_request, pull_request_review,
