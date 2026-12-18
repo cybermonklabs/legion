@@ -231,6 +231,11 @@ def decide_run(kind, event_head, draft, state, head_runs):
         if passed:
             return ("tested-before", CHECK, head, passed, f"run {passed} tested {head} and its ci-ok, the head's newest "
                     "verdict that tested, passed, so the hold's end needs no second test of it")
+        earlier = tested_verdict(head_runs)
+        if earlier and earlier[1] == "failure":
+            return ("tested-before", f"ci-ok (run {earlier[0]} tested this head)", head, earlier[0], f"run {earlier[0]} "
+                    f"tested {head} and its ci-ok failed, which stays the head's verdict; `gh run rerun {earlier[0]} "
+                    "--failed` runs its failed jobs again")
     else:
         earlier = tested_verdict(head_runs)
         if earlier and earlier[1] == "success":
