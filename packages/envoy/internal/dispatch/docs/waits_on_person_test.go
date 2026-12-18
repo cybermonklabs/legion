@@ -154,7 +154,8 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 	if err := r.readState(ctx, false); err != nil {
 		t.Fatalf("read the issue's state: %v", err)
 	}
-	if held := r.askBlocks[artifactID]; !held["q1"] || held["a1"] || len(held) != 1 {
+	held := r.askBlocks[artifactID]
+	if _, q1 := held["q1"]; !q1 || len(held) != 1 {
 		t.Errorf("the read holds the ask blocks %v of the document, want q1, the inquiry block, alone", held)
 	}
 }
@@ -164,14 +165,16 @@ const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n::
 
 // The decisions step's restore writes each block of a type the store's manifest makes wait on a
 // person with the type of the block it takes the content from: the block the decisions document
-// holds, or the block of the spec's last version that held it. With `inquiry` waiting and `ask`
-// cleared, a restored inquiry block stays an inquiry block, so the spec's next settlement still
-// collects it and its ask stands on it in the state it held, under the id it held where a row
-// named it. That holds where the restore moves the block, rebuilds it from its row's wording,
-// moves a block no row names, and returns a block the spec held. Written as an ask block, the
-// settlement would collect no block of it: it would retract the ask of a block with a row and
-// open none for a block without one. A block the restore builds from its ask's row alone, with no
-// block to take a type from, is an ask block while ask waits; while ask does not wait its type is
+// holds, or the block of the spec's last version that held it, else the type the decisions
+// document's block index holds for a block an agent dropped from its room before the room settled.
+// With `inquiry` waiting and `ask` cleared, a restored inquiry block stays an inquiry block, so
+// the spec's next settlement still collects it and its ask stands on it in the state it held,
+// under the id it held where a row named it. That holds where the restore moves the block,
+// rebuilds it from its row's wording, moves a block no row names, returns a block the spec held,
+// and rebuilds a block the room no longer holds. Written as an ask block, the settlement would
+// collect no block of it: it would retract the ask of a block with a row and open none for a block
+// without one. A block the restore builds from its ask's row alone, with no block or index entry
+// to take a type from, is an ask block while ask waits; while ask does not wait its type is
 // unresolved, and the pass fails DOC-1 on it, writes no version of the spec, leaves the ask's row
 // as it was and counts nothing restored.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
@@ -238,6 +241,12 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			held := issue.answer(issue.spec, "q4", "REST.")
 			issue.replace(issue.spec, specHead)
 			return "q4", "Which transport?", held
+		}},
+		{"rebuilt after an agent dropped it from the room before the room settled", "inquiry", "inquiry", "open", func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q6"))
+			held := blockAskOn(t, issue.service, decisions, "q6").ID
+			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
+			return "q6", "Which transport?", held
 		}},
 		{"built from its row alone while ask waits", "ask", "ask", "answered", func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			return sourceless(t, issue, "ask")

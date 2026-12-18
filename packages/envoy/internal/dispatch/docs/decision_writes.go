@@ -494,7 +494,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if restore.work.Shape == graphcensus.RestoreMoves || source == nil {
 		source = restore.moved
 	}
-	typ, err := restoredBlockType(restore.row.ID, source)
+	typ, err := restoredBlockType(restore.row.ID, source, restore.indexed)
 	if err != nil {
 		return nil, err
 	}
@@ -527,16 +527,22 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 }
 
 // restoredBlockType is the type the restore writes the block of ask with: the type of source, the
-// block the restore moves or the spec last held, so that a type the installed manifest makes wait
-// other than ask stays a working question through the spec's later settlements, which collect only
-// the blocks of a waiting type. A block the restore builds from its row alone has no source, and
-// the manifest names no canonical waiting type, so it is an ask block while ask waits; otherwise
-// its type is unresolved, and the error leaves the issue's restore unapplied.
+// block the restore moves or the spec last held, else indexed, the type the block index holds for
+// the block it moves from (an agent's drop of the block from the decisions document's room, which
+// no settlement has versioned, leaves the index holding it and the room's tree not), so that a type
+// the installed manifest makes wait other than ask stays a working question through the spec's
+// later settlements, which collect only the blocks of a waiting type. A block the restore builds
+// from its row alone with neither has no type of its own, and the manifest names no canonical
+// waiting type, so it is an ask block while ask waits; otherwise its type is unresolved, and the
+// error leaves the issue's restore unapplied.
 //
 // kept for one release: decisions-step
-func restoredBlockType(ask string, source *pmdoc.Node) (string, error) {
+func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, error) {
 	if source != nil {
 		return source.Type, nil
+	}
+	if indexed != "" {
+		return indexed, nil
 	}
 	if !pmdoc.TypeWaitsOnPerson("ask") {
 		return "", fmt.Errorf("the restore of ask %s holds no block of it to take its type from, and ask, the type a block built from its row alone takes, does not wait on a person under the installed manifest: the type of its block is unresolved", ask)

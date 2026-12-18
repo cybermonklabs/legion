@@ -1,12 +1,14 @@
 package reviewer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
@@ -103,6 +105,26 @@ func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *test
 	asked := Document{Name: "plan", Markdown: before + strings.Replace(block, ":::poll", ":::ask", 1) + after, Holds: true, BlockID: "blk"}
 	if at := asked.place(); at != -1 {
 		t.Errorf("an ask block blk, which waits on nobody under this manifest, is the decision block at %d", at)
+	}
+}
+
+// Under a manifest where ask and poll both wait on a person, ask first, a text whose id a poll
+// block and a later ask block both hold has the poll block, the first in the document, as its
+// decision block, as the settlement takes the first holder of an id, whatever order the manifest
+// gives the types.
+func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testing.T) {
+	schema := pmdoctest.WaitingCopySchema("poll")
+	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
+	schema.Types[at].WaitsOnPerson = true
+	pmdoctest.UseBlockSchema(t, schema)
+	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
+		t.Fatalf("the waiting types are %q, want ask before poll in the manifest", types)
+	}
+	const head = "# Plan\n\n"
+	poll := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
+	document := Document{Name: "plan", Markdown: head + poll + "\n" + strings.Replace(poll, ":::poll", ":::ask", 1), BlockID: "blk"}
+	if at := document.place(); at != len(head) {
+		t.Errorf("the decision block of blk is at %d, want the poll block at %d, the first in the document", at, len(head))
 	}
 }
 
