@@ -128,6 +128,13 @@ import Cores.Workflow.StartRunOnce
 import Cores.Workflow.Faults.HandOffOpensRun
 import Cores.Workflow.SettleRerun
 import Cores.Workflow.Faults.RerunWithdrawsOwe
+import Cores.Workflow.S6Guarantees
+import Cores.Workflow.S6Cases
+import Cores.Workflow.Faults.S6OnMainMovesBack
+import Cores.Workflow.Faults.S6RetryStartsHeld
+import Cores.Workflow.Faults.S6FreshDropped
+import Cores.Workflow.Faults.S6LostWorkerSilent
+import Cores.Workflow.Faults.S6CountedTwice
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

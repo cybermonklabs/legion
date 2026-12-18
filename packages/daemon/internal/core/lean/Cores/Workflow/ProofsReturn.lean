@@ -568,7 +568,7 @@ theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : O
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by
+    (enterReady q t step claim mb c reason n fromAgent failed fresh).s.attests = q.s.attests := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split

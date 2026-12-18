@@ -530,6 +530,11 @@ MODULES = {
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
+        "Cores.Workflow.Faults.S6CountedTwice",
+        "Cores.Workflow.Faults.S6FreshDropped",
+        "Cores.Workflow.Faults.S6LostWorkerSilent",
+        "Cores.Workflow.Faults.S6OnMainMovesBack",
+        "Cores.Workflow.Faults.S6RetryStartsHeld",
         "Cores.Workflow.Faults.SettleGateFaults",
         "Cores.Workflow.Faults.SettleLeavesComplete",
         "Cores.Workflow.Faults.SettleReleaseFirst",
@@ -559,6 +564,8 @@ MODULES = {
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
         "Cores.Workflow.Rows.ReturnWhole",
+        "Cores.Workflow.S6Cases",
+        "Cores.Workflow.S6Guarantees",
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
@@ -609,6 +616,7 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.S6Judge",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -651,6 +659,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyStep": [
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.S6Judge",
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
@@ -854,6 +863,22 @@ MODULES = {
     "Cores.Workflow.Faults.RunEndOwnEnds": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.S6CountedTwice": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6FreshDropped": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6LostWorkerSilent": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6OnMainMovesBack": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RetryStartsHeld": [
+        "Cores.Workflow.S6Cases",
+        "Cores.Workflow.StartAgentWhole",
+    ],
     "Cores.Workflow.Faults.SettleGateFaults": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -962,6 +987,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.RequestWords": [
+        "Cores.Workflow.Tree",
+    ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
@@ -1019,6 +1047,18 @@ MODULES = {
     "Cores.Workflow.Rows.StartsExact": [
         "Cores.Workflow.Rows.Effects",
     ],
+    "Cores.Workflow.S6Cases": [
+        "Cores.Workflow.S6Guarantees",
+        "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.S6Guarantees": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.RevokeRules",
+    ],
+    "Cores.Workflow.S6Judge": [
+        "Cores.Workflow.C5Frames",
+    ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.GateRules",
         "Cores.Workflow.Proofs",
@@ -1062,6 +1102,7 @@ MODULES = {
         "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.StartAgentWhole": [
+        "Cores.Workflow.S6Judge",
         "Cores.Workflow.StartAgentRelease",
         "Cores.Workflow.StartAgentReport",
     ],
@@ -1082,6 +1123,7 @@ MODULES = {
     ],
     "Cores.Workflow.Step": [
         "Cores.Workflow.Merger",
+        "Cores.Workflow.RequestWords",
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
     ],
@@ -1258,9 +1300,18 @@ ENTRIES = {
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.S6CountedTwice",
+            "Cores.Workflow.Faults.S6FreshDropped",
+            "Cores.Workflow.Faults.S6LostWorkerSilent",
+            "Cores.Workflow.Faults.S6OnMainMovesBack",
+            "Cores.Workflow.Faults.S6RetryStartsHeld",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.RequestWords",
+            "Cores.Workflow.S6Cases",
+            "Cores.Workflow.S6Guarantees",
+            "Cores.Workflow.S6Judge",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

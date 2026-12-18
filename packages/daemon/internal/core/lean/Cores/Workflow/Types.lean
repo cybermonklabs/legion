@@ -313,6 +313,10 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  /-- Go's `Fresh`: the start this owe makes retries its claim in a fresh session, as a retry a person or the
+  controller asks for says (LEGION, 2026-12-17 09:15Z). A start held for a busy agent keeps it, its release owes it so,
+  and the sessions core reads it when it starts the agent (LEGION's answer to Q5, 2026-12-17 23:01Z). -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
@@ -364,6 +368,15 @@ structure RoleEntry where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.StepEntry`: one run of a step as the record counts it (`record.StepEntry`): its task, the kind and the
+place of its place, and the count of starts of that place that began it. The zero value is no run. -/
+structure StepEntry where
+  task : String
+  kind : String
+  place : Int64
+  starts : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -401,6 +414,9 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
+  move back is fenced on (LEGION's answer to Q10, 2026-12-17 23:01Z). -/
+  openStep : StepEntry := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -414,6 +430,9 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+def EventBackward : EventKind := "backward"
+def EventRetry : EventKind := "retry"
+def EventWorkerLost : EventKind := "worker_lost"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
@@ -486,6 +505,40 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Backward`: a move back (`request_backward_move`) of `task`, asked by the worker of its step in `role`,
+or by the issue's architect from accepting, to the phase `to` (`returnTo`, the place of the step it names, 0 for
+none), with its reason. `by_` is the claim that asked it; `entry` the entry a phase worker's claim serves (Go's
+`PhaseEntry`); `generation` and `run` the generation and the run of accepting the architect's route read. -/
+structure Backward where
+  task : String
+  role : String
+  to : Phase
+  returnTo : Int64
+  reason : String
+  by_ : String
+  entry : Int64
+  generation : Int64
+  run : StepEntry
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.Retry`: a retry of the worker of `role`'s step (`legion claims retry`, the controller's and the agent
+door's retry), of `task` where it names one, by `claim` where it names one, `fresh` where it asks for a fresh session,
+with its reason. The one restart of a step (LEGION's answers to Q1 and Q6, 2026-12-17 23:01Z). -/
+structure Retry where
+  task : String
+  role : String
+  claim : String
+  fresh : Bool
+  reason : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.WorkerLost`: the session of `claim`, working `role`, ended with no running session (a failed claim, and
+later the sessions core's failed to start): a request between cores, no hold (LEGION, 2026-12-17 23:11Z). -/
+structure WorkerLost where
+  claim : String
+  role : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -496,6 +549,9 @@ structure Event where
   agentGeneration : Int64 := 0
   agentStart : Owe := default
   starting : StartPlace := default
+  backward : Backward := default
+  retry : Retry := default
+  workerLost : WorkerLost := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -549,6 +605,21 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
+/-- `workflow.NewBackward`. -/
+def NewBackward (at_ : Core.Time) (b : Backward) : Event :=
+  { kind := EventBackward, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, backward := b }
+
+/-- `workflow.NewRetry`. -/
+def NewRetry (at_ : Core.Time) (r : Retry) : Event :=
+  { kind := EventRetry, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, retry := r }
+
+/-- `workflow.NewWorkerLost`. -/
+def NewWorkerLost (at_ : Core.Time) (w : WorkerLost) : Event :=
+  { kind := EventWorkerLost, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, workerLost := w }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -569,6 +640,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
+/-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
+of the place it reaches names: the carrier records them before it carries that start (LEGION's answer to Q11,
+2026-12-17 23:01Z). -/
+def EffectCarryDefects : EffectKind := "carry_defects"
 
 structure PullRequestKey where
   repo : String
