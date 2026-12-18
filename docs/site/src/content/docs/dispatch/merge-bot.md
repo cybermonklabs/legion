@@ -406,14 +406,25 @@ each unit not merged yet it:
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
-4. Journals the unit, one row with each of its layers and the commit it read, then posts the
-   `merge-bot` check as success on each of the unit's heads, and records the post on the row.
-5. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash` and `sha` pinned to the tested head. A GitHub stack's unit merges
-   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash and
-   pinned the same way, with no `merge_action`; GitHub lands one squash commit per layer, in stack
-   order. The bot makes no call for a lower layer, and reads the request at each later step until
-   GitHub answers `merged` or `failed`.
+4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
+   step a minute after it starts, and a unit the bot does not start waits for the next step. A
+   unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
+   context of its own bounded at 30 seconds, so the end of the lease cannot leave a success
+   standing on a head that did not merge.
+5. Mints the merge's Contents: write token, then journals the unit, one row with each of its
+   layers and the commit it read, then posts the `merge-bot` check as success on each of the
+   unit's heads, and records the post on the row. No token mint stands between the post and the
+   merge.
+6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
+   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
+   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
+   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
+   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
+   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
+   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
+   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
+   any post on its heads.
 
 The merges use a Contents: write installation token of the bot's App, and the check posts a
 Checks: write token. After the last unit merged, the default branch's head must still be the
@@ -429,13 +440,17 @@ hold a `merge_queue` rule, or were not read. The passed staging stays in flight,
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
 read shows the cutover's rules, the same staging lands. So the order of the mode change and the
 ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
+Land mode also posts and merges nothing while Dispatch's own App, which posts the check, is not
+App 5341240: GitHub would refuse every merge. It logs the App it found.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands
-nothing, and its members are staged again. Before land starts a staging, it marks each unconsumed
-half of a split that land did not start consumed with the reason `stage_era`, and starts no
-staging from it; those members go back to the ranked candidates with their exclusions, holds and
-cooldowns, and no CI run is cancelled. Land's first staging is therefore built at land's N.
+nothing, and its members are staged again. Stage and land start a staging only from a group
+recorded in their own mode; after a mode change the bot waits for the window's next pass to record
+one. Before land starts a staging, it marks each unconsumed half of a split that land did not start
+consumed with the reason `stage_era`, and starts no staging from it; those members go back to the
+ranked candidates with their exclusions, holds and cooldowns, and no CI run is cancelled. Land's
+first staging is therefore built at land's N.
 
 ### A merge found done
 
@@ -459,7 +474,8 @@ The bot records the reason, waits while GitHub still runs a stack merge of the l
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure told
-on its issue.
+on its issue. Each failure names why the pull request did not merge, and says that it waits to be
+tested again in a later group, before which no success stands on its head.
 
 A failed post, and a merge whose outcome is unknown (a rate limit, a 5xx status or no answer),
 stop only that step: `merge-bot` goes back to failure on the unit's heads, and the next step reads
@@ -468,14 +484,22 @@ the pull requests and counts a merge GitHub applied as the bot's own. Each landi
 holds and whose pull request did not merge. Each staging step in drain and land mode also sets
 `merge-bot` back to failure on each head that did not merge of every journal row of another
 staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
-its merge, or a landing that ended, leaves such a success behind.
+its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
+merged, the row is confirmed only where the squash commits chain from the commit the bot read
+before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
+none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
 At each start of the process, before its first merge, the bot waits while a stack merge of the
-landing in flight still runs, then reads the `merge-bot` check of its App at every head its journal
-names with no recorded merge, closed pull requests and earlier heads included, and at the current
-head of each open pull request, and posts failure on each success there that did not merge. A check
-run it cannot read leaves that sweep undone, and the bot merges nothing until a later step reads
-them all.
+landing in flight still runs, then lists every open pull request from GitHub and reads the
+`merge-bot` check of its App at each one's current head, and posts failure on each success there
+that did not merge. The journal's own part of the sweep is the settling above: a row that records
+the failure posted is not read again, since each later success the bot posts has its own row. The
+sweep keeps, for the life of the process, what it learned at each head: a read that found no
+standing success, or a failure it posted. A step with less than 10 seconds of its lease left, or a
+check run it cannot read, stops the sweep there, and the next step reads only the heads left; a
+head that moved is a new head. The bot merges nothing until the sweep has reached every open
+head. Drain reads, with the same kept progress, every head of the journal with no confirmed merge,
+and writes its `drained` row only once a read of each shows no success standing.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
 head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)
