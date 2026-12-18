@@ -1037,7 +1037,7 @@ Witness mode still runs every control and every case in every applicable order a
 | Two processes: `T-menu-delete-type both-local` | Typed text survives page promotion when both rooms apply before storage |
 | Two processes: `T-two-header-deletes both-local` | Concurrent page promotions keep one copy, not `AA1` and `AA2` |
 | Two processes: `K-markdown-replace page-before-api` | Both API replaces precede the page's carry; the typing still survives |
-| Two processes: `c-report:fresh-character` | The production delete report crosses the real SDK and receiver with case-only context |
+| Two processes: `c-report:fresh-character-at-end` | The production delete report of the end-of-text case crosses the real SDK and receiver with case-only context |
 | Two processes: `c-report:alignment-fallback` | The production fallback report sends whole-element and target lengths once |
 
 Each content-measuring row asserts its classified result after attaching its record.
@@ -1305,25 +1305,28 @@ Counts are per compensating delete of the pasted element, not per descendant.
 
 | Exact row title after `witness ` | What it checks |
 | --- | --- |
-| `c-report:fresh-character` | B deletes z from azb; A sees ab, Tabs and types a fresh A-owned z in the copy; B takes the copy and fresh z together and deletes that z; final nested item is ab |
+| `c-report:fresh-character-at-end` | The end-of-text case, on the azb seed's last letter: B deletes the b at the end of azb; A takes the delete, so its copy reads az, Tabs and types a fresh A-owned b at the copy's end; B takes the copy and fresh b together, deletes that b, and B's page reports one `fresh-character` action; final nested item is az |
 | `c-report:paste-list-item` | A saves KTARGET with its item block ID, takes B's intentional delete, then reinserts the saved item with that ID and a fresh Yjs element; B deletes the stale paste once |
 | `c-report:paste-row` | The same for the last body row B1/B2, not a header promotion; the final table retains only the header and A1/A2 |
 | `c-report:alignment-fallback` | B's K+999a element against A's 999a+1002q copy, made in one programmatic transaction, takes the fallback once with lengths 1000/2001; final text is exactly K+999a+1002q |
 | Each of those four with ` @tracking-off` | Identical document and transport assertions after the SDK's real consent is set to not-granted; no action after the flush boundary |
 | Each of those four with ` @no-user` | Identical document and transport assertions after the app clears its RUM user, so the page's own tracking is off; no action after the flush boundary |
+| `c-report:no-report-fresh-inside` | B deletes z from azb; A takes the delete, Tabs and types a fresh A-owned z right after the copy's a; B takes the copy and fresh z together and keeps that z, which is no copy of B's logged delete; B sends no delete of it, neither page sends a deliberate-delete action, and the final nested item is azb |
 | `c-report:no-report-carry` | Normal K-tab carry keeps KTARGETKEPT in the nested item and sends no deliberate-delete action |
 | `c-report:no-report-own-delete` | A's own deliberate KLAST deletion stays deleted and sends no deliberate-delete action |
 
+The two azb rows differ only in where A types: a letter typed at the end of the copy has no right origin, so Yjs can merge it into the copy's item, and the carry reads it as the copy's own letter, which B deleted; a letter typed inside the copy is a later letter, not a copy (`packages/proof-editor/tests/structural-carry.test.ts` case 8).
+`no-report-fresh-inside` runs through the report rows' own assertions with tracking on alone, since it sends nothing with tracking on.
 The saved item and saved row producers, and the fallback's one-transaction append-and-nest producer (`programmatic-sink-type`), are explicitly **programmatic**.
 The saved item and saved row producers save the live node JSON before deletion, refuse to paste while its logical ID is still present, and insert through the mounted view's own schema and transaction.
 A normal table clipboard paste drops the row wrapper, so it cannot prove preservation of the row ID.
 A person's 1,002 keystrokes leave as many updates, so the fallback row's copy and typing would reach B's carry in pieces; one transaction of A's mounted view makes the one remote transaction with one element that the fallback needs.
-The azb and fallback rows use the existing `b-offline` reconnect schedule, not a fabricated SyncStep2.
+The two azb rows and the fallback row use the existing `b-offline` reconnect schedule, not a fabricated SyncStep2.
 Their frame checks require the first incoming frame that holds any of the other writer's held step to hold all of it, including its fresh copy.
 That frame may be the room's broadcast update on the reconnected connection or the reconnect's SyncStep2: the carry accepts either merged delivery, as `packages/proof-editor/tests/structural-carry.test.ts` case 8 does.
-The azb check also identifies the fresh A-owned z and B's outgoing deletion of its exact Yjs item.
-Each deliberate-delete-to-remote-delivery interval must be below 60000 ms.
-The generic word judge may call the removed fresh z a loss; these rows assert the stated limitation and exact placement instead of calling `witnessRow`'s generic no-loss assertion or adding a known loss.
+The end-of-text check also identifies the fresh A-owned b and B's outgoing deletion of its exact Yjs item; the inside check identifies the fresh z and requires no outgoing deletion of it.
+Each deliberate-delete-to-remote-delivery interval must be below 60000 ms; where B deletes nothing, the first frame it took of A's step, or the release of its held frames where later, is the delivery.
+The generic word judge may call the removed fresh b a loss; these rows assert the stated limitation and exact placement instead of calling `witnessRow`'s generic no-loss assertion or adding a known loss.
 
 The rows require two same-build processes, dev sign-in, and the harness's RUM fixture.
 They explicitly skip under OIDC, with `DISPATCH_E2E_BINARY_B`, with a separate B web dist, or in merge-base mode.
@@ -1341,7 +1344,7 @@ An immediate empty GET is not the tracking-off oracle.
 Each row requires every watched page's flush (`flushFailures`): the run reloaded the page after it took the other writer's step, a page whose SDK tracked it posted a batch from that step to the reload, and the reloaded page's SDK posted a batch Dispatch forwarded.
 So a tracking-off row's empty receiver is not a forward that delivered nothing.
 
-The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`.
+The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`; the end-of-text row takes the azb seed's last letter in place of a seed of its own.
 Regenerate the shared fixtures in a build Job before running the tests; never hand-edit `fixtures.json`.
 From the repository root, then `packages/dispatch`, respectively:
 
@@ -1352,13 +1355,13 @@ From the repository root, then `packages/dispatch`, respectively:
 ```bash
 # From packages/dispatch, with contracts and web/dist already built.
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/all e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:'
-# Each positive row alone; replace fresh-character by paste-list-item, paste-row or alignment-fallback.
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-on e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$'
+# Each positive row alone; replace fresh-character-at-end by paste-list-item, paste-row or alignment-fallback.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-on e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end$'
 # Each consent-off row alone, with the same four row-name choices.
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-off e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character @tracking-off$'
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-off e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end @tracking-off$'
 # Each no-user row alone, with the same four row-name choices.
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-no-user e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character @no-user$'
-# Both no-report paths.
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/fresh-no-user e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end @no-user$'
+# The three no-report rows.
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/no-report e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:no-report-'
 ```
 
@@ -1374,15 +1377,22 @@ Remove both production report calls in the carry's plugin (`packages/proof-edito
 Each of the four positive rows must fail its receiver action-count assertion.
 
 ```bash
-(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
-Leak a short word of the document into the real action: the reporter's `report` (`packages/dispatch/web/src/lib/deliberate-delete-report.ts`) adds `text: "z"` to the context it hands `rumMark`.
-The positive row of each word must fail its no-content assertion (`holds the document's <word>`) beside its context assertion: `text: "z"` the fresh-character row, `text: "B1"` the paste-row row and `text: "K"` the alignment-fallback row.
-For a block-ID leak, add `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")` in place of `text`, which reads a real item's ID from the mounted document; the fresh-character row must fail the same way.
+Add to `reportRuns` (`witness/cases.ts`) a copy of the `fresh-character-at-end` run named `fresh-character-at-end-kept`, whose expectation adds `kept: true`.
+That row must fail its frame assertion (`B deleted A's fresh b, which it keeps`): a page that deletes a fresh character fails the assertions of `no-report-fresh-inside`.
 
 ```bash
-(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
+(cd packages/dispatch && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-kept e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end-kept$')
+```
+
+Leak a short word of the document into the real action: the reporter's `report` (`packages/dispatch/web/src/lib/deliberate-delete-report.ts`) adds `text: "b"` to the context it hands `rumMark`.
+The positive row of each word must fail its no-content assertion (`holds the document's <word>`) beside its context assertion: `text: "b"` the fresh-character-at-end row, `text: "B1"` the paste-row row and `text: "K"` the alignment-fallback row.
+For a block-ID leak, add `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")` in place of `text`, which reads a real item's ID from the mounted document; the fresh-character-at-end row must fail the same way.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end$')
 ```
 
 Leak a Yjs item ID.
@@ -1391,7 +1401,7 @@ In the reporter, the context of a `fresh-character` or `paste` report that comes
 Each of the four positive rows must fail its item-ID assertion (`holds the Yjs client`).
 
 ```bash
-(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak-item e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak-item e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
 Add a field beside the case: the reporter's `report` adds `source: "carry"` to the context it hands `rumMark`.
@@ -1399,7 +1409,7 @@ Each of the four positive rows must fail its context assertion (`holds the conte
 Reporting the element's length as the target's (`target_length: lengths[0]` in `contextOf`) must fail the alignment-fallback row the same way.
 
 ```bash
-(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-field e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-field e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character-at-end|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
 Send while the row has withdrawn consent.
