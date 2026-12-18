@@ -59,6 +59,9 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 	if !trustedBrokerURL(args.BrokerUrl) {
 		return dispatchBroker{}, core.InputErrorf("brokerUrl", "brokerUrl must be an https URL, or http on a loopback host, since Dispatch sends its identity token there (not echoed)")
 	}
+	if parsed, err := url.Parse(args.BrokerUrl); err != nil || strings.Trim(parsed.Path, "/") != "" {
+		return dispatchBroker{}, core.InputErrorf("brokerUrl", "brokerUrl must have no path: Dispatch builds every broker request on it (not echoed)")
+	}
 	if !configMapNameRule.MatchString(args.BrokerCaConfigMap) {
 		return dispatchBroker{}, core.InputErrorf("brokerCaConfigMap", "brokerCaConfigMap must be a ConfigMap's name: lowercase letters, digits, '-' and '.', at most 253 characters")
 	}

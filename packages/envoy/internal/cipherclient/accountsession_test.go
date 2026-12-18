@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // sessionAccount is the account the rig's broker maps to accountsessiontest.WriterService.
@@ -22,6 +24,14 @@ func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSessio
 	})
 	require.NoError(t, err)
 	return session
+}
+
+// renewalDue makes session's next call renew its session first, as one does once half its lease
+// has passed.
+func renewalDue(session *AccountSession) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.current.renewAt = time.Time{}
 }
 
 // The session sends the account's identity token to the broker and takes a grant's placeholder and
@@ -50,11 +60,6 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	const name = "PROFILE_A"
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
-	renewalDue := func() {
-		session.mu.Lock()
-		defer session.mu.Unlock()
-		session.current.renewAt = time.Time{}
-	}
 
 	first, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
@@ -64,7 +69,7 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	live, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
 	require.False(t, live.Registered, "a release from the live session")
-	renewalDue()
+	renewalDue(session)
 	renewed, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
 	require.False(t, renewed.Registered, "a release from the live session, renewed first")
@@ -75,7 +80,7 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	require.NoError(t, err)
 	require.True(t, afterRequest.Registered, "the release after the request found the session ended")
 	rig.EndSessions()
-	renewalDue()
+	renewalDue(session)
 	afterRenewal, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
 	require.True(t, afterRenewal.Registered, "the release after the renewal found the session ended")
@@ -98,6 +103,31 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	require.Len(t, slices.Compact(enrollments), 4, "each later request on a session registered for it")
 }
 
+// The credential a trade mints ends with the Google identity token it was traded for, while the
+// session it enrolled stays live until its lease lapses, and the broker refuses that session's
+// renewal ENROLLMENT_NOT_LIVE. So the grant after the credential ended trades again with a new key,
+// which mints a new credential, registers a session under it, and is released.
+func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+	const name = "PROFILE_A"
+	rig := accountsessiontest.NewRig(t, sessionAccount)
+	session := newAccountSession(t, rig)
+	first, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err)
+	require.True(t, first.Registered)
+
+	rig.ExpireCredential(sessionAccount)
+	renewalDue(session)
+	again, err := session.AirlockGrant(t.Context(), name)
+	require.NoError(t, err, "the grant after the session's credential ended")
+	require.True(t, again.Registered, "the renewal refused ENROLLMENT_NOT_LIVE registered the session again")
+	require.NotEmpty(t, again.Placeholder)
+	require.Equal(t, 2, rig.Trades())
+	requests := rig.Requests()
+	require.Len(t, requests, 2)
+	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment, "the second request is on the new session")
+}
+
 // A request the broker holds for an approver is cancelled by the session that made it, and the
 // grant is an error saying so; a request the broker grants is not cancelled.
 func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
@@ -117,4 +147,38 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 	require.Equal(t, []string{"PROFILE_HELD"}, requests[1].Profiles)
 	require.Equal(t, requests[0].Enrollment, requests[1].Enrollment)
 	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
+}
+
+// A call waits for the session, which another call holds through a trade, only while its own
+// context lives: once that ends it answers its context's error, holding nothing, long before the
+// holder's trade could give up (tradeTimeout), and the call that holds the session is released
+// once the broker answers its trade.
+func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+	rig := accountsessiontest.NewRig(t, sessionAccount)
+	session := newAccountSession(t, rig)
+	taken, resume := rig.StallTrades()
+	holder := make(chan error, 1)
+	go func() {
+		_, err := session.AirlockGrant(t.Context(), "PROFILE_A")
+		holder <- err
+	}()
+	testwait.Receive(t, "the broker taking the holder's trade", taken)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	began := time.Now()
+	go func() {
+		_, err := session.AirlockGrant(ctx, "PROFILE_B")
+		waiter <- err
+	}()
+	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
+	require.Less(t, time.Since(began), tradeTimeout/3, "the waiter answered at its own context's end, not once the holder's trade gave up")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, rig.Requests(), "the waiter asked for nothing")
+
+	resume()
+	require.NoError(t, testwait.Receive(t, "the holder's grant once its trade was answered", holder))
+	require.Equal(t, 1, rig.Trades())
 }

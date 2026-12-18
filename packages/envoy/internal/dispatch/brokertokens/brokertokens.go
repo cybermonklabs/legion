@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -87,7 +86,9 @@ type Client struct {
 	roots   *x509.CertPool
 	now     func() time.Time
 
-	mu     sync.Mutex
+	// held is a lock of one slot, taken across a Grant's request and release at the broker, so a
+	// Grant waits for it only while its own context lives.
+	held   chan struct{}
 	grants map[string]Grant
 }
 
@@ -125,6 +126,7 @@ func New(cfg Config) (*Client, error) {
 		caPEM:   caPEM,
 		roots:   roots,
 		now:     time.Now,
+		held:    make(chan struct{}, 1),
 		grants:  map[string]Grant{},
 	}, nil
 }
@@ -151,10 +153,14 @@ func ReadCertificates(path string) ([]byte, *x509.CertPool, error) {
 // request and release. A request the broker denies, or holds for an approver, is an error naming
 // the profile and the broker's reason; one held for an approver is cancelled, since Dispatch
 // waits for nobody. A call that registered a session drops every grant held, since they ended
-// with the session before it.
+// with the session before it. A Grant waits for another only while its own ctx lives.
 func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	select {
+	case c.held <- struct{}{}:
+	case <-ctx.Done():
+		return Grant{}, fmt.Errorf("the broker at %s released no grant of %s: wait for another call's grant: %w", c.broker, profile, ctx.Err())
+	}
+	defer func() { <-c.held }()
 	if held, ok := c.grants[profile]; ok && c.now().Before(held.reuseUntil) {
 		return held, nil
 	}

@@ -26,6 +26,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],
 )

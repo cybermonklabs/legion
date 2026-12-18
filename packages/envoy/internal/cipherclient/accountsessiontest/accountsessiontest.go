@@ -1,14 +1,12 @@
 // Package accountsessiontest stands in for what an account session at the broker
 // (cipherclient.AccountSession) reaches: the metadata server and IAM Credentials that mint the
-// account's identity token, the broker's exchange, enrollment, request, cancel and release routes,
-// the airlock proxy, and GitHub's repository read. Each stand checks what the real one checks of
-// the calls the session makes, and keeps what it was asked, so a test reads which session asked
-// for which profile and which profile's token reached GitHub.
+// account's identity token, the broker's exchange, enrollment, renewal, request, cancel and release
+// routes, the airlock proxy, and GitHub's repository read. Each stand checks what the real one
+// checks of the calls the session makes, and keeps what it was asked, so a test reads which
+// session asked for which profile and which profile's token reached GitHub.
 package accountsessiontest
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,6 +19,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -54,6 +53,14 @@ const (
 	metadataHostVar = "GCE_METADATA_HOST"
 )
 
+const (
+	// leaseLength is how long an enrollment or a renewal extends a session's lease.
+	leaseLength = 15 * time.Minute
+	// credentialLife is how long a traded credential lives: as long as the Google identity token
+	// it was traded for.
+	credentialLife = time.Hour
+)
+
 // Request is one POST /v1/requests the broker stand took: the profiles its signed object names,
 // the service of the session that signed it, that session's enrollment, and whether that session
 // cancelled it while the broker held it for an approver (Hold).
@@ -68,6 +75,12 @@ type Request struct {
 // placeholder it carried, which the proxy swapped for that profile's token.
 type Seen struct {
 	Method, Host, Path, Profile string
+}
+
+// Tunnel is one CONNECT the proxy stand opened: the host it names, and the profile of the grant
+// whose password admitted it, whose placeholder each request inside it must carry.
+type Tunnel struct {
+	Host, Profile string
 }
 
 // Read is one GET /repos/{owner}/{name} the GitHub stand answered, with the profile whose token it
@@ -90,30 +103,47 @@ type Rig struct {
 	caPEM    string
 	upstream map[string]http.Handler
 
-	mu          sync.Mutex
-	services    map[string]string
-	refused     map[string]string
-	holds       map[string]bool
-	pending     map[string]bool
-	credentials map[string]credential
-	enrollments map[string]*enrollment
-	grants      map[string]*grant
-	requests    []Request
-	requestIDs  map[string]int
-	seen        []Seen
-	reads       []Read
-	trades      int
+	mu           sync.Mutex
+	services     map[string]string
+	refused      map[string]string
+	holds        map[string]bool
+	lifetimes    map[string]time.Duration
+	pending      map[string]bool
+	credentials  map[string]*credential
+	credentialOf map[string]string
+	enrollments  map[string]*enrollment
+	grants       map[string]*grant
+	requests     []Request
+	requestIDs   map[string]int
+	seen         []Seen
+	tunnels      []Tunnel
+	reads        []Read
+	trades       int
+	stall        chan struct{}
+	stalled      chan struct{}
 }
 
-type credential struct{ thumbprint, service string }
-
-type enrollment struct {
+// credential is a launcher credential a trade minted: the key it is bound to, the service of the
+// account it was traded for, and when it ends, as the Google identity token traded for it does.
+type credential struct {
 	thumbprint, service string
-	live                bool
+	expires             time.Time
 }
 
+// enrollment is a session's key enrolled under a credential for a runtime. Its lease is what
+// enrollment and renewal answer; live is what ends it (EndSessions), and its credential ending
+// does not.
+type enrollment struct {
+	thumbprint, service, credential, runtime string
+	lease                                    time.Time
+	live                                     bool
+}
+
+// grant is a granted request of one profile: expires is when it ends, zero for when its session
+// does.
 type grant struct {
 	id, profile, placeholder, token, enrollment string
+	expires                                     time.Time
 }
 
 // NewRig serves every stand until the test ends and points GCE_METADATA_HOST at its metadata
@@ -131,16 +161,18 @@ func NewRig(t testing.TB, account string) *Rig {
 func NewProcessRig(t testing.TB, account string) *Rig {
 	t.Helper()
 	r := &Rig{
-		t:           t,
-		upstream:    map[string]http.Handler{},
-		services:    map[string]string{account: WriterService},
-		refused:     map[string]string{},
-		holds:       map[string]bool{},
-		pending:     map[string]bool{},
-		requestIDs:  map[string]int{},
-		credentials: map[string]credential{},
-		enrollments: map[string]*enrollment{},
-		grants:      map[string]*grant{},
+		t:            t,
+		upstream:     map[string]http.Handler{},
+		services:     map[string]string{account: WriterService},
+		refused:      map[string]string{},
+		holds:        map[string]bool{},
+		lifetimes:    map[string]time.Duration{},
+		pending:      map[string]bool{},
+		requestIDs:   map[string]int{},
+		credentials:  map[string]*credential{},
+		credentialOf: map[string]string{},
+		enrollments:  map[string]*enrollment{},
+		grants:       map[string]*grant{},
 	}
 	r.makeAuthority()
 	metadata := httptest.NewServer(http.HandlerFunc(r.serveMetadata))
@@ -209,12 +241,54 @@ func (r *Rig) Hold(profile string) {
 	r.holds[profile] = true
 }
 
+// GrantLifetime makes every later grant of profile end lifetime after the broker grants it, and
+// its release name that end as its expires_at.
+func (r *Rig) GrantLifetime(profile string, lifetime time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lifetimes[profile] = lifetime
+}
+
+// StallTrades makes every later exchange wait, once the broker has taken it, until resume is
+// called: taken receives as each one is taken, so a test knows a call is held inside it. The rig
+// resumes them as the test ends, before it stops its stands.
+func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
+	stall, stalled := make(chan struct{}), make(chan struct{}, 16)
+	r.mu.Lock()
+	r.stall, r.stalled = stall, stalled
+	r.mu.Unlock()
+	var once sync.Once
+	resume = func() {
+		once.Do(func() {
+			r.mu.Lock()
+			r.stall, r.stalled = nil, nil
+			r.mu.Unlock()
+			close(stall)
+		})
+	}
+	testcleanup.Add(r.t, resume)
+	return stalled, resume
+}
+
 // EndSessions ends every session the broker holds, as a lapsed lease ends one.
 func (r *Rig) EndSessions() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.enrollments {
 		e.live = false
+	}
+}
+
+// ExpireCredential ends every credential of account, now, as the expiry of the Google identity
+// token each was traded for ends it. Each session such a credential enrolled stays live until its
+// lease lapses, but its renewal is refused ENROLLMENT_NOT_LIVE.
+func (r *Rig) ExpireCredential(account string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for subject, id := range r.credentialOf {
+		if strings.HasPrefix(subject, account+"#") {
+			r.credentials[id].expires = time.Now()
+		}
 	}
 }
 
@@ -230,6 +304,13 @@ func (r *Rig) Seen() []Seen {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.seen)
+}
+
+// Tunnels is every tunnel the proxy opened, in order, as a copy.
+func (r *Rig) Tunnels() []Tunnel {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.tunnels)
 }
 
 // Reads is every repository read the GitHub stand answered, in order, as a copy.
@@ -316,9 +397,7 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && path == "/v1/enrollments":
 		r.serveEnroll(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/enrollments/") && strings.HasSuffix(path, "/renew"):
-		if _, ok := r.sessionOf(w, req); ok {
-			writeJSON(w, http.StatusOK, map[string]any{"lease_expires_at": time.Now().Add(15 * time.Minute)})
-		}
+		r.serveRenew(w, req)
 	case req.Method == http.MethodPost && path == "/v1/requests":
 		r.serveRequest(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/requests/") && strings.HasSuffix(path, "/cancel"):
@@ -332,7 +411,24 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 
 // serveTrade is the exchange of a machine's Google identity token: a DPoP proof of the key the
 // credential is bound to, a session name, and a token minted for Audience of a listed account.
+// A machine's credential is keyed by its account and the trade's key, as the broker's machine
+// subject is: a trade with a new key mints a new credential, and a trade with the same key makes
+// its credential live for credentialLife again.
 func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	stall, stalled := r.stall, r.stalled
+	r.mu.Unlock()
+	if stall != nil {
+		select {
+		case stalled <- struct{}{}:
+		case <-stall:
+		}
+		select {
+		case <-stall:
+		case <-req.Context().Done():
+			return
+		}
+	}
 	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+"/v1/oauth/token")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_dpop_proof", "error_description": err.Error()})
@@ -360,8 +456,13 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	r.trades++
-	id := fmt.Sprintf("credential-%d", r.trades)
-	r.credentials[id] = credential{thumbprint: thumbprint, service: service}
+	machine := account + "#" + thumbprint
+	id, traded := r.credentialOf[machine]
+	if !traded {
+		id = fmt.Sprintf("credential-%d", len(r.credentialOf)+1)
+		r.credentialOf[machine] = id
+	}
+	r.credentials[id] = &credential{thumbprint: thumbprint, service: service, expires: time.Now().Add(credentialLife)}
 	r.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": randomText(), "token_type": "DPoP", "expires_in": 900, "credential_id": id,
@@ -369,33 +470,86 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// serveEnroll enrolls the key a launcher proof of a traded credential names, under that
-// credential's service.
+// serveEnroll enrolls the key a launcher proof of a live credential names, for the runtime the
+// body names, under that credential's service. A runtime the credential already holds a live
+// enrollment for gets that enrollment back for the same key, and is refused 409 ALREADY_ENROLLED
+// for another.
 func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
 	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		c, ok := r.credentials[id]
-		return c.thumbprint, ok, nil
+		if !ok {
+			return "", false, nil
+		}
+		return c.thumbprint, time.Now().Before(c.expires), nil
 	}}
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
-	var body struct {
-		Kind, Thumbprint string
-	}
-	if err != nil || subject.LauncherID == "" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Kind != "session" || body.Thumbprint == "" {
+	if err != nil || subject.LauncherID == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 		return
 	}
+	var body struct {
+		Kind       string `json:"kind"`
+		RuntimeID  string `json:"runtime_id"`
+		Thumbprint string `json:"thumbprint"`
+	}
+	if json.NewDecoder(req.Body).Decode(&body) != nil || body.Kind != "session" || body.RuntimeID == "" || body.Thumbprint == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "a session enrollment names its runtime and its key"})
+		return
+	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, e := range r.enrollments {
+		if !e.live || e.credential != subject.LauncherID || e.runtime != body.RuntimeID {
+			continue
+		}
+		if e.thumbprint != body.Thumbprint {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "ALREADY_ENROLLED", "error": "this runtime is already enrolled and live"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"enrollment_id": id, "lease_expires_at": e.lease})
+		return
+	}
 	id := fmt.Sprintf("enrollment-%d", len(r.enrollments)+1)
-	r.enrollments[id] = &enrollment{thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, live: true}
-	r.mu.Unlock()
-	writeJSON(w, http.StatusCreated, map[string]any{"enrollment_id": id, "lease_expires_at": time.Now().Add(15 * time.Minute)})
+	e := &enrollment{
+		thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, credential: subject.LauncherID,
+		runtime: body.RuntimeID, lease: time.Now().Add(leaseLength), live: true,
+	}
+	r.enrollments[id] = e
+	writeJSON(w, http.StatusCreated, map[string]any{"enrollment_id": id, "lease_expires_at": e.lease})
+}
+
+// serveRenew extends the lease of the enrollment a session proof names. An enrollment that is not
+// live, or whose credential has ended though its lease has not, is refused ENROLLMENT_NOT_LIVE,
+// which the real renew route alone answers.
+func (r *Rig) serveRenew(w http.ResponseWriter, req *http.Request) {
+	id, ok := r.verifySession(w, req, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.enrollments[id]
+	if !time.Now().Before(r.credentials[e.credential].expires) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "the machine login that enrolled this session has ended"})
+		return
+	}
+	e.lease = time.Now().Add(leaseLength)
+	writeJSON(w, http.StatusOK, map[string]any{"lease_expires_at": e.lease})
 }
 
 // sessionOf is the enrollment a session proof names, answering the refusal itself where there is
-// none: PROOF_INVALID, saying "not live" for an enrollment it ended.
+// none: PROOF_INVALID, saying "not live" for an enrollment it ended, as every session route but
+// renew answers one.
 func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool) {
+	return r.verifySession(w, req, "PROOF_INVALID", "proof invalid: not live")
+}
+
+// verifySession is the enrollment a session proof names, answering the refusal itself where there
+// is none: 401 with notLiveCode and notLiveSaid for an enrollment that is not live, and 401
+// PROOF_INVALID for any other proof that fails.
+func (r *Rig) verifySession(w http.ResponseWriter, req *http.Request, notLiveCode, notLiveSaid string) (string, bool) {
 	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (string, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -408,7 +562,7 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
 	switch {
 	case err != nil && strings.Contains(err.Error(), "not live"):
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid: not live"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": notLiveCode, "error": notLiveSaid})
 		return "", false
 	case err != nil || subject.EnrollmentID == "":
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
@@ -466,6 +620,9 @@ func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	g := &grant{id: fmt.Sprintf("grant-%d", len(r.grants)+1), profile: profiles[0], placeholder: "agent-secrets-placeholder-" + randomText(), token: "ghs_" + randomText(), enrollment: id}
+	if lifetime, ends := r.lifetimes[g.profile]; ends {
+		g.expires = time.Now().Add(lifetime)
+	}
 	r.grants[g.id] = g
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": "granted", "grant_id": g.id})
 }
@@ -509,8 +666,12 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such grant"})
 		return
 	}
+	var expires any
+	if !g.expires.IsZero() {
+		expires = g.expires
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"values": map[string]string{}, "expires_at": nil,
+		"values": map[string]string{}, "expires_at": expires,
 		"airlock": map[string]any{
 			"proxy_url": r.ProxyURL, "ca_certificate": r.caPEM, "proxy_password": g.placeholder,
 			"names": map[string]any{g.profile: map[string]any{
@@ -524,9 +685,9 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 // serveProxy is the airlock proxy: a CONNECT whose Proxy-Authorization password is a live
 // placeholder, answered with the authority's certificate for the host it names, and each request
 // inside it carried to that host's upstream with the placeholder in its Authorization swapped for
-// the grant's token. A plain-HTTP request in absolute form, which a client sends a proxy for an
-// http origin, is carried to that origin's upstream the same way (servePlain). A request that
-// carries no placeholder, or another grant's, is refused.
+// the grant's token (serveTunnel). A plain-HTTP request in absolute form, which a client sends a
+// proxy for an http origin, is carried to that origin's upstream the same way (servePlain). A
+// request that carries no placeholder, or another grant's, is refused.
 func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	password := proxyPassword(req.Header.Get("Proxy-Authorization"))
 	tunnel := r.placeholderGrant(password)
@@ -559,36 +720,67 @@ func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffered.Flush() != nil {
 		return
 	}
-	tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{r.leaf(host)}, MinVersion: tls.VersionTLS12})
-	defer func() { _ = tlsConn.Close() }()
-	reader := bufio.NewReader(tlsConn)
-	for {
-		inner, err := http.ReadRequest(reader)
-		if err != nil {
-			return
-		}
-		recorder := httptest.NewRecorder()
-		if r.swap(inner, tunnel) {
-			r.mu.Lock()
-			r.seen = append(r.seen, Seen{Method: inner.Method, Host: host, Path: inner.URL.Path, Profile: tunnel.profile})
-			r.mu.Unlock()
-			upstream.ServeHTTP(recorder, inner)
-		} else {
-			http.Error(recorder, "the request carries no placeholder of the grant its tunnel opened with", http.StatusForbidden)
-		}
-		_, _ = io.Copy(io.Discard, inner.Body)
-		_ = inner.Body.Close()
-		// A response with no length would end only when the tunnel closes, so it carries one.
-		answer := recorder.Result()
-		answer.ContentLength = int64(recorder.Body.Len())
-		answer.Body = io.NopCloser(bytes.NewReader(recorder.Body.Bytes()))
-		answer.TransferEncoding = nil
-		answer.Header.Del("Transfer-Encoding")
-		if answer.Write(tlsConn) != nil {
-			return
-		}
-	}
+	r.mu.Lock()
+	r.tunnels = append(r.tunnels, Tunnel{Host: host, Profile: tunnel.profile})
+	r.mu.Unlock()
+	// The tunnel offers HTTP/2, so a client that would pool an HTTP/2 connection by its host
+	// alone, whichever grant opened it, is seen doing so.
+	r.serveTunnel(tls.Server(conn, &tls.Config{
+		Certificates: []tls.Certificate{r.leaf(host)}, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12,
+	}), host, tunnel, upstream)
 }
+
+// serveTunnel serves the requests inside one tunnel until the client closes it, over HTTP/2 where
+// the client's TLS chose it and HTTP/1.1 otherwise. Each is carried to upstream with g's
+// placeholder swapped for g's token; one that carries no placeholder of g is refused.
+func (r *Rig) serveTunnel(conn *tls.Conn, host string, g *grant, upstream http.Handler) {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	closed := make(chan struct{})
+	var once sync.Once
+	server := &http.Server{
+		Protocols: &protocols,
+		ErrorLog:  log.New(io.Discard, "", 0),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed || state == http.StateHijacked {
+				once.Do(func() { close(closed) })
+			}
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, inner *http.Request) {
+			if !r.swap(inner, g) {
+				http.Error(w, "the request carries no placeholder of the grant its tunnel opened with", http.StatusForbidden)
+				return
+			}
+			r.mu.Lock()
+			r.seen = append(r.seen, Seen{Method: inner.Method, Host: host, Path: inner.URL.Path, Profile: g.profile})
+			r.mu.Unlock()
+			upstream.ServeHTTP(w, inner)
+		}),
+	}
+	_ = server.Serve(&tunnelListener{conn: conn, closed: closed})
+}
+
+// tunnelListener is the listener of one tunnel's connection: Accept answers it once, then waits
+// until it closes. Only the one goroutine of http.Server.Serve calls Accept.
+type tunnelListener struct {
+	conn   net.Conn
+	closed <-chan struct{}
+	served bool
+}
+
+func (l *tunnelListener) Accept() (net.Conn, error) {
+	if !l.served {
+		l.served = true
+		return l.conn, nil
+	}
+	<-l.closed
+	return nil, net.ErrClosed
+}
+
+func (l *tunnelListener) Close() error { return nil }
+
+func (l *tunnelListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
 // servePlain carries one plain-HTTP request through the proxy to the upstream of its URL's host
 // and port, with g's placeholder in its Authorization swapped for g's token.
