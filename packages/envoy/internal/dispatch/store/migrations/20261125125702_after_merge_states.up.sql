@@ -65,9 +65,10 @@
 -- recorded. Run that file as it is: it is one statement, so its drops and its delete are one
 -- transaction however it is run, and a failure of any part leaves the schema and the version row.
 --
--- The replaces line above names this version's earlier text. Only its comment differs: it copied
--- the down file's drops and delete as separate statements, which psql with autocommit commits one
--- by one. A database that recorded the earlier text keeps its row of this version.
+-- The first text of this version, which the replaces line above names, differs in its comment
+-- alone: it copied the down file's drops and delete as separate statements, which psql with
+-- autocommit commits one by one. A database that recorded it keeps its row of this version, which
+-- the replaces line accepts.
 alter table pull_request_heads add column merge_commit_sha text not null default '';
 alter table pull_request_heads add column merged_at timestamptz;
 alter table delivery_runs add column run_attempt integer;
