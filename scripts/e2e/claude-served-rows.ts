@@ -250,7 +250,7 @@ const ROWS: Row[] = [
     name: "stop-wait-view",
     check: "c-not-lost-local",
     procedure:
-      "row Stop-wait, the browser part: a Stop with no result by its bound gives F back; F is never shown withdrawn, goes again only once claude-envoy acknowledged its new row (also across a claude-envoy restart), runs once in its order, and is drawn once, linked to its card from the first draw, also after a restart",
+      "row Stop-wait, the browser part: a Stop with no result by its bound gives F back; F is never shown withdrawn, goes again only once claude-envoy acknowledged its new row (also held past the bound while claude-envoy's saves fail, until it is restarted), runs once in its order, and is drawn once, linked to its card from the first draw, also after a restart",
     hooks:
       "no: Claude Code is frozen from the press to past the Stop's bound, and F's claims follow its give-back",
     run: stopWaitView,

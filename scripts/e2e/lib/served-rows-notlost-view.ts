@@ -3,7 +3,7 @@
 // view draws it once, linked to its card, never withdrawn; and the given-up group's live-view part,
 // where a Send or a card whose every offer Claude Code dropped for good shows the given-up text of
 // the last drop, and a card the bridge holds back shows the cannot-tell text as its headline.
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInboxNotifier } from "../../../packages/claude-envoy/src/legion-inbox";
 import type { DispatchExchange, DispatchRule } from "./served-rows-dispatch-proxy";
@@ -11,10 +11,8 @@ import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
   controlClaude,
   handedLine,
-  killPluginBeforeAck,
   openCard,
   ownTurnAhead,
-  type PluginKill,
   type PluginRestart,
   type PromptHook,
   promptHook,
@@ -412,6 +410,25 @@ function watchStopWait(ctx: RowContext, session: Session, send: Sent) {
   };
 }
 
+/** Fails every save claude-envoy makes of its turn state from now on: it saves through a temporary
+ *  file beside its state file under `turns`, and a file at that path fails each save, also as root
+ *  (held-restart's writtenByRead). Gives the call that puts the directory back, once. */
+function failTurnSaves(ctx: RowContext, session: Session): () => void {
+  const turns = join(session.pluginData, "turns");
+  const aside = `${turns}.aside`;
+  renameSync(turns, aside);
+  writeFileSync(turns, "");
+  ctx.record.emit({ kind: "plugin-state-unwritable", session: session.id, path: turns });
+  let failing = true;
+  return () => {
+    if (!failing) return;
+    failing = false;
+    rmSync(turns);
+    renameSync(aside, turns);
+    ctx.record.emit({ kind: "plugin-state-writable", session: session.id, path: turns });
+  };
+}
+
 /**
  * Row Stop-wait's served part, on F queued in Claude Code behind its own background-task turn (the
  * kit's behind_own_turn arrangement), with G behind F in the bridge's queue where `plain`. Claude
@@ -421,18 +438,19 @@ function watchStopWait(ctx: RowContext, session: Session, send: Sent) {
  * back: it announces F's new row of its own on a rehand line and writes F under it only once
  * claude-envoy has acknowledged that row, so the live view's first draw of F's row is linked to
  * its card. Throughout, no path answers F withdrawn, and F runs once, in its order, before G. With
- * `plugin-restart` claude-envoy is stopped before the continue: with no acknowledgement within the
- * bound F is held undecided, unwritten, and the restarted claude-envoy's acknowledgement lets it
- * go; the page is reloaded meanwhile. The plain part then restarts the session: F is not handed
- * over again.
+ * `unacknowledged` every save claude-envoy makes of its turn state fails from before the continue,
+ * so it acknowledges no rehand line, while a handoff record needs no such save: F is held
+ * undecided, unwritten, past the bound, the bridge asks no handoff record meanwhile, and only the
+ * acknowledgement of claude-envoy restarted with its saves working lets F go; the page is reloaded
+ * meanwhile. The plain part then restarts the session: F is not handed over again.
  */
 async function givenBack(
   ctx: RowContext,
   facts: Rec,
-  variant: "plain" | "plugin-restart"
+  variant: "plain" | "unacknowledged"
 ): Promise<void> {
-  const restart = variant === "plugin-restart";
-  const part = restart ? "plugin restart" : "given back";
+  const unacknowledged = variant === "unacknowledged";
+  const part = unacknowledged ? "unacknowledged" : "given back";
   const { session, view } = await ctx.anchored({ pluginStderr: true }, { socketFrames: true });
   const draws = await LinkDraws.install(view);
   // A page reads earlier turns over HTTP and the rest on its live socket; either may carry the
@@ -448,7 +466,7 @@ async function givenBack(
   const row = `Stop-wait row (${variant})`;
   const { task, ahead } = await ownTurnAhead(ctx, session, view, async () => {
     const f = await sendNamed(ctx, view, row, "F");
-    const g = restart ? undefined : await sendNamed(ctx, view, row, "G");
+    const g = unacknowledged ? undefined : await sendNamed(ctx, view, row, "G");
     return { f, g };
   });
   const { f, g } = ahead;
@@ -509,25 +527,31 @@ async function givenBack(
     await view.shot(`stop-wait-${variant}-not-taken`);
     const cardAtAnswer = await readCard(ctx, session, f.id, `F-${variant}-at-answer`);
     facts.stop = { stop, answer, cancel, intent, gaveBack, outcome, cardAtAnswer };
-    let kill: PluginKill | undefined;
-    if (restart) {
-      // Stopped before the continue, so the old server reads no rehand line, then killed once the
-      // bridge has let the bound of the wait for an acknowledgement pass, or handed F over.
-      const killing = killPluginBeforeAck(
-        ctx,
-        session,
-        () => {
-          const row = announced(session, firstId, stop.pressedAt)?.row;
-          if (row === undefined) return false;
-          const lines = rehandLines(session, row, stop.pressedAt);
-          return lines.expired !== undefined || lines.handedAgain !== undefined;
-        },
-        120_000
-      );
-      session.thaw(frozen);
-      frozen = undefined;
-      kill = await killing;
-      facts.pluginKill = kill;
+    let kill: PluginRestart | undefined;
+    if (unacknowledged) {
+      // claude-envoy acknowledges a rehand line only once its turn state holds the row, and a
+      // handoff line once Dispatch holds the record, which saves nothing: with every save failing,
+      // only the bridge's own wait for the rehand acknowledgement keeps F from Claude Code.
+      const keepSaves = failTurnSaves(ctx, session);
+      try {
+        session.thaw(frozen);
+        frozen = undefined;
+        facts.heldOrWritten = await waitFor(
+          "the bound of the wait for an acknowledgement of F's new row, or F's hand-over under it",
+          () => {
+            const row = announced(session, firstId, stop.pressedAt)?.row;
+            if (row === undefined) return undefined;
+            const lines = rehandLines(session, row, stop.pressedAt);
+            return (lines.expired ?? lines.handedAgain)?.line;
+          },
+          30_000,
+          100
+        ).catch(() => undefined);
+        kill = await restartPlugin(ctx, session, { kill: true, between: keepSaves });
+      } finally {
+        keepSaves();
+      }
+      facts.pluginRestart = kill;
       await draws.collect();
       await view.reload();
       await sleep(5_000);
@@ -554,7 +578,7 @@ async function givenBack(
       ? await waitFor(
           "F's hand-over under its new row",
           () => handoversOf(session, f.id).find((r) => r.row_uuid === rehand.row),
-          restart ? 240_000 : 60_000,
+          unacknowledged ? 240_000 : 60_000,
           200
         ).catch(() => undefined)
       : undefined;
@@ -601,7 +625,7 @@ async function givenBack(
     Object.assign(facts, { dropped, rehand, again, lines, ranOnce, order, stopWait, card });
 
     let afterRestart: Rec | undefined;
-    if (!restart) {
+    if (!unacknowledged) {
       const relaunchedAt = await session.relaunch("crash");
       await sleep(20_000);
       await draws.collect();
@@ -665,6 +689,39 @@ async function givenBack(
       `${part}: Claude Code, continued after the Stop's answer, drops F at its cancel (cancelled true), so the Stop gives F back`,
       { dropped, answeredAt: stop.answeredAt, gaveBack }
     );
+    const acknowledgedBeforeWrite =
+      rehand !== undefined &&
+      lines?.acknowledged !== undefined &&
+      lines.handedAgain !== undefined &&
+      rehand.index < lines.acknowledged.index &&
+      lines.acknowledged.index < lines.handedAgain.index &&
+      again !== undefined;
+    if (unacknowledged) {
+      const handoffAsked = lineOf(
+        session,
+        new RegExp(
+          `Envoy delivery ${literal(firstId)} goes to Claude Code once its client records its handoff in Dispatch`
+        ),
+        stop.pressedAt
+      );
+      facts.handoffAsked = handoffAsked ?? null;
+      check(
+        acknowledgedBeforeWrite &&
+          lines?.expired !== undefined &&
+          rehand.index < lines.expired.index &&
+          lines.expired.index < (lines.acknowledged?.index ?? -1) &&
+          (lines.acknowledged?.at ?? 0) >= (kill?.killedAt ?? Number.POSITIVE_INFINITY) &&
+          (handoffAsked === undefined || handoffAsked.index > (lines.acknowledged?.index ?? -1)),
+        `${part}: with claude-envoy's saves failing, the bridge announces F's new row and, with no acknowledgement within its 5 s bound, holds F undecided and unwritten, asking for no handoff record; only the acknowledgement of claude-envoy restarted after that bound lets F go to Claude Code under the row`,
+        { rehand, lines, handoffAsked, again, kill }
+      );
+    } else {
+      check(
+        acknowledgedBeforeWrite,
+        `${part}: the bridge announces F's new row on a rehand line and writes F under it only once claude-envoy has acknowledged that row`,
+        { rehand, lines, again }
+      );
+    }
     // Two draws of F name no message by design: the page's own row of the Send before Dispatch's
     // answer gave it an id, and the stream row of F's new row that the page draws, as after a
     // reload, until Dispatch's read names the message its frame is tagged with, when the stored row
@@ -708,33 +765,9 @@ async function givenBack(
         counted.every(linked) &&
         drawn.most === 1 &&
         (!drawn.draws.some(replaced) || streamTagged),
-      `${part}: the live view shows F once, its row linked to its card from the first draw${restart ? ", across claude-envoy's restart and a reload" : ", and again after a reload"}: never two rows with F's words at once, and every row the page drew of F names F's message, but the page's own row of the Send before Dispatch's answer and the stream row of F's new row that the stored row replaces, whose stream frame names F's message`,
+      `${part}: the live view shows F once, its row linked to its card from the first draw${unacknowledged ? ", across claude-envoy's restart and a reload" : ", and again after a reload"}: never two rows with F's words at once, and every row the page drew of F names F's message, but the page's own row of the Send before Dispatch's answer and the stream row of F's new row that the stored row replaces, whose stream frame names F's message`,
       { drawn, excluded, streamFrames, ran }
     );
-    const acknowledgedBeforeWrite =
-      rehand !== undefined &&
-      lines?.acknowledged !== undefined &&
-      lines.handedAgain !== undefined &&
-      rehand.index < lines.acknowledged.index &&
-      lines.acknowledged.index < lines.handedAgain.index &&
-      again !== undefined;
-    if (restart) {
-      check(
-        acknowledgedBeforeWrite &&
-          lines?.expired !== undefined &&
-          rehand.index < lines.expired.index &&
-          lines.expired.index < (lines.acknowledged?.index ?? -1) &&
-          (lines.acknowledged?.at ?? 0) >= (kill?.killedAt ?? Number.POSITIVE_INFINITY),
-        `${part}: the bridge announces F's new row and, with no acknowledgement within its 5 s bound, holds F undecided and unwritten; the restarted claude-envoy's acknowledgement of the row lets F go to Claude Code under it`,
-        { rehand, lines, again, kill }
-      );
-    } else {
-      check(
-        acknowledgedBeforeWrite,
-        `${part}: the bridge announces F's new row on a rehand line and writes F under it only once claude-envoy has acknowledged that row`,
-        { rehand, lines, again }
-      );
-    }
     check(
       ranOnce.handovers === 2 &&
         ranOnce.rows.length === 1 &&
@@ -780,8 +813,8 @@ async function givenBack(
 /**
  * Row Stop-wait, the browser part (c-not-lost-local): a person's Send that a Stop with no result by
  * its bound gives back is never shown withdrawn, runs once in its order, and is drawn once, its row
- * linked to its card from the first draw, also with a claude-envoy restart between the bridge's
- * announcement of its new row and its take, and after a restart of the session.
+ * linked to its card from the first draw, also when claude-envoy acknowledges its new row only
+ * after the bound, once restarted, and after a restart of the session.
  */
 export async function stopWaitView(ctx: RowContext): Promise<void> {
   ctx.facts.unitRows = STOP_WAIT_UNIT_ROWS;
@@ -796,7 +829,7 @@ export async function stopWaitView(ctx: RowContext): Promise<void> {
   });
   await parts(ctx, [
     ["given-back", (facts) => givenBack(ctx, facts, "plain")],
-    ["plugin-restart", (facts) => givenBack(ctx, facts, "plugin-restart")],
+    ["unacknowledged", (facts) => givenBack(ctx, facts, "unacknowledged")],
   ]);
 }
 
