@@ -71,6 +71,11 @@ func (r ciLaneRefusal) Is(target error) bool { return target == bus.ErrRefused }
 
 const errCILaneNoGUID ciLaneRefusal = "X-GitHub-Delivery is no GUID: the CI lane stores a delivery only under GitHub's delivery GUID"
 
+// errCILaneNoObject refuses a body that holds no object named as its X-GitHub-Event: the signature
+// does not cover that header, and the lane's subject names the event, so a signed workflow_job body
+// sent again as workflow_run would land on the runs' subject.
+const errCILaneNoObject ciLaneRefusal = "the body holds no object named as its X-GitHub-Event: the CI lane stores a delivery only on the subject of the object its signed body carries"
+
 // githubDeliveryGUID reports whether delivery is a GUID in its 36-character form, as GitHub's
 // X-GitHub-Delivery is. The body's signature does not cover that header, and the stream and every
 // reader of it key a delivery by its GUID, so the lane stores no id GitHub could not have sent.
@@ -81,11 +86,12 @@ func githubDeliveryGUID(delivery string) bool {
 // publishCILane takes a CI-lane delivery of event, workflow_job or workflow_run, of any action, raw
 // as GitHub sent it and payload decoded, within ctx, after the GitHub lane's publish of it, counts
 // it by event, action and result, and reports whether the lane stored it, so the route goes on to
-// answer it as any other delivery. One whose id is no GUID is refused, and
-// one whose publish the stream did not confirm failed; each is logged and answered as the GitHub
-// route's own publish is, as `github publish` through failures, so the listener's
-// `webhook-refused` and `publish-failure` alarms count the delivery's first refusal or failure, and
-// GitHub's redelivery can send it again, which the stream's duplicate window keeps to one copy.
+// answer it as any other delivery. One whose id is no GUID, or whose body holds no object named as
+// its event, is refused, and one whose publish the stream did not confirm failed; each is logged
+// and answered as the GitHub route's own publish is, as `github publish` through failures, so the
+// listener's `webhook-refused` and `publish-failure` alarms count the delivery's first refusal or
+// failure, and GitHub's redelivery can send it again, which the stream's duplicate window keeps to
+// one copy.
 // Every other is published in the envelope that carries its body whole
 // (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
@@ -102,6 +108,10 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	}
 	if !githubDeliveryGUID(delivery) {
 		failed(errCILaneNoGUID)
+		return false
+	}
+	if _, ok := payload[event].(map[string]any); !ok {
+		failed(errCILaneNoObject)
 		return false
 	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}

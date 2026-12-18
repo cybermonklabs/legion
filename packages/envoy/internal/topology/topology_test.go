@@ -147,9 +147,18 @@ func (h *hub) settle(t *testing.T, stores []topology.Store) {
 		config := store.Config()
 		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 		for _, consumer := range store.Consumers {
-			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
 		}
 	}
+}
+
+// consumerCopies is how many copies a declared consumer of store holds once settled: its own
+// replica count, or its stream's where it declares none.
+func consumerCopies(store topology.Store, consumer topology.Consumer) int {
+	if consumer.Config.Replicas == 0 {
+		return store.Config().Replicas
+	}
+	return consumer.Config.Replicas
 }
 
 // stream is the admin's read of stream's configuration.
@@ -534,7 +543,7 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
 		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
-			config := consumerAsCreated(consumer.Config, declared.Replicas)
+			config := consumerAsCreated(consumer.Config)
 			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
 			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
 		}
@@ -606,12 +615,13 @@ func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	return config
 }
 
-// consumerAsCreated is config, a row's consumer configuration, on a stream of streamReplicas
-// copies, with each field the row leaves at Go's zero value at the value nats-server v2.15.1
-// fills in on a create (setConsumerConfigDefaults, server/consumer.go:611): the durable's name as
-// its name, -1 for an unset redelivery limit, an ack wait of 30 seconds and a limit of 1,000
-// deliveries not yet acknowledged for explicit acknowledgement, and the stream's replicas.
-func consumerAsCreated(config nats.ConsumerConfig, streamReplicas int) nats.ConsumerConfig {
+// consumerAsCreated is config, a row's consumer configuration, with each field the row leaves at
+// Go's zero value at the value nats-server v2.15.1 fills in on a create (setConsumerConfigDefaults,
+// server/consumer.go:611): the durable's name as its name, -1 for an unset redelivery limit, and an
+// ack wait of 30 seconds and a limit of 1,000 deliveries not yet acknowledged for explicit
+// acknowledgement. A replica count of 0 stays 0: the server keeps it and gives the consumer its
+// stream's copies (ConsumerConfig.replicas, server/consumer.go:426).
+func consumerAsCreated(config nats.ConsumerConfig) nats.ConsumerConfig {
 	if config.Name == "" {
 		config.Name = config.Durable
 	}
@@ -625,9 +635,6 @@ func consumerAsCreated(config nats.ConsumerConfig, streamReplicas int) nats.Cons
 		if config.MaxAckPending == 0 {
 			config.MaxAckPending = 1000
 		}
-	}
-	if config.Replicas == 0 {
-		config.Replicas = streamReplicas
 	}
 	return config
 }

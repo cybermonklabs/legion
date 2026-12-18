@@ -5206,7 +5206,9 @@ It uses limits retention, file storage, three replicas, discard old, a 72-hour a
 duplicate window, so a reader reads up to 72 hours back.
 Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
 acknowledgement over `notifications.ci.>`, from the first message, replayed at once, with no
-redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and three replicas.
+redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and no replica
+count of its own, so it keeps as many copies as the stream, also on a held stream of fewer copies
+than the row's.
 Its byte limit is summed over the two kinds: 72 hours of each kind's busiest-hour deliveries at
 that kind's message size, at 70%, from the readings `workflow_job.rate`, `workflow_job.size`,
 `workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it

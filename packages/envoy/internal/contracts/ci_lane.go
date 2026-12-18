@@ -46,7 +46,10 @@ func GithubCIEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
 
 // GithubCIMarker is the payload of a marker envelope (GithubCIMarkerEnvelope): the delivery it
 // stands for, named without its body. BodyOmitted says why the body is left out; a reader that
-// needs a fact of the body reads the named object from GitHub once.
+// needs a fact of the body reads the named object from GitHub once. RunAttempt is the attempt of
+// the run, or of the job's run, that the delivery belongs to: GitHub's read of a run answers its
+// latest attempt, so a reader that keys a run by its repository, id and attempt reads the attempt
+// here.
 type GithubCIMarker struct {
 	BodyOmitted string `json:"body_omitted"`
 	BodyBytes   int    `json:"body_bytes"`
@@ -55,13 +58,15 @@ type GithubCIMarker struct {
 	Delivery    string `json:"delivery"`
 	Repository  string `json:"repository"`
 	ObjectID    string `json:"object_id"`
+	RunAttempt  string `json:"run_attempt"`
 	HeadSHA     string `json:"head_sha"`
 }
 
 // GithubCIMarkerEnvelope is the CI-lane envelope that stands for a delivery of a CI-lane event
 // whose envelope (GithubCIEnvelope) the hub cannot take whole: on the same subject and key, its
-// payload is a GithubCIMarker naming the delivery, the repository, the job or the run and its head
-// commit, with bodyBytes, the size of the body GitHub sent, and reason, why the body is left out.
+// payload is a GithubCIMarker naming the delivery, the repository, the job or the run, its run's
+// attempt and its head commit, with bodyBytes, the size of the body GitHub sent, and reason, why
+// the body is left out.
 func GithubCIMarkerEnvelope(input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	owner, repo := githubRepo(input.Body)
 	marker := GithubCIMarker{
@@ -72,6 +77,7 @@ func GithubCIMarkerEnvelope(input GithubEnvelopeInput, bodyBytes int, reason str
 		Delivery:    input.Delivery,
 		Repository:  owner + "/" + repo,
 		ObjectID:    nestedNumberString(input.Body, input.Event, "id"),
+		RunAttempt:  nestedNumberString(input.Body, input.Event, "run_attempt"),
 		HeadSHA:     nestedString(input.Body, input.Event, "head_sha"),
 	}
 	// A struct of strings and an int always encodes.

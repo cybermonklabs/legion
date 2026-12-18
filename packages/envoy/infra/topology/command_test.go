@@ -115,7 +115,11 @@ func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			if mode == reconcile.FixedNames || !consumer.FreshlyNamed {
-				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+				copies := consumer.Config.Replicas
+				if copies == 0 {
+					copies = store.Config().Replicas
+				}
+				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
 			}
 		}
 	}

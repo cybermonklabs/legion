@@ -600,11 +600,47 @@ func TestARunBodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	}
 	var marker contracts.GithubCIMarker
 	if err := json.Unmarshal([]byte(envelopeOf(t, held[0]).Payload), &marker); err != nil || marker.Event != contracts.GithubWorkflowRun || marker.Delivery != delivery ||
-		marker.ObjectID != "1000006" || marker.HeadSHA != "3484a3fb816e0859fd6e1cea078d76385ff50625" || marker.BodyBytes != len(body) || marker.BodyOmitted == "" {
-		t.Fatalf("the stored payload is %+v (%v), want a marker of the run 1000006 of delivery %s and its %d bytes", marker, err, delivery, len(body))
+		marker.ObjectID != "1000006" || marker.RunAttempt != "1" || marker.HeadSHA != "3484a3fb816e0859fd6e1cea078d76385ff50625" || marker.BodyBytes != len(body) || marker.BodyOmitted == "" {
+		t.Fatalf("the stored payload is %+v (%v), want a marker of attempt 1 of the run 1000006 of delivery %s and its %d bytes", marker, err, delivery, len(body))
 	}
 	if got := rig.counted(contracts.GithubWorkflowRun, "completed", "marker"); got != 1 {
 		t.Errorf("counted %d markers under workflow_run, want 1:\n%s", got, rig.registry.Text(ciLaneCounter))
+	}
+}
+
+// The signature covers the body and not X-GitHub-Event, so a signed body sent again under the other
+// CI-lane event holds no object of that event: such a delivery is refused 422 and counted refused
+// under the event it named, and the lane holds nothing. The same body under its own event is
+// stored, so the refusal is the event's, not the body's.
+func TestACILaneBodyThatHoldsNoObjectOfItsEventIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		body          []byte
+		named, actual string
+	}{
+		{"a job's body sent as a run", recordedJob(t, "completed"), contracts.GithubWorkflowRun, contracts.GithubWorkflowJob},
+		{"a run's body sent as a job", recordedRun(t, "completed"), contracts.GithubWorkflowJob, contracts.GithubWorkflowRun},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCILaneRig(t, smallStream)
+			if rec := rig.post(t, row.named, uuid.NewString(), row.body); rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("sent as %s: status = %d %q, want 422", row.named, rec.Code, rec.Body.String())
+			}
+			if got := rig.counted(row.named, "completed", "refused"); got != 1 {
+				t.Errorf("counted %d refused under %s, want 1:\n%s", got, row.named, rig.registry.Text(ciLaneCounter))
+			}
+			if held := rig.messages(t); len(held) != 0 {
+				t.Fatalf("%s holds %d messages after the refusal, first on %s, want none", topology.CIEventsStream, len(held), held[0].Subject)
+			}
+			if rec := rig.post(t, row.actual, uuid.NewString(), row.body); rec.Code != http.StatusOK {
+				t.Fatalf("sent as %s: status = %d %q, want 200", row.actual, rec.Code, rec.Body.String())
+			}
+			if held := rig.messages(t); len(held) != 1 || !strings.HasSuffix(held[0].Subject, "."+row.actual) {
+				t.Fatalf("%s holds %d messages after the delivery under its own event, want one on its %s subject", topology.CIEventsStream, len(held), row.actual)
+			}
+		})
 	}
 }
 

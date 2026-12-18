@@ -78,8 +78,8 @@ func TestTheCISubjectKeepsEachNameOneToken(t *testing.T) {
 
 // A marker stands for a delivery whose envelope is past the hub's max payload: on the delivery's
 // own subject and key, its payload names the event, the action, the delivery, the repository, the
-// job and its head commit, how many bytes the body held and why it is left out, and holds no byte
-// of the body.
+// job, its run's attempt and its head commit, how many bytes the body held and why it is left out,
+// and holds no byte of the body.
 func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 	t.Parallel()
 	raw, body := recordedWorkflowJob(t, "completed")
@@ -104,6 +104,7 @@ func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 		"delivery":     ciTestDelivery,
 		"repository":   "scrubbed-login-2/Hello-World",
 		"object_id":    "1000001",
+		"run_attempt":  "1",
 		"head_sha":     "3484a3fb816e0859fd6e1cea078d76385ff50625",
 	}
 	if !maps.Equal(marker, want) {
@@ -187,11 +188,12 @@ func TestTheWorkflowRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 }
 
 // A run's marker names the run and leaves its body out: its payload names the event workflow_run,
-// the run as the object and the run's head commit, on the run's own workflow_run subject and key,
-// and its summary begins with the event's name.
+// the run as the object, the run's attempt as the body gives it and the run's head commit, on the
+// run's own workflow_run subject and key, and its summary begins with the event's name.
 func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 	t.Parallel()
 	raw, body := recordedWorkflowRun(t, "completed")
+	body["workflow_run"].(map[string]any)["run_attempt"] = float64(3)
 	input := GithubEnvelopeInput{Event: GithubWorkflowRun, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}
 	item := GithubCIMarkerEnvelope(input, len(raw), "past the hub's max payload of 1048576 bytes")
 	if err := item.Validate(); err != nil {
@@ -212,6 +214,7 @@ func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 		"delivery":     ciTestDelivery,
 		"repository":   "scrubbed-login-1/octo-repo",
 		"object_id":    "1000006",
+		"run_attempt":  "3",
 		"head_sha":     "3484a3fb816e0859fd6e1cea078d76385ff50625",
 	}
 	if !maps.Equal(marker, want) {

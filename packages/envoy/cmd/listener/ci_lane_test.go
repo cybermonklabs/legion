@@ -90,12 +90,14 @@ func recordedRun(t *testing.T, action string) []byte {
 	return encoded
 }
 
-// requireClickHousesDurable fails t unless held is ClickHouse's durable as its topology row
-// declares it: a pull consumer of explicit acknowledgement over the CI lane, from the stream's
-// first message, replayed at once, with no redelivery limit, at most 10,000 deliveries
-// unacknowledged, 60 s for each acknowledgement and three copies.
-func requireClickHousesDurable(t *testing.T, held *natsgo.ConsumerConfig) {
+// requireClickHousesDurable fails t unless the hub js reads holds ClickHouse's durable as its
+// topology row declares it, in copies settled copies, its stream's: a pull consumer of explicit
+// acknowledgement over the CI lane, from the stream's first message, replayed at once, with no
+// redelivery limit, at most 10,000 deliveries unacknowledged, 60 s for each acknowledgement and no
+// replica count of its own.
+func requireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies int) {
 	t.Helper()
+	held := testnats.AwaitConsumerCopies(t, js, ciLaneStreamName, clickHouseDurable, copies).Config
 	for _, row := range []struct {
 		field     string
 		got, want any
@@ -109,7 +111,7 @@ func requireClickHousesDurable(t *testing.T, held *natsgo.ConsumerConfig) {
 		{"deliveries unacknowledged at most", held.MaxAckPending, clickHouseInFlight},
 		{"ack wait", held.AckWait, clickHouseAckWait},
 		{"filter subject", held.FilterSubject, ciLaneSubjects},
-		{"replicas", held.Replicas, 3},
+		{"replicas (none of its own, so its stream's)", held.Replicas, 0},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s's %s is %v, want %v", clickHouseDurable, row.field, row.got, row.want)
@@ -483,8 +485,10 @@ func TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane(t *testing.T) {
 // topology row declares it wherever the hub lacks it, and never changes one the hub holds: on a hub
 // with neither the stream nor the durable, admitted through the auth callout, its start makes both
 // and logs each; on a hub that holds the stream alone, its start makes the durable and sends no
-// stream create; and a durable the hub holds at another ack wait it leaves as it is, sends no
-// consumer create or update, and logs the difference.
+// stream create; on a hub that holds the stream at one copy, its start uses that stream, logs its
+// replica difference and makes the durable at one copy, its stream's; and a durable the hub holds
+// at another ack wait it leaves as it is, sends no consumer create or update, and logs the
+// difference.
 func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("an absent stream", func(t *testing.T) {
@@ -492,11 +496,7 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 		const machineID = "ci-lane-durable"
 		hub, credential := startCalloutCILaneHub(t, machineID)
 		listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
-		info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read %s on %s: %v", clickHouseDurable, ciLaneStreamName, err)
-		}
-		requireClickHousesDurable(t, &info.Config)
+		requireClickHousesDurable(t, hub.js, 3)
 		output := listener.Output.String()
 		for _, line := range []string{"made stream " + ciLaneStreamName, "made consumer " + clickHouseDurable + " on stream " + ciLaneStreamName} {
 			if !strings.Contains(output, "github ci lane: "+line+" as its topology row declares it") {
@@ -517,13 +517,22 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 			t.Fatal(err)
 		}
 		startCILaneListener(t, hub.url, "ci-lane-held-stream", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-		info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read %s on %s: %v", clickHouseDurable, ciLaneStreamName, err)
-		}
-		requireClickHousesDurable(t, &info.Config)
+		requireClickHousesDurable(t, hub.js, 3)
 		if msg, err := creates.NextMsg(0); err == nil {
 			t.Errorf("the listener sent a create of the held %s: %s", ciLaneStreamName, msg.Data)
+		}
+	})
+	t.Run("a held stream of one copy", func(t *testing.T) {
+		t.Parallel()
+		hub := startCILaneHub(t)
+		config := ciEventsRow(t).Config()
+		config.Replicas = 1
+		testnats.CreateStreamOn(t, hub.conn, config)
+		testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 1)
+		listener := startCILaneListener(t, hub.url, "ci-lane-one-copy", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+		requireClickHousesDurable(t, hub.js, 1)
+		if output := listener.Output.String(); !strings.Contains(output, "stream "+ciLaneStreamName+": num_replicas is 1, declared 3") {
+			t.Errorf("the listener logged no num_replicas difference of %s:\n%s", ciLaneStreamName, output)
 		}
 	})
 	t.Run("a held durable at another ack wait", func(t *testing.T) {

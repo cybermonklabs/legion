@@ -141,7 +141,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 		{"clickhouse-ci deliveries unacknowledged at most", clickhouse.MaxAckPending, 10_000},
 		{"clickhouse-ci ack wait", clickhouse.AckWait, 60 * time.Second},
 		{"clickhouse-ci filter subject", clickhouse.FilterSubject, "notifications.ci.>"},
-		{"clickhouse-ci replicas", clickhouse.Replicas, 3},
+		{"clickhouse-ci replicas (none of its own, so its stream's)", clickhouse.Replicas, 0},
 		{"clickhouse-ci memory storage", clickhouse.MemoryStorage, false},
 		{"clickhouse-ci named by the consumer-name mode", stores[4].Consumers[0].FreshlyNamed, false},
 	} {

@@ -366,7 +366,9 @@ func Declared() []Store {
 					MaxAckPending: 10_000,
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
-					Replicas:      3,
+					// No replica count of its own: the durable takes its stream's, so the webhook
+					// listener can create it on a held stream of fewer copies than this row's,
+					// where nats-server refuses a consumer of more copies than its stream.
 				},
 				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
