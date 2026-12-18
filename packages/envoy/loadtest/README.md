@@ -1005,7 +1005,7 @@ The processes:
 - **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
   `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
-  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
+  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
   Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
   The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
@@ -4081,10 +4081,15 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
 It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABLES.md`,
 `summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and the report `report.md` to
 `$LISTS_BUCKET/<run>/` (the build bucket's output prefix for this issue) as each is made, with the pod's own Google
-identity, and prints the report to its log. It reads each tool's success from the text the tool
+identity, and prints the report to its log. Beside them it copies what the step's commits waited on:
+`disk.txt` and `pg_test_fsync.txt` (the data directory's volume, and its fsync rate before the step),
+`wal-io.tsv` (`pg_stat_io`'s WAL rows every 15 s), `notify-lock.tsv` (each second, every backend that
+holds or waits for PostgreSQL's NOTIFY commit lock, with its wait event) and `pg-log.tgz` (the stack's
+Postgres log); the report sums them over the window. It reads each tool's success from the text the tool
 prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
 did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
-failed; the manifest ends the Job on 3 and 4 rather than running it again. A harness failure first
+failed, a step set aside among them, whose report still judges its access log for the record;
+the manifest ends the Job on 3 and 4 rather than running it again. A harness failure first
 copies every log so far, the step's own under the root's `runs` among them, to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
 has not copied yet, that dump too, so a failure after the corpus seed (the first boot on it, say)
 keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.

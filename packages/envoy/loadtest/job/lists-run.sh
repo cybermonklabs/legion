@@ -7,8 +7,9 @@
 # (loadgen roster-front), runs one step of the INFRA-7293 route mix with writes at ten times
 # production's rate behind the probe (run-step.sh --probe), and judges each route from Dispatch's
 # own access log (loadgen accesslog -judge). It prints the report to its log and copies the seed's
-# record, the step's tables, summary.json, meta.json, run.log, the report and the step's
-# dispatch.log (gzip) to LISTS_BUCKET/LISTS_RUN/ as each is made, with the pod's own Google identity.
+# record, the step's tables, summary.json, meta.json, run.log, the report, the step's dispatch.log
+# (gzip) and Postgres log, the data volume's pg_test_fsync and the step's WAL and NOTIFY-lock
+# samples to LISTS_BUCKET/LISTS_RUN/ as each is made, with the pod's own Google identity.
 #
 # Inputs (environment):
 #   LISTS_HARNESS_COMMIT      the repository commit whose harness (stack.sh, run-step.sh, loadgen) runs;
@@ -49,8 +50,9 @@
 # failed them (the report says which: at the base, the agents lists are c-limits' negative control
 # and must fail), and 4 when the harness itself failed, which it reads from the text its tools print
 # as well as from their status: the stack's Postgres not 18, a seed that did not say it was done, a
-# front that does not answer the pad, a probe or a step that did not pass, a step set aside, a
-# stored roster that did not hold the padded sessions, a report that does not judge. The manifest's
+# front that does not answer the pad, a probe or a step that did not pass, a step set aside (whose
+# report still judges its access log, for the record), a stored roster that did not hold the padded
+# sessions, a report that does not judge. The manifest's
 # podFailurePolicy ends the Job on 3 and 4 rather than running it again; a reclaimed pod (any
 # other status) runs again from the start.
 set -euo pipefail
@@ -224,6 +226,44 @@ answered=$(printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$LOADTEST
 printf 'ENVOY_URL=http://127.0.0.1:%s\n' "$front_port" >"$work/dispatch.env"
 export LOADTEST_DISPATCH_ENV=$work/dispatch.env
 
+# The disk the stack's Postgres writes its WAL to, and what the step's commits waited on: the data
+# directory's volume and pg_test_fsync on it before the step; through the step, pg_stat_io's WAL
+# rows every 15 s (stack.sh turns track_wal_io_timing on) and, each second, every backend that
+# holds or waits for PostgreSQL's NOTIFY commit lock with its wait event. Every event write
+# notifies, and that lock is held through each such commit's WAL flush, so a slow flush stalls
+# every writer behind it.
+pgdata=$LOADTEST_ROOT/pg/data
+{
+  printf 'data directory: %s\n' "$pgdata"
+  findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+  df -h "$pgdata" || true
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  for f in device/model device/vendor queue/rotational queue/scheduler; do
+    printf '%s: %s\n' "$f" "$(cat "/sys/class/block/${dev##*/}/$f" 2>/dev/null || true)"
+  done
+} >"$out/disk.txt" 2>&1
+"$LOADTEST_PG_BINDIR/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+  note "pg_test_fsync failed (pg_test_fsync.txt)"
+rm -f -- "$pgdata/../pg_test_fsync.out"
+upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+pgq() { "$LOADTEST_PG_BINDIR/psql" -X -At -F $'\t' -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres -c "$1"; }
+notify_lock_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), l.pid, l.granted,
+  coalesce(a.state, ''), coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
+  coalesce(extract(epoch from now() - a.xact_start)::numeric(10, 3)::text, ''),
+  left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 60)
+  from pg_locks l left join pg_stat_activity a using (pid)
+  where l.locktype = 'object' and l.classid = 'pg_database'::regclass and l.objid = 0"
+wal_io_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
+printf 'at\tpid\tgranted\tstate\twait_event_type\twait_event\txact_s\tquery\n' >"$out/notify-lock.tsv"
+printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
+(while :; do pgq "$notify_lock_sql" >>"$out/notify-lock.tsv" 2>/dev/null || true; sleep 1; done) &
+notify_sampler=$!
+(while :; do pgq "$wal_io_sql" >>"$out/wal-io.tsv" 2>/dev/null || true; sleep 15; done) &
+wal_sampler=$!
+trap 'kill "$front_pid" "$notify_sampler" "$wal_sampler" 2>/dev/null || true' EXIT
+
 # The step: every route of the mix at its rate (the mix's weights are rates a second, so the step's
 # request rate is their sum), the writes at ten times production's, behind the probe.
 mix=$lt/routes-INFRA-7293.txt
@@ -232,11 +272,14 @@ step=$LOADTEST_ROOT/runs/lists
 logged step "$lt/run-step.sh" lists --events "$events" --sessions "$sessions" --requests "$requests" \
   --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||
   { [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"; upload "$out/step.log"; fail "run-step.sh failed (step.log)"; }
+kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
+tar -czf "$out/pg-log.tgz" -C "$LOADTEST_ROOT/pg" log || note "could not archive the stack's Postgres log"
+upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
+[ ! -s "$out/pg-log.tgz" ] || upload "$out/pg-log.tgz"
 grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
-if grep -q 'IS SET ASIDE' "$out/step.log"; then
-  upload "$out/step.log"
-  fail "the step was set aside: its generator did not keep its schedule (step.log)"
-fi
+# A step set aside is no verdict, but its access log is still judged below, for the record.
+set_aside=
+! grep -q 'IS SET ASIDE' "$out/step.log" || set_aside=1
 grep -q 'step lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
 gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
 for f in TABLES.md summary.json meta.json run.log arrivals.json pg-statements.json; do
@@ -270,14 +313,29 @@ logged report "$lt/stack.sh" loadgen accesslog -log "$step/dispatch.log" -from "
   -summary "$step/summary.json" -judge || verdict=$?
 {
   printf '# c-limits run %s\n\n' "$LISTS_RUN"
+  [ -z "$set_aside" ] || printf '**Set aside: no verdict.** The generator did not keep its schedule (step.log); the table judges the access log for the record alone.\n\n'
   printf 'Harness %s, Dispatch %s, %s, %s CPUs (request = limit), %s sessions registered and %s in the roster, %s writes/s and %s requests/s, %s warm-up and %s window (%s to %s).\n\n' \
     "$LISTS_HARNESS_COMMIT" "$LOADTEST_DISPATCH_COMMIT" "$pg" "$LISTS_CPUS" "$sessions" "$pad" "$events" "$requests" "$warmup" "$duration" "$from" "$to"
   printf 'The corpus: %s; %s.\n\n' "${dump_in:-made by cmd/dispatch-seed at $LOADTEST_DISPATCH_COMMIT}" "$boot"
   cat "$out/report.log"
+  printf '\n## The WAL and the NOTIFY commit lock in the window\n\n'
+  window_s=$(($(date -d "$to" +%s) - $(date -d "$from" +%s)))
+  awk -F'\t' -v from="${from:0:19}" -v to="${to:0:19}" -v window_s="$window_s" 'NR > 1 && substr($1, 1, 19) >= from && substr($1, 1, 19) <= to {
+      s = substr($1, 1, 19); seen[s] = 1; if ($3 == "f") waited[s] = 1; else if ($6 != "") holder[$5 ":" $6]++; else holder["no wait event"]++ }
+    END { n = 0; w = 0; for (s in seen) { n++; if (s in waited) w++ }
+      printf "Seconds of the %d s window with a backend holding the lock: %d; with a backend waiting for it: %d (%.1f%%).\n", window_s, n, w, 100 * w / window_s
+      for (h in holder) printf "Samples of a holder waiting on %s: %d.\n", h, holder[h] }' "$out/notify-lock.tsv"
+  awk -F'\t' -v from="${from:0:19}" -v to="${to:0:19}" 'NR > 1 { t = substr($1, 1, 19); if (t <= from) { first = t } if (t <= to) { last = t }
+      f[t] += $6; ms[t] += $7 }
+    END { if (first == "" || last == "" || f[last] == f[first]) { print "No WAL fsync was counted in the window."; exit }
+      printf "WAL fsyncs from %s to %s: %d, %.1f ms in all, %.3f ms each.\n", first, last, f[last] - f[first], ms[last] - ms[first], (ms[last] - ms[first]) / (f[last] - f[first]) }' "$out/wal-io.tsv"
+  printf '\nThe disk: %s; pg_test_fsync, one 8 kB write: %s.\n' "$(sed -n 2p "$out/disk.txt")" \
+    "$(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
 } >"$out/report.md"
 upload "$out/report.md"
 printf '\n========== the report ==========\n' >&2
 cat "$out/report.md" >&2
+[ -z "$set_aside" ] || fail "the step was set aside: its generator did not keep its schedule (step.log); report.md judges its access log for the record alone"
 if grep -q '^PASS: every one of' "$out/report.log" && ((verdict == 0)); then
   note "every route met the read limits"
   exit 0

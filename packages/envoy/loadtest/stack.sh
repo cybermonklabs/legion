@@ -982,8 +982,9 @@ cmd_setup() {
       die "initdb failed; see $LOGS/initdb.out"
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
-# stack.sh: the root report's settings, plus commit timestamps for delivery from commit and TCP only
-# (no socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
+# stack.sh: the root report's settings, plus commit timestamps for delivery from commit, WAL I/O
+# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), and TCP only (no
+# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
 max_connections = 800
@@ -992,6 +993,7 @@ fsync = on
 full_page_writes = on
 synchronous_commit = on
 track_commit_timestamp = on
+track_wal_io_timing = on
 logging_collector = on
 log_directory = '$PGDIR/log'
 log_filename = 'postgresql-%Y%m%d-%H%M.log'
