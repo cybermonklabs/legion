@@ -2277,9 +2277,10 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 // Controls: with an unconditional cancel, the concurrent build fails; with a narrow condition
 // (waiting for ACCESS EXCLUSIVE alone), the held-ACCESS-EXCLUSIVE-while-waiting-for-SRE case fails.
 //
-// Each subtest's context is the bound every testwait wait shares (testwait.Context), not a span of
-// the subtest's own. Such a span would start before testpg.URL makes the subtest's database, which a
-// loaded machine can take most of, and would then end the migration before its cut.
+// Each subtest's context is testwait.Context, which ends where the shared waits give up, and no
+// span of the subtest's own: a loaded machine can spend most of any span chosen here on the setup
+// before the migration (testpg.URL makes the subtest's database), and the span then ended the
+// migration, or the subtest's wait for what it reads, before that came.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
