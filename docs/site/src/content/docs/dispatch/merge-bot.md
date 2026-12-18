@@ -104,15 +104,18 @@ Three cases fail closed, since the snapshot cannot stand in for GitHub's check r
 status named like the check, because the snapshot merges a status with the check runs of its name;
 a head commit that also heads a pull request of the issue in another repository, of which the
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
-`issue_results_not_passed`.
+`issue_results_not_passed`, unless the ordinary read below decides the check.
 
-Where a check names branches, the bot also makes the ordinary read, which names no commit and reads
-check runs from GitHub as the results routes do. The routes, `?at=` included, read check runs from
-GitHub.
+Where a check of the issue names branches, the bot also makes the ordinary read, which names no
+commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
+pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
+not the snapshot. The routes, `?at=` included, read check runs from GitHub.
 
-Each step that read results logs `dispatch: merge bot: read the issues' results` with `reads`,
-`failed`, `ci_reads`, `ci_heads` and `issues`. `ci_heads` is the number of heads those reads
-selected for checks CI proves: a read that listed check runs listed each of them once.
+Each step that read results for the window's judgements logs
+`dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
+`issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
+judgement, and not the read at a staging conclusion. `ci_heads` is the number of heads the counted
+reads selected for checks CI proves: a read that listed check runs listed each of them once.
 
 ## Mergeability freshness
 
