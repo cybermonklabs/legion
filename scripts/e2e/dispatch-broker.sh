@@ -134,7 +134,7 @@ if [ "${tests[*]}" != "${tests[*]#*TestHeldReportsRollOutBehindDispatch}" ] &&
   for tool in git tar; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
-  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh disable=SC1091 # followed under shellcheck -x
   . "$root/scripts/e2e/lib/merge-base.sh"
   base_work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-broker-base.XXXXXXXX")
   trap 'rm -rf -- "$base_work"' EXIT
