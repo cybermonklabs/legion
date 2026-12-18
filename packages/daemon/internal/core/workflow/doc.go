@@ -78,9 +78,16 @@
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward); and PullMergedIntoIssueBase, that the
+//     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
 //     pull request merged into another issue's branch, which is no merge of the task's work
-//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
+//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
+//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either way
+//     R7 names: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
+//     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
+//     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
+//     request alone, since it takes that pull request's merge (LEGION 2026-12-17 23:45Z, 2026-12-18
+//     00:51Z and 03:00Z).
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -507,11 +514,11 @@
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
 //     place, not completed, and its Decision is changes_requested at the Head r.Commit, which is
 //     named.
-//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's own
-//     pull request merged to main (PullState merged, not PullMergedIntoIssueBase) and r would send T
-//     back (at testing or step a fail verdict; at reviewing a row that requested changes), whether or
-//     not Attests and whatever inputs it names: no step changes a task whose own pull request merged
-//     to main except to close it (LEGION 2026-12-17 22:52Z); and HANDOFF_NO_PULL_REQUEST where T
+//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's work
+//     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
+//     row that requested changes), whether or not Attests and whatever inputs it names: no step
+//     changes a task whose work is on main except to close it (LEGION 2026-12-17 22:52Z, read as one
+//     fact at 2026-12-18 00:51Z); and HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and PullRequest lets no implementation move (missing, closed, or merged
 //     into another issue's branch): taken, the completion would move nothing and tell no one, so the
 //     refusal is the implementer's next move (LEGION 2026-12-17 23:07Z), as the completion route
@@ -595,8 +602,8 @@
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its own pull request merged to main, whoever merged it: such a task holds no task, and
-// its needs read it as done too), and T's own pull request merged to main (T stands as merged at its
+// passed and its work on main, whoever put it there: such a task holds no task, and
+// its needs read it as done too), and T's work is on main (T stands as merged at its
 // gate, also where the read of its own head lacks an input or no read of it stands, so the move into
 // its merge takes the merge already made; LEGION 2026-12-17 04:13Z) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
@@ -701,14 +708,14 @@
 // a step whose work stands and that work failed or requested changes or its join is no longer
 // current. Any other task that waits for attestation at a step whose work stands moves on, carrying
 // its row's report, at reviewing only on an approval of its pull request's head unless its own pull
-// request merged to main. A task whose own pull request merged to main is not rejoined and its wait
+// request's work is on main. A task whose work is on main is not rejoined and its wait
 // is not held for its review: no step changes such a task except to close it (LEGION 2026-12-17
 // 22:52Z).
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
-// implementing, its steps not passed or its own pull request not merged to main (a passed task
-// whose own pull request merged to main stands as on main, and its event moves nothing; LEGION
+// implementing, its steps not passed or its work not on main (a passed task
+// whose work is on main stands there, and its event moves nothing; LEGION
 // 2026-12-17 22:52Z), and row, the implementer's row at rolePlace(T, implementer), holds a
 // completion (a Commit or a Record): at p's Head equal to row's Commit, T moves on as a report's
 // move does, carrying row's report under the implement word, telling Owner phase-finished and
@@ -753,10 +760,10 @@
 //     JoinedHead stands, and Runs holds no run of it at its place: Runs is the current generation's,
 //     and a re-admission that carries the plan carries a task with none), LEGION's decisions of
 //     2026-12-17 06:33Z (passed) and 08:05Z (at the merge's gate). Each passed task of that state that
-//     implements nothing and cannot be read, its own pull request not merged to main, is rejoined as
+//     implements nothing and cannot be read, its work not on main, is rejoined as
 //     the attestation settle rejoins a task (rejoinAttester: back at its first attesting place, its
 //     owed tasks withdrawn as entry superseded, its Pass and JoinAttempt raised, its join asked),
-//     LEGION's decision of 2026-12-17 08:05Z. A task whose own pull request merged to main stays:
+//     LEGION's decision of 2026-12-17 08:05Z. A task whose work is on main stays:
 //     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
 //     merge's gate, it stands as merged and the gate lets it through.
 //
@@ -840,7 +847,7 @@
 // issue, Generation, T, the entry of T's reviewer run, T's JoinAttempt, the pull request and the
 // head; the pull request is the linked one that rejected the round, at its decision's head, else its
 // head, or T's own, named "task T's pull request", at the row's decision's head):
-// "attestation-failure-on-main" where T's own pull request merged to main (the failure names T), or
+// "attestation-failure-on-main" where T's work is on main (the failure names T), or
 // where every input the rejection fails (its failed evidence where the row holds a decision, else the
 // one input it attests, the row holding a decision) is on main by its own pull request; and
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,

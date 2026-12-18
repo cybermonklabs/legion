@@ -223,6 +223,11 @@ structure Task where
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
+  issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
+  "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
+  merge"). The one fact `onMain` reads beside the task's own pull request. -/
+  passedHeadOnMain : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -571,6 +576,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
+the architect told at its deadline. -/
+def EffectRound : EffectKind := "round"
 
 structure PullRequestKey where
   repo : String

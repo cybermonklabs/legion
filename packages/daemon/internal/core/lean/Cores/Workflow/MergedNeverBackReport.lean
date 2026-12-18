@@ -51,7 +51,7 @@ theorem agentWaitReady_running {s : State} {i : Nat} (h : agentWaitReady s i = t
 theorem ready_of_guard {b c : Bool} (h : ¬ (b || !c) = true) : c = true := by
   cases b <;> cases c <;> simp_all
 
-/-- The reference does not hold the task an agent's wait readies merged and passed. -/
+/-- The reference does not hold the task an agent's wait readies on main and passed. -/
 theorem low_of_ready {a y : Stepping} (hy : KeepsMerged a y) {i : Nat} (h : agentWaitReady y.s i = true) :
     Low a.s (taskIndex a.s.tasks (y.s.agentWaiters.getD i default).task).1 := by
   rw [← hy.index]
@@ -111,14 +111,14 @@ theorem stepAt_ok_of_standing {T : Task} {X : Phase} (h : standing T = X) (hX : 
 def Moves (s : State) (r : Report) : Prop :=
   (Case.task s r).state = TaskRunning ∧ (stepAt (Case.task s r) (Case.task s r).«at»).2 = true
 
-/-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not
-merged to main. -/
+/-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not on
+main. -/
 inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → MReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (moveOn st (Case.index s r) c n w)
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Moves s r →
-      onMainByOwnPullRequest (Case.task s r) = false → C5Reach.Pre s t r st →
+      onMain (Case.task s r) = false → C5Reach.Pre s t r st →
       MReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
@@ -240,12 +240,12 @@ theorem moves_of_two {s : State} {r : Report} (hg : ((Case.task s r).state == Ta
   · exact moves_of_one hg h hp
   · exact moves_of_one hg h hq
 
-/-- A current failure of a task's own test or step that the copy takes names a task not merged to main: the fixed copy
-refuses it otherwise (`ownOnMainFailure`, LEGION's rule of 2026-12-17 22:52Z). -/
+/-- A current failure of a task's own test or step that the copy takes names a task not on main: the fixed copy
+refuses it otherwise (`ownOnMainFailure`, LEGION's rules of 2026-12-17 22:52Z and 2026-12-18 00:51Z). -/
 theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (hC : Case.current s r = true)
     (hs : (standing (Case.task s r) == Testing || standing (Case.task s r) == StepPhase) = true)
-    (hv : (r.verdict == VerdictFail) = true) : onMainByOwnPullRequest (Case.task s r) = false := by
-  cases hm : onMainByOwnPullRequest (Case.task s r)
+    (hv : (r.verdict == VerdictFail) = true) : onMain (Case.task s r) = false := by
+  cases hm : onMain (Case.task s r)
   · rfl
   · exfalso
     apply hR
@@ -426,16 +426,16 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   exact mout_keeps (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns (KeepsMerged.settleAttestations (KeepsMerged.refl _ hc.1) hc.2.2)))))
 
-theorem low_of_merged_guard {T : Task} (h : ¬ (onMainByOwnPullRequest T && stepsPassed T) = true) :
-    onMainByOwnPullRequest T = true → stepsPassed T = false := by
+theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
+    onMain T = true → stepsPassed T = false := by
   intro hm; simpa [hm] using h
 
 /-- What a move of the task an own pull request's event names reads: it stands in the list at its implementation step,
-so at a step of its line, and the reference does not hold it merged and passed. -/
+so at a step of its line, and the reference does not hold it on main and passed. -/
 theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     (h1 : ¬(!(taskIndex s.tasks id).snd || standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing) =
       true)
-    (h2 : ¬(onMainByOwnPullRequest (s.tasks.getD (taskIndex s.tasks id).fst default) &&
+    (h2 : ¬(onMain (s.tasks.getD (taskIndex s.tasks id).fst default) &&
         stepsPassed (s.tasks.getD (taskIndex s.tasks id).fst default)) = true) :
     (taskIndex s.tasks id).1 < s.tasks.length ∧ Low s (taskIndex s.tasks id).1 ∧
       (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
@@ -450,7 +450,8 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
-stands at its implementation step, and not a passed task merged to main (LEGION's rule of 2026-12-17 22:52Z). -/
+stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
+00:51Z). -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
@@ -468,11 +469,11 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
 
-/-- R7's refusal in the copy: a current report it judges, whose failure names only tasks merged to main, is refused
-(the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION 2026-12-17 22:48Z). -/
+/-- R7's refusal in the copy: a current report it judges, whose failure names only tasks on main, is refused (the fixed
+`attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION 2026-12-17 22:48Z). -/
 theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workflow.Judged s r)
     (hC : Workflow.Current s r) (hn : failureNames s r ≠ [])
-    (hall : ∀ id ∈ failureNames s r, onMainByOwnPullRequest (taskOf s.tasks id).1 = true) :
+    (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
   have hRL : RefusedLater s r := by
     refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))

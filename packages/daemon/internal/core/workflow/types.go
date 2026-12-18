@@ -166,6 +166,11 @@ type Task struct {
 	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
+
+	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
+	// base branch: a person merged its work to main outside Legion's merge (R7). The loader reads it
+	// with each task, and onMain is it or the task's own pull request's merge.
+	PassedHeadOnMain bool
 }
 
 type LineStep struct {

@@ -21,7 +21,7 @@ main), no evidence and a return for a task that implements or a step that attest
 theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (rejectedAttestation st t row).2 ∧
     ((rejectedAttestation st t row).1 = false → (rejectedAttestation st t row).2 = st) ∧
-    (onMainByOwnPullRequest t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+    (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
       rejectedAttestation st t row = (true, st)) := by
   unfold rejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
@@ -41,7 +41,7 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   split
   · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (onMainByOwnPullRequest t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+        (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
           d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
@@ -94,6 +94,22 @@ theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat)
 
 theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
     (tellRejection st t row other).s.tasks = st.s.tasks := (tellRejection_shape st t row other).tasks
+
+/-- The round (`openRound`, LEGION 2026-12-17 23:07Z) writes only the effect allocator and appends its effect. -/
+theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :
+    ∃ last, (openRound st ti w).s = { st.s with lastEffect := last } := by
+  unfold openRound
+  split
+  · exact ⟨_, rfl⟩
+  · exact ⟨st.s.lastEffect, rfl⟩
+
+theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.tasks = st.s.tasks := by
+  obtain ⟨last, h⟩ := openRound_state st ti w
+  rw [h]
+
+theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.owed = st.s.owed := by
+  obtain ⟨last, h⟩ := openRound_state st ti w
+  rw [h]
 
 
 /-! ## A return of failed inputs -/

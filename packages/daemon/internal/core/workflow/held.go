@@ -21,7 +21,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// A passed task whose own pull request merged to main stands as on main: its own pull request's
 	// event moves nothing (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to
 	// close it).
-	if onMainByOwnPullRequest(t) && stepsPassed(t) {
+	if onMain(t) && stepsPassed(t) {
 		return st.s, nil
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Implementer), Implementer)

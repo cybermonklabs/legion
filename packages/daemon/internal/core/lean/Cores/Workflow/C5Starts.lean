@@ -827,6 +827,16 @@ theorem KeepsStarts.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {ot
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' keeps_step
 
+theorem KeepsStarts.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (openRound x ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' keeps_step
+
+theorem KeepsStarts.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r : Round} (h : KeepsStarts a x) :
+    KeepsStarts a (stuckRound x t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' keeps_step
+
 theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (tellRejection x t row other) := by
   unfold Workflow.tellRejection

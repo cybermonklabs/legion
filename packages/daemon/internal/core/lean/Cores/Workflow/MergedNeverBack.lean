@@ -13,9 +13,11 @@ another issue's branch is no merge of the task's work". R17: "The record of a st
 attested and each task that it failed". R13: "The retro moves no work back", and "A forward merge of main after that
 step moves no work back".
 
-The copy reads "its work is already on main" as `onMainByOwnPullRequest` (`Attest.lean`): its own pull request merged,
-and not into another issue's branch. The guarantee pins what "sent back" changes of such a task, and no more, since the
-spec lets a merged task go forward (its merge moves it to verifying, R7) and close:
+The copy reads "its work is already on main" as `onMain` (`Attest.lean`, LEGION's decisions of 2026-12-17 23:45Z and
+2026-12-18 00:51Z): its own pull request merged, and not into another issue's branch (`onMainByOwnPullRequest`), or its
+last passed head an ancestor of the head of the issue's base branch (`passedHeadOnMain`, the loader's ancestry read: a
+person merged it outside Legion's merge). The guarantee pins what "sent back" changes of such a task, and no more, since
+the spec lets a merged task go forward (its merge moves it to verifying, R7) and close:
 
 - its place (`«at»`): no step returns it to an earlier place;
 - its count of returns (`pass`): a return is what the copy counts there (`returnInput`, `returnWork`, `rejoinAttester`
@@ -23,12 +25,13 @@ spec lets a merged task go forward (its merge moves it to verifying, R7) and clo
 - its pass (`stepsPassed`: passed, verifying or done): a return of a passed task takes its pass (R24, "revokes the
   attestation of that step ... also on one that already passed or is done");
 - its done state (`isDone`, and `TaskDone` itself);
-- its id and its own pull request's merge (`pullState`, `pullMergedIntoIssueBase`): a step neither moves the task to
-  another index nor forgets its merge, so the guarantee composes over a run.
+- its id and the facts that put it on main (`pullState`, `pullMergedIntoIssueBase`, `passedHeadOnMain`): a step neither
+  moves the task to another index nor forgets that its work is on main, so the guarantee composes over a run.
 
-`NoneSentBack` reads these of every task merged in a step's input. `MergedFailureRefused` is R7's refusal: a current
-report the copy judges, whose failure names only tasks merged to main (`failureNames`, the names rule 14c reads), is
-refused (`Refusal`): nothing changes but the effect allocator, and the report's key where the refusal spends it.
+`NoneSentBack` reads these of every task on main in a step's input. `MergedFailureRefused` is R7's refusal: a current
+report the copy judges, whose failure names only tasks whose work is on main (`failureNames`, the names rule 14c
+reads), is refused (`Refusal`): nothing changes but the effect allocator, and the report's key where the refusal
+spends it.
 
 `StepMergedNeverBack` holds both over every event, from every state whose tasks meet the rows' contract
 (`Rows.Contract`: distinct ids, implementing steps at step places, lines shorter than `2 ^ 62` steps), the one input
@@ -41,18 +44,19 @@ namespace Workflow.MergedNeverBack
 
 open Workflow
 
-/-- `T'`, a step's output of the input's task `T`, is not sent back: the same task and merge, no return counted, no
-earlier place, its pass and its done state kept. -/
+/-- `T'`, a step's output of the input's task `T`, is not sent back: the same task and on-main facts, no return counted,
+no earlier place, its pass and its done state kept. -/
 def NotSentBack (T T' : Task) : Prop :=
   T'.id = T.id ∧ T'.pullState = T.pullState ∧ T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase ∧
-    T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧ (stepsPassed T = true → stepsPassed T' = true) ∧
-    (isDone T = true → isDone T' = true) ∧ (T.state = TaskDone → T'.state = TaskDone)
+    T'.passedHeadOnMain = T.passedHeadOnMain ∧ T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧
+    (stepsPassed T = true → stepsPassed T' = true) ∧ (isDone T = true → isDone T' = true) ∧
+    (T.state = TaskDone → T'.state = TaskDone)
 
 instance (T T' : Task) : Decidable (NotSentBack T T') := by unfold NotSentBack; infer_instance
 
-/-- No task whose own pull request merged to main in the input `s` is sent back in the output `out`. -/
+/-- No task whose work is on main in the input `s` (`onMain`) is sent back in the output `out`. -/
 def NoneSentBack (s : State) (out : State × List Effect) : Prop :=
-  ∀ j < s.tasks.length, onMainByOwnPullRequest (s.tasks.getD j default) = true →
+  ∀ j < s.tasks.length, onMain (s.tasks.getD j default) = true →
     NotSentBack (s.tasks.getD j default) (out.1.tasks.getD j default)
 
 instance (s : State) (out : State × List Effect) : Decidable (NoneSentBack s out) := by
@@ -73,11 +77,11 @@ def Refusal (s : State) (r : Report) (out : State × List Effect) : Prop :=
                      lastEffect := s.lastEffect + 1 }) ∧
   ∃ f, out.2 = [f] ∧ f.kind = EffectRefuse
 
-/-- R7's refusal: a current report the copy judges, whose failure names tasks each merged to main by its own pull
-request, is refused. -/
+/-- R7's refusal: a current report the copy judges, whose failure names tasks each with its work on main (`onMain`), is
+refused. -/
 def MergedFailureRefused (s : State) (e : Event) (out : State × List Effect) : Prop :=
   e.kind = EventReport → Workflow.Judged s e.report → Workflow.Current s e.report → failureNames s e.report ≠ [] →
-    (∀ id ∈ failureNames s e.report, onMainByOwnPullRequest (taskOf s.tasks id).1 = true) → Refusal s e.report out
+    (∀ id ∈ failureNames s e.report, onMain (taskOf s.tasks id).1 = true) → Refusal s e.report out
 
 /-- The guarantee at one step. -/
 def MergedNeverBack (s : State) (e : Event) (out : State × List Effect) : Prop :=

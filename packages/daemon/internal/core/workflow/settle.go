@@ -50,7 +50,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 // cannot be read, no run of it at its place standing in the current generation (unreadable, LEGION's
 // decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570.
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMainByOwnPullRequest(t) &&
+	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
@@ -60,7 +60,7 @@ func returnsLacking(s State, t Task) bool {
 // merge to main (it stands as on main and holds no task), t passed, implements nothing, and cannot be
 // read (unreadable; LEGION's decision of 2026-12-17 08:05Z). INFRA-3570.
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMainByOwnPullRequest(t) && t.State == TaskPassed && !implements(t) &&
+	return s.Attests && !s.Lingers && !onMain(t) && t.State == TaskPassed && !implements(t) &&
 		unreadable(s, t)
 }
 

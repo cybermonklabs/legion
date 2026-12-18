@@ -450,7 +450,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 // review event sends. It writes only evidence; what a rejection that returns nothing tells the
 // reviewer is rejectionTell's.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
-	if onMainByOwnPullRequest(t) {
+	if onMain(t) {
 		return false
 	}
 	if implements(t) {
@@ -496,7 +496,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 // rejection where t's own row holds no decision tells that it names no task; anything else tells
 // nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
-	if onMainByOwnPullRequest(t) {
+	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true
 	}
 	if implements(t) {

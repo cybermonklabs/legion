@@ -190,22 +190,28 @@ theorem settleRound_doneSince {s : State} {x : Stepping} {ti : Nat} {row : Row} 
     rw [htR]; exact hti
   generalize rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR hti' ⊢
   generalize approveAttestation x (x.s.tasks.getD ti default) row = P at hA ⊢
+  have hO : ∀ {y : Stepping}, NoNew s y → DoneSince s (openRound y ti w) := fun hy =>
+    (NoNew.same hy (openRound_tasks _ _ _) (by obtain ⟨last, he⟩ := openRound_state _ ti w; rw [he])).doneSince
   by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
   · rw [ite_eq_left c1]
     by_cases c2 : (!R.1) = true
     · rw [ite_eq_left c2]
       obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
-      exact (NoNew.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs])).doneSince
+      exact hO (NoNew.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs]))
     · rw [ite_eq_right c2]; exact hR.keeps (KeepsDone.returnWork hR.toKeeps hti')
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]
       by_cases c4 : (!P.1) = true
-      · rw [ite_eq_left c4]; exact hA.doneSince
+      · rw [ite_eq_left c4]; exact hO hA
       · rw [ite_eq_right c4]; exact hA.keeps (KeepsDone.moveOn hA.toKeeps)
     · rw [ite_eq_right c3]
       refine h.keeps ?_
-      repeat' kd_step
+      repeat' first
+        | exact KeepsDone.openRound (KeepsDone.tellStuckMergeState hx)
+        | exact KeepsDone.openRound (KeepsDone.stuckRound hx)
+        | exact KeepsDone.openRound hx
+        | kd_step
 
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task. -/
 theorem reachAt_doneSince {s : State} {t : Core.Time} {r : Report} {st : Stepping}

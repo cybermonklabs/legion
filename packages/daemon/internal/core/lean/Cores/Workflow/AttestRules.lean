@@ -73,17 +73,17 @@ def Names (inputs : List String) (row : Row) (r : Report) : List String :=
   else if Fails row r ∧ inputs.length = 1 then inputs
   else []
 
-/-- The tasks `ids` are some, and each is on main by its own pull request (`onMainByOwnPullRequest`, a merge into
+/-- The tasks `ids` are some, and each is on main by its own pull request (`onMain`, a merge into
 another issue's branch is none). -/
 def AllOnMain (s : State) (ids : List String) : Prop :=
-  ids ≠ [] ∧ ∀ id ∈ ids, onMainByOwnPullRequest (taskOf s.tasks id).1 = true
+  ids ≠ [] ∧ ∀ id ∈ ids, onMain (taskOf s.tasks id).1 = true
 
 instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
 
 /-- `r`, of `T`'s current step, would send `T` back, and `T`'s own pull request merged to main: a test or step that
 fails, or, at `T`'s review, the reviewer's row requests changes on `T`'s own pull request, which rejects its round. -/
 def OwnOnMain (t : Task) (row : Row) (r : Report) : Prop :=
-  onMainByOwnPullRequest t = true ∧
+  onMain t = true ∧
     ((standing t = Testing ∨ standing t = StepPhase) ∧ r.verdict = VerdictFail ∨
       standing t = Reviewing ∧ row.decision.state = DecisionChangesRequested)
 
