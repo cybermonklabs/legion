@@ -758,8 +758,7 @@ export function useTextareaHistory({
     const box = bound.current;
     if (box !== null && box.draft !== draft) attach(box.node);
   }, [attach, draft]);
-  // `value` is the trigger: each commit that draws another text is a moment to look at the box,
-  // which the binding reads itself, as the host's commit left it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `value` is the trigger: each commit that draws another text is a moment to look at the box, which the binding reads itself, as the host's commit left it
   useLayoutEffect(() => {
     bound.current?.look();
   }, [value]);

@@ -144,6 +144,7 @@ export function StageSlot({
     retryFollowing.current = following;
     retryActs.current = watchRetry(() => false);
   }, [following, watchRetry]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger: a Retry's hand-off ends with the following it was armed in, and the release reads only refs
   useLayoutEffect(
     () => () => {
       retryActs.current?.abort();

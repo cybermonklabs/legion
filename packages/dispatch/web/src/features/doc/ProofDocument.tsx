@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -966,11 +967,19 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // The document each row this page saves names, as it stands when the editor connects: a rename
+  // names the rows the next connection saves, and connects nothing again.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
   useEffect(() => {
     const parent = root.current;
     if (parent === null) {
       return;
     }
+    const savedDocument = writerDocument();
 
     let mounted = true;
     let document: DocumentConnection | undefined;
@@ -1304,11 +1313,7 @@ export function ProofDocument({
             // of no login, it restores and counts, and the document, so the row can be named once
             // the document is gone.
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
-              },
+              document: savedDocument,
               login: userRef.current.login,
             },
             onSynced: () => {

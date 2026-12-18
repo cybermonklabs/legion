@@ -140,6 +140,9 @@
     {
       "includes": ["packages/dispatch/web/src/**"],
       "linter": {
+        "domains": {
+          "react": "recommended"
+        },
         "rules": {
           "style": {
             "noRestrictedImports": {
