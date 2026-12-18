@@ -125,8 +125,8 @@ var ErrRankAllocationBusy = errors.New("another transaction holds the priorities
 var ErrNodeBusy = errors.New("another transaction holds the priority's node row")
 
 // rankAllocationLock is the argument of the allocation lock: one key for the whole order, as
-// lockProjectRankAllocation's is one key for one project's board. There is one lock and not one
-// per project, because a priority is in no project: every move reads the same neighbourhood.
+// boardrank.Lock's is one key for one project's board. There is one lock and not one per project,
+// because a priority is in no project: every move reads the same neighbourhood.
 const rankAllocationLock = `hashtext('priority-rank')`
 
 // RankAllocationKey is the allocation lock in the spellings a hold takes it in

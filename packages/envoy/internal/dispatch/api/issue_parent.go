@@ -572,12 +572,14 @@ func (s *server) beginCreate(ctx context.Context, project, caller string, waits 
 }
 
 // patchHolding is the hold of one attempt of writeIssue's transaction (patchHold): its steps, the
-// reservations of the writer slots of the documents a close or a reopen writes, nil for none, and
-// the projects whose dependency locks it holds, in their lock order (dependencyLockProjects).
+// reservations of the writer slots of the documents a close or a reopen writes, nil for none, the
+// projects whose dependency locks it holds, in their lock order (dependencyLockProjects), and
+// whether it holds the moved issue's project's board rank key (rankKey).
 type patchHolding struct {
 	steps        []store.HoldStep
 	reserved     *docs.LiveWriteReservations
 	dependencies []string
+	rankKey      bool
 }
 
 // errPatchParentMoved is the check of a PATCH's hold finding that the issue's parent moved since
@@ -591,11 +593,15 @@ const issueClosedRead = `select closed_at is not null from issues where key = $1
 // patchHold is the first locks writeIssue's transaction takes for call, in the order it takes
 // them, held before it begins so that it waits for none of them inside:
 //
-//   - a dependency write's dependency locks (dependencyLockProjects), then a rank move's rank lock;
+//   - a dependency write's dependency locks (dependencyLockProjects), then the rank lock of a
+//     move whose plan, read on the pool (holdPlanOfMove), is ordinary; a move between equal
+//     neighbours only tries its rank keys, in its transaction after its owners;
 //   - the owners of the transaction's first owner call (lockPatchOwners, lockPatchOwnersAndParent):
-//     the issue, the parent the write names, the rank neighbours, the issue a fenced step names,
-//     the issues under it that take their priority from it where the write moves what it passes
-//     down (inheritingBelow), and for a status change or a reparent its current parent;
+//     the issue, the parent the write names, the rank neighbours and the issues the move's plan
+//     adds (boardrank.Plan.Owners: the run of a move between equal neighbours, the issue on a lone
+//     named neighbour's other side), the issue a fenced step names, the issues under it that take
+//     their priority from it where the write moves what it passes down (inheritingBelow), and for a
+//     status change or a reparent its current parent;
 //   - for a close or a reopen, each of the issue's documents' flush, writer slot and room lock, in
 //     the order the write writes them (askStatesHold);
 //   - for a reparent, the lock of the list of terms the move joins (SpecForm.specTermsHoldOfMove),
@@ -608,12 +614,15 @@ const issueClosedRead = `select closed_at is not null from issues where key = $1
 // holding the issue's owner changes. The issues under it are read on the pool, and the transaction
 // reads them again under the deployment dependency lock: one it names that the hold does not hold
 // is refused before it waits (store.ErrHoldIncomplete), and the write is held again
-// (writeIssueAgainOnStale). A read the hold is made from that fails answers its error, and no
-// transaction begins. An issue no row holds holds nothing, and the transaction's own read refuses
-// it before it takes any lock.
+// (writeIssueAgainOnStale). So is an owner the transaction's own plan of a move adds that the hold
+// does not hold; a move the transaction plans as ordinary whose hold took no rank key is refused
+// before any lock (boardrank.ErrPlanChanged), and writeIssue plans it again. A read the hold is
+// made from that fails answers its error, and no transaction begins. An issue no row holds holds
+// nothing, and the transaction's own read refuses it before it takes any lock.
 func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWriteCall, waits issueWaitsInput, parentKey string, p0 p0Write, dependencyWrite bool) (patchHolding, error) {
 	input, key := call.fields, call.key
 	var hold patchHolding
+	var rankOwners []string
 	if dependencyWrite || input.Rank != nil {
 		var project string
 		switch err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); {
@@ -631,7 +640,15 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 			hold.steps = append(hold.steps, dependencyKeysOf(projects))
 		}
 		if input.Rank != nil {
-			hold.steps = append(hold.steps, store.HoldKeys(store.IssueRankKey(project)))
+			plan, planned, err := holdPlanOfMove(ctx, pool, call)
+			if err != nil {
+				return patchHolding{}, fmt.Errorf("plan the move of %s before its transaction: %w", key, err)
+			}
+			rankOwners = plan.Owners
+			if planned && !plan.Equal {
+				hold.steps = append(hold.steps, store.HoldKeys(store.IssueRankKey(project)))
+				hold.rankKey = true
+			}
 		}
 	}
 	owners := []string{key}
@@ -644,6 +661,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 				owners = append(owners, strings.TrimSpace(*neighbour))
 			}
 		}
+		owners = append(owners, rankOwners...)
 	}
 	if call.step != nil && call.step.fence != nil {
 		owners = append(owners, call.step.named)

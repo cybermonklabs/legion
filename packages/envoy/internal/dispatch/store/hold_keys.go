@@ -103,7 +103,7 @@ func AgentArtifactsKey(session string) AdvisoryKey {
 	return agentArtifactsLock.key("agent documents "+session, session)
 }
 
-// IssueRankKey is a project's rank allocation lock (api's lockProjectRankAllocation).
+// IssueRankKey is a project's board rank lock (boardrank.Lock), which a create tries too.
 func IssueRankKey(project string) AdvisoryKey {
 	return issueRankLock.key("rank allocation of project "+project, project)
 }

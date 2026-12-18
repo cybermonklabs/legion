@@ -4752,7 +4752,9 @@ async function runAwaitRead(flags: Flags): Promise<number> {
  * - room: a document's room lock, the hashtext of its id (docs.lockDocumentRoom);
  * - project-dependencies and deployment-dependencies: the issue dependency locks
  *   (api.lockProjectIssueDependencies, api.lockDeploymentIssueDependencies);
- * - rank: a project's rank allocation lock (api.lockProjectRankAllocation);
+ * - rank: a project's rank allocation lock (api.lockProjectRankAllocation; the head's
+ *   boardrank.Lock and store.IssueRankKey, which a move between equal neighbours tries after its
+ *   owners and waits for alone outside its transaction, boardrank.WaitKey);
  * - marks: a person's marks lock, the "MARK" namespace and the hashtext of the login
  *   (api.lockPersonMarks);
  * - project-documents and agent-documents: the upload locks of a project's documents and of a
@@ -5869,6 +5871,7 @@ type SetupName =
   | "legacy-process"
   | "project-browser"
   | "second-issue"
+  | "equal-rank-run"
   | "comment"
   | "resolved-comment"
   | "person-comment"
@@ -6717,6 +6720,42 @@ export const SITES: Site[] = [
       path: `/api/v1/issues/${c.o.key}`,
       as: "agent",
       body: withActor(c, { rank: { after: c.o.key2 } }),
+    }),
+    proof: wrote("agent"),
+  },
+  // A move between equal neighbours: the second issue and an issue of the other project at its
+  // rank (equal-rank-run). The move holds its owners and the run's before its transaction begins
+  // and tries the run project's rank key inside after them; a held key rolls it back to wait for
+  // the key alone outside any transaction.
+  {
+    id: "issue-patch-equal-rank",
+    site: "boardrank.WaitKey, a move between equal neighbours whose try of its run's project's rank key met it held (PATCH /api/v1/issues/{key} with rank; boardrank.TryRankKeys, api.writeIssue)",
+    lock: "rank",
+    key: (c) => c.otherProject,
+    baseAbsent:
+      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
+    setup: ["issue", "second-issue", "equal-rank-run"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch-equal-run-owner",
+    site: "api.writeIssueAttempt's patchHold, the owner of the run issue a move between equal neighbours rewrites (PATCH /api/v1/issues/{key} with rank; holdPlanOfMove)",
+    lock: "owner",
+    key: (c) => `issue:${c.o.runKey}`,
+    baseAbsent:
+      "31c9b42d ranks within one project: a neighbour of another project is 400 RANK_INPUT 'rank neighbor must be in the same project' (api/issue_rank.go:158); main commit 9f63309e4c adds the move between equal neighbours of any project",
+    setup: ["issue", "second-issue", "equal-rank-run"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { rank: { after: c.o.key2, before: c.o.runKey } }),
     }),
     proof: wrote("agent"),
   },
@@ -17982,6 +18021,31 @@ export async function setupSite(
         })
       );
       c.o.key = id(stringMember(created, "key"), name);
+    } else if (name === "equal-rank-run") {
+      // An issue of the other project at the second issue's rank, created after it: the two share
+      // a rank, so a move of the first issue between them is a move between equal neighbours, which
+      // rewrites this issue's rank (its run) under its owner and its project's rank key.
+      const created = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, {
+          project: c.otherProject,
+          title: `Lock wait ${site.id} (run)`,
+          force: true,
+        })
+      );
+      c.o.runKey = id(stringMember(created, "key"), name);
+      const staged: { rank: string }[] = await phase.stage`
+        update issues r set rank = s.rank, created_at = s.created_at + interval '1 second'
+        from issues s where s.key = ${c.o.key2 ?? ""} and r.key = ${c.o.runKey}
+        returning r.rank`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${c.o.runKey} of ${c.otherProject} at ${c.o.key2}'s rank ${id(staged[0]?.rank, name)}, a second after it, the run of a move between equal neighbours`,
+      });
     } else if (name === "replaced-history-room") {
       // A second server holds the document's room live at its head and is paused (SIGSTOP), as a
       // process stalls; the measured server then writes rows enough for its compaction queue to

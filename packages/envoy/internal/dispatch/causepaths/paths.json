@@ -137,6 +137,7 @@
         "api.writeDecisionKeep",
         "api.writeHoldingCommentOwners",
         "api.writeIssue",
+        "api.writeIssueAttempt",
         "api.writeIssueStep",
         "api.writeNodeStateAs",
         "api.writePointer",
@@ -206,6 +207,7 @@
         "api.sweepClosedIssueAsksPrepared",
         "api.sweepClosedIssueAsksTx",
         "api.writeIssue",
+        "api.writeIssueAttempt",
         "docs.LiveWriteReservation",
         "docs.PgVersioned.moveLandedBatch",
         "docs.PgVersioned.refuseClients",
@@ -224,7 +226,7 @@
       "wait": "project-dependencies",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies'\\s*\\)"],
-      "frames": ["api.beginCreate", "api.createHold", "api.createIssueFrom", "api.writeIssue"]
+      "frames": ["api.beginCreate", "api.createHold", "api.createIssueFrom", "api.writeIssue", "api.writeIssueAttempt"]
     },
     {
       "id": "deployment-dependencies-lock",
@@ -233,16 +235,16 @@
       "wait": "deployment-dependencies",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies-deployment'\\s*\\)"],
-      "frames": ["api.beginCreate", "api.createHold", "api.writeIssue"]
+      "frames": ["api.beginCreate", "api.createHold", "api.writeIssue", "api.writeIssueAttempt"]
     },
     {
       "id": "rank-lock",
-      "title": "a project's rank allocation lock (api.lockProjectRankAllocation)",
+      "title": "a project's board rank lock (boardrank.Lock, store.IssueRankKey), and a move's wait for a board rank key outside its transaction (boardrank.WaitKey)",
       "role": "moved-wait",
       "wait": "rank",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'issue-rank:'"],
-      "frames": ["api.createIssueFrom", "api.writeIssue"]
+      "frames": ["api.createIssueFrom", "api.writeIssue", "api.writeIssueAttempt", "boardrank.WaitKey"]
     },
     {
       "id": "marks-lock",
@@ -711,6 +713,7 @@
       "frames": [
         "api.beginOwnerReadHolding",
         "api.writeIssue",
+        "api.writeIssueAttempt",
         "docs.Service.windowTransactionOnce",
         "embedqueue.claimSome",
         "embedqueue.commitEmbeddings",
@@ -798,7 +801,7 @@
       "title": "a pull request's owed merge window read (pull_request_link_reads), which an issue write that changes its links upserts last in its transaction: a try at the head (lock_timeout 1 ms) whose refusal rolls the write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again; and the owe after a refresh a link change overtook, a try that leaves a held row for the pull request's next event",
       "kinds": [],
       "statements": ["\\binsert\\s+into\\s+pull_request_link_reads\\b"],
-      "frames": ["api.writeIssue", "delivery.Attributor.tryOweWindowReads"]
+      "frames": ["api.writeIssue", "api.writeIssueAttempt", "delivery.Attributor.tryOweWindowReads"]
     },
     {
       "id": "delivery-row",
@@ -1053,6 +1056,7 @@
       "api.writeDecisionKeep",
       "api.writeHoldingCommentOwners",
       "api.writeIssue",
+      "api.writeIssueAttempt",
       "api.writeIssueStep",
       "api.writeMarksIn",
       "api.writeNodeStateAs",

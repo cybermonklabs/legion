@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -532,7 +533,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return true
 			}
 
-			issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
+			issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return false

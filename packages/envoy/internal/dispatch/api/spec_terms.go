@@ -51,9 +51,9 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // person's approval of a covered document decides against the list and then changes it, so it
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
-// definition in it is refused. It is the single-key form, keyed as the api package's other
-// transaction locks are (lockProjectRankAllocation), and runs specTermsKey's Xact, so a
-// transaction that began holding the key (specTermsHoldOfMove) is granted it at once.
+// definition in it is refused. It is the single-key form, keyed as the board rank lock is
+// (boardrank.Lock), and runs specTermsKey's Xact, so a transaction that began holding the key
+// (specTermsHoldOfMove) is granted it at once.
 //
 // Under withSpecTermsTry it waits for nothing: it tries the lock, and answers *specTermsBusy where
 // another transaction holds it.

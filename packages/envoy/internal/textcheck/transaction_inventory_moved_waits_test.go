@@ -71,9 +71,16 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"and an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
 	"internal/dispatch/api.(*checkStatesSettler).recordCIExpiry": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "one update of a pull request's head rows by key, a try (store.TryWriteRows, lock_timeout 1 ms); a held row is waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/api.(*server).writeIssue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "its first locks (patchHold) are held before BEGIN; inside it writes the issue, its links and its events by key, and last the merge window's owed link reads of the links it changed, a try (store.WriteBatch.QueueTry, lock_timeout 1 ms): " +
+	"internal/dispatch/api.(*server).writeIssueAttempt": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "its first locks (patchHold) are held before BEGIN, the board rank key of a move whose plan, read on the pool first (holdPlanOfMove), is ordinary and the owners that plan adds among them; " +
+			"a move between equal neighbours only tries its rank keys after its owners (boardrank.TryRankKeys), and a held key rolls it back to wait for that key outside it (boardrank.WaitKey); " +
+			"a plan read again inside that adds an owner the hold lacks is refused before it waits (store.ErrHoldIncomplete), and one that turned ordinary with no rank key held before any lock (boardrank.ErrPlanChanged); " +
+			"inside it writes the issue, its links and its events by key, a move between equal neighbours the ranks of its run, at most one issue of each project (each project's ranks are written under its own rank key), in one statement, " +
+			"and last the merge window's owed link reads of the links it changed, a try (store.WriteBatch.QueueTry, lock_timeout 1 ms): " +
 			"an owed row the window's transaction holds rolls it back, and the write waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
+	"internal/dispatch/boardrank.WaitKey": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "a board move's wait for a rank key its try met held (boardrank.Contended), after its attempt rolled back: the key is held before BEGIN, in tries of store.SessionLockTry, each its own implicit transaction, " +
+			"taken at once at transaction level in its first round trip and given back by its rollback; it runs no statement of its own; no statement_timeout"}},
 	"internal/dispatch/api.(*server).removeArtifactOnce": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the issue's owner lock and then the document's room, for at most artifactRemovalLockWait, are held before BEGIN (removalRoomHold); inside it reads what the untouched document holds and what cites it, each read a try (store.TryRow, lock_timeout 1 ms) and each table read through an index " +
 			"(artifactPointsQuery, refs.DocumentIsCited: on their tests' fixtures, with their values and under the generic plan alike, 18 and 14 pages, 12 ms and 10 ms at 0.687 ms a page read cold, where a scan of the whole of refs at the census's 991,424 rows reads about 16,259 pages, 11 s), " +
