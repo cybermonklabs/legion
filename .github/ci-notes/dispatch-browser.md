@@ -560,6 +560,15 @@ The target stops its store with SIGKILL once the no-growth check has read it, an
 nothing: the store is the target's own, it goes with the target's runtime, and nothing reads it
 after the check.
 
+A stop signal is the one outcome after which the check asks the store nothing. The signal that
+stops a target, Bazel's at the target's timeout, goes to the target's whole process group, the
+store included, and SeaweedFS 3.97's master drops its volume server as soon as the store has it,
+while the volume server waits out its 10 s. A check that asked the master then read "the master
+lists no volume server" and printed it as a file-store error, though the store had served every
+row until the signal: `e2e_full_shard_20` in run 50223462540 timed out at 904 s and showed only
+that error. After a signal the target runs `one-collection.sh check-log`, the check's read of the
+store's log for a growth, and its record `file-store-check.txt` names the step it ran.
+
 A SIGTERM asks for SeaweedFS 3.97's graceful stop, and that stop can outlast any bound a leg can
 spare. `weed server`'s interrupt hooks run one after another (weed/util/grace), and the volume
 server's (weed/command/volume.go) first stops its heartbeats and sleeps
