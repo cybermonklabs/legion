@@ -122,7 +122,8 @@ if [ -z "$state" ] || [ -z "$runs" ]; then
 fi
 head=$(jq -r '.head' <<< "$state")
 listed=$(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
-  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
+  '.[] | select(.head_sha == $head) | if .id == $self then (select(.run_attempt > 1) | [.id, .run_attempt - 1, "completed"])
+    else [.id, .run_attempt, .status] end | @tsv' <<< "$runs")
 # Under a hold the verdicts are read even at a head no other run has: an earlier attempt of this
 # run may have posted the pass that the hold must fail.
 if [ -z "$listed$held" ]; then
@@ -151,6 +152,14 @@ decision() {
     if gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" --name "ci-gate-$2" --dir "$dir" > /dev/null 2>&1 &&
       [ -f "$dir/gate.json" ]; then
       record=$(jq -c '{run_id, run_attempt, decision}' "$dir/gate.json" 2> /dev/null || echo '{}')
+    fi
+    if [ "$record" = '{}' ] && [ "$1" = "$GITHUB_RUN_ID" ]; then
+      job=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/attempts/$2/jobs?per_page=100" \
+        --jq '.jobs[] | select(.name == "gate") | .id' 2> /dev/null) || job=
+      if [ -n "$job" ] && gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$dir/log" 2> /dev/null; then
+        record=$("$script_dir/gate.py" record --log "$dir/log" --run-id "$1" --run-attempt "$2" 2> /dev/null |
+          jq -c '{run_id, run_attempt, decision}' 2> /dev/null) || record='{}'
+      fi
     fi
     rm -rf "$dir"
     # Only an attempt that ended keeps its record: a running one may upload its own yet.
