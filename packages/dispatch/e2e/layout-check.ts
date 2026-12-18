@@ -552,7 +552,8 @@ export function judgeReading(
  *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
  *  it cancels makes the app reload itself (`features/shell/DeploymentResilience.tsx`), and a
  *  document it cancels fails `page.goto` before anything is drawn (both seen in traces of the
- *  agents row under load). Nothing was committed then, so loading again is the same load. */
+ *  agents row under load). The try that failed drew nothing, so loading again draws the same
+ *  page, but it committed Chromium's error page, which `countDocumentLoads` counts as a document. */
 const NETWORK_CHANGE_RETRIES = 2;
 
 const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
@@ -773,17 +774,18 @@ type ReadingStep =
   | { readonly resized: boolean }
   | { readonly index: number; readonly state: Pick<LayoutState, "after"> };
 
-/** Whether the page loads a document between the reading before and the reading at `step`, and
- *  the rule that says so, as a failure names it. A width's plain reading follows a fresh load, and
- *  one read by resizing follows none. A route's first state follows none, since it acts on the
- *  page the plain reading has just read, and so does a state that continues the state before it
- *  (`LayoutState.after`), read on the page that state's reading has just read; every other state
- *  follows a fresh load. A fresh load is at least one document and may be more: the app reloads
- *  its own document when a lazy chunk fails to download (`features/shell/DeploymentResilience.tsx`),
- *  which a network change on a busy host provokes, and the settle wait follows the page to the
- *  document it shows (`trackDocumentRequests` of `e2e/review-routes.ts`), so the reading still
- *  reads the page loaded fresh. A place that loads none takes no reload: a reload there would
- *  read a page the state before it, or the state's own act, never drew. */
+/** Whether the page loads a document before the reading at `step`, or before the act of a state,
+ *  and the rule that says so, as a failure names it. A width's plain reading follows a fresh load,
+ *  and one read by resizing follows none. A route's first state follows none, since it acts on
+ *  the page the plain reading has just read, and so does a state that continues the state before
+ *  it (`LayoutState.after`), read on the page that state's reading has just read; every other
+ *  state follows a fresh load. A fresh load is at least one document and may be more, for two
+ *  reasons: the app reloads its own document when a lazy chunk fails to download
+ *  (`features/shell/DeploymentResilience.tsx`), which a network change on a busy host provokes,
+ *  and the settle wait follows the page to the document it shows (`trackDocumentRequests` of
+ *  `e2e/review-routes.ts`); and a load `loadRetryingNetworkChange` issues again first commits
+ *  Chromium's error page for the try that failed. A place that loads none takes no reload: a
+ *  reload there would read a page the state before it, or the state's own act, never drew. */
 function expectedDocumentLoads(step: ReadingStep): {
   readonly fresh: boolean;
   readonly rule: string;
@@ -808,15 +810,13 @@ function expectedDocumentLoads(step: ReadingStep): {
   };
 }
 
-/** Judges the `seen` documents the page loaded at `step` of `place` since the count before: before
- *  its reading, or, with `moment`, before a state's act. No document where
- *  `expectedDocumentLoads` gives a fresh load, or any where it gives none, is one failure, which
- *  names the place, the count seen, and the rule. */
+/** Judges `seen`, the documents the page loaded from the previous `documentLoads()` call to the
+ *  point `moment` names, against the rule `expectedDocumentLoads` gives `step` of `place`. */
 function judgeDocumentLoads(
   place: ReadingPlace,
   step: ReadingStep,
   seen: number,
-  moment = "before this reading"
+  moment: "before this reading" | "before its act" = "before this reading"
 ): LayoutFailure[] {
   const { fresh, rule } = expectedDocumentLoads(step);
   if (fresh ? seen > 0 : seen === 0) return [];
@@ -859,13 +859,15 @@ async function countDocumentLoads(page: Page): Promise<() => number> {
  *  again, so it draws over nothing an earlier state opened. A state whose `after` names any state
  *  but the one just before it is refused before the first load (`refuseMisplacedContinuation`).
  *
- *  Each reading is also held to the documents the page loaded before it
- *  (`expectedDocumentLoads`), so a branch below that loads where the reading's place makes no
- *  load, or skips a load its place makes, fails the row whatever the page then drew. A state that
- *  loads none is also held to none before its act, and a load there ends the row at once: the act
- *  would run on a page it was not written for and throw its own error, hiding the load. Fails
- *  once, after every reading or at that load, with every failure `judgeDocumentLoads` and
- *  `judgeReading` found.
+ *  Each place is also held to the documents the page loaded since the place before it
+ *  (`expectedDocumentLoads`): a width's plain reading after its reading, and a state before its
+ *  act, once the loop has loaded or not, so a branch below that loads where the place makes no
+ *  load, or skips a load it makes, is caught there whatever the page then drew. A state that loads
+ *  none is held to none again after its act; one that loaded fresh is not, since the app may
+ *  reload itself there, but that count is read and dropped so it falls into no later place. A
+ *  `document-loads` failure ends the row at once, as a later act on a page it was not written for
+ *  would throw its own error and hide it. Fails once, after every reading or at that failure,
+ *  with every failure `judgeDocumentLoads` and `judgeReading` found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the
@@ -917,40 +919,45 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     const plain = { route: route.name, width };
     const reading = await measureSettledPage(page, column);
     readItsWidth = reading.viewport === width;
+    const plainLoads = judgeDocumentLoads(plain, { resized }, documentLoads());
     failures.push(
-      ...judgeDocumentLoads(plain, { resized }, documentLoads()),
+      ...plainLoads,
       ...judgeReading(plain, reading, {
         groups: requiredGroupsOf(route),
         minElements,
       })
     );
+    if (plainLoads.length > 0) break;
     for (const [index, state] of (route.states ?? []).entries()) {
       const acted = { route: route.name, state: state.name, width };
       const step = { index, state };
-      if (index > 0 && state.after === undefined) {
-        await loadSettled(page, route, address, requests);
-      } else {
-        const beforeAct = judgeDocumentLoads(acted, step, documentLoads(), "before its act");
-        if (beforeAct.length > 0) {
-          failures.push(...beforeAct);
-          break widths;
-        }
+      if (index > 0 && state.after === undefined) await loadSettled(page, route, address, requests);
+      const beforeAct = judgeDocumentLoads(acted, step, documentLoads(), "before its act");
+      if (beforeAct.length > 0) {
+        failures.push(...beforeAct);
+        break widths;
       }
       await state.act(page, seed);
       await waitForRouteSettled(page, route, requests);
       const actedReading = await measureSettledPage(page, column);
+      // Read after every act, so a load a fresh state's act permits falls into no later place.
+      const sinceAct = documentLoads();
+      const afterAct = expectedDocumentLoads(step).fresh
+        ? []
+        : judgeDocumentLoads(acted, step, sinceAct);
       failures.push(
-        ...judgeDocumentLoads(acted, step, documentLoads()),
+        ...afterAct,
         ...judgeReading(acted, actedReading, {
           groups: requiredGroupsOf(route, state),
           minElements,
         })
       );
+      if (afterAct.length > 0) break widths;
     }
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, pages that drew too little, and readings after " +
-      "another count of document loads than their place makes"
+    "layout breaches, missing required groups, pages that drew too little, and readings or a " +
+      "state's act after another count of document loads than their place makes"
   ).toEqual([]);
 }

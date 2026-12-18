@@ -511,12 +511,14 @@ room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2
 `e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
 size observer has seen the new width and the frame it queued has drawn.
 Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
-documents the page's main frame commits before each reading, and a reading fails after a count
-its place does not make. A width's plain reading follows a fresh load, one document or more (the
-app may reload its own document after a network change), and none at a width a `reuseWide` route
-reads by resizing; a route's first state follows none, and so does a state that continues the
-state just before it in its route's list (`after` in `e2e/layout-routes.ts`), read on
-the page that state's reading left; every other state follows a fresh load.
+documents the page's main frame commits before each width's plain reading and before each state's
+act, and again after the act of a state that loads none, and the row ends at the first count its
+place does not make. A width's plain reading follows a fresh load, one document or more (the app
+may reload its own document, and a load retried after a network change commits Chromium's error
+page first), and none at a width a `reuseWide` route reads by resizing; a route's first state
+follows none, and so does a state that continues the state just before it in its route's list
+(`after` in `e2e/layout-routes.ts`), read on the page that state's reading left; every other state
+follows a fresh load.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
@@ -527,8 +529,8 @@ any `error` event the window takes, as a `ResizeObserver` that resizes what it w
 A row fails on every breach a reading finds, each named by the locator the row prints (for a page
 that scrolls sideways, that of the deepest element past the viewport), on a group the route must
 mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
-route's own `minElements`), and on a reading after another count of document loads than its place
-makes. Nothing lets a breach through: a page that breaks the rule is fixed in
+route's own `minElements`), and on a reading or a state's act after another count of document
+loads than its place makes. Nothing lets a breach through: a page that breaks the rule is fixed in
 the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
 page.
 
