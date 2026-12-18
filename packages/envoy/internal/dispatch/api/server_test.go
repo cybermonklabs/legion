@@ -140,8 +140,9 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 // A Deps or a DepsInput that names a Store names its system store too: NewDeps refuses one with
-// none and register panics on one, each naming System, so no server runs its own work on a store
-// nobody chose for it. The same values with System set pass both.
+// none, and register and a server built for background work alone (systemWork, here NewGateReader)
+// panic on one, each naming System, so no server runs its own work on a store nobody chose for it.
+// The same values with System set pass all three.
 func TestAStoreComesWithItsSystemStore(t *testing.T) {
 	t.Parallel()
 	database := &store.Store{}
@@ -151,16 +152,21 @@ func TestAStoreComesWithItsSystemStore(t *testing.T) {
 	if _, err := NewDeps(DepsInput{Store: database, System: database}); err == nil || strings.Contains(err.Error(), "System") {
 		t.Errorf("NewDeps with a Store and its System and no Docs = %v, want the Docs refusal alone", err)
 	}
-	registered := func(deps Deps) (refusal any) {
+	refusalOf := func(build func()) (refusal any) {
 		defer func() { refusal = recover() }()
-		register(http.NewServeMux(), t.Context(), deps)
+		build()
 		return nil
 	}
-	if refusal := registered(Deps{Store: database}); refusal == nil || !strings.Contains(fmt.Sprint(refusal), "Deps.System") {
-		t.Errorf("register with a Store and no System = %v, want a panic naming Deps.System", refusal)
-	}
-	if refusal := registered(Deps{Store: database, System: database}); refusal != nil {
-		t.Errorf("register with a Store and its System panicked: %v", refusal)
+	for name, build := range map[string]func(Deps){
+		"register":      func(deps Deps) { register(http.NewServeMux(), t.Context(), deps) },
+		"NewGateReader": func(deps Deps) { NewGateReader(deps, nil) },
+	} {
+		if refusal := refusalOf(func() { build(Deps{Store: database}) }); refusal == nil || !strings.Contains(fmt.Sprint(refusal), "Deps.System") {
+			t.Errorf("%s with a Store and no System = %v, want a panic naming Deps.System", name, refusal)
+		}
+		if refusal := refusalOf(func() { build(Deps{Store: database, System: database}) }); refusal != nil {
+			t.Errorf("%s with a Store and its System panicked: %v", name, refusal)
+		}
 	}
 }
 

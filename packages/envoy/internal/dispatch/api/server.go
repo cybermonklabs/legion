@@ -752,7 +752,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 	return deps, nil
 }
 
+const noSystemStore = "Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)"
+
 func (deps Deps) systemWork() Deps {
+	if deps.Store != nil && deps.System == nil {
+		panic("api: " + noSystemStore)
+	}
 	deps.Store = deps.System
 	return deps
 }
@@ -1184,7 +1189,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
 	if deps.Store != nil && deps.System == nil {
-		panic("api.Register: Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)")
+		panic("api.Register: " + noSystemStore)
 	}
 	// Every context taken from lifetime - the hub's, the relay's, the mention sender's, each run
 	// detached onto it (postContext) - is the server's own work, whose statements on the request

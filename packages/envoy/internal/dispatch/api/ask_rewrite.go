@@ -342,14 +342,14 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		}
 		modelrun.Log(s.log(), record)
 	}()
-	subject, err := reviewer.AskSubject(ctx, s.deps.Store, run.askID)
+	subject, err := reviewer.AskSubject(ctx, s.deps.System, run.askID)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
 	subject.Reader = run.person.ID
-	record, err := reviewer.BuildRecord(ctx, s.deps.Store, subject)
+	record, err := reviewer.BuildRecord(ctx, s.deps.System, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)
@@ -463,7 +463,7 @@ func (s *server) recordAskRewriteCalls(ctx context.Context, run askRewriteRun, c
 	}
 	encoded, err := encodeJSON(callsOf(calls))
 	if err == nil {
-		_, err = s.deps.Store.Pool.Exec(ctx, `update ask_rewrites set calls = $3 where ask_id = $1 and run = $2`, run.askID, run.run, encoded)
+		_, err = s.deps.System.Pool.Exec(ctx, `update ask_rewrites set calls = $3 where ask_id = $1 and run = $2`, run.askID, run.run, encoded)
 	}
 	if err != nil {
 		slog.Warn("dispatch: record a rewrite's model calls", "ask", run.askID, "error", err)
@@ -574,7 +574,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 // awaitRewriteSideQuestion keeps message, the side question asked as question, on the run's row,
 // and waits on waiting until deadline for writer's answer to it.
 func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, message, question string, deadline time.Time) sideAnswer {
-	if _, err := s.deps.Store.Pool.Exec(ctx, `
+	if _, err := s.deps.System.Pool.Exec(ctx, `
 		update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, message); err != nil {
 		slog.Warn("dispatch: record a rewrite's side question", "ask", run.askID, "error", err)
 	}
@@ -591,7 +591,7 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 			body   string
 			failed bool
 		)
-		err := s.deps.Store.Pool.QueryRow(ctx, `
+		err := s.deps.System.Pool.QueryRow(ctx, `
 			select
 				coalesce((select body from messages
 					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
@@ -703,12 +703,12 @@ func refineTake(run askRewriteRun, applied askRewriteWrite, ask model.Ask, row a
 // refineTakes reads the ask and the run's row outside any transaction and says whether the ask
 // would take the run's refine over applied now (refineTake), and else why not.
 func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied askRewriteWrite) (bool, string, error) {
-	ask, err := s.loadAsk(ctx, s.deps.Store.Pool, run.askID)
+	ask, err := s.loadAsk(ctx, s.deps.System.Pool, run.askID)
 	if err != nil {
 		return false, "", err
 	}
 	var row askRewriteRunRow
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, run.askID).Scan(
+	if err := s.deps.System.Pool.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, run.askID).Scan(
 		&row.run, &row.state); err != nil {
 		return false, "", err
 	}
@@ -727,9 +727,9 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 // their writes on the ledger, and Commit sends them as one batch.
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.deps.System.Pool.Begin(ctx)
 	if err != nil {
-		return askRewriteWrite{}, "", err
+		return askRewriteWrite{}, "", fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
@@ -919,9 +919,9 @@ func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason s
 }
 
 func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.deps.System.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	owner, scope, err := s.loadAskOwnerAndScope(ctx, tx, run.askID)

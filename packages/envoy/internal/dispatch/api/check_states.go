@@ -122,8 +122,8 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
 		schedule: schedule, hooks: hooks,
 	}
-	if deps.Store != nil {
-		settler.pool = deps.Store.Pool
+	if deps.System != nil {
+		settler.pool = deps.System.Pool
 	}
 	return settler
 }
