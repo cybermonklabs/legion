@@ -436,17 +436,17 @@ func writtenBlockIDs(doc *Node) map[string]string {
 // untouched block keeping its id is what keeps an upload from writing those, and keeps an anchor
 // or a reference keyed on the block on it.
 //
-// next's children are paired with live's as Update's updateChildren aligns them (carryChildren), so
-// the ids land where Update keeps elements. live is compared with its anchor marks stripped, which
-// the markdown never holds, with every untyped block's id masked, and with a typed block's id
-// masked too where next names none for it, along with the whole of that block's server state,
-// which an upload resets (unchangedAttrs). An id goes to unchanged content at its paired
-// position, and to an untyped container the alignment keeps at that position though its
+// next's children are paired with live's by what they hold (carryChildren), so a block keeps its
+// id wherever the upload put it among blocks it inserted, deleted or moved. live is compared with
+// its anchor marks stripped, which the markdown never holds, with every untyped block's id
+// masked, and with a typed block's id masked too where next names none for it, along with the
+// whole of that block's server state, which an upload resets (unchangedAttrs). An id goes to
+// unchanged content, and to an untyped container the pairing keeps at its place though its
 // contents changed, whose identity is that place rather than what it holds (carryKept). It goes
-// onto nothing else: every other changed untyped block, a leaf included - an edited, moved,
-// swapped or retyped paragraph, heading, code block or frontmatter, and every one a moved block
-// passes, which the alignment pairs with a changed neighbour - a changed typed block whose
-// markdown names no id, and every block the alignment pairs with nothing still take a fresh id
+// onto nothing else: every other changed untyped block, a leaf included - an edited or retyped
+// paragraph, heading, code block or frontmatter - a changed typed block whose markdown names no
+// id, an unchanged block of a content another block of either text holds too that the
+// subsequence leaves out, and every block the pairing pairs with nothing still take a fresh id
 // from EnsureBlockIDs. An id next names anywhere is not carried, nor is one no ask row or anchor
 // could store (storedBlockID). A repeat live carries may be carried to both holders, and
 // EnsureBlockIDs keeps it for the first, as it would have.
@@ -464,18 +464,245 @@ type blockIDCarrier struct {
 	named map[string]int
 }
 
-// carryChildren pairs next with live, a block's children in each tree, as updateChildren pairs a
-// tree's children with a Yjs fragment's: their common prefix and suffix of unchanged children
-// (unchangedEnds), whose ids are carried, and then the middle, where a text run advances past a
-// text run, a same-kind element at the left or right end is kept (by the larger child equality
-// factor when both are), and a run of children neither end keeps is replaced. A kept pair that is
-// unchanged carries its ids; one that changed carries its own where carryKept's rule carries it,
-// and its children are paired in turn. What is left unpaired takes fresh ids. The ends are found
-// before any id is carried, and an id lands only on a child a pass has already taken, so nothing
-// carried is compared again.
+// carryChildren pairs next with live, a block's children in each tree, and carries live's ids
+// over each pair. It pairs them in three passes:
+//
+//  1. One longest common subsequence of the two runs under unchangedChild (commonSubsequence):
+//     each child in it is unchanged and stands among the others in the order it stood, so it
+//     carries every id of its subtree, however many blocks an upload inserted, deleted or moved
+//     around it.
+//  2. A move: a child left out of that subsequence that leaves exactly one live child unchanged,
+//     which no other uploaded child leaves unchanged either (childMatcher.only), is that child
+//     moved, and carries its ids. Where another block of either run holds the same content,
+//     the text cannot show which one moved, so it carries nothing.
+//  3. The children no pass took stand in runs, one between each two neighbouring pairs of the
+//     subsequence, and each run is paired as updateChildren pairs a fragment's children
+//     (carryRun), so a list that gained an item keeps its id and its unchanged items theirs.
+//
+// What is left unpaired takes fresh ids. An id lands only on a child a pass has already taken,
+// so nothing carried is compared again.
 func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	nextChildren := normalizePNodeContent(next)
 	liveChildren := normalizePNodeContent(live)
+	same := newChildMatcher(nextChildren, liveChildren)
+	common := commonSubsequence(len(nextChildren), len(liveChildren), same.unchanged)
+	nextTaken := make([]bool, len(nextChildren))
+	liveTaken := make([]bool, len(liveChildren))
+	for _, pair := range common {
+		c.carryUnchangedChild(nextChildren[pair.next], liveChildren[pair.live])
+		nextTaken[pair.next], liveTaken[pair.live] = true, true
+	}
+	for nextAt := range nextChildren {
+		if nextTaken[nextAt] {
+			continue
+		}
+		if liveAt, moved := same.only(nextAt); moved && !liveTaken[liveAt] {
+			c.carryUnchangedChild(nextChildren[nextAt], liveChildren[liveAt])
+			nextTaken[nextAt], liveTaken[liveAt] = true, true
+		}
+	}
+	nextFrom, liveFrom := 0, 0
+	for _, pair := range append(common, childPair{next: len(nextChildren), live: len(liveChildren)}) {
+		c.carryRun(
+			untakenChildren(nextChildren[nextFrom:pair.next], nextTaken[nextFrom:pair.next]),
+			untakenChildren(liveChildren[liveFrom:pair.live], liveTaken[liveFrom:pair.live]),
+		)
+		nextFrom, liveFrom = pair.next+1, pair.live+1
+	}
+}
+
+// untakenChildren is the children of run no pass of carryChildren has taken, taken[i] saying
+// whether run[i] is.
+func untakenChildren(run []normalizedChild, taken []bool) []normalizedChild {
+	left := make([]normalizedChild, 0, len(run))
+	for index, child := range run {
+		if !taken[index] {
+			left = append(left, child)
+		}
+	}
+	return left
+}
+
+// childPair is an uploaded child and a live child, each by its index in its run.
+type childPair struct{ next, live int }
+
+// childMatcher answers whether an uploaded child leaves a live child unchanged (unchangedChild),
+// for the children of one parent in each tree. Each child is read once into a bucket of the
+// children that could hold its content - its type and its text (childContentKey) - so two
+// children of different buckets are told apart by one comparison of two numbers, and the
+// comparison of two subtrees runs once for each pair of one bucket.
+type childMatcher struct {
+	next, live         []normalizedChild
+	nextKeys, liveKeys []int
+	nextIn, liveIn     map[int][]int
+	read               map[childPair]bool
+}
+
+func newChildMatcher(next, live []normalizedChild) *childMatcher {
+	buckets := map[string]int{}
+	bucketsOf := func(children []normalizedChild) ([]int, map[int][]int) {
+		keys := make([]int, len(children))
+		in := make(map[int][]int, len(children))
+		for index, child := range children {
+			text := childContentKey(child)
+			key, seen := buckets[text]
+			if !seen {
+				key = len(buckets)
+				buckets[text] = key
+			}
+			keys[index] = key
+			in[key] = append(in[key], index)
+		}
+		return keys, in
+	}
+	m := &childMatcher{next: next, live: live, read: map[childPair]bool{}}
+	m.nextKeys, m.nextIn = bucketsOf(next)
+	m.liveKeys, m.liveIn = bucketsOf(live)
+	return m
+}
+
+func (m *childMatcher) unchanged(nextAt, liveAt int) bool {
+	if m.nextKeys[nextAt] != m.liveKeys[liveAt] {
+		return false
+	}
+	pair := childPair{next: nextAt, live: liveAt}
+	same, read := m.read[pair]
+	if !read {
+		same = unchangedChild(m.next[nextAt], m.live[liveAt])
+		m.read[pair] = same
+	}
+	return same
+}
+
+// only is the one live child the uploaded child at nextAt leaves unchanged, where no other
+// uploaded child leaves that live child unchanged either: a block that no other block of either
+// run could be.
+func (m *childMatcher) only(nextAt int) (int, bool) {
+	key := m.nextKeys[nextAt]
+	found := -1
+	for _, liveAt := range m.liveIn[key] {
+		if !m.unchanged(nextAt, liveAt) {
+			continue
+		}
+		if found >= 0 {
+			return -1, false
+		}
+		found = liveAt
+	}
+	if found < 0 {
+		return -1, false
+	}
+	for _, other := range m.nextIn[key] {
+		if other != nextAt && m.unchanged(other, found) {
+			return -1, false
+		}
+	}
+	return found, true
+}
+
+// childContentKey is the bucket of a child's content: a text run's text, or an element's type and
+// the text it holds (blockTextKey). Two children unchangedChild holds equal share it; two that
+// share it may still differ, in an attribute or a mark.
+func childContentKey(child normalizedChild) string {
+	if !child.isText() {
+		return blockTextKey(child.element)
+	}
+	var key strings.Builder
+	key.WriteString("\x00text")
+	for _, run := range child.text {
+		key.WriteByte(0x1f)
+		key.WriteString(run.Text)
+	}
+	return key.String()
+}
+
+// commonSubsequence is one longest common subsequence of two runs of n uploaded and m live
+// children under same, as the pairs of indexes it holds, in order. It is Hirschberg's algorithm
+// (https://doi.org/10.1145/360825.360861), which reads same O(n·m) times and holds O(m) numbers
+// at once, run on what is left once the common prefix and suffix are paired, which is all an
+// upload that changes one region leaves it.
+func commonSubsequence(n, m int, same func(next, live int) bool) []childPair {
+	pairs := make([]childPair, 0, min(n, m))
+	var solve func(n0, n1, m0, m1 int)
+	solve = func(n0, n1, m0, m1 int) {
+		for n0 < n1 && m0 < m1 && same(n0, m0) {
+			pairs = append(pairs, childPair{next: n0, live: m0})
+			n0, m0 = n0+1, m0+1
+		}
+		suffix := 0
+		for n1-suffix > n0 && m1-suffix > m0 && same(n1-suffix-1, m1-suffix-1) {
+			suffix++
+		}
+		n1, m1 = n1-suffix, m1-suffix
+		switch {
+		case n0 == n1 || m0 == m1:
+		case n1-n0 == 1:
+			for live := m0; live < m1; live++ {
+				if same(n0, live) {
+					pairs = append(pairs, childPair{next: n0, live: live})
+					break
+				}
+			}
+		default:
+			mid := (n0 + n1) / 2
+			forward := subsequenceLengths(n0, mid, m0, m1, same, false)
+			backward := subsequenceLengths(mid, n1, m0, m1, same, true)
+			split, longest := m0, -1
+			for k := 0; k <= m1-m0; k++ {
+				if length := forward[k] + backward[m1-m0-k]; length > longest {
+					split, longest = m0+k, length
+				}
+			}
+			solve(n0, mid, m0, split)
+			solve(mid, n1, split, m1)
+		}
+		for k := suffix; k > 0; k-- {
+			pairs = append(pairs, childPair{next: n1 + suffix - k, live: m1 + suffix - k})
+		}
+	}
+	solve(0, n, 0, m)
+	return pairs
+}
+
+// subsequenceLengths is the last row of the table of the lengths of the longest common
+// subsequences of the uploaded children [n0, n1) and the first k live children of [m0, m1), for
+// each k from 0 to m1-m0, or, reversed, of both runs read from their ends: the last k live
+// children against the uploaded ones read backwards.
+func subsequenceLengths(n0, n1, m0, m1 int, same func(next, live int) bool, reversed bool) []int {
+	width := m1 - m0
+	row, previous := make([]int, width+1), make([]int, width+1)
+	for i := range n1 - n0 {
+		nextAt := n0 + i
+		if reversed {
+			nextAt = n1 - 1 - i
+		}
+		previous, row = row, previous
+		for k := 1; k <= width; k++ {
+			liveAt := m0 + k - 1
+			if reversed {
+				liveAt = m1 - k
+			}
+			if same(nextAt, liveAt) {
+				row[k] = previous[k-1] + 1
+			} else {
+				row[k] = max(previous[k], row[k-1])
+			}
+		}
+	}
+	return row
+}
+
+// carryRun pairs a run of uploaded children with the run of live children standing between the
+// same two neighbours of carryChildren's subsequence. A typed block whose markdown names the id
+// of the one live block of its type in the run that holds it is that block, so the two are kept
+// first (carryNamed). The rest are paired as updateChildren pairs a tree's children with a Yjs
+// fragment's: their common prefix and suffix of unchanged children (unchangedEnds), whose ids are
+// carried, and then the middle, where a text run advances past a text run, a same-kind element at
+// the left or right end is kept (by the larger child equality factor when both are), and a run of
+// children neither end keeps is replaced. A kept pair that is unchanged carries its ids; one that
+// changed carries its own where carryKept's rule carries it, and its children are paired in turn.
+func (c blockIDCarrier) carryRun(next, live []normalizedChild) {
+	nextChildren, liveChildren := c.carryNamed(next, live)
 	left, right := unchangedEnds(nextChildren, liveChildren)
 	for index := range left {
 		c.carryUnchangedChild(nextChildren[index], liveChildren[index])
@@ -529,6 +756,42 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	}
 }
 
+// carryNamed keeps each pair of carryRun's first rule - an uploaded typed block naming the id the
+// one live block of its type in the run holds - and answers the children of each run it left.
+func (c blockIDCarrier) carryNamed(next, live []normalizedChild) ([]normalizedChild, []normalizedChild) {
+	holders := map[string]int{}
+	for index, child := range live {
+		if child.isText() || !IsTypedBlock(child.element.Type) {
+			continue
+		}
+		if id, held := storedBlockID(child.element); held {
+			if _, twice := holders[id]; twice {
+				holders[id] = -1
+			} else {
+				holders[id] = index
+			}
+		}
+	}
+	if len(holders) == 0 {
+		return next, live
+	}
+	taken := make([]bool, len(live))
+	left := make([]normalizedChild, 0, len(next))
+	for _, child := range next {
+		if !child.isText() && IsTypedBlock(child.element.Type) {
+			id, named := storedBlockID(child.element)
+			at, held := holders[id]
+			if named && held && at >= 0 && !taken[at] && live[at].element.Type == child.element.Type {
+				c.carryKept(child.element, live[at].element)
+				taken[at] = true
+				continue
+			}
+		}
+		left = append(left, child)
+	}
+	return left, untakenChildren(live, taken)
+}
+
 // carryKept carries ids for a pair of blocks updateChildren keeps, one for the other: all of them
 // when the pair is unchanged, and otherwise the block's own id and those of its unchanged
 // descendants.
@@ -538,8 +801,8 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 // item is still that list, so carrying its id states what is true, where a fresh one would
 // assert that a new list exists where none does and reparent every untouched sibling onto it.
 // That place is what the call site has established, so it is not weighed again here:
-// carryChildren comes here only for the pair it keeps at one position of one parent, whose kinds
-// match (sameChildKind), and a container it pairs with nothing - another kind in that place, one
+// carryRun comes here only for the pair it keeps at one place of one parent, whose kinds match
+// (sameChildKind, or the id a typed block's markdown names), and a container it pairs with nothing - another kind in that place, one
 // under another parent, one live never held - reaches EnsureBlockIDs instead and is minted a
 // fresh id there.
 //

@@ -16,14 +16,14 @@ import (
 
 // An upload writes the whole document's markdown over the live one, and that markdown names no
 // untyped block's id (GET /text renders none), nor any id at all in a body an agent composed. The
-// blocks it leaves unchanged keep the ids live gave them, so the write tombstones no blockId
-// attribute it did not change, and an anchor or a reference keyed on such a block's id stays on
-// it; an ask keeping its id is what keeps the row holding a person's answer on the question it
-// answers. Only the changed block itself takes a fresh id, and an untyped container holding it
-// keeps its own, whose identity is its place in the tree (carryKept); an id never moves onto
-// other content (a swapped, retyped, moved or replaced block), a typed block whose markdown
-// names an id holds the one it names, and a repeat live carries is kept for its first holder
-// alone.
+// blocks it leaves unchanged keep the ids live gave them, wherever the upload moved them, so the
+// write tombstones no blockId attribute it did not change, and an anchor or a reference keyed on
+// such a block's id stays on it; an ask keeping its id is what keeps the row holding a person's
+// answer on the question it answers. Only the changed block itself takes a fresh id, and an
+// untyped container holding it keeps its own, whose identity is its place in the tree
+// (carryKept); an id never moves onto other content (a retyped or replaced block), a typed block
+// whose markdown names an id holds the one it names, and a repeat live carries is kept for its
+// first holder alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
@@ -164,8 +164,9 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		if last.Type != "ask" {
 			t.Fatalf("the last block after the upload is a %s, want the ask the upload moved there", last.Type)
 		}
-		if id, _ := storedBlockID(last); slices.Contains(blockIDsOf(live), id) {
-			t.Fatalf("the moved ask has id %q, a live block's; want a fresh one, since live's ids are %q", id, blockIDsOf(live))
+		want, _ := storedBlockID(live.Children[1])
+		if id, _ := storedBlockID(last); id != want {
+			t.Fatalf("the moved ask has id %q, want the live ask's %q: no other block of either text holds its content", id, want)
 		}
 	})
 
@@ -328,17 +329,37 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		}
 		after, diff := uploadOver(t, doc, frag, live, swapped)
 		t.Logf("diff update %d bytes", diff)
-		liveIDs := blockIDsOf(live)
-		for _, index := range []int{1, 2} {
-			if id, _ := storedBlockID(after.Children[index]); slices.Contains(liveIDs, id) {
-				t.Errorf("swapped paragraph %d (%q) has live id %q, want a fresh one", index, TextContent(after.Children[index]), id)
+		for index, from := range map[int]int{0: 0, 1: 2, 2: 1, 3: 3} {
+			got, _ := storedBlockID(after.Children[index])
+			if want, _ := storedBlockID(live.Children[from]); got != want {
+				t.Errorf("paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
 		}
-		for _, index := range []int{0, 3} {
+	})
+
+	t.Run("a moved block whose content another block holds", func(t *testing.T) {
+		parsed, err := Parse("Opening paragraph.\n\nSame paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, frag, live := writeLiveDocument(t, parsed)
+		moved := "Opening paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n\nSame paragraph.\n"
+		after, diff := uploadOver(t, doc, frag, live, moved)
+		t.Logf("diff update %d bytes", diff)
+		for index, from := range map[int]int{0: 0, 1: 2, 3: 4} {
 			got, _ := storedBlockID(after.Children[index])
-			if want, _ := storedBlockID(live.Children[index]); got != want {
+			if want, _ := storedBlockID(live.Children[from]); got != want {
 				t.Errorf("unchanged paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
+		}
+		first, _ := storedBlockID(live.Children[1])
+		second, _ := storedBlockID(live.Children[3])
+		kept, _ := storedBlockID(after.Children[2])
+		if kept != first && kept != second {
+			t.Errorf("the paragraph that stands among its neighbours as before has id %q, want one of live's %q and %q", kept, first, second)
+		}
+		if id, _ := storedBlockID(after.Children[4]); slices.Contains(blockIDsOf(live), id) {
+			t.Errorf("the moved paragraph has live id %q, want a fresh one: another block of each text holds its content", id)
 		}
 	})
 
