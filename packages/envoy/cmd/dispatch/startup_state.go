@@ -101,7 +101,7 @@ type startupState struct {
 	ciReconcileInterval time.Duration
 	ciInstance          *registeredInstance
 	reconciler          *cireconcile.Reconciler
-	windowRecords       *windowCIRecords
+	windowRecords       delivery.CIRecords
 	reconcile           *delivery.Reconcile
 
 	waitIntakes func()

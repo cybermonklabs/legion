@@ -1699,7 +1699,11 @@ The broker evaluates every name
   same session while one is pending (the same names and the same lifetime, or none) joins it
   rather than asking twice, and any other request naming one of its secrets, with or without
   `--ttl`, is refused `REQUEST_PENDING`, naming the pending request. The session waits for that
-  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The one exception
+  request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use form
+  (`agent-secrets NAME -- <command>`) does that wait itself, asking nothing while the request
+  waits: its decision is the command's where this machine's note of it says it asks for the same
+  names and target, made by any session of the same sign-in, and otherwise the command asks once
+  it is decided. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
