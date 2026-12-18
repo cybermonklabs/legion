@@ -120,10 +120,13 @@ type schemaAdmission struct {
 	instance atomic.Pointer[roomInstance]
 }
 
-// schemaAdmissions is the admission of every document socket this process serves, from authorize
-// until ServeHTTP returns. Its zero value is ready to use. A token's answer never looks in here -
-// it reads the admission its own socket's context carries - so this is the set a re-check walks
-// (revokeUnless), and the lock is what orders a re-check's revoke against that answer.
+// schemaAdmissions is the admission of every document socket this process serves, from before
+// ServeHTTP's first read of the document's delete mark until ServeHTTP returns, so a room's close
+// waits for a socket that can still join it (closing). Its zero value is ready to use. A token's
+// answer never looks in here - it reads the admission its own socket's context carries - so this is
+// the set a re-check walks (revokeUnless), and the lock is what orders a re-check's revoke against
+// that answer. An admission's key, page and writable state are written under the lock (decide),
+// since the socket is in the set before ygo authorizes it.
 type schemaAdmissions struct {
 	mu      sync.Mutex
 	sockets map[*schemaAdmission]struct{}
@@ -136,6 +139,14 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 		a.sockets = make(map[*schemaAdmission]struct{})
 	}
 	a.sockets[admission] = struct{}{}
+}
+
+// decide records what ygo's authorize decided of admission's socket: the room and token it was
+// admitted with, the page it presented, and whether it is writable.
+func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.key, admission.page, admission.writable = key, page, writable
 }
 
 // remove forgets admission's socket, which has ended: its ServeHTTP has returned, so it sends the

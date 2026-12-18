@@ -1829,6 +1829,25 @@ func (l *failableListener) holdCloseFrames() *closeFrameHold {
 	return hold
 }
 
+// holdCloseFramesOf holds every close frame the server writes on client's connection from now on,
+// after any hold of every connection's frames (holdCloseFrames) has let it go: a row lets the
+// other sockets' close frames out and keeps this one's back until it closes the hold's release.
+func (l *failableListener) holdCloseFramesOf(t *testing.T, client *gws.Conn) *closeFrameHold {
+	t.Helper()
+	address := client.NetConn().LocalAddr().String()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, conn := range l.conns {
+		if conn.RemoteAddr().String() == address {
+			hold := &closeFrameHold{held: make(chan struct{}), release: make(chan struct{})}
+			conn.closeFrames.Store(hold)
+			return hold
+		}
+	}
+	t.Fatalf("no accepted connection is the server's end of %s", address)
+	return nil
+}
+
 func (l *failableListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
@@ -1868,18 +1887,27 @@ type failableConn struct {
 	net.Conn
 	listener *failableListener
 	failing  atomic.Bool
+	// closeFrames holds this connection's close frames alone (holdCloseFramesOf).
+	closeFrames atomic.Pointer[closeFrameHold]
 }
 
 // Write writes p, but fails it once the connection is made to fail, and holds it while the
-// listener holds close frames and p begins one: a server's close frame is unmasked and final, so
-// its first byte is 0x88, and gorilla writes the whole frame in one write.
+// listener holds close frames and p begins one, then while this connection's own hold does: a
+// server's close frame is unmasked and final, so its first byte is 0x88, and gorilla writes the
+// whole frame in one write.
 func (c *failableConn) Write(p []byte) (int, error) {
 	if c.failing.Load() {
 		return 0, errInjectedWrite
 	}
-	if hold := c.listener.closeFrames.Load(); hold != nil && len(p) > 0 && p[0] == 0x80|gws.CloseMessage {
-		hold.reached.Do(func() { close(hold.held) })
-		<-hold.release
+	if len(p) > 0 && p[0] == 0x80|gws.CloseMessage {
+		// The connection's own hold is read once the listener's has let the frame go, so a hold a
+		// row sets while the frame waits on the listener's still holds it.
+		for _, holds := range []*atomic.Pointer[closeFrameHold]{&c.listener.closeFrames, &c.closeFrames} {
+			if hold := holds.Load(); hold != nil {
+				hold.reached.Do(func() { close(hold.held) })
+				<-hold.release
+			}
+		}
 	}
 	return c.Conn.Write(p)
 }

@@ -297,6 +297,26 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
+	// The socket's admission lives on a context of its own: the answer to the Hocuspocus
+	// token this socket sends is that admission and no other's (authorizeSchemaVersion), since two
+	// sockets of one room can present one token, and cancelling that context with errSchemaRevoked
+	// is how a re-check closes the socket (RunSchemaAdmission). That cancel, a schema switch's
+	// (CloseDocumentSockets), or the request's own end (the API ends a socket whose credential has
+	// ended) ends the socket on its connection before it returns: nothing more of the room goes
+	// out but an admitted frame's remaining payload and any close frame; no message the page
+	// completes comes in (socket_end.go).
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
+	// The socket is among the room's admissions before its first read of the document's delete
+	// mark (refuseEarlierPage, readIssue), so a delete's close, which reads them once the mark has
+	// committed (awaitClosedSockets), waits for every socket that can still join the room's
+	// instance: one whose read came before the mark joins it, and is closed with its own code as it
+	// joins (bindSocketLocked), and the close waits for that frame before the room's eviction ends
+	// its connection. One whose read saw the mark is refused here, and its end releases the wait.
+	// Its token, page and writable state are decided once ygo authorizes it (authorize).
+	s.schemaAdmissions.admit(admission)
+	defer s.schemaAdmissions.remove(admission)
 	// An earlier page is refused for a document deleted at least once whatever its mark reads now,
 	// so the refusal comes before the issue's read, which answers a marked document as not found:
 	// the page keeps its editor on a 409 and stays offline, as it does on a 404.
@@ -345,19 +365,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// settlement its browser's departure ran (settleLastPeer) may have loaded a room of its own,
 	// which is retired if nothing has taken it up (retireSettlementRoom).
 	defer s.retireSettlementRoom(room)
-	// The socket's admission lives on a context of its own: the answer to the Hocuspocus
-	// token this socket sends is that admission and no other's (authorizeSchemaVersion), since two
-	// sockets of one room can present one token, and cancelling that context with errSchemaRevoked
-	// is how a re-check closes the socket (RunSchemaAdmission). That cancel, a schema switch's
-	// (CloseDocumentSockets), or the request's own end (the API ends a socket whose credential has
-	// ended) ends the socket on its connection before it returns: nothing more of the room goes
-	// out but an admitted frame's remaining payload and any close frame; no message the page
-	// completes comes in (socket_end.go).
-	ctx, cancel := context.WithCancelCause(r.Context())
-	defer cancel(nil)
-	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: &schemaAdmission{
-		earlierPage: earlier, deletes: deletes, cancel: cancel, end: newSocketEnd(ctx, r.Context()),
-	}}
+	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: admission}
+	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.hooks.endAnswers(room, connection.admission)
@@ -673,15 +682,14 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	s.unlockState(room, state)
 	query := r.URL.Query()
 	admission := connection.admission
-	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
-	admission.page = schemaPageOf(query)
-	admission.writable = open && !connection.readOnly && fleet.admits(admission.page, admission.documentSince)
-	s.schemaAdmissions.admit(admission)
+	page := schemaPageOf(query)
+	s.schemaAdmissions.decide(admission, schemaAdmissionKey{room: room, token: query.Get("schema_version")}, page,
+		open && !connection.readOnly && fleet.admits(page, admission.documentSince))
 	// A socket that comes to a room instance that has failed is refused: the close of its room,
-	// which the failure started, would end this one with no close frame. The admission is recorded
-	// before the instance is read, so a failure after the read finds this socket among those its
-	// room's close waits for (awaitCloseFrames), and the socket is closed with 4412 as it joins
-	// (bindSocketLocked).
+	// which the failure started, would end this one with no close frame. The admission has been
+	// among the room's since ServeHTTP took it, so a failure after the read finds this socket among
+	// those its room's close waits for (awaitCloseFrames), and the socket is closed with 4412 as it
+	// joins (bindSocketLocked).
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}

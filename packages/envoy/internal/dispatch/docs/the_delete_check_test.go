@@ -538,8 +538,11 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 	// Here the socket is held after its admission (afterSocketAdmitted) and let go once the close
 	// waits (awaitingCloseFrames). The listener holds every close frame until the socket has joined,
 	// so the room's other sockets are still its peers and ygo does not evict the room before the
-	// socket reaches it. The wait runs to the test's give-up, so a socket left open holds the close
-	// up.
+	// socket reaches it. Then the other sockets' close frames go out while the late socket's is still
+	// held, so a close that waits for the other sockets alone evicts the room and ends the late socket
+	// with no frame, 1006, every time; under the earlier order it did so only when ygo's watcher wrote
+	// the late frame after the eviction, about 1 run in 90 under -race. The wait runs to the test's
+	// give-up, so a socket left open holds the close up.
 	for _, row := range []struct {
 		name     string
 		query    url.Values
@@ -614,7 +617,14 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 				defer instance.unstoredMu.Unlock()
 				return len(instance.delivery.sockets), len(instance.delivery.sockets) == len(resident)+1
 			})
+			lateFrame := rig.listener.holdCloseFramesOf(t, joined.connection)
+			letLate := sync.OnceFunc(func() { close(lateFrame.release) })
+			testcleanup.Add(t, letLate)
 			letFrames()
+			for who, frames := range resident {
+				requireEnded(t, frames, who)
+			}
+			letLate()
 			requireClosedWith(t, frames, "the socket that joined during the delete's close", row.code)
 			if err := testwait.Receive(t, "the delete's close to return once the late socket's close frame is out", closed); err != nil {
 				t.Fatalf("close the deleted document's room: %v", err)
