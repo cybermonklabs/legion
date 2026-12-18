@@ -944,5 +944,10 @@
     "label": "v264p-live-profile",
     "entry": "e2e/live-composer-profile.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264p-live-typing",
+    "entry": "e2e/live-box-typing.e2e.ts",
+    "titles": null
   }
 ]
