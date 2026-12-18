@@ -442,6 +442,244 @@ test("each budget exits 1 when the run passes it, naming it, and 0 when the run 
   );
 });
 
+/** Writes the blob report `file` (its name in the fixture, `report-full-shard-1.jsonl`) of
+ *  `target` in a laid-out copy again, its fixture text changed by `edit`. */
+function blobWith(
+  copy: string,
+  leg: number,
+  target: string,
+  file: string,
+  edit: (text: string) => string
+): void {
+  const text = readFileSync(
+    join(
+      fixtures,
+      "records",
+      `bazel-bep-test-browser-${leg}`,
+      "ordinary",
+      "testlogs",
+      "packages",
+      "dispatch",
+      target,
+      "test.outputs",
+      "blob-report",
+      file
+    ),
+    "utf8"
+  );
+  writeFileSync(
+    join(
+      recordOf(copy, leg, target),
+      "test.outputs",
+      "blob-report",
+      file.replace(/\.jsonl$/u, ".zip")
+    ),
+    zipOf("report.jsonl", edit(text), 8)
+  );
+}
+
+/** Rewrites each `testResult` event of every BEP file of a laid-out copy with `edit`. */
+function bepWith(
+  copy: string,
+  edit: (lines: Record<string, unknown>[]) => Record<string, unknown>[]
+): void {
+  for (const path of filesUnder(copy).filter((file) => file.endsWith("bep.json"))) {
+    const events = readFileSync(path, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    writeFileSync(
+      path,
+      `${edit(events)
+        .map((event) => JSON.stringify(event))
+        .join("\n")}\n`
+    );
+  }
+}
+
+// The seed checks read every row that ran: the two chromium rows of a.e2e.ts send three seed calls
+// each, and here they end after 400 and 300 ms, so a reader that skips rows under 500 ms, as
+// setup.py did, would pass them.
+test("the seed budgets read every row that ran, however short", () => {
+  const fast = records((copy) =>
+    blobWith(copy, 1, "e2e_full_shard_1", "report-full-shard-1.jsonl", (text) =>
+      text
+        .replace('"duration":4000,"status"', '"duration":400,"status"')
+        .replace('"duration":3000,"status"', '"duration":300,"status"')
+    )
+  );
+  const { err, status } = run([
+    "--population",
+    population,
+    "--requests",
+    fast,
+    "--seed-requests",
+    "2",
+  ]);
+  expect(err).toContain(
+    'budget --seed-requests 2: passed by 2 rows; the most, 3, by "e2e/a.e2e.ts › opens the issue › chromium › " (retry 0)'
+  );
+  expect(status).toBe(1);
+});
+
+// CI retries a failed row once (playwright.config.ts's retries under CI): a retry that seeds what
+// its first attempt seeded is the same row, which no seed budget may count as its own duplicate.
+test("a retried row whose attempts share their seed calls and first page is one row, in no duplicate seed group", () => {
+  const retried = records((copy) => {
+    withAloneLog(copy);
+    const workers = join(
+      recordOf(copy, 1, "e2e_full_shard_1"),
+      "test.outputs",
+      "dispatch-e2e-record",
+      "workers"
+    );
+    // The second chromium row of a.e2e.ts no longer makes its comment, so it shares no seed.
+    const second = join(workers, "worker-1", "dispatch.log");
+    writeFileSync(
+      second,
+      readFileSync(second, "utf8")
+        .split("\n")
+        .filter((line) => !line.includes("/comments"))
+        .join("\n")
+    );
+    // The webkit row's retry seeds the project its first attempt seeded, then opens the same page.
+    const first = join(workers, "worker-0", "dispatch.log");
+    writeFileSync(
+      first,
+      `${readFileSync(first, "utf8").trimEnd()}\ntime=2026-12-17T09:33:37.600Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=shared-token caller="" host=127.0.0.1:5000 address=127.0.0.1 peer=127.0.0.1 user_agent=node status=201 elapsed_ms=30 bytes=10 db_ms=25 db_calls=3 db_wait_ms=0 roster_wait_ms=0\n`
+    );
+  });
+  const { out, status } = run([
+    "--population",
+    population,
+    "--report",
+    report,
+    "--requests",
+    retried,
+    "--no-duplicate-seeds",
+  ]);
+  expect(out).toEqual(
+    expect.arrayContaining([
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 0, ${shard1}): seed phase 300 ms, 1 seed request; served 1 request in 30 ms (25 ms in the database), 1 of them in 30 ms from the test's own process`,
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 0 ms, 1 seed request; served 2 requests in 45 ms (35 ms in the database), 1 of them in 30 ms from the test's own process`,
+      "duplicate seed groups: 0 of 7 rows whose seed calls are known",
+      "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
+    ])
+  );
+  expect(status).toBe(0);
+});
+
+// A merged report built from fewer blob reports than the run left (a leg whose artifact did not
+// upload) gives row-seconds that are too low, so a budget over it cannot be met.
+test("a report that lacks rows the records' blob reports hold exits 2 and meets no budget", () => {
+  const partial = reportWith((whole) => ({
+    ...whole,
+    suites: whole.suites.filter((suite) => (suite as { title: string }).title !== "c.stub.e2e.ts"),
+  }));
+  const { err, out, status } = run([
+    "--population",
+    population,
+    "--report",
+    partial,
+    "--records",
+    shared,
+    "--budget",
+    "100000",
+  ]);
+  expect(out).toContain("row-seconds 16.8 over 5 rows that ran");
+  expect(err).toContain(
+    'UNKNOWN: 2 rows of the records\' blob reports are in no row of the report, so the report holds less than the run ran: "e2e/c.stub.e2e.ts › draws an issue › stub › ", "e2e/c.stub.e2e.ts › draws the list › stub › "'
+  );
+  expect(err).toContain(
+    "budget --budget 100000: UNKNOWN, 16.8 row-seconds were read, and the report lacks 2 rows the records' blob reports hold"
+  );
+  expect(status).toBe(2);
+});
+
+// Bazel 8.9.0 gives a disk cache hit this run's start and the stored run's duration, and its blob
+// reports are the stored run's: such a target's timing is no timing of this run's.
+test("a target whose result a cache served has no timing, so a timing budget is UNKNOWN", () => {
+  const day = 86_400_000;
+  const cached = records((copy) =>
+    bepWith(copy, (events) =>
+      events.map((event) => {
+        const result = event.testResult as Record<string, unknown> | undefined;
+        if (result === undefined) return event;
+        const start = Number(result.testAttemptStartMillisEpoch) + day;
+        return {
+          ...event,
+          testResult: {
+            ...result,
+            executionInfo: { cachedRemotely: true, strategy: "disk cache hit" },
+            testAttemptStart: new Date(start).toISOString(),
+            testAttemptStartMillisEpoch: String(start),
+          },
+        };
+      })
+    )
+  );
+  const { err, out, status } = run([
+    "--population",
+    population,
+    "--records",
+    cached,
+    "--start-budget",
+    "real=500,stub=500",
+  ]);
+  expect(out).toContain(
+    `timing ${shard1} (real): ran UNKNOWN, first row UNKNOWN after the target started, UNKNOWN outside rows`
+  );
+  expect(err).toEqual(
+    expect.arrayContaining([
+      `UNKNOWN: ${shard1}'s test result in ${join(cached, "bazel-bep-test-browser-1", "ordinary", "bep.json")} came from a cache, so its run time and its first row's start are a stored run's, not this run's`,
+      `budget --start-budget real=500,stub=500: UNKNOWN, no target read started its first row late, but the stack or the start of ${alone}, ${shard1}, ${shard2} is not known`,
+    ])
+  );
+  expect(status).toBe(2);
+});
+
+// Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
+// first attempt that ran past the limit.
+test("--target-max judges every Bazel attempt of a target, not only the last", () => {
+  const retried = records((copy) =>
+    bepWith(copy, (events) =>
+      events.flatMap((event) => {
+        const id = (event.id as { testResult?: Record<string, unknown> }).testResult;
+        const result = event.testResult as Record<string, unknown> | undefined;
+        if (id?.label !== shard1 || result === undefined) return [event];
+        const start = Number(result.testAttemptStartMillisEpoch) - 410_000;
+        const slow = {
+          id: { testResult: { ...id, attempt: 1 } },
+          testResult: {
+            ...result,
+            status: "FAILED",
+            testAttemptDuration: "400s",
+            testAttemptDurationMillis: "400000",
+            testAttemptStart: new Date(start).toISOString(),
+            testAttemptStartMillisEpoch: String(start),
+          },
+        };
+        return [slow, { ...event, id: { testResult: { ...id, attempt: 2 } } }];
+      })
+    )
+  );
+  const { err, out, status } = run([
+    "--population",
+    population,
+    "--records",
+    retried,
+    "--target-max",
+    "300",
+  ]);
+  expect(out).toContain(
+    `timing ${shard1} (real): ran 21.8 s, first row 10000 ms after the target started, 14.0 s outside rows`
+  );
+  expect(err).toContain(
+    `budget --target-max 300: passed by ${shard1}, whose attempt 1 of 2 ran 400.0 s`
+  );
+  expect(status).toBe(1);
+});
+
 test("--requests gives each row's seed phase and calls, the duplicate seed groups, and names the rows whose server log the records lack", () => {
   const { err, out, status } = run([
     "--population",
@@ -454,7 +692,7 @@ test("--requests gives each row's seed phase and calls, the duplicate seed group
   expect(status).toBe(0);
   expect(out).toEqual(
     expect.arrayContaining([
-      "seed phase: 3.8 s, 18.3% of row-seconds, over 7 rows of 500 ms or more",
+      "seed phase: 3.8 s, 18.3% of row-seconds, over 7 rows",
       "duplicate seed groups: 2 of 6 rows whose seed calls are known",
       "group e2e/a.e2e.ts [chromium]: 2 rows, 3 seed calls (/api/v1/issues x2, /api/v1/issues/{key}/comments x1), first page /issues/:id",
       `row "e2e/a.e2e.ts › opens the issue › chromium › " (retry 0, ${shard1}): seed phase 2000 ms, 3 seed requests; served 4 requests in 270 ms (235 ms in the database), 3 of them in 250 ms from the test's own process`,
@@ -462,10 +700,11 @@ test("--requests gives each row's seed phase and calls, the duplicate seed group
       `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 0 ms, 0 seed requests; served 1 request in 15 ms (10 ms in the database), 0 of them in 0 ms from the test's own process`,
       `row "e2e/c.stub.e2e.ts › draws the list › stub › " (retry 0, ${shard2}): seed phase 0 ms, 0 seed requests; served 0 requests, a stubbed target has no server`,
       `row "e2e/d.e2e.ts › waits out the clock › chromium-alone › " (retry 0, ${alone}): seed phase 500 ms, seed requests UNKNOWN`,
+      `row "e2e/a.e2e.ts › draws the header › iphone › " (retry 0, ${shard1}): seed phase 0 ms, 1 seed request; served 1 request in 10 ms (8 ms in the database), 1 of them in 10 ms from the test's own process`,
     ])
   );
-  // The 0.3 s row is under the 500 ms the seed measures start at; the skipped row is no row.
-  expect(out.filter((line) => line.startsWith("row ")).length).toBe(7);
+  // Every attempt that ran is a seed row, the 0.3 s iphone row too; the skipped row is no row.
+  expect(out.filter((line) => line.startsWith("row ")).length).toBe(8);
   expect(err).toContain(
     `UNKNOWN: ${alone} left no server log for worker 0 (${join(recordOf(shared, 2, "e2e_chromium_alone"), "test.outputs", "dispatch-e2e-record", "workers", "worker-0", "dispatch.log")}), so the seed calls of its 1 row there are not known`
   );

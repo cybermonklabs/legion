@@ -11,8 +11,8 @@
 #   BJ_TARGETS      Bazel labels or patterns, separated by spaces
 #   BJ_SELECT       1: run CI's own pull_request selection between BJ_COMMIT and HEAD
 #                   (.github/scripts/ci-targets/impacted.sh, ci-executed and targets.py select, as
-#                   ci.yaml's targets job runs them) and test only the selected test-browser
-#                   targets among tests(BJ_TARGETS)
+#                   ci.yaml's targets job runs them) and test only the targets it selects, in any
+#                   leg, among tests(BJ_TARGETS)
 #   BJ_BUILD        labels to build as well, their output files copied to build/
 #   BJ_LANE         full or pull-request: the lane `runtime-inputs browser` keys the targets under
 #   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
@@ -25,10 +25,18 @@
 # selection, selection/ (impacted.txt, ci-executed.json, targets.py's outputs, select.log),
 # universe-base.txt and universe.txt (the tests among the targets at BJ_COMMIT and in the patched
 # tree), select-exit (3 where a tree does not load), select-cause where it is not 0, and
-# selected.txt; build/ for BJ_BUILD. A Job packs it to BJ_OUT_OBJECT.
+# selected.txt; unrunnable.txt, the tests the run leaves out because they need the host's Docker
+# (tagged leg-prepare:dispatch-host); build/ for BJ_BUILD. A Job packs it to BJ_OUT_OBJECT.
 # The log ends with BJ-DONE. Setup that fails prints BJ-SETUP-FAILED <cause> and exits 0, so the
 # Job is not run again for a cause that would fail it again.
 set -uo pipefail
+# The labels CI's selection (targets.py's selection.json) places in any of its legs, among the
+# universe file's: CI places some browser targets in a test-x86_64 or test-arm64 leg.
+selected_labels() {
+  LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
+}
+# Sourced, as browser-job.test.ts sources it, the file defines selected_labels and runs nothing.
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
 W=/work
 OUT=$W/out
@@ -188,10 +196,9 @@ if [ "$BJ_SELECT" = 1 ]; then
     say "the selection exited $(cat "$OUT/select-exit")"
     : > "$labels"
   else
-    jq -r '(.legs["test-browser"] // {})[] | .labels[]' "$sel/selection.json" | sort -u > "$W/browser.txt"
-    comm -12 "$W/browser.txt" "$OUT/universe.txt" > "$OUT/selected.txt"
+    selected_labels "$sel/selection.json" "$OUT/universe.txt" > "$OUT/selected.txt"
     cp "$OUT/selected.txt" "$labels"
-    say "selection: $(wc -l < "$W/browser.txt") test-browser targets selected, $(wc -l < "$OUT/selected.txt") of them among the targets"
+    say "selection: $(jq -r '[.legs[][] | .labels[]] | unique | length' "$sel/selection.json") targets selected in all legs, $(wc -l < "$OUT/selected.txt") of them among the targets"
   fi
 fi
 
@@ -206,6 +213,20 @@ if [ -n "$BJ_BUILD" ]; then
     || echo "BJ-BUILD-FAILED $BJ_BUILD"
 fi
 
+# The tests tagged leg-prepare:dispatch-host run Playwright on the host against the harness's
+# Postgres in Docker (CI places them in a test-x86_64 leg, whose runner prepares the host), and
+# this image's pod has no Docker daemon: they are not tested here. unrunnable.txt names each one
+# the run would have tested, so a reader counts it UNKNOWN by name, never run or reused.
+if [ -s "$labels" ]; then
+  wanted=$(tr '\n' ' ' < "$labels")
+  bazel query --output=label "attr(tags, 'leg-prepare:dispatch-host', tests(set($wanted)))" 2> "$W/host.err" \
+    | sort -u > "$OUT/unrunnable.txt" \
+    && bazel query --output=label "tests(set($wanted)) except set($(tr '\n' ' ' < "$OUT/unrunnable.txt"))" 2>> "$W/host.err" \
+    | sort -u > "$W/runnable.txt" \
+    || { tail -n 20 "$W/host.err"; fail_setup "bazel query of the tests that need the host failed"; }
+  cp "$W/runnable.txt" "$labels"
+  [ ! -s "$OUT/unrunnable.txt" ] || say "not tested, since each needs the host's Docker: $(tr '\n' ' ' < "$OUT/unrunnable.txt")"
+fi
 if [ -s "$labels" ]; then
   # The preparation a test-browser leg makes for its Playwright targets (ci-leg.sh prepare with
   # bun_checkout, dispatch-e2e-prepare.sh), then the identities its service step writes.

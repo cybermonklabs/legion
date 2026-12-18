@@ -22,6 +22,10 @@
  *    or deletes, or a row of the row map's moved table, that the head ran in a project that is
  *    not a stubbed one (`stubProjectNames`, e2e/configurations.ts).
  *
+ *  A key of `e2e/row-moves.ts` is read as the row identity it names, so a hand-written key that
+ *  lost the space after an empty case matches its row; a key that is no identity exits 2. A move
+ *  to a DOM or a Go test counts as moved without this tool looking for that test.
+ *
  *  Exit 0 when neither holds; 1 when one does, naming each row; 2 when a report or the row map
  *  could not be read, or read as empty, which prints UNKNOWN and what could not be read: a diff
  *  over nothing would otherwise pass. */
@@ -30,7 +34,13 @@ import { parseArgs } from "node:util";
 
 import { stubProjectNames } from "../configurations";
 import { type RowMove, rowMoves } from "../row-moves";
-import { IDENTITY_SEPARATOR, parseRowIdentity, type ReportRow, reportRows } from "./row-identity";
+import {
+  IDENTITY_SEPARATOR,
+  parseRowIdentity,
+  type ReportRow,
+  reportRows,
+  rowIdentity,
+} from "./row-identity";
 
 const usage =
   "usage: bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>]\n" +
@@ -99,6 +109,33 @@ const whereMoved: Record<RowMove["kind"], string> = {
   stub: "moves it to the stubbed layer",
 };
 
+/** `e2e/row-moves.ts`'s entries keyed and pointing by the identity a report gives each row: a
+ *  hand-written key often loses the space after an empty case, and such a key would match no row,
+ *  so its row would pass the still-real check unread. A key that is no identity, or two keys of
+ *  one row, are refused. */
+function normalMoves(moves: Readonly<Record<string, RowMove>>): Map<string, RowMove> {
+  const normal = new Map<string, RowMove>();
+  for (const [key, move] of Object.entries(moves)) {
+    const id = rowIdentity(parseRowIdentity(key));
+    if (normal.has(id)) {
+      throw new Error(`e2e/row-moves.ts names ${id} twice, once as ${JSON.stringify(key)}`);
+    }
+    if (move.kind === "stub") {
+      const to = parseRowIdentity(move.to);
+      if (to.project !== move.project) {
+        throw new Error(
+          `e2e/row-moves.ts moves ${id} to ${move.to} in project ${move.project}, and that row's ` +
+            "identity names another project: make the two agree"
+        );
+      }
+      normal.set(id, { ...move, to: rowIdentity(to) });
+    } else {
+      normal.set(id, move);
+    }
+  }
+  return normal;
+}
+
 export function diffRows(input: {
   readonly base: readonly ReportRow[];
   readonly head: readonly ReportRow[];
@@ -106,14 +143,7 @@ export function diffRows(input: {
   readonly movedTable: readonly MovedTableRow[];
   readonly stubProjects: readonly string[];
 }): RowDiff {
-  for (const [id, move] of Object.entries(input.moves)) {
-    if (move.kind === "stub" && parseRowIdentity(move.to).project !== move.project) {
-      throw new Error(
-        `e2e/row-moves.ts moves ${id} to ${move.to} in project ${move.project}, and that row's ` +
-          "identity names another project: make the two agree"
-      );
-    }
-  }
+  const moves = normalMoves(input.moves);
   const base = byIdentity(input.base);
   const head = byIdentity(input.head);
   const lost: Finding[] = [];
@@ -126,7 +156,7 @@ export function diffRows(input: {
       kept += 1;
       continue;
     }
-    const move = input.moves[id];
+    const move = moves.get(id);
     if (move === undefined) {
       const why =
         atHead.length === 0
@@ -152,7 +182,7 @@ export function diffRows(input: {
   for (const [id, rows] of head) {
     const project = rows[0].parts.project;
     if (input.stubProjects.includes(project) || !ran(rows)) continue;
-    const move = input.moves[id];
+    const move = moves.get(id);
     if (move !== undefined) {
       stillReal.push({
         id,

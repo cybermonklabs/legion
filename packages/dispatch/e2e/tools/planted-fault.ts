@@ -50,6 +50,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 
+import { readBep as readEvents } from "./bep";
 import {
   IDENTITY_SEPARATOR,
   type JsonReport,
@@ -143,39 +144,14 @@ export function parseExpectations(value: unknown): readonly Destination[] {
 /** Bazel's statuses of a test that ran its tests; any other is a setup failure. */
 const testedStatuses = ["PASSED", "FAILED", "FLAKY"];
 
-interface BepEvent {
-  readonly id?: Record<string, { readonly label?: string } | undefined>;
-  readonly testSummary?: { readonly overallStatus?: string };
-  readonly testResult?: { readonly status?: string };
-  readonly aborted?: { readonly reason?: string; readonly description?: string };
-}
-
-/** Each label's overall test status, and why Bazel aborted a label it gave no status. */
+/** Each label's overall test status (its TestSummary's, else its last TestResult's), and why
+ *  Bazel aborted a label it gave no status, read by e2e/tools/bep.ts. */
 function readBep(text: string): { statuses: Map<string, string>; aborted: Map<string, string> } {
+  const bep = readEvents(text, "the BEP");
   const statuses = new Map<string, string>();
-  const summarized = new Set<string>();
-  const aborted = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    const event = JSON.parse(line) as BepEvent;
-    const label = Object.values(event.id ?? {}).find((part) => part?.label !== undefined)?.label;
-    if (label === undefined) continue;
-    // A bzlmod BEP may spell a main-repository label `@@//...`; an expectation never does.
-    const named = label.replace(/^@@?(?=\/\/)/u, "");
-    if (event.testSummary?.overallStatus !== undefined) {
-      statuses.set(named, event.testSummary.overallStatus);
-      summarized.add(named);
-    } else if (event.testResult?.status !== undefined && !summarized.has(named)) {
-      statuses.set(named, event.testResult.status);
-    }
-    if (event.aborted !== undefined) {
-      aborted.set(
-        named,
-        [event.aborted.reason, event.aborted.description].filter(Boolean).join(": ")
-      );
-    }
-  }
-  return { aborted, statuses };
+  for (const { label, status } of bep.attempts) if (status !== "") statuses.set(label, status);
+  for (const [label, status] of bep.summaries) statuses.set(label, status);
+  return { aborted: new Map(bep.aborted), statuses };
 }
 
 /** Where a records directory keeps a target's outputs: `testlogs/<package>/<name>`. */

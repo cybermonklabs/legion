@@ -1,6 +1,7 @@
 /** `bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local]
  *     [--suite <label>] [--population <json>] [--control-spec <spec>] [--set <name>]...
- *     [--first <n>] [--parallel <n>] [--deadline <seconds>] [--out <dir>]`
+ *     [--first <n>] [--parallel <n>] [--deadline <seconds>] [--change-deadline <seconds>]
+ *     [--out <dir>]`
  *
  *  What CI's own selection and Bazel's test cache would execute of the browser lane for each
  *  change of `changes.json` (BrowserSelect's `replay/changes.json`: the commits of a day and the
@@ -10,39 +11,52 @@
  *  1. The fill: one run of `--suite` (default `//packages/dispatch:e2e_all`) at `--base`, with a
  *     fresh output base and a fresh disk cache of its own name, which it keeps; it also builds
  *     `//packages/dispatch:e2e_population`, the population index the controls read, unless
- *     `--population` names one.
+ *     `--population` names one. Its Job's deadline is `--deadline` (default 43200 s).
  *  2. The content-edit controls, before any change, each judged from its BEP and stopping the run
  *     where one fails: a one-line edit of `e2e/witness/run.ts` (every target the e2e/test.ts edit
  *     selects is selected, and only the targets holding a spec whose imports reach it execute); of
  *     `e2e/test.ts` (every selected target executes); of `--control-spec` (default
  *     `e2e/inbox-threads.e2e.ts`; only that spec's targets execute); and the e2e/test.ts edit
- *     against an emptied cache (every selected target executes).
+ *     against an emptied cache (every selected target executes). A selected target the fill's
+ *     cache cannot serve executes whenever it is selected, so the witness and spec controls expect
+ *     it to: one tagged `external` or `no-cache` (the alone and bus step targets), or one that did
+ *     not pass in the fill.
  *  3. Each change, in the order of the file: its patch against `--base`, made in a private
  *     worktree. A change in `--base`'s history is replayed as its revert (`git revert --no-commit -X
- *     theirs`, a path still unmerged set to its state at the change's parent): the plan's forward
- *     apply assumes a base the change is not in, and base -> reverted tree differs in exactly the
- *     change's files, so it reaches the same targets. Any other change is applied forward,
- *     `git diff <c>^1 <c>` with `git apply --3way`. Then `browser-job.sh --select`: CI's
- *     `targets.py select --route pull_request` between the two trees, and `bazel test` of the
- *     selected test-browser targets among the suite's, against a copy of the fill's cache that it
- *     does not write to. A `TestResult` that is `cachedLocally` or `cachedRemotely` was reused;
- *     any other executed, with the row-seconds its own Playwright report gives (every attempt but
- *     a skipped one), a failed one included.
+ *     theirs`, a path still unmerged set to its state at the change's parent, or removed where
+ *     `--base` no longer holds it): the plan's forward apply assumes a base the change is not in,
+ *     and base -> reverted tree differs in exactly the change's files, so it reaches the same
+ *     targets. Any other change is applied forward, `git diff <c>^1 <c>` with `git apply --3way`.
+ *     Then `browser-job.sh --select`: CI's `targets.py select --route pull_request` between the two
+ *     trees, and `bazel test` of the targets it selects in any leg among the suite's, against a
+ *     copy of the fill's cache that it does not write to. A `TestResult` that is `cachedLocally` or
+ *     `cachedRemotely` was reused; any other executed, with the row-seconds its own Playwright
+ *     report gives (every attempt but a skipped one), a failed one included. A control's or a
+ *     change's Job has the deadline `--change-deadline` (default 14400 s, a Spot pod's). A
+ *     selected test tagged `leg-prepare:dispatch-host` needs the host's Docker, which the pod
+ *     lacks: the pod leaves it out and names it (unrunnable.txt), and the replay prints it UNKNOWN
+ *     by name in each change and set, in no figure (the lane leaves it out too), and never counts
+ *     it toward the stop after 10 UNKNOWN changes.
  *
  *  Per change it prints the selected, reused and executed targets, the executed row-seconds, and
  *  which targets the patch adds or takes away (for a revert: the change's added targets, absent
  *  and uncounted, and its deleted ones, back and counted). A change whose patch cannot be made,
- *  whose run fails, whose tree does not load, whose selection fails or whose run leaves a selected
- *  target with no result is UNKNOWN with its cause, never zero. Then for each set: the zero-row
- *  count, the UNKNOWN count and the changes, and the executed share (executed row-seconds over the
- *  resolved changes times the lane, the fill's row-seconds of the targets the e2e/test.ts control
- *  selected). More than 10 UNKNOWN changes stop the run. Partial figures are diagnostic only: a set
- *  is complete when every one of its changes resolved. `--set` keeps only the named sets and
- *  `--first` the first n changes, for a diagnostic run. The run's records stay under `--out`
- *  (default a new directory under TMPDIR), with summary.json.
+ *  whose run fails, whose bazel test exits other than 0 or 3, whose tree does not load, whose
+ *  selection fails, whose run leaves a selected target with no result, or that executed a target
+ *  with no readable Playwright report (none written, one that does not parse, or one the pod's
+ *  merge reported failed with BJ-REPORT-FAILED) is UNKNOWN with its cause, never zero. Then for
+ *  each set: the zero-row count, the UNKNOWN count and the changes, and the executed share
+ *  (executed row-seconds over the resolved changes times the lane, the fill's row-seconds of the
+ *  targets the e2e/test.ts control selected). More than 10 UNKNOWN changes stop the run. Partial
+ *  figures are diagnostic only: a set is complete when every one of its changes resolved and the
+ *  lane is known. `--set` keeps only the named sets and `--first` the first n changes, for a
+ *  diagnostic run. The run's records stay under `--out` (default a new directory under TMPDIR),
+ *  with summary.json. A SIGINT or SIGTERM stops every browser-job.sh run it started, whose own
+ *  traps delete their Jobs, before it exits.
  *
- *  Exit 0: the controls passed and every planned change resolved. 1: the fill or a control failed,
- *  a change is UNKNOWN, or the run stopped. 2: a bad command line or unreadable inputs. */
+ *  Exit 0: the controls passed, every planned change resolved and the lane is known. 1: the fill
+ *  or a control failed, a change or the lane is UNKNOWN, or the run stopped. 2: a bad command line
+ *  or unreadable inputs. */
 
 import {
   existsSync,
@@ -57,6 +71,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
+import type { Subprocess } from "bun";
+
+import { readBep as readEvents } from "./bep";
+import { type PopulationTarget, readPopulation } from "./population-index";
 
 export interface Change {
   readonly set: string;
@@ -109,28 +127,29 @@ export interface BepTarget {
   readonly executed: number;
 }
 
-/** Each label's results in a `--build_event_json_file`. A result is reused where Bazel says so:
- *  `cachedLocally` (the server already held it) or `executionInfo.cachedRemotely` (a disk or
- *  remote cache served it, measured with Bazel 8.9.0: strategy "disk cache hit"). */
+/** Each label's results in a `--build_event_json_file`, read by e2e/tools/bep.ts: a result is
+ *  reused where a cache served it, and an aborted test that never ran is no attempt, so a target
+ *  with only such events has no result. */
 export function readBep(text: string): Map<string, BepTarget> {
   const targets = new Map<string, BepTarget>();
-  text.split("\n").forEach((line, index) => {
-    if (line.trim() === "") return;
-    let event: { id?: { testResult?: { label?: unknown } }; testResult?: Record<string, unknown> };
-    try {
-      event = JSON.parse(line);
-    } catch {
-      throw new Error(`line ${index + 1} of the BEP is not JSON`);
-    }
-    const label = event.id?.testResult?.label;
-    if (typeof label !== "string") return;
-    const result = event.testResult ?? {};
-    const info = result.executionInfo as { cachedRemotely?: unknown } | undefined;
-    const reused = result.cachedLocally === true || info?.cachedRemotely === true;
+  for (const { cached, label } of readEvents(text, "the BEP").attempts) {
     const seen = targets.get(label) ?? { attempts: 0, executed: 0 };
-    targets.set(label, { attempts: seen.attempts + 1, executed: seen.executed + (reused ? 0 : 1) });
-  });
+    targets.set(label, { attempts: seen.attempts + 1, executed: seen.executed + (cached ? 0 : 1) });
+  }
   return targets;
+}
+
+/** The targets of a BEP that Bazel never takes from a cache: those whose `targetConfigured` tags
+ *  hold `external` or `no-cache` (the alone and bus step targets are `external`). */
+export function unreusableTargets(text: string): Set<string> {
+  return new Set(readEvents(text, "the BEP").unreusable);
+}
+
+/** Whether a parsed report is a Playwright JSON report: an object with its `suites` and `stats`. */
+function isPlaywrightReport(report: unknown): boolean {
+  if (typeof report !== "object" || report === null) return false;
+  const fields = report as Record<string, unknown>;
+  return Array.isArray(fields.suites) && typeof fields.stats === "object" && fields.stats !== null;
 }
 
 export interface Classification {
@@ -246,9 +265,14 @@ export interface RunRecord {
   readonly selectCause?: string;
   readonly selected?: readonly string[];
   readonly bep?: string;
+  /** `bazel test`'s exit, as the run's bazel-exit file holds it. */
+  readonly bazelExit?: string;
+  /** Each report by target name; null where the file does not parse. */
   readonly reports: Readonly<Record<string, unknown>>;
   readonly universeBase?: readonly string[];
   readonly universeHead?: readonly string[];
+  /** The tests the run left out because they need the host's Docker (unrunnable.txt). */
+  readonly unrunnable?: readonly string[];
 }
 
 export type ChangeResult =
@@ -258,10 +282,13 @@ export type ChangeResult =
       readonly selected: readonly string[];
       readonly reused: readonly string[];
       readonly executed: readonly string[];
-      /** Each executed target's row-seconds, 0 where its run reported no row. */
+      /** Each executed target's row-seconds, from its own Playwright report. */
       readonly rowSeconds: Readonly<Record<string, number>>;
-      /** Executed targets whose run reported no row-seconds. */
+      /** Executed targets whose report holds no row-seconds (every row skipped, or none ran). */
       readonly noRows: readonly string[];
+      /** Selected tests the pod cannot run (tagged leg-prepare:dispatch-host, which need the
+       *  host's Docker): UNKNOWN by name, in no figure and no other list. Absent where none. */
+      readonly unrunnable?: readonly string[];
       readonly executedSeconds: number;
       /** Tests of the suite only in the base's tree, and only in the patched one. */
       readonly onlyBase: readonly string[];
@@ -291,7 +318,10 @@ export function resolveChange(run: RunRecord): ChangeResult {
     return unknown("the selection passed and the run wrote no selected.txt");
   const onlyBase = without(run.universeBase, run.universeHead);
   const onlyHead = without(run.universeHead, run.universeBase);
-  if (run.selected.length === 0) {
+  const unrunnable = run.selected.filter((label) => run.unrunnable?.includes(label) === true);
+  const named = unrunnable.length > 0 ? { unrunnable } : {};
+  const selected = without(run.selected, unrunnable);
+  if (selected.length === 0) {
     return {
       executed: [],
       executedSeconds: 0,
@@ -302,7 +332,15 @@ export function resolveChange(run: RunRecord): ChangeResult {
       reused: [],
       rowSeconds: {},
       selected: [],
+      ...named,
     };
+  }
+  if (run.bazelExit !== "0" && run.bazelExit !== "3") {
+    return unknown(
+      run.bazelExit === undefined
+        ? `the selection named ${run.selected.length} targets and the run wrote no bazel exit`
+        : `bazel test exited ${run.bazelExit}, so the selected targets were not all tested`
+    );
   }
   if (run.bep === undefined)
     return unknown(`the selection named ${run.selected.length} targets and the run wrote no BEP`);
@@ -312,17 +350,24 @@ export function resolveChange(run: RunRecord): ChangeResult {
   } catch (error) {
     return unknown(`the BEP does not parse: ${(error as Error).message}`);
   }
-  const { executed, missing, reused } = classify(bep, run.selected);
+  const { executed, missing, reused } = classify(bep, selected);
   if (missing.length > 0) {
     return unknown(
       `the run left ${missing.length} selected target${missing.length === 1 ? "" : "s"} with no result: ${missing.join(" ")}`
     );
   }
+  const unreported = executed.filter(
+    (label) => !isPlaywrightReport(run.reports[label.slice(label.indexOf(":") + 1)])
+  );
+  if (unreported.length > 0) {
+    return unknown(
+      `the run executed ${unreported.length} target${unreported.length === 1 ? "" : "s"} and left no Playwright report for ${unreported.length === 1 ? "it" : "them"}, so ${unreported.length === 1 ? "its" : "their"} row-seconds are unknown: ${unreported.join(" ")}`
+    );
+  }
   const rowSeconds: Record<string, number> = {};
   const noRows: string[] = [];
   for (const label of executed) {
-    const report = run.reports[label.slice(label.indexOf(":") + 1)];
-    rowSeconds[label] = report === undefined ? 0 : reportRowSeconds(report);
+    rowSeconds[label] = reportRowSeconds(run.reports[label.slice(label.indexOf(":") + 1)]);
     if (rowSeconds[label] === 0) noRows.push(label);
   }
   const executedSeconds = Object.values(rowSeconds).reduce((sum, seconds) => sum + seconds, 0);
@@ -335,15 +380,19 @@ export function resolveChange(run: RunRecord): ChangeResult {
     onlyHead,
     reused,
     rowSeconds,
-    selected: run.selected,
+    selected,
+    ...named,
   };
 }
 
-/** What a control expects: the targets that must execute ("all": every selected one), and the
- *  targets that must be selected, where it says. */
+/** What a control expects: the targets that must execute ("all": every selected one), the
+ *  targets that must be selected, where it says, and the targets Bazel cannot take from the fill's
+ *  cache (tagged external or no-cache, or not passed in the fill), which execute whenever they are
+ *  selected. */
 export interface ControlExpectation {
   readonly executed: readonly string[] | "all";
   readonly selected?: readonly string[];
+  readonly unreusable?: readonly string[];
 }
 
 /** Why a control's run fails its expectation, one reason a line; none where it passes. An
@@ -358,7 +407,17 @@ export function judgeControl(result: ChangeResult, expected: ControlExpectation)
     for (const label of without(result.selected, expected.selected))
       reasons.push(`selected ${label}, which the e2e/test.ts edit does not`);
   }
-  const executed = expected.executed === "all" ? result.selected : expected.executed;
+  const executed =
+    expected.executed === "all"
+      ? result.selected
+      : [
+          ...expected.executed,
+          ...result.selected.filter(
+            (label) =>
+              expected.unreusable?.includes(label) === true &&
+              !(expected.executed as readonly string[]).includes(label)
+          ),
+        ];
   if (executed.length === 0) {
     reasons.push("expects no executed target, so it shows nothing");
     return reasons;
@@ -390,6 +449,9 @@ export interface SetSummary {
   readonly forward: number;
   readonly changesWithAddedOrDeletedTargets: number;
   readonly targetsWithNoRows: number;
+  /** The tests the pod cannot run that the resolved changes selected, and how many changes did. */
+  readonly unrunnable: readonly string[];
+  readonly changesWithUnrunnable: number;
 }
 
 /** Each set's figures over the outcomes it has, in the order of `planned` (each set's planned
@@ -418,10 +480,15 @@ export function summarize(
       revert: mine.filter((outcome) => outcome.mode === "revert").length,
       set,
       targetsWithNoRows: resolved.reduce((sum, result) => sum + result.noRows.length, 0),
+      unrunnable: [...new Set(resolved.flatMap((result) => result.unrunnable ?? []))].sort(),
+      changesWithUnrunnable: resolved.filter((result) => result.unrunnable !== undefined).length,
       unknown: mine.flatMap(({ change, result }) =>
         result.kind === "unknown" ? [{ cause: result.cause, sha: change.sha }] : []
       ),
-      zeroRow: resolved.filter((result) => result.executed.length === 0).length,
+      // A change whose only selected targets the pod cannot run ran no row, and is no zero-row.
+      zeroRow: resolved.filter(
+        (result) => result.executed.length === 0 && result.unrunnable === undefined
+      ).length,
     };
   });
 }
@@ -513,12 +580,17 @@ export function prepareChange(
         if (unmerged.length === 0)
           return { error: `the revert of ${change.sha} does not apply: ${reverted.stderr}`, mode };
         for (const path of unmerged) {
-          // Still unmerged after -X theirs: a path the change added or deleted that a later commit
-          // edited. The change's parent's state of it, which is what the change undoes.
+          // Still unmerged after -X theirs: a path the change added, deleted or modified that a
+          // later commit edited or deleted. Where the base no longer holds it, a later commit
+          // deleted it, and the revert leaves it deleted: the parent's copy would add back a whole
+          // file the change only edited. Otherwise the parent's state of it, which is what the
+          // change undoes.
+          const atBase = git(["cat-file", "-e", `${base}:${path}`]).code === 0;
           const atParent = git(["cat-file", "-e", `${parent}:${path}`]).code === 0;
-          const settled = atParent
-            ? git(["checkout", parent, "--", path])
-            : git(["rm", "-q", "-f", "--", path]);
+          const settled =
+            atBase && atParent
+              ? git(["checkout", parent, "--", path])
+              : git(["rm", "-q", "-f", "--", path]);
           if (settled.code !== 0)
             return {
               error: `the revert of ${change.sha} leaves ${path} unmerged: ${settled.stderr}`,
@@ -562,37 +634,37 @@ export function controlEdit(
   return patch;
 }
 
-interface Population {
-  readonly targets: readonly {
-    readonly label: string;
-    readonly stack: string;
-    readonly specs: readonly string[];
-  }[];
-  readonly specs: readonly { readonly spec: string; readonly targets: readonly string[] }[];
-}
-
-function readPopulation(path: string): Population {
-  const data = JSON.parse(readFileSync(path, "utf8")) as Population;
-  if (!Array.isArray(data.targets) || !Array.isArray(data.specs) || data.targets.length === 0) {
-    throw new Error(`${path} is no population index: it holds no target`);
-  }
-  return data;
-}
-
 const usage =
   "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local] [--suite <label>]\n" +
   "  [--population <json>] [--control-spec <spec>] [--set <name>]... [--first <n>] [--parallel <n>]\n" +
-  "  [--deadline <seconds>] [--out <dir>]";
+  "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>]";
 
-/** One browser-job.sh run, its records in `dir`: its exit and, where it failed, its last line. */
-async function browserJob(script: string, args: readonly string[], dir: string, deadline: number) {
+/** The browser-job.sh runs going, and the signal that stopped this tool, if one did. */
+interface Runs {
+  readonly running: Set<Subprocess>;
+  stopped: NodeJS.Signals | undefined;
+}
+
+/** One browser-job.sh run, its records in `dir`: its exit and, where it failed, its last line.
+ *  The run is in `runs` while it lasts, so a signal to this tool can end it; once a signal
+ *  stopped this tool, no run starts. */
+async function browserJob(
+  script: string,
+  args: readonly string[],
+  dir: string,
+  deadline: number,
+  runs: Runs
+) {
+  if (runs.stopped !== undefined) return { cause: `not started: ${runs.stopped}`, exit: 2 };
   mkdirSync(dir, { recursive: true });
   const proc = Bun.spawn(["bash", script, ...args, "--out", dir], {
     env: { ...process.env, BROWSER_JOB_DEADLINE: String(deadline) },
     stderr: Bun.file(join(dir, "browser-job.err")),
     stdout: Bun.file(join(dir, "browser-job.out")),
   });
+  runs.running.add(proc);
   const exit = await proc.exited;
+  runs.running.delete(proc);
   const said = readFileSync(join(dir, "browser-job.err"), "utf8")
     .split("\n")
     .filter((line) => line.startsWith("browser-job.sh"));
@@ -615,12 +687,20 @@ function readRun(dir: string, run: { exit: number; cause?: string }): RunRecord 
           readFileSync(join(dir, "reports", file), "utf8")
         );
       } catch {
-        // A report that does not parse gives no row-seconds: the target is listed with no rows.
+        // A report that does not parse is no report: an executed target with it is UNKNOWN.
+        reports[file.slice(0, -".json".length)] = null;
       }
     }
   }
+  // The pod's merge of a target's blob reports failed (job/pod.sh prints BJ-REPORT-FAILED
+  // <name>): whatever file is there is no report of that target.
+  for (const line of lines("job.log") ?? []) {
+    const failed = /^BJ-REPORT-FAILED ([^:\s]+):/.exec(line)?.[1];
+    if (failed !== undefined && failed !== "all") reports[failed] = null;
+  }
   const selectExit = text("select-exit")?.trim();
   return {
+    bazelExit: text("bazel-exit")?.trim(),
     bep: text("bep.json"),
     jobCause: run.cause,
     jobExit: run.exit,
@@ -630,6 +710,7 @@ function readRun(dir: string, run: { exit: number; cause?: string }): RunRecord 
     selected: lines("selected.txt"),
     universeBase: lines("universe-base.txt"),
     universeHead: lines("universe.txt"),
+    unrunnable: lines("unrunnable.txt"),
   };
 }
 
@@ -662,6 +743,7 @@ function describe(
   list("reused", result.reused);
   list("executed", result.executed);
   list("executed with no row reported", result.noRows);
+  list("selected and not run, since the pod cannot run them: UNKNOWN", result.unrunnable ?? []);
   list(absent, result.onlyBase);
   list(back, result.onlyHead);
   return lines;
@@ -676,6 +758,7 @@ async function main(argv: readonly string[]): Promise<number> {
         base: { type: "string" },
         changes: { type: "string" },
         "control-spec": { type: "string" },
+        "change-deadline": { type: "string" },
         deadline: { type: "string" },
         first: { type: "string" },
         out: { type: "string" },
@@ -713,9 +796,12 @@ async function main(argv: readonly string[]): Promise<number> {
   };
   const parallel = number("parallel", via === "job" ? 16 : 1);
   const deadline = number("deadline", 43200);
+  const changeDeadline = number("change-deadline", 14400);
   const first = number("first", Number.POSITIVE_INFINITY);
-  if ([parallel, deadline, first].some(Number.isNaN))
-    return refuse("--parallel, --deadline and --first are positive whole numbers");
+  if ([parallel, deadline, changeDeadline, first].some(Number.isNaN))
+    return refuse(
+      "--parallel, --deadline, --change-deadline and --first are positive whole numbers"
+    );
   let changes: Change[];
   try {
     changes = readChanges(readFileSync(changesPath, "utf8"));
@@ -751,6 +837,17 @@ async function main(argv: readonly string[]): Promise<number> {
   if (!added.success)
     return refuse(`git worktree add of ${base}: ${added.stderr.toString().trim()}`);
   const say = (line: string) => console.log(line);
+  const runs: Runs = { running: new Set(), stopped: undefined };
+  const stop = (signal: NodeJS.Signals) => {
+    if (runs.stopped !== undefined) return;
+    runs.stopped = signal;
+    say(
+      `stopped by ${signal}: ending ${runs.running.size} browser-job.sh runs, whose traps delete their Jobs`
+    );
+    for (const run of runs.running) run.kill("SIGTERM");
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
   try {
     const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15).toLowerCase();
     const cache = `replay-${base.slice(0, 12)}-${stamp}-${Math.random().toString(16).slice(2, 6)}`;
@@ -776,12 +873,17 @@ async function main(argv: readonly string[]): Promise<number> {
         ...(option("population") ? [] : ["--build", "//packages/dispatch:e2e_population"]),
       ],
       fillDir,
-      deadline
+      deadline,
+      runs
     );
     const fillRecord = readRun(fillDir, fill);
     const fillExit = existsSync(join(fillDir, "bazel-exit"))
       ? readFileSync(join(fillDir, "bazel-exit"), "utf8").trim()
       : "none";
+    if (runs.stopped !== undefined) {
+      say(`stopped by ${runs.stopped} during the fill; records in ${fillDir}`);
+      return 1;
+    }
     if (fill.exit !== 0 || fillRecord.bep === undefined || (fillExit !== "0" && fillExit !== "3")) {
       say(
         `fill: FAILED (browser-job.sh exit ${fill.exit}, bazel exit ${fillExit})${fill.cause ? `: ${fill.cause}` : ""}; records in ${fillDir}`
@@ -789,23 +891,23 @@ async function main(argv: readonly string[]): Promise<number> {
       return 1;
     }
     const fillBep = readBep(fillRecord.bep);
-    const failed = fillRecord.bep
-      .split("\n")
-      .flatMap((line) => (line.includes('"testSummary"') ? [JSON.parse(line)] : []))
-      .filter(
-        (event) =>
-          event.testSummary?.overallStatus !== undefined &&
-          event.testSummary.overallStatus !== "PASSED"
-      )
-      .map((event) => event.id.testSummary.label as string);
+    const failed = [...readEvents(fillRecord.bep, "the fill's BEP").summaries]
+      .filter(([, status]) => status !== "PASSED")
+      .map(([label]) => label);
     say(`fill: ${fillBep.size} targets ran (bazel exit ${fillExit})`);
     if (failed.length > 0)
       say(
         `fill: ${failed.length} targets did not pass and are not cached, so every change that selects them executes them: ${failed.map(short).join(" ")}`
       );
+    const tagged = [...unreusableTargets(fillRecord.bep)];
+    if (tagged.length > 0)
+      say(
+        `fill: ${tagged.length} targets are never taken from a cache (external or no-cache), so every change that selects them executes them: ${tagged.map(short).join(" ")}`
+      );
+    const unreusable = [...new Set([...tagged, ...failed])];
 
     const populationPath = option("population") ?? join(fillDir, "build", "e2e_population.json");
-    let population: Population;
+    let population: readonly PopulationTarget[];
     try {
       population = readPopulation(populationPath);
     } catch (error) {
@@ -813,7 +915,7 @@ async function main(argv: readonly string[]): Promise<number> {
       return 1;
     }
     const stub = new Set(
-      population.targets.filter((target) => target.stack === "stub").map((target) => target.label)
+      population.filter((target) => target.stack === "stub").map((target) => target.label)
     );
 
     // 2. The controls.
@@ -851,24 +953,27 @@ async function main(argv: readonly string[]): Promise<number> {
             ...control.cacheFlags,
           ],
           dir,
-          deadline
+          changeDeadline,
+          runs
         );
         return resolveChange(readRun(dir, ran));
       })
     );
+    if (runs.stopped !== undefined) {
+      say(`stopped by ${runs.stopped} during the controls; records in ${join(out, "controls")}`);
+      return 1;
+    }
     const [witness, testEdit, spec, emptied] = controlRuns;
     const testSelected = testEdit.kind === "resolved" ? testEdit.selected : undefined;
     const targetsHolding = (specs: readonly string[]) =>
-      population.targets
+      population
         .filter((target) => target.specs.some((path) => specs.includes(path)))
         .map((target) => target.label);
-    const runSpecs = population.specs
-      .filter((entry) => entry.targets.length > 0)
-      .map((entry) => entry.spec);
+    const runSpecs = [...new Set(population.flatMap((target) => target.specs))];
     const witnessTargets = targetsHolding(
       importersOf(dispatchRoot, "e2e/witness/run.ts", runSpecs)
     );
-    const specTargets = population.specs.find((entry) => entry.spec === controlSpec)?.targets ?? [];
+    const specTargets = targetsHolding([controlSpec]);
     const judged: [string, ChangeResult, string[]][] = [
       [
         "the e2e/witness/run.ts edit",
@@ -880,6 +985,7 @@ async function main(argv: readonly string[]): Promise<number> {
           : judgeControl(witness, {
               executed: witnessTargets.filter((label) => testSelected.includes(label)),
               selected: testSelected,
+              unreusable,
             }),
       ],
       ["the e2e/test.ts edit", testEdit, judgeControl(testEdit, { executed: "all" })],
@@ -892,6 +998,7 @@ async function main(argv: readonly string[]): Promise<number> {
             ]
           : judgeControl(spec, {
               executed: specTargets.filter((label) => testSelected.includes(label)),
+              unreusable,
             }),
       ],
       [
@@ -914,9 +1021,13 @@ async function main(argv: readonly string[]): Promise<number> {
       }
     }
     if (testSelected !== undefined) {
-      const unselected = population.targets
+      const unselected = population
         .map((target) => target.label)
-        .filter((label) => !testSelected.includes(label));
+        .filter(
+          (label) =>
+            !testSelected.includes(label) &&
+            !(testEdit.kind === "resolved" && testEdit.unrunnable?.includes(label) === true)
+        );
       if (unselected.length > 0)
         say(
           `control: the pull_request route selects none of these population targets: ${unselected.map(short).join(" ")}`
@@ -925,13 +1036,19 @@ async function main(argv: readonly string[]): Promise<number> {
     let laneSeconds: number | undefined;
     if (testSelected !== undefined) {
       const lane = testSelected.map((label) => fillRecord.reports[short(label)]);
-      const missing = testSelected.filter((_, index) => lane[index] === undefined);
+      const missing = testSelected.filter((_, index) => !isPlaywrightReport(lane[index]));
       if (missing.length > 0)
-        say(`lane: UNKNOWN: the fill wrote no report for ${missing.map(short).join(" ")}`);
+        say(
+          `lane: UNKNOWN: the fill wrote no Playwright report for ${missing.map(short).join(" ")}`
+        );
       else laneSeconds = lane.reduce((sum: number, report) => sum + reportRowSeconds(report), 0);
       if (laneSeconds !== undefined)
         say(
-          `lane: ${laneSeconds.toFixed(1)} row-seconds, the fill's report of the ${testSelected.length} targets the e2e/test.ts edit selects`
+          `lane: ${laneSeconds.toFixed(1)} row-seconds, the fill's report of the ${testSelected.length} targets the e2e/test.ts edit selects${
+            testEdit.kind === "resolved" && testEdit.unrunnable !== undefined
+              ? `, and not of ${testEdit.unrunnable.map(short).join(" ")}, which the pod cannot run`
+              : ""
+          }`
         );
     }
     if (!controlsPassed) {
@@ -944,7 +1061,7 @@ async function main(argv: readonly string[]): Promise<number> {
     let unknown = 0;
     let next = 0;
     const work = async () => {
-      while (next < planned.length && unknown <= 10) {
+      while (next < planned.length && unknown <= 10 && runs.stopped === undefined) {
         const index = next++;
         const change = planned[index];
         const dir = join(
@@ -988,7 +1105,8 @@ async function main(argv: readonly string[]): Promise<number> {
               "--cache-read-only",
             ],
             dir,
-            deadline
+            changeDeadline,
+            runs
           );
           result = resolveChange(readRun(dir, ran));
         }
@@ -1001,10 +1119,12 @@ async function main(argv: readonly string[]): Promise<number> {
       Array.from({ length: Math.min(parallel, Math.max(planned.length, 1)) }, work)
     );
     const done = outcomes.filter((outcome): outcome is Outcome => outcome !== undefined);
-    const stopped = done.length < planned.length;
+    const stopped = done.length < planned.length || runs.stopped !== undefined;
     if (stopped)
       say(
-        `stopped: ${unknown} changes are UNKNOWN, more than 10; ${planned.length - done.length} changes did not run`
+        runs.stopped === undefined
+          ? `stopped: ${unknown} changes are UNKNOWN, more than 10; ${planned.length - done.length} changes did not run`
+          : `stopped by ${runs.stopped}: ${planned.length - done.length} changes did not run`
       );
 
     const summary = summarize(done, plannedBySet, laneSeconds);
@@ -1017,9 +1137,15 @@ async function main(argv: readonly string[]): Promise<number> {
           `changes with added or deleted targets ${set.changesWithAddedOrDeletedTargets}, executed targets with no row reported ${set.targetsWithNoRows}`
       );
       for (const { cause, sha } of set.unknown) say(`  UNKNOWN ${sha.slice(0, 12)}: ${cause}`);
+      if (set.unrunnable.length > 0)
+        say(
+          `  UNKNOWN in ${set.changesWithUnrunnable} changes, in no figure, since the pod cannot run them: ${set.unrunnable.map(short).join(" ")}`
+        );
+      // A share over an UNKNOWN lane is no figure, so no set is complete without the lane.
       const complete =
         set.resolved === set.planned &&
-        set.planned === changes.filter((change) => change.set === set.set).length;
+        set.planned === changes.filter((change) => change.set === set.set).length &&
+        laneSeconds !== undefined;
       say(
         `set ${set.set}: ${complete ? "complete" : "partial: diagnostic only, not an acceptance figure"}`
       );
@@ -1029,6 +1155,7 @@ async function main(argv: readonly string[]): Promise<number> {
       `${JSON.stringify({ base, cache, controls: judged.map(([name, , reasons]) => ({ name, reasons })), laneSeconds, outcomes: done, sets: summary, stopped, suite }, null, 2)}\n`
     );
     return !stopped &&
+      laneSeconds !== undefined &&
       summary.every((set) => set.unknown.length === 0 && set.resolved === set.planned)
       ? 0
       : 1;

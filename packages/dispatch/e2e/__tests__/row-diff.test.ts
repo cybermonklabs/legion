@@ -184,6 +184,50 @@ describe("the row diff", () => {
     expect(diff.deleted).toBe(1);
   });
 
+  // A hand-written key often loses the space after an empty case: read verbatim it would match no
+  // row, and a moved row the head still runs on the real stack would pass unread.
+  test("a row-moves key without the space after its empty case names its row all the same", () => {
+    const spelled = diffRows({ base, head, moves, movedTable, stubProjects });
+    const trimmed = diffRows({
+      base,
+      head,
+      moves: Object.fromEntries(
+        Object.entries(moves).map(([key, move]) => [
+          key.trimEnd(),
+          move.kind === "stub" ? { ...move, to: move.to.trimEnd() } : move,
+        ])
+      ),
+      movedTable,
+      stubProjects,
+    });
+    expect(trimmed).toEqual(spelled);
+    expect(trimmed.stillReal.map((row) => row.id)).toEqual([railEntry]);
+  });
+
+  test("a row-moves key that is no row identity, or two keys of one row, are refused", () => {
+    expect(() =>
+      diffRows({
+        base,
+        head,
+        moves: { "e2e/pipeline.e2e.ts › chromium": { kind: "go", test: "TestX" } },
+        movedTable,
+        stubProjects,
+      })
+    ).toThrow(/a row identity has four parts/);
+    expect(() =>
+      diffRows({
+        base,
+        head,
+        moves: {
+          [pipelineApi]: { kind: "go", test: "TestX" },
+          [pipelineApi.trimEnd()]: { kind: "go", test: "TestY" },
+        },
+        movedTable,
+        stubProjects,
+      })
+    ).toThrow(/names .* twice/);
+  });
+
   test("with no entries at all, every row the head dropped is lost", () => {
     const diff = diffRows({ base, head, moves: {}, movedTable, stubProjects });
     expect(diff.lost.map((row) => row.id).sort()).toEqual(

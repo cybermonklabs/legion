@@ -6,12 +6,21 @@
  *  not apply read as zero, and an empty selection read as zero rows when the selection failed. */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
+import * as selectionReplay from "../tools/selection-replay";
 import {
   type Change,
   type ChangeResult,
@@ -130,9 +139,13 @@ describe("the BEP: a cached result is reuse, anything else executed", () => {
 
 describe("a change's figure, or UNKNOWN with its cause", () => {
   const ran = (more: Partial<RunRecord>): RunRecord => ({
+    bazelExit: "3",
     bep: fixture("bep-mixed.jsonl"),
     jobExit: 0,
-    reports: { e2e_pull_request_shard_11: JSON.parse(fixture("report.json")) },
+    reports: {
+      e2e_pull_request_shard_11: JSON.parse(fixture("report.json")),
+      e2e_pull_request_shard_12: { config: {}, stats: {}, suites: [] },
+    },
     selectExit: 0,
     selected: [shard11, shard12, stub101],
     universeBase: [shard11, shard12, stub101],
@@ -212,6 +225,78 @@ describe("a change's figure, or UNKNOWN with its cause", () => {
       selected: [shard11, shard12, stub101],
     });
   });
+
+  // An executed target's row-seconds come from its own report, so one with no Playwright report
+  // has unknown row-seconds, never zero; a reused target needs none.
+  test("an executed target with no Playwright report is UNKNOWN, and a reused one is zero", () => {
+    const bep = (cachedLocally: boolean) =>
+      JSON.stringify({ id: { testResult: { label: shard11 } }, testResult: { cachedLocally } });
+    const one = (reports: Record<string, unknown>, cached = false) =>
+      resolveChange({
+        bazelExit: "0",
+        bep: bep(cached),
+        jobExit: 0,
+        reports,
+        selectExit: 0,
+        selected: [shard11],
+      });
+    const valid = one({ e2e_pull_request_shard_11: JSON.parse(fixture("report.json")) });
+    expect(valid.kind === "resolved" ? valid.executedSeconds : valid).toBe(11);
+    const missing = one({});
+    const malformed = one({ e2e_pull_request_shard_11: { not: "a report" } });
+    const unparsed = one({ e2e_pull_request_shard_11: null });
+    for (const result of [missing, malformed, unparsed]) {
+      expect(result).toEqual({
+        cause: `the run executed 1 target and left no Playwright report for it, so its row-seconds are unknown: ${shard11}`,
+        kind: "unknown",
+      });
+    }
+    const reused = one({}, true);
+    expect(reused.kind === "resolved" ? [reused.reused, reused.executedSeconds] : reused).toEqual([
+      [shard11],
+      0,
+    ]);
+    const change = (sha: string): Change => ({
+      number: undefined,
+      parents: ["0".repeat(40)],
+      set: "last100",
+      sha: sha.repeat(40),
+      subject: sha,
+    });
+    const [summary] = summarize(
+      [missing, malformed, reused].map((result, index) => ({
+        change: change(String(index + 1)),
+        mode: "revert" as const,
+        result,
+      })),
+      { last100: 3 },
+      11
+    );
+    expect([summary.unknown.length, summary.resolved, summary.executedShare]).toEqual([2, 1, 0]);
+  });
+
+  test("a test Bazel never ran (aborted, no testResult) is no result, and the change UNKNOWN", () => {
+    const aborted = JSON.stringify({
+      aborted: { description: "", reason: "INCOMPLETE" },
+      id: { testResult: { label: shard11 } },
+    });
+    expect(readBep(aborted).has(shard11)).toBe(false);
+    expect(resolveChange(ran({ bep: aborted, selected: [shard11] }))).toEqual({
+      cause: `the run left 1 selected target with no result: ${shard11}`,
+      kind: "unknown",
+    });
+  });
+
+  test("a run whose bazel test exited other than 0 or 3 is UNKNOWN", () => {
+    expect(resolveChange(ran({ bazelExit: "1" }))).toEqual({
+      cause: "bazel test exited 1, so the selected targets were not all tested",
+      kind: "unknown",
+    });
+    expect(resolveChange(ran({ bazelExit: undefined }))).toEqual({
+      cause: "the selection named 3 targets and the run wrote no bazel exit",
+      kind: "unknown",
+    });
+  });
 });
 
 describe("row-seconds, as docs/testing/what-a-spec-costs-the-browser-lane.md counts them", () => {
@@ -263,6 +348,35 @@ describe("the content-edit controls", () => {
     expect(
       judgeControl(result(all, [shard11, shard12]), { executed: "all", selected: all })
     ).toEqual([`did not execute ${stub101}, which the edit reaches`]);
+  });
+
+  test("a selected target the fill's cache cannot serve executes in every control, and is expected", () => {
+    const executed = [shard12, stub101];
+    expect(
+      judgeControl(result(all, executed), {
+        executed: [shard12],
+        selected: all,
+        unreusable: [stub101],
+      })
+    ).toEqual([]);
+    expect(
+      judgeControl(result(all, [shard12]), {
+        executed: [shard12],
+        selected: all,
+        unreusable: [stub101],
+      })
+    ).toEqual([`did not execute ${stub101}, which the edit reaches`]);
+  });
+
+  test("the targets a BEP's targetConfigured tags external or no-cache are never reused", () => {
+    const configured = (label: string, tag: string[]) =>
+      JSON.stringify({ configured: { tag }, id: { targetConfigured: { label } } });
+    const bep = [
+      configured(shard11, ["browser", "external", "no-sandbox"]),
+      configured(shard12, ["browser", "no-cache"]),
+      configured(stub101, ["browser", "cpu:4"]),
+    ].join("\n");
+    expect([...selectionReplay.unreusableTargets(bep)].sort()).toEqual([shard11, shard12]);
   });
 
   test("an UNKNOWN control fails with its cause", () => {
@@ -350,6 +464,7 @@ describe("the sums over the changes", () => {
     expect(summary).toEqual([
       {
         changesWithAddedOrDeletedTargets: 1,
+        changesWithUnrunnable: 0,
         executedSeconds: 500,
         executedShare: 0.25,
         forward: 1,
@@ -359,10 +474,12 @@ describe("the sums over the changes", () => {
         set: "last100",
         targetsWithNoRows: 0,
         unknown: [{ cause: "the revert does not apply", sha: "c".repeat(40) }],
+        unrunnable: [],
         zeroRow: 1,
       },
       {
         changesWithAddedOrDeletedTargets: 0,
+        changesWithUnrunnable: 0,
         executedSeconds: 0,
         executedShare: 0,
         forward: 0,
@@ -372,6 +489,7 @@ describe("the sums over the changes", () => {
         set: "today",
         targetsWithNoRows: 0,
         unknown: [],
+        unrunnable: [],
         zeroRow: 1,
       },
     ]);
@@ -503,6 +621,25 @@ describe("each change's patch, against the base", () => {
       expect(prepared).toMatchObject({ mode: "revert" });
       expect(prepared.patch).toContain("deleted file mode");
       expect(prepared.patch).toContain("new.txt");
+    },
+    gitRows
+  );
+
+  // A later commit deleted a file the change only edited: the revert leaves it deleted, where
+  // the parent's copy would add back a whole spec and count its targets as the change's.
+  test(
+    "a revert of a file the change edited and a later commit deleted leaves it deleted",
+    () => {
+      const { env, repo, shas } = history(
+        { "a.txt": "one\n", "spec.e2e.ts": "one\n" },
+        { "a.txt": "two\n", "spec.e2e.ts": "one\ntwo\n" },
+        { "spec.e2e.ts": null }
+      );
+      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), env);
+      expect(prepared).toMatchObject({ mode: "revert" });
+      expect(prepared.error).toBeUndefined();
+      expect(prepared.patch).toContain("-two\n+one\n");
+      expect(prepared.patch).not.toContain("spec.e2e.ts");
     },
     gitRows
   );
@@ -653,7 +790,10 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     }
     const tools = join(repo, "packages/dispatch/e2e/tools");
     mkdirSync(tools, { recursive: true });
-    writeFileSync(join(tools, "selection-replay.ts"), readFileSync(tool, "utf8"));
+    // The tool and the modules it imports, which sit beside it.
+    for (const file of ["selection-replay.ts", "bep.ts", "population-index.ts"]) {
+      writeFileSync(join(tools, file), readFileSync(join(tool, "..", file), "utf8"));
+    }
     writeFileSync(join(tools, "browser-job.sh"), fixture("fake-browser-job.sh"));
     const changesFile = join(dir, "changes.json");
     writeFileSync(
@@ -773,6 +913,140 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
         "set last100: planned 12, resolved 0 (11 replayed as a revert, 0 applied forward), UNKNOWN 11"
       );
       expect(ran.code).toBe(1);
+    },
+    rowLimit("generation")
+  );
+
+  // The alone and bus step targets are tagged external, and a target that failed in the fill is
+  // not cached: Bazel runs either whenever it is selected, so the witness and spec controls must
+  // expect it to execute, or they fail by construction on the default suite.
+  test(
+    "a selected target the fill's cache cannot serve executes in every control, which expects it; the fill's Job has --deadline and every other Job --change-deadline",
+    async () => {
+      const made = replayRepository([
+        ["packages/envoy/main.go", "package main\n\nfunc main() {}\n"],
+      ]);
+      const ran = await replay(made, { FAKE_EXTERNAL: stub101, FAKE_FILL_FAILED: shard11 });
+      expect(ran.stdout).toContain(
+        "fill: 1 targets are never taken from a cache (external or no-cache), so every change that selects them executes them: e2e_pull_request_shard_101"
+      );
+      expect(ran.stdout).toContain(
+        "fill: 1 targets did not pass and are not cached, so every change that selects them executes them: e2e_pull_request_shard_11"
+      );
+      expect(ran.stdout).toContain("control: the e2e/witness/run.ts edit: PASS");
+      expect(ran.stdout).toContain("control: the e2e/inbox-threads.e2e.ts edit: PASS");
+      expect(ran.stdout).toContain("control: the e2e/test.ts edit against an emptied cache: PASS");
+      expect(ran.stdout).toContain("set last100: complete");
+      expect(ran.code).toBe(0);
+      const deadline = (...path: string[]) =>
+        readFileSync(join(made.dir, "out", ...path, "deadline"), "utf8").trim();
+      const [change] = readdirSync(join(made.dir, "out", "changes"));
+      expect([
+        deadline("fill"),
+        ...["witness", "test", "spec", "emptied"].map((name) => deadline("controls", name)),
+        deadline("changes", change),
+      ]).toEqual(["43200", "14400", "14400", "14400", "14400", "14400"]);
+    },
+    rowLimit("generation")
+  );
+
+  test(
+    "a change that executed a target whose report merge failed (BJ-REPORT-FAILED) is UNKNOWN, not zero",
+    async () => {
+      const made = replayRepository([
+        ["packages/envoy/main.go", "package main\n\nfunc main() {}\n"],
+      ]);
+      const ran = await replay(made, { FAKE_REPORT_FAILED: shard12 });
+      expect(ran.stdout).toMatch(
+        /change 1\/1 last100 #1 [0-9a-f]{12} revert: UNKNOWN: the run executed 1 target and left no Playwright report for it, so its row-seconds are unknown: \/\/packages\/dispatch:e2e_pull_request_shard_12\n/
+      );
+      expect(ran.stdout).toContain(
+        "set last100: partial: diagnostic only, not an acceptance figure"
+      );
+      expect(ran.code).toBe(1);
+    },
+    rowLimit("generation")
+  );
+
+  test(
+    "a lane whose fill report is missing is UNKNOWN, so no set is complete and the run exits 1",
+    async () => {
+      const made = replayRepository([
+        ["packages/envoy/main.go", "package main\n\nfunc main() {}\n"],
+      ]);
+      const ran = await replay(made, { FAKE_FILL_REPORT_FAILED: shard12 });
+      expect(ran.stdout).toContain(
+        "lane: UNKNOWN: the fill wrote no Playwright report for e2e_pull_request_shard_12"
+      );
+      expect(ran.stdout).toContain(
+        "set last100: planned 1, resolved 1 (1 replayed as a revert, 0 applied forward), UNKNOWN 0, zero-row 0, executed row-seconds 22.0, executed share UNKNOWN"
+      );
+      expect(ran.stdout).toContain(
+        "set last100: partial: diagnostic only, not an acceptance figure"
+      );
+      expect(ran.code).toBe(1);
+    },
+    rowLimit("generation")
+  );
+
+  // A replay stopped by a signal ends each browser-job.sh run it started, so their traps delete
+  // their Jobs, rather than leaving them to their deadlines.
+  test(
+    "a SIGTERM ends every browser-job.sh run the replay started before it exits",
+    async () => {
+      const made = replayRepository([
+        ["packages/envoy/main.go", "package main\n\nfunc main() {}\n"],
+      ]);
+      const running = replay(made, { FAKE_HANG: "1" });
+      const controls = ["witness", "test", "spec", "emptied"].map((name) =>
+        join(made.dir, "out", "controls", name)
+      );
+      // The stand-ins are processes of the replay's, not of this test's: the file each writes is
+      // the only sign it is waiting, so the test reads for it.
+      const until = performance.now() + 60_000;
+      while (
+        !controls.every((dir) => existsSync(join(dir, "hanging"))) &&
+        performance.now() < until
+      )
+        await Bun.sleep(100);
+      expect(controls.filter((dir) => !existsSync(join(dir, "hanging")))).toEqual([]);
+      process.kill(Number(readFileSync(join(controls[0], "hanging"), "utf8")), "SIGTERM");
+      const ran = await running;
+      expect(ran.stdout).toContain(
+        "stopped by SIGTERM: ending 4 browser-job.sh runs, whose traps delete their Jobs"
+      );
+      expect(ran.stdout).toContain("stopped by SIGTERM during the controls");
+      expect(controls.filter((dir) => !existsSync(join(dir, "terminated")))).toEqual([]);
+      expect(ran.code).toBe(1);
+    },
+    rowLimit("generation")
+  );
+
+  // CI places the targets that need the host's Docker in a test-x86_64 leg, and the pod has no
+  // Docker: such a target is UNKNOWN by name, in no figure, and no cause to stop the run.
+  test(
+    "a selected target the pod cannot run is UNKNOWN by name and in no figure, and the change resolves on the rest",
+    async () => {
+      const made = replayRepository([
+        ["packages/dispatch/e2e/test.ts", "export const test = 2;\n"],
+        ["packages/envoy/main.go", "package main\n\nfunc main() {}\n"],
+      ]);
+      const ran = await replay(made, { FAKE_UNRUNNABLE: stub101 });
+      expect(ran.stdout).toContain("control: the e2e/test.ts edit: PASS");
+      expect(ran.stdout).toContain(
+        "lane: 22.0 row-seconds, the fill's report of the 2 targets the e2e/test.ts edit selects, and not of e2e_pull_request_shard_101, which the pod cannot run"
+      );
+      expect(ran.stdout).toMatch(
+        /change 1\/2 last100 #1 [0-9a-f]{12} revert: selected 2, reused 0, executed 2, executed row-seconds 22\.0, executed stubbed targets 0\n/
+      );
+      expect(ran.stdout).toContain(
+        "  selected and not run, since the pod cannot run them: UNKNOWN: e2e_pull_request_shard_101"
+      );
+      expect(ran.stdout).toContain(
+        "  UNKNOWN in 1 changes, in no figure, since the pod cannot run them: e2e_pull_request_shard_101"
+      );
+      expect(ran.stdout).toContain("set last100: complete");
+      expect(ran.code).toBe(0);
     },
     rowLimit("generation")
   );

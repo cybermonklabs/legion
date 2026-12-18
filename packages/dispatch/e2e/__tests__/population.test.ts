@@ -5,9 +5,12 @@
 // .github/scripts/dispatch-browser-shard-suite.sh, and to the projects each step target's own
 // runner names.
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { verifiedGithubSpecs } from "../configurations";
+import { specFiles } from "../no-browser-rows";
 
 /** packages/dispatch, the directory the index names paths from. */
 const packageDir = fileURLToPath(new URL("../..", import.meta.url));
@@ -43,12 +46,37 @@ const stepRunners: Record<string, string> = {
 };
 
 /** The projects a two-process run takes, which its runner names in no `--project`: the config's
- *  `multiprocessProjects`. A run under DISPATCH_E2E_PROCESSES=2 selects these alone. */
+ *  `multiprocessProjects`. A run under DISPATCH_E2E_PROCESSES=2 selects these alone; a runner that
+ *  names no project and is no two-process run selects projects this test does not know. */
 const twoProcessProjects = ["chromium"];
 
-/** Every `--project=<name>` of `text`, in the order it names them. */
+/** The spec files e2e/playwright.config.ts runs only under an environment variable, each with the
+ *  assignments that admit it and the text of the config's gate. A target whose data names such a
+ *  spec and whose own command sets none of them never runs it, and an index that placed the spec
+ *  under it would give the spec a target no run has. */
+const gatedSpecs: readonly {
+  readonly matches: (spec: string) => boolean;
+  readonly gate: string;
+  readonly admits: readonly string[];
+}[] = [
+  {
+    admits: ["DISPATCH_E2E_TWO_PROCESS_WITNESS=1", "DISPATCH_E2E_WITNESS=1"],
+    gate: 'process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1"',
+    matches: (spec) => spec === "e2e/concurrent-witness.multiprocess.e2e.ts",
+  },
+  {
+    admits: ["DISPATCH_E2E_SIGNIN=oidc"],
+    gate: 'testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs]',
+    matches: (spec) => verifiedGithubSpecs.test(`/${spec}`),
+  },
+];
+
+/** Every project `text` names with `--project=<name>`, once each, in the order it first names
+ *  them: a command that runs Playwright several times names its project in each run. */
 function projectsNamed(text: string): string[] {
-  return [...text.matchAll(/--project=([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? "");
+  return [
+    ...new Set([...text.matchAll(/--project=([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? "")),
+  ];
 }
 
 /** The text of the BUILD rule named `target`, from the line that names it to the line that closes
@@ -59,17 +87,6 @@ function buildBlock(build: string, target: string): string | undefined {
   if (start < 0) return undefined;
   const end = build.indexOf("\n)\n", start);
   return end < 0 ? undefined : build.slice(start, end);
-}
-
-/** Every `*.e2e.ts` of `dir` and the directories under it, as paths from the package. */
-function specFiles(dir: string, prefix = "e2e"): string[] {
-  const found: string[] = [];
-  for (const entry of readdirSync(join(packageDir, prefix), { withFileTypes: true })) {
-    const path = `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) found.push(...specFiles(dir, path));
-    else if (entry.name.endsWith(".e2e.ts")) found.push(path);
-  }
-  return found.sort();
 }
 
 /** The index at `path`, refused where it is not the two lists the rule writes: a test that read
@@ -115,7 +132,9 @@ function suiteProjects(script: string, lane: string, stack: string): string[] {
   if (named.length === 0) {
     throw new Error(`the ${lane} lane's case arm names no project, so this test read none`);
   }
-  return named.filter((project) => (stack === "stub" ? project.startsWith("stub") : !project.startsWith("stub")));
+  return named.filter((project) =>
+    stack === "stub" ? project.startsWith("stub") : !project.startsWith("stub")
+  );
 }
 
 const population = readPopulation(join(packageDir, "e2e_population.json"));
@@ -138,8 +157,11 @@ test("the index holds targets and specs, so a count over it counts something", (
 });
 
 test("every browser spec file of this package is in the index, with a target or a reason", () => {
-  const onDisk = specFiles(packageDir);
-  expect(onDisk.length, "this package holds no e2e/**/*.e2e.ts, so this test read nothing").toBeGreaterThan(0);
+  const onDisk = specFiles(join(packageDir, "e2e")).map((spec) => `e2e/${spec}`);
+  expect(
+    onDisk.length,
+    "this package holds no e2e/**/*.e2e.ts, so this test read nothing"
+  ).toBeGreaterThan(0);
   const indexed = new Map(population.specs.map((entry) => [entry.spec, entry]));
   const missing = onDisk.filter((spec) => !indexed.has(spec));
   expect(
@@ -165,7 +187,9 @@ test("every browser spec file of this package is in the index, with a target or 
 
 test("every target of the index runs a spec the index holds, both ways", () => {
   const specs = new Map(population.specs.map((entry) => [entry.spec, entry.targets]));
-  const empty = population.targets.filter((target) => target.specs.length === 0).map((t) => t.label);
+  const empty = population.targets
+    .filter((target) => target.specs.length === 0)
+    .map((t) => t.label);
   expect(
     empty,
     "these targets of the index run no spec file: a target that runs none belongs in no population"
@@ -174,7 +198,8 @@ test("every target of the index runs a spec the index holds, both ways", () => {
   for (const target of population.targets) {
     for (const spec of target.specs) {
       const targets = specs.get(spec);
-      if (targets === undefined) unpaired.push(`${target.label} runs ${spec}, which is in no spec entry`);
+      if (targets === undefined)
+        unpaired.push(`${target.label} runs ${spec}, which is in no spec entry`);
       else if (!targets.includes(target.label)) {
         unpaired.push(`${target.label} runs ${spec}, whose entry does not name it`);
       }
@@ -183,7 +208,8 @@ test("every target of the index runs a spec the index holds, both ways", () => {
   for (const entry of population.specs) {
     for (const label of entry.targets) {
       const target = population.targets.find((candidate) => candidate.label === label);
-      if (target === undefined) unpaired.push(`${entry.spec} names ${label}, which is in no target entry`);
+      if (target === undefined)
+        unpaired.push(`${entry.spec} names ${label}, which is in no target entry`);
       else if (!target.specs.includes(entry.spec)) {
         unpaired.push(`${entry.spec} names ${label}, whose entry does not run it`);
       }
@@ -244,7 +270,14 @@ test("each target's projects are the ones its runner selects", () => {
           continue;
         }
         const named = projectsNamed(text);
-        expected = named.length > 0 ? named : twoProcessProjects;
+        if (named.length > 0) expected = named;
+        else if (text.includes("DISPATCH_E2E_PROCESSES=2")) expected = twoProcessProjects;
+        else {
+          faults.push(
+            `${target.label}'s runner ${runner} names no project and is no two-process run, so this test cannot tell its projects`
+          );
+          continue;
+        }
       }
     }
     if (JSON.stringify([...target.projects].sort()) !== JSON.stringify([...expected].sort())) {
@@ -259,4 +292,34 @@ test("each target's projects are the ones its runner selects", () => {
     "the index's projects come from _LANE_PROJECTS and _STEP_PROJECTS of e2e/population.bzl: " +
       "change them there to match the runner"
   ).toEqual([]);
+});
+
+// A target whose data names a spec the config runs only under an environment variable, and whose
+// command never sets it, never runs that spec: the index would still give the spec that target, so
+// "every spec has a target" could not fail when the target that does run it drops it.
+test("a spec the config runs only under an environment variable is in the index only under targets whose command sets it", () => {
+  const config = readFileSync(join(packageDir, "e2e/playwright.config.ts"), "utf8");
+  const faults: string[] = [];
+  for (const { admits, gate, matches } of gatedSpecs) {
+    if (!config.includes(gate)) {
+      faults.push(
+        `e2e/playwright.config.ts no longer holds the gate ${JSON.stringify(gate)}: update gatedSpecs`
+      );
+    }
+    const gated = population.specs.filter((entry) => matches(entry.spec));
+    if (gated.length === 0)
+      faults.push(`no spec of the index matches the gate admitted by ${admits.join(" or ")}`);
+    for (const entry of gated) {
+      if (entry.targets.length === 0) faults.push(`${entry.spec} has no target in the index`);
+      for (const label of entry.targets) {
+        const block = buildBlock(buildFile, label.split(":")[1] ?? "") ?? "";
+        if (!admits.some((assignment) => block.includes(assignment))) {
+          faults.push(
+            `the index places ${entry.spec} under ${label}, whose command in BUILD.bazel sets none of ${admits.join(", ")}, so it never runs the spec`
+          );
+        }
+      }
+    }
+  }
+  expect(faults).toEqual([]);
 });

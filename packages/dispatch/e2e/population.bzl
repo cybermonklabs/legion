@@ -144,7 +144,8 @@ def _projects_of(name, tags, words):
         return _LANE_PROJECTS[lanes[0]][stacks[0]]
     named = [word[len("--project="):] for word in words if word.startswith("--project=")]
     if named:
-        return named
+        # A command that runs Playwright several times names its project in each run.
+        return {project: True for project in named}.keys()
     step = _STEP_PROJECTS.get(name)
     if step:
         return step["projects"]
@@ -154,7 +155,16 @@ def _projects_of(name, tags, words):
 
 def _entry(name, rule_attributes):
     data = rule_attributes.get("data")
-    if data == None or type(data) not in _SEQUENCES:
+    if data == None:
+        return None
+    if type(data) not in _SEQUENCES:
+        # A select() hides its labels until analysis, so the index cannot tell whether the target
+        # runs browser specs, nor which: one that names a browser data label is refused rather
+        # than left out of the index and of :e2e_all without a word.
+        if [entry for entry in _BROWSER_DATA if entry in str(data)]:
+            fail(("//%s:%s takes its browser data inside a select(); write it outside the " +
+                  "select(), where the population index can read the specs it names") %
+                 (native.package_name(), name))
         return None
     names = [_name(entry) for entry in data]
     if not [entry for entry in names if entry in _BROWSER_DATA]:

@@ -13,6 +13,8 @@ metadata:
     owner: &owner @OWNER@
     project: &project @PROJECT@
     @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
+    # browser-job.sh deletes the Job by this label, so a Job whose name it never read goes too.
+    @LABEL_DOMAIN@/browser-job-run: @RUN@
   annotations:
     @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
 spec:

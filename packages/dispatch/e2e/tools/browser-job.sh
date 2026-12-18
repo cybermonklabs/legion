@@ -36,11 +36,22 @@
 # BROWSER_JOB_PROJECT (default INFRA), the label domain, the compute classes and the bucket;
 # BROWSER_JOB_CATALOG_VALUES may name a file of the same `key=value` lines instead. Also read:
 # BROWSER_JOB_DEADLINE (seconds, default 14400; past 14400 the Job takes the on-demand class, as
-# the classes' use rules say for a pod that cannot resume), BROWSER_JOB_CPU (default 8),
-# BROWSER_JOB_MEM (default 32Gi), BROWSER_JOB_DISK (default 200Gi), BROWSER_JOB_OWNER (default the
-# user), BROWSER_JOB_QUEUE_SECONDS (how long to wait for admission, default 3600), and
-# BROWSER_JOB_SANDBOX (gvisor, the default, or none: no runtime class, which the pool's classes
-# admit; a CI runner runs the targets with no such sandbox, and under it they run slower).
+# the classes' use rules say for a pod that cannot resume), BROWSER_JOB_CPU (default 16: at 8, in
+# gVisor, e2e_full_shard_20 ran past Bazel's 900 s twice; at 16 its Job took 1,245 s in gVisor and
+# 905 s with no sandbox), BROWSER_JOB_MEM (default 64Gi), BROWSER_JOB_DISK (default 200Gi),
+# BROWSER_JOB_OWNER (default the user), BROWSER_JOB_QUEUE_SECONDS (how long to wait for admission,
+# default 3600),
+# BROWSER_JOB_POLL_SECONDS (how often to read the Job, default 10 while it waits for admission and
+# 15 after), BROWSER_JOB_STATE_TRIES (how many failed reads of the Job's state in a row stop the
+# run, default 20), and BROWSER_JOB_SANDBOX (gvisor, the default, or none: no runtime class, which
+# the pool's classes admit; a CI runner runs the targets with no such sandbox, and under it they
+# run slower).
+#
+# Only the manager's NotFound ends the follow of a Job without its Complete or Failed: any other
+# failed read is read again, and a Job whose state cannot be read stops the run UNKNOWN and is
+# left to its deadline rather than deleted while its pod may run. A SIGINT or SIGTERM, at any
+# point, ends the run and deletes its Job, found by the run's label so a Job whose creation the
+# signal met is deleted too.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--lane full|pull-request] [--build <labels>] [--via job|local] [--dry-run]"
@@ -90,10 +101,14 @@ else
   cache=${cache:-browser-job}
   [[ $cache =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "--cache '$cache' is not a cache name (letters, digits, . _ -)"
 fi
-deadline=${BROWSER_JOB_DEADLINE:-14400} cpu=${BROWSER_JOB_CPU:-8} mem=${BROWSER_JOB_MEM:-32Gi} disk=${BROWSER_JOB_DISK:-200Gi}
+deadline=${BROWSER_JOB_DEADLINE:-14400} cpu=${BROWSER_JOB_CPU:-16} mem=${BROWSER_JOB_MEM:-64Gi} disk=${BROWSER_JOB_DISK:-200Gi}
 project_key=${BROWSER_JOB_PROJECT:-INFRA}
+poll=${BROWSER_JOB_POLL_SECONDS:-15} admission_poll=${BROWSER_JOB_POLL_SECONDS:-10}
+tries=${BROWSER_JOB_STATE_TRIES:-20}
 [[ $deadline =~ ^[1-9][0-9]*$ && $cpu =~ ^[1-9][0-9]*$ && $mem =~ ^[1-9][0-9]*Gi$ && $disk =~ ^[1-9][0-9]*Gi$ && $project_key =~ ^[A-Z0-9]+$ ]] \
   || refuse "BROWSER_JOB_DEADLINE, BROWSER_JOB_CPU, BROWSER_JOB_MEM, BROWSER_JOB_DISK or BROWSER_JOB_PROJECT is not of its shape"
+[[ $poll =~ ^[0-9]+$ && $tries =~ ^[1-9][0-9]*$ ]] \
+  || refuse "BROWSER_JOB_POLL_SECONDS is a whole number of seconds and BROWSER_JOB_STATE_TRIES a positive one"
 
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
@@ -101,15 +116,20 @@ git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2
 note() { printf 'browser-job.sh %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&3; }
-# On every exit: delete the Job once it exists; keep the run's directory (its manifest and the
-# pod's log) only where a run did not succeed, and never the cluster credentials in it.
-succeeded=0 job='' kc=''
+# On every exit: end the pod's log follower, and delete the Job once one may exist, by the run's
+# label (a signal during `kubectl create` leaves a Job whose name the run never read), unless its
+# state could not be read; keep the run's directory (its manifest and the pod's log) only where a
+# run did not succeed, and never the cluster credentials in it.
+succeeded=0 job='' kc='' creating=0 keep_job=0 follower=''
 on_exit() {
-  if [ -n "$job" ]; then
-    if m delete job "$job" --ignore-not-found --wait=false > /dev/null 2>&1; then
-      note "deleted Job $job on the manager"
+  [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
+  if [ "$keep_job" = 1 ]; then
+    note "left Job $job on the manager, whose state could not be read: its deadline ends it, or run kubectl --context $mctx -n $namespace delete job -l $label_domain/browser-job-run=$run"
+  elif [ "$creating" = 1 ]; then
+    if m delete job -l "$label_domain/browser-job-run=$run" --ignore-not-found --wait=false > /dev/null 2>&1; then
+      note "deleted Job ${job:-of run $run} on the manager"
     else
-      note "could not delete Job $job: run KUBECONFIG=$kc kubectl --context $mctx -n $namespace delete job $job"
+      note "could not delete Job ${job:-of run $run}: run KUBECONFIG=$kc kubectl --context $mctx -n $namespace delete job -l $label_domain/browser-job-run=$run"
       return
     fi
   fi
@@ -121,6 +141,7 @@ on_exit() {
   fi
 }
 trap on_exit EXIT
+trap 'exit 2' INT TERM
 
 # ci.yaml as CI runs it for this tree: the commit's, with the patch's change to it where it has one,
 # applied in an index of the run's own so no checkout changes.
@@ -199,7 +220,7 @@ if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   BJ_TITLE=$title BJ_DEADLINE=$deadline BJ_CPU=$cpu BJ_MEM=$mem BJ_DISK=$disk BJ_COMMIT=$commit \
   BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_LANE=$lane BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
   BJ_SELECT=$selecting BJ_CACHE_SAVE=$cache_save BJ_CACHE=$cache BJ_CACHE_OBJECT=$cache_object \
-  BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object \
+  BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run \
     bash "$here/job/render.sh" > "$work/job.yaml" 2> "$work/render.err" || refuse "$(cat "$work/render.err")"
   if [ "$dry_run" = 1 ]; then
     cat "$work/job.yaml"
@@ -286,12 +307,41 @@ if [ -n "$patch" ]; then
   gcloud storage cp --quiet "$patch" "gs://$bucket/$patch_object" > /dev/null 2> "$work/stage.err" \
     || refuse "cannot stage the patch at gs://$bucket/$patch_object: $(head -c 400 "$work/stage.err")"
 fi
+creating=1
 job=$(m create -f "$work/job.yaml" -o jsonpath='{.metadata.name}')
 created=$(date +%s)
-trap 'exit 2' INT TERM
 note "created Job $job in $namespace on $manager"
 
-job_state() { m get job "$job" -o jsonpath='{range .status.conditions[*]} {.type}={.status}{end}' 2> /dev/null || echo " NotFound"; }
+# A wait the traps can end at once: bash runs a trap only when its foreground command ends.
+pause() { sleep "$1" & wait $!; }
+# The Job's conditions as " <type>=<status>" words, or " NotFound" where the manager answers that
+# it holds no such Job. Any other failed read prints nothing and fails: the Job's state is then
+# unknown, and a caller that read it as an end would delete a Job whose pod may still run.
+job_state() {
+  local said
+  if said=$(m get job "$job" -o jsonpath='{range .status.conditions[*]} {.type}={.status}{end}' 2> "$work/job-state.err"); then
+    printf '%s\n' "$said"
+  elif grep -q '(NotFound)' "$work/job-state.err"; then
+    echo " NotFound"
+  else
+    return 1
+  fi
+}
+# The Job's state into $state, read again after a failed read; $tries failed reads in a row stop
+# the run UNKNOWN, and the Job is left to its deadline.
+read_state() {
+  local failed=0
+  until state=$(job_state); do
+    failed=$((failed + 1))
+    note "could not read Job $job ($failed of $tries): $(head -c 300 "$work/job-state.err")"
+    if [ "$failed" -ge "$tries" ]; then
+      note "UNKNOWN: the state of Job $job could not be read $tries times in a row"
+      keep_job=1
+      exit 2
+    fi
+    pause "$poll"
+  done
+}
 ended() { case "$1" in *" Complete=True"* | *" Failed=True"* | *NotFound*) return 0 ;; *) return 1 ;; esac; }
 
 uid=$(m get job "$job" -o jsonpath='{.metadata.uid}')
@@ -299,14 +349,14 @@ cluster=
 while [ -z "$cluster" ]; do
   cluster=$(m get workloads.kueue.x-k8s.io -l "kueue.x-k8s.io/job-uid=$uid" -o jsonpath='{.items[0].status.clusterName}' 2> /dev/null) || cluster=
   [ -z "$cluster" ] || break
-  state=$(job_state)
+  read_state
   if ended "$state"; then note "Job $job ended before a worker admitted it:$state"; exit 2; fi
   if [ $(( $(date +%s) - created )) -ge "$queue_seconds" ]; then
     note "no worker admitted $job in $queue_seconds s; its Workload says:"
     m get workloads.kueue.x-k8s.io -l "kueue.x-k8s.io/job-uid=$uid" -o jsonpath='{range .items[0].status.conditions[*]}  {.type}={.status} {.reason}: {.message}{"\n"}{end}' >&3 || true
     exit 2
   fi
-  sleep 10
+  pause "$admission_poll"
 done
 admitted=$(date +%s)
 wctx=
@@ -320,19 +370,22 @@ note "admitted on $cluster after $(( admitted - created )) s"
 
 followed=
 while :; do
-  state=$(job_state)
+  read_state
   pod=$(k get pods -l "batch.kubernetes.io/job-name=$job" --sort-by=.metadata.creationTimestamp -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | awk 'NF {p = $0} END {print p}') || pod=
   if [ -n "$pod" ] && [ "$pod" != "$followed" ]; then
     cstate=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="run")].state}' 2> /dev/null) || cstate=
     case "$cstate" in
       *running* | *terminated*)
         note "following pod $pod on $cluster"
-        k logs -f "pod/$pod" -c run > "$log.$pod" 2> "$work/logs.err" || note "kubectl logs ended with an error: $(head -c 300 "$work/logs.err")"
+        k logs -f "pod/$pod" -c run > "$log.$pod" 2> "$work/logs.err" &
+        follower=$!
+        wait "$follower" || note "kubectl logs ended with an error: $(head -c 300 "$work/logs.err")"
+        follower=''
         cp "$log.$pod" "$log"
         cstate=$(k get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="run")].state}' 2> /dev/null) || cstate=
         if ! grep -q '^BJ-DONE' "$log.$pod" && [[ $cstate == *running* ]]; then
           note "the follow of $pod ended while its container runs; following again"
-          sleep 5
+          pause 5
         else
           followed=$pod
         fi
@@ -345,7 +398,7 @@ while :; do
     esac
   fi
   if ended "$state"; then break; fi
-  sleep 15
+  pause "$poll"
 done
 finished=$(date +%s)
 note "Job $job ended:$state, queued $(( admitted - created )) s, ran $(( finished - admitted )) s"
@@ -357,7 +410,7 @@ if ! grep -q '^BJ-DONE' "$log" 2> /dev/null && [ -n "$followed" ]; then
     gcloud logging read "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$namespace\" resource.labels.pod_name=\"$followed\" resource.labels.container_name=\"run\" timestamp>=\"$since\"" \
       --project "$log_project" --order=asc --format='value(textPayload)' > "$log" 2> "$work/logging.err" || note "gcloud logging read failed: $(head -c 300 "$work/logging.err")"
     ! grep -q '^BJ-DONE' "$log" || break
-    sleep 20
+    pause 20
   done
 fi
 if grep -q '^BJ-DONE' "$log" 2> /dev/null && ! grep -q '^BJ-SETUP-FAILED' "$log"; then

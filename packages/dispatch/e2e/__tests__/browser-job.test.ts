@@ -391,3 +391,125 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     rowLimit("short")
   );
 });
+
+describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
+  /** A run of browser-job.sh at a commit of a repository of the test's own, against the stand-ins
+   *  of fixtures/browser-job/fake-cluster.sh for kubectl, gcloud and gh, with `extra` in its
+   *  environment; answers the running child and the file each stand-in's call is written to. */
+  function clusterRun(extra: Readonly<Record<string, string>>) {
+    const { env, repo, shas } = repository(fixture("ci.yaml"));
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    const state = join(dir, "state");
+    mkdirSync(bin);
+    mkdirSync(state);
+    for (const name of ["kubectl", "gcloud", "gh"]) {
+      writeFileSync(
+        join(bin, name),
+        `#!/bin/sh\nFAKE_NAME=${name} exec bash '${join(fixtures, "fake-cluster.sh")}' "$@"\n`
+      );
+      chmodSync(join(bin, name), 0o755);
+    }
+    const called = join(dir, "called");
+    const proc = Bun.spawn(
+      [
+        "bash",
+        join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+        "--commit",
+        shas[0],
+        "--targets",
+        "//packages/dispatch:e2e_all",
+        "--out",
+        join(dir, "out"),
+      ],
+      {
+        env: {
+          ...env,
+          AGENT_INFRA_CATALOG_REPO: "example/catalog",
+          BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
+          BROWSER_JOB_POLL_SECONDS: "0",
+          FAKE_CALLED: called,
+          FAKE_STATE: state,
+          PATH: `${bin}:${env.PATH}`,
+          ...extra,
+        },
+        stderr: "pipe",
+        stdout: "pipe",
+      }
+    );
+    return { called, proc };
+  }
+
+  /** The calls the stand-ins wrote so far. */
+  const calls = (called: string) => (existsSync(called) ? readFileSync(called, "utf8") : "");
+
+  /** Waits until a stand-in's call matches `pattern`: the stand-ins are processes of the run's,
+   *  and the file each writes is the only sign of where the run is, so the test reads for it. */
+  async function until(called: string, pattern: RegExp): Promise<void> {
+    const deadline = performance.now() + 30_000;
+    while (!pattern.test(calls(called)) && performance.now() < deadline) await Bun.sleep(50);
+    expect(calls(called)).toMatch(pattern);
+  }
+
+  const deleted = /^kubectl .* delete job -l example\.invalid\/browser-job-run=bj-[0-9a-z-]+ /m;
+
+  test(
+    "a failed read of the Job is read again, and only a condition or the manager's NotFound ends the follow",
+    async () => {
+      const { called, proc } = clusterRun({ FAKE_JOB_STATES: "fail fail Complete" });
+      await proc.exited;
+      const stderr = await new Response(proc.stderr).text();
+      expect(stderr).toContain(
+        "could not read Job legion-browser-job-t1 (1 of 20): Unable to connect to the server"
+      );
+      expect(stderr).toContain("could not read Job legion-browser-job-t1 (2 of 20)");
+      expect(stderr).toMatch(/Job legion-browser-job-t1 ended: Complete=True, queued/);
+      expect(calls(called)).toMatch(deleted);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a Job whose state cannot be read stops the run UNKNOWN and is left to its deadline, not deleted",
+    async () => {
+      const { called, proc } = clusterRun({
+        BROWSER_JOB_STATE_TRIES: "3",
+        FAKE_JOB_STATES: "fail",
+      });
+      expect(await proc.exited).toBe(2);
+      const stderr = await new Response(proc.stderr).text();
+      expect(stderr).toContain(
+        "UNKNOWN: the state of Job legion-browser-job-t1 could not be read 3 times in a row"
+      );
+      expect(stderr).toContain("left Job legion-browser-job-t1 on the manager");
+      expect(calls(called)).not.toMatch(/^kubectl .* delete /m);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a SIGTERM while kubectl creates the Job deletes it by the run's label, though the run never read its name",
+    async () => {
+      const { called, proc } = clusterRun({ FAKE_CREATE_SLEEP: "3" });
+      await until(called, /^kubectl .* create -f /m);
+      proc.kill("SIGTERM");
+      expect(await proc.exited).toBe(2);
+      expect(calls(called)).toMatch(deleted);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a SIGTERM while the pod's log is followed ends the run at once and deletes the Job",
+    async () => {
+      const { called, proc } = clusterRun({ FAKE_LOGS_SLEEP: "30" });
+      await until(called, /^kubectl .* logs -f pod\/pod-1 /m);
+      const signalled = performance.now();
+      proc.kill("SIGTERM");
+      expect(await proc.exited).toBe(2);
+      expect(performance.now() - signalled).toBeLessThan(15_000);
+      expect(calls(called)).toMatch(deleted);
+    },
+    rowLimit("short")
+  );
+});

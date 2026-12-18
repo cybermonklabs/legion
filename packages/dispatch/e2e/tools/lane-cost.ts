@@ -19,7 +19,9 @@
  *   `browser-job.sh --out`. Each record's blob reports (`test.outputs/blob-report/*.zip`) place each
  *   row in the target that ran it; without records a row goes to the population target whose specs
  *   and projects hold it. With `--population`, each population target that left no record is
- *   named and the tool exits 2.
+ *   named and the tool exits 2. With `--report`, a row of the records' blob reports that the
+ *   report lacks is named and the tool exits 2: such a report was merged from fewer blob reports
+ *   than the run left, and its row-seconds are too low.
  * - `--requests <dir>`, the same kind of directory, whose records give each row's server requests:
  *   the Dispatch server's request log of the worker that ran the row
  *   (`test.outputs/dispatch-e2e-record/workers/worker-<parallelIndex>/dispatch.log`), joined to the
@@ -34,20 +36,22 @@
  * each one's row-seconds, share and rows, the costliest first. With records, each target's run
  * time from the last attempt its BEP file holds (the attempt whose outputs the record keeps), how
  * long after that attempt's start its first row started, and its time outside rows (its run time
- * less the time at least one of its rows ran), and their sum against the
- * row-seconds. With `--requests`, over each attempt of 500 ms or more that was not skipped (the
- * rows `setup.py` reads): its seed phase (from the end of its Before Hooks to its first Navigate or
- * Reload), its seed calls (the requests its own Node process sent from its start to that page,
- * counted by route), the requests its worker served while it ran; and the duplicate seed groups:
- * rows of one spec and project with the same seed calls and the same first page, ids in the address
- * read as `:id`. A stubbed target has no server, so its rows' seed calls are none; a real-stack row
- * whose server log the records lack is UNKNOWN, named, and in no group.
+ * less the time at least one of its rows ran), and their sum against the row-seconds; a target
+ * whose result a cache served (`cachedLocally`, or `executionInfo.cachedRemotely`) has no timing
+ * of this run's, so each is UNKNOWN. With `--requests`, over every attempt that was not skipped,
+ * however short (`setup.py` read only those of 500 ms or more): its seed phase (from the end of
+ * its Before Hooks to its first Navigate or Reload), its seed calls (the requests its own Node
+ * process sent from its start to that page, counted by route), the requests its worker served
+ * while it ran; and the duplicate seed groups: rows of one spec and project with the same seed
+ * calls and the same first page, ids in the address read as `:id`, each row counted once however
+ * many attempts it made. A stubbed target has no server, so its rows' seed calls are none; a
+ * real-stack row whose server log the records lack is UNKNOWN, named, and in no group.
  *
  * The budgets, each named with its figure when the run passes it:
  *   --budget <s>          the row-seconds of every row
  *   --real-budget <s>     the row-seconds of the rows of projects `chromium` and `iphone` of
  *                         real-stack targets
- *   --target-max <s>      the run time of the longest target
+ *   --target-max <s>      the run time of the longest attempt of any target
  *   --start-budget real=<ms>,stub=<ms>
  *                         each target's time from its start to its first row's start, by stack
  *   --overhead <fraction> the time outside rows of every target, over the row-seconds
@@ -59,8 +63,9 @@
  * (`byRow`) and each seed attempt's calls and first page (`seed.attempts`) besides.
  *
  * Exit status: 0 when every budget named is met; 1 when the run passes one; 2 for a usage error,
- * an input it cannot read, a population target that left no record, a run in which no row ran, or
- * a budget whose figure is UNKNOWN because an input the figure needs is missing. A figure that
+ * an input it cannot read, a population target that left no record, a report that lacks rows the
+ * records' blob reports hold, a run in which no row ran, or a budget whose figure is UNKNOWN
+ * because an input the figure needs is missing or came from a cache. A figure that
  * counted nothing because nothing was read prints UNKNOWN and what could not be read, never 0.
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -68,6 +73,8 @@ import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
+import { type Bep, epochMs, readBep } from "./bep";
+import { type PopulationTarget, readPopulation } from "./population-index";
 import { caseOf, type ReportRow, reportRows, rowIdentity, specPath } from "./row-identity";
 
 const usage = [
@@ -94,9 +101,6 @@ const usage = [
   "  --json                the figures as one JSON document",
 ].join("\n");
 
-/** The attempts the seed measures read start at this length, as `setup.py` reads them. */
-const SEED_ROW_MIN_MS = 500;
-
 /** The projects `--real-budget` counts. */
 const REAL_BUDGET_PROJECTS: readonly string[] = ["chromium", "iphone"];
 
@@ -109,13 +113,6 @@ const REQUEST_LINE =
   /^time=(\S+) level=\S+ msg="dispatch: request" method=(\S+) route=(\S+) .*? status=(\d+) elapsed_ms=(\d+)(?: bytes=\d+)?(?: db_ms=(\d+))?/u;
 
 type Stack = "real" | "stub";
-
-export interface PopulationTarget {
-  readonly label: string;
-  readonly stack: Stack;
-  readonly projects: readonly string[];
-  readonly specs: readonly string[];
-}
 
 /** One attempt of a row, from the report or a blob report. */
 interface Attempt {
@@ -204,7 +201,8 @@ interface SeedRow {
   readonly stub: boolean;
 }
 
-/** Rows of one spec and project with the same seed calls and the same first page. */
+/** Rows of one spec and project with the same seed calls and the same first page, one attempt of
+ *  each row: a retried row's attempts are one row. */
 interface SeedGroup {
   readonly spec: string;
   readonly project: string;
@@ -213,14 +211,17 @@ interface SeedGroup {
   readonly rows: SeedRow[];
 }
 
+/** The seed measures: `rows` and `known` hold attempts (a retried row has one for each), and every
+ *  count the tool prints of them counts rows. */
 interface SeedFigures {
   readonly rows: readonly SeedRow[];
   readonly known: readonly SeedRow[];
   readonly phaseMs: number;
-  /** Attempts of 500 ms or more that the report holds and no blob report does: no steps, so no
-   *  seed phase. */
+  /** Attempts that were not skipped which the report holds and no blob report does: no steps, so
+   *  no seed phase. */
   readonly phaseUnknown: number;
   readonly duplicates: readonly SeedGroup[];
+  /** The rows in a duplicate seed group. */
   readonly duplicateRows: number;
 }
 
@@ -228,16 +229,23 @@ interface SeedFigures {
 interface Timing {
   readonly label: string;
   readonly stack: Stack | undefined;
+  /** The last attempt's, whose outputs the record keeps. */
   readonly durationMs: number | undefined;
   readonly firstRowMs: number | undefined;
   readonly outsideMs: number | undefined;
+  /** Every attempt this run made of the target, the last one included; none for a target whose
+   *  result came from a cache. */
+  readonly attempts: readonly BepAttempt[];
 }
 
-/** A target's last attempt in a BEP file. */
+/** One attempt of a target in a BEP file. `cached` where a cache served it (`cachedLocally`, or
+ *  `executionInfo.cachedRemotely`: Bazel 8.9.0 gives a disk cache hit this run's start and the
+ *  stored run's duration, and its outputs are the stored run's). */
 interface BepAttempt {
   readonly attempt: number;
   readonly startMs: number;
   readonly durationMs: number;
+  readonly cached: boolean;
 }
 
 interface Budget {
@@ -258,6 +266,8 @@ interface Figures {
   readonly stackOf: (label: string | undefined) => Stack | undefined;
   readonly timing: readonly Timing[] | undefined;
   readonly seed: SeedFigures | undefined;
+  /** Rows of the records' blob reports that the report lacks. */
+  readonly missingRows: number;
 }
 
 /** Where the tool's lines go: stdout and stderr, or a test's lists. */
@@ -299,42 +309,8 @@ function field(value: unknown, key: string): unknown {
   return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
-function isStrings(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
 function isDirectory(path: string): boolean {
   return existsSync(path) && statSync(path).isDirectory();
-}
-
-/** A label as both inputs may spell it, without the main repository's `@@` or `@`. */
-function canonicalLabel(label: string): string {
-  return label.replace(/^@@?(?=\/\/)/u, "");
-}
-
-/** An RFC 3339 time as epoch milliseconds, with every fractional digit it holds (`Date.parse`
- *  reads milliseconds only), or NaN. */
-function epochMs(text: string): number {
-  const match = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$/u.exec(text);
-  if (!match) return Number.NaN;
-  const [, year, month, day, hour, minute, second, fraction, zone] = match;
-  const offsetMinutes =
-    zone === "Z" || zone === undefined
-      ? 0
-      : (zone.startsWith("-") ? -1 : 1) *
-        (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
-  return (
-    Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour),
-      Number(minute),
-      Number(second)
-    ) +
-    Number(fraction ?? 0) * 1000 -
-    offsetMinutes * 60_000
-  );
 }
 
 const plural = (count: number, word: string): string =>
@@ -344,34 +320,6 @@ const seconds = (ms: number): string =>
 const percent = (share: number): string => `${(share * 100).toFixed(1)}%`;
 const sum = (values: readonly number[]): number =>
   values.reduce((total, value) => total + value, 0);
-
-export function readPopulation(path: string): PopulationTarget[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new Stop(`cannot read the population ${path}: ${messageOf(error)}`);
-  }
-  const targets = field(value, "targets");
-  if (!Array.isArray(targets)) throw new Stop(`the population ${path} holds no "targets" list`);
-  return targets.map((target, index) => {
-    const label = field(target, "label");
-    const stack = field(target, "stack");
-    const projects = field(target, "projects");
-    const specs = field(target, "specs");
-    if (
-      typeof label !== "string" ||
-      (stack !== "real" && stack !== "stub") ||
-      !isStrings(projects) ||
-      !isStrings(specs)
-    ) {
-      throw new Stop(
-        `target ${index} of the population ${path} is not {"label", "stack": "real" | "stub", "projects", "specs"}`
-      );
-    }
-    return { label: canonicalLabel(label), projects, specs, stack };
-  });
-}
 
 /** Every target record beneath `root`. */
 export function scanRecords(root: string): TargetRecord[] {
@@ -715,41 +663,25 @@ function firstAt(requests: readonly Request[], ms: number): number {
   return low;
 }
 
-/** Each label's last attempt in the BEP file at `path`. */
-function bepAttempts(path: string): Map<string, BepAttempt> {
-  const attempts = new Map<string, BepAttempt>();
+/** Each label's timed attempts in the BEP file at `path`, in attempt order. */
+function bepAttempts(path: string): Map<string, BepAttempt[]> {
+  const attempts = new Map<string, BepAttempt[]>();
   if (!existsSync(path)) return attempts;
-  readFileSync(path, "utf8")
-    .split("\n")
-    .forEach((line, index) => {
-      if (line === "") return;
-      let event: unknown;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        throw new Stop(`${path}: line ${index + 1} is no JSON`);
-      }
-      const id = field(field(event, "id"), "testResult");
-      const result = field(event, "testResult");
-      const label = field(id, "label");
-      if (typeof label !== "string" || result === undefined) return;
-      const attempt = Number(field(id, "attempt") ?? 1);
-      const start = field(result, "testAttemptStart");
-      const duration = field(result, "testAttemptDuration");
-      const startMs =
-        typeof start === "string"
-          ? epochMs(start)
-          : Number(field(result, "testAttemptStartMillisEpoch"));
-      const durationMs =
-        typeof duration === "string" && duration.endsWith("s")
-          ? Number(duration.slice(0, -1)) * 1000
-          : Number(field(result, "testAttemptDurationMillis"));
-      if (!Number.isFinite(startMs) || !Number.isFinite(durationMs)) return;
-      const known = attempts.get(canonicalLabel(label));
-      if (known === undefined || attempt >= known.attempt) {
-        attempts.set(canonicalLabel(label), { attempt, durationMs, startMs });
-      }
-    });
+  let bep: Bep;
+  try {
+    bep = readBep(readFileSync(path, "utf8"), path);
+  } catch (error) {
+    throw new Stop(messageOf(error));
+  }
+  for (const { attempt, cached, durationMs, label, startMs } of bep.attempts) {
+    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs)) continue;
+    attempts.set(
+      label,
+      [...(attempts.get(label) ?? []), { attempt, cached, durationMs, startMs }].sort(
+        (a, b) => a.attempt - b.attempt
+      )
+    );
+  }
   return attempts;
 }
 
@@ -957,25 +889,31 @@ function readRecords(
 }
 
 /** Each attempt of the run, placed in its target: the report's by the blob report that holds it,
- *  or by the population without records; the blob reports' own without a report. */
+ *  or by the population without records; the blob reports' own without a report. `missing` counts
+ *  the rows of the records' blob reports that the report lacks: a report merged from fewer blob
+ *  reports than the run left, whose row-seconds are too low, so the figures read from it are not
+ *  the run's. */
 function placeAttempts(
   options: Options,
   population: readonly PopulationTarget[] | undefined,
   haveRecords: boolean,
   blobAttempts: readonly BlobAttempt[],
   findings: Findings
-): Placed[] {
+): { placed: Placed[]; missing: number } {
   const quoted = (identities: Iterable<string>): string =>
     [...identities]
       .sort()
       .map((identity) => JSON.stringify(identity))
       .join(", ");
   if (options.report === undefined) {
-    return blobAttempts.map((attempt) => ({
-      attempt,
-      candidates: [attempt.record.label],
-      target: attempt.record.label,
-    }));
+    return {
+      missing: 0,
+      placed: blobAttempts.map((attempt) => ({
+        attempt,
+        candidates: [attempt.record.label],
+        target: attempt.record.label,
+      })),
+    };
   }
   const attempts = reportAttempts(options.report);
   if (haveRecords) {
@@ -995,10 +933,11 @@ function placeAttempts(
     const left = new Set([...index.values()].map((attempt) => attempt.identity));
     if (left.size > 0) {
       findings.note(
-        `${plural(left.size, "row")} of the records' blob reports are in no row of the report: ${quoted(left)}`
+        `UNKNOWN: ${plural(left.size, "row")} of the records' blob reports ${left.size === 1 ? "is" : "are"} in no row of the report, so the report holds less than the run ran: ${quoted(left)}`,
+        true
       );
     }
-    return placed;
+    return { missing: left.size, placed };
   }
   const holders = new Map<string, string[]>();
   for (const target of population ?? []) {
@@ -1034,7 +973,7 @@ function placeAttempts(
       );
     }
   }
-  return placed;
+  return { missing: 0, placed };
 }
 
 /** Names each row the population does not place, and each population target with no result. */
@@ -1120,32 +1059,40 @@ function groupRows(rows: readonly Row[], name: (row: Row) => string): Group[] {
     .sort((a, b) => b.ms - a.ms || a.key.localeCompare(b.key));
 }
 
-/** Each record's target time: its last BEP attempt, its first row that ran, and the time it ran
- *  no row. */
+/** Each record's target time: its BEP attempts, the last one's first row that ran, and the time
+ *  the last one ran no row. A result a cache served has no time of this run's: its start is this
+ *  run's and its duration and rows the stored run's, so its timing is UNKNOWN. */
 function targetTimings(
   records: ReadonlyMap<string, TargetRecord>,
   blobAttempts: readonly BlobAttempt[],
   stackOf: Figures["stackOf"],
   findings: Findings
 ): Timing[] {
-  const beps = new Map<string, Map<string, BepAttempt>>();
+  const beps = new Map<string, Map<string, BepAttempt[]>>();
   return [...records.values()]
     .sort((a, b) => a.label.localeCompare(b.label))
     .map((record) => {
       const bep = beps.get(record.bep) ?? bepAttempts(record.bep);
       beps.set(record.bep, bep);
-      const run = bep.get(record.label);
-      if (run === undefined) {
+      const attempts = bep.get(record.label) ?? [];
+      const last = attempts.at(-1);
+      if (last === undefined) {
         findings.note(
           `UNKNOWN: ${record.bep} holds no test result of ${record.label}, so its run time is not known`
         );
+      } else if (last.cached) {
+        findings.note(
+          `UNKNOWN: ${record.label}'s test result in ${record.bep} came from a cache, so its run time and its first row's start are a stored run's, not this run's`
+        );
       }
+      const run = last?.cached === false ? last : undefined;
       const ran = blobAttempts.filter(
         (attempt) => attempt.record === record && attempt.status !== "skipped"
       );
       const first =
         ran.length === 0 ? undefined : Math.min(...ran.map((attempt) => attempt.startMs));
       return {
+        attempts: run === undefined ? [] : attempts,
         durationMs: run?.durationMs,
         firstRowMs: run === undefined || first === undefined ? undefined : first - run.startMs,
         label: record.label,
@@ -1157,7 +1104,7 @@ function targetTimings(
 }
 
 /** `setup.py`'s seed measures and `prof.py`'s requests within each row, over the records' attempts
- *  of 500 ms or more that were not skipped. */
+ *  that were not skipped, however short: a budget that skipped fast rows would pass on their seeds. */
 function seedMeasures(
   blobAttempts: readonly BlobAttempt[],
   placed: readonly Placed[],
@@ -1171,7 +1118,7 @@ function seedMeasures(
     { target: string; worker: number; path: string; why: "missing" | "empty"; rows: number }
   >();
   const rows = blobAttempts
-    .filter((attempt) => attempt.status !== "skipped" && attempt.durationMs >= SEED_ROW_MIN_MS)
+    .filter((attempt) => attempt.status !== "skipped")
     .sort(
       (a, b) =>
         a.record.label.localeCompare(b.record.label) ||
@@ -1252,7 +1199,10 @@ function seedMeasures(
       spec: row.attempt.spec,
     };
     groups.set(key, entry);
-    entry.rows.push(row);
+    // A retried row's attempts share their seed calls and first page: the row is one row of its
+    // group, never a duplicate of itself.
+    if (!entry.rows.some((other) => other.attempt.identity === row.attempt.identity))
+      entry.rows.push(row);
   }
   const duplicates = [...groups.values()]
     .filter((entry) => entry.rows.length > 1)
@@ -1264,21 +1214,21 @@ function seedMeasures(
     );
   if (rows.length === 0 || known.length === 0) findings.incomplete = true;
   return {
-    duplicateRows: sum(duplicates.map((entry) => entry.rows.length)),
+    duplicateRows: distinctRows(duplicates.flatMap((entry) => entry.rows)),
     duplicates,
     known,
     phaseMs: sum(rows.map((row) => row.seedPhaseMs)),
     phaseUnknown: reportGiven
-      ? placed.filter(
-          ({ attempt, target }) =>
-            target === undefined &&
-            attempt.status !== "skipped" &&
-            attempt.durationMs >= SEED_ROW_MIN_MS
-        ).length
+      ? placed.filter(({ attempt, target }) => target === undefined && attempt.status !== "skipped")
+          .length
       : 0,
     rows,
   };
 }
+
+/** How many rows `attempts` are attempts of: a retried row is one row. */
+const distinctRows = (attempts: readonly SeedRow[]): number =>
+  new Set(attempts.map((row) => row.attempt.identity)).size;
 
 const seedCount = (row: SeedRow): number | undefined =>
   row.seed === undefined ? undefined : sum([...row.seed.values()]);
@@ -1302,6 +1252,12 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
   const { rows, totalMs, seed } = figures;
   const timing = figures.timing ?? [];
   const known = rows.length > 0;
+  // A report that lacks rows the run's blob reports hold gives too few row-seconds, so a figure
+  // over them is not met, and a share over them is not passed either.
+  const lacking =
+    figures.missingRows > 0
+      ? `the report lacks ${plural(figures.missingRows, "row")} the records' blob reports hold`
+      : undefined;
   const budgets: Budget[] = [];
   const say = (name: string): string => options.spelled[name] ?? "";
   if (options.budget !== undefined) {
@@ -1314,7 +1270,11 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
         known && totalMs > options.budget * 1000
           ? [`${head} passed, ${seconds(totalMs)} row-seconds is over ${limit}`]
           : undefined,
-        known ? undefined : `${head} UNKNOWN, no row-seconds were read`,
+        !known
+          ? `${head} UNKNOWN, no row-seconds were read`
+          : lacking === undefined
+            ? undefined
+            : `${head} UNKNOWN, ${seconds(totalMs)} row-seconds were read, and ${lacking}`,
         `${head} met, ${seconds(totalMs)} row-seconds`
       )
     );
@@ -1337,7 +1297,9 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
           ? `${head} UNKNOWN, no row-seconds were read`
           : stackless > 0
             ? `${head} UNKNOWN, ${figure}, but ${plural(stackless, "row")} of chromium or iphone ${stackless === 1 ? "has" : "have"} no known stack`
-            : undefined,
+            : lacking === undefined
+              ? undefined
+              : `${head} UNKNOWN, ${figure}, and ${lacking}`,
         `${head} met, ${figure}`
       )
     );
@@ -1347,17 +1309,25 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
     const head = `budget --target-max ${limit}:`;
     const most = options.targetMax * 1000;
     const unknown = timing.filter((t) => t.durationMs === undefined).map((t) => t.label);
+    // Every attempt of a target, not only the last: a fast retry does not hide a slow attempt.
+    const longest = Math.max(...timing.flatMap((t) => t.attempts.map((a) => a.durationMs)));
     budgets.push(
       verdict(
         "--target-max",
         limit,
-        timing
-          .filter((t) => t.durationMs !== undefined && t.durationMs > most)
-          .map((t) => `${head} passed by ${t.label}, which ran ${seconds(t.durationMs ?? 0)} s`),
+        timing.flatMap((t) =>
+          t.attempts
+            .filter((a) => a.durationMs > most)
+            .map((a) =>
+              t.attempts.length === 1
+                ? `${head} passed by ${t.label}, which ran ${seconds(a.durationMs)} s`
+                : `${head} passed by ${t.label}, whose attempt ${a.attempt} of ${t.attempts.length} ran ${seconds(a.durationMs)} s`
+            )
+        ),
         unknown.length > 0 || timing.length === 0
           ? `${head} UNKNOWN, no target read ran over ${limit} s, but the run time of ${unknown.join(", ") || "every target"} is not known`
           : undefined,
-        `${head} met, the longest target ran ${seconds(Math.max(...timing.map((t) => t.durationMs ?? 0)))} s`
+        `${head} met, the longest target ran ${seconds(longest)} s`
       )
     );
   }
@@ -1404,12 +1374,14 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
       verdict(
         "--overhead",
         limit,
-        known && share > options.overhead
+        known && lacking === undefined && share > options.overhead
           ? [`${head} passed, time outside rows is ${percent(share)} of row-seconds`]
           : undefined,
         !known || unknown.length > 0 || timing.length === 0
           ? `${head} UNKNOWN, the time outside rows of ${unknown.join(", ") || "every target"} or the row-seconds are not known`
-          : undefined,
+          : lacking === undefined
+            ? undefined
+            : `${head} UNKNOWN, time outside rows is ${percent(share)} of the row-seconds read, and ${lacking}`,
         `${head} met, time outside rows is ${percent(share)} of row-seconds`
       )
     );
@@ -1422,12 +1394,14 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
       verdict(
         "--seed-share",
         limit,
-        known && share > options.seedShare
+        known && lacking === undefined && share > options.seedShare
           ? [`${head} passed, the seed phase is ${percent(share)} of row-seconds`]
           : undefined,
         !known || seed.phaseUnknown > 0 || seed.rows.length === 0
           ? `${head} UNKNOWN, the seed phase of ${plural(seed.phaseUnknown, "row")} no blob report holds, or the row-seconds, are not known`
-          : undefined,
+          : lacking === undefined
+            ? undefined
+            : `${head} UNKNOWN, the seed phase is ${percent(share)} of the row-seconds read, and ${lacking}`,
         `${head} met, the seed phase is ${percent(share)} of row-seconds`
       )
     );
@@ -1442,7 +1416,7 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
         (a, b) => (seedCount(b) ?? 0) - (seedCount(a) ?? 0) || a.attempt.startMs - b.attempt.startMs
       );
     const worst = over[0];
-    const unknown = seed.rows.length - seed.known.length;
+    const unknown = distinctRows(seed.rows.filter((row) => row.seed === undefined));
     budgets.push(
       verdict(
         "--seed-requests",
@@ -1450,7 +1424,7 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
         worst === undefined
           ? undefined
           : [
-              `${head} passed by ${plural(over.length, "row")}; the most, ${seedCount(worst)}, by ${JSON.stringify(worst.attempt.identity)} (retry ${worst.attempt.retry})`,
+              `${head} passed by ${plural(distinctRows(over), "row")}; the most, ${seedCount(worst)}, by ${JSON.stringify(worst.attempt.identity)} (retry ${worst.attempt.retry})`,
             ],
         unknown > 0 || seed.known.length === 0
           ? `${head} UNKNOWN, no row read is over it, but the seed calls of ${plural(unknown, "row")} are not known`
@@ -1461,7 +1435,7 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
   }
   if (options.noDuplicateSeeds && seed !== undefined) {
     const head = "budget --no-duplicate-seeds:";
-    const unknown = seed.rows.length - seed.known.length;
+    const unknown = distinctRows(seed.rows.filter((row) => row.seed === undefined));
     const many = seed.duplicateRows === 1 ? "is" : "are";
     budgets.push(
       verdict(
@@ -1521,13 +1495,13 @@ function textLines(figures: Figures): string[] {
   if (seed !== undefined) {
     lines.push(
       seed.rows.length === 0
-        ? `seed phase: UNKNOWN, the records hold no attempt of ${SEED_ROW_MIN_MS} ms or more`
-        : `seed phase: ${seconds(seed.phaseMs)} s, ${share(seed.phaseMs)} of row-seconds, over ${plural(seed.rows.length, "row")} of ${SEED_ROW_MIN_MS} ms or more`
+        ? "seed phase: UNKNOWN, the records hold no attempt that was not skipped"
+        : `seed phase: ${seconds(seed.phaseMs)} s, ${share(seed.phaseMs)} of row-seconds, over ${plural(distinctRows(seed.rows), "row")}`
     );
     lines.push(
       seed.known.length === 0
         ? "duplicate seed groups: UNKNOWN, the seed calls of no row are known"
-        : `duplicate seed groups: ${seed.duplicateRows.toLocaleString("en-US")} of ${plural(seed.known.length, "row")} whose seed calls are known`
+        : `duplicate seed groups: ${seed.duplicateRows.toLocaleString("en-US")} of ${plural(distinctRows(seed.known), "row")} whose seed calls are known`
     );
     for (const entry of seed.duplicates) {
       const calls = [...entry.seed].map(([route, count]) => `${route} x${count}`).join(", ");
@@ -1620,9 +1594,9 @@ function jsonDocument(
                 seedCalls: Object.fromEntries(entry.seed),
                 spec: entry.spec,
               })),
-              known: seed.known.length,
+              known: distinctRows(seed.known),
               phaseSeconds: seed.phaseMs / 1000,
-              rows: seed.rows.length,
+              rows: distinctRows(seed.rows),
               share: known ? seed.phaseMs / totalMs : null,
             },
       timing:
@@ -1647,8 +1621,12 @@ function jsonDocument(
 
 function measure(options: Options, output: Output): number {
   const findings = new Findings();
-  const population =
-    options.population === undefined ? undefined : readPopulation(options.population);
+  let population: PopulationTarget[] | undefined;
+  try {
+    population = options.population === undefined ? undefined : readPopulation(options.population);
+  } catch (error) {
+    throw new Stop(messageOf(error));
+  }
   const stacks = new Map((population ?? []).map((target) => [target.label, target.stack]));
   const stackOf = (label: string | undefined): Stack | undefined =>
     label === undefined ? undefined : stacks.get(label);
@@ -1669,7 +1647,13 @@ function measure(options: Options, output: Output): number {
     for (const zip of zips) blobAttempts.push(...readBlob(join(dir, zip), record));
   }
 
-  const placed = placeAttempts(options, population, haveRecords, blobAttempts, findings);
+  const { placed, missing } = placeAttempts(
+    options,
+    population,
+    haveRecords,
+    blobAttempts,
+    findings
+  );
   checkPopulation(population, placed, haveRecords, findings);
   const rows = countRows(placed, stackOf);
   if (rows.length === 0) {
@@ -1682,6 +1666,7 @@ function measure(options: Options, output: Output): number {
     bySpec: groupRows(rows, (row) => row.spec),
     byStack: groupRows(rows, (row) => row.stack ?? "UNKNOWN"),
     byTarget: groupRows(rows, (row) => row.target ?? "UNKNOWN"),
+    missingRows: missing,
     rows,
     seed:
       options.requests === undefined
