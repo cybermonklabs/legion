@@ -145,6 +145,7 @@
   },
   "project": "ACME",
   "rank": "U",
+  "rank_revision": 0,
   "referenced_by_count": 3,
   "repo": null,
   "resolved_priority": null,

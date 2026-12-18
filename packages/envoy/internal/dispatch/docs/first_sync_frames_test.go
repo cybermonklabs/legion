@@ -434,6 +434,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			clients := len(room.StateVector())
 			return clients, clients > rung.clients
 		})
+		// The room's state vector holds the chain before its update observer has counted it for
+		// the store (ygo fires observers once the commit has released the document). Delivering
+		// the room's update log counts every update committed by now, and asks the room for no
+		// answer, whose readiness work is what this row counts.
+		service.observeRoomDoc(rung.room, service.srv.GetDoc(rung.room))
 		testwait.Until(t, "the room to have stored what the chain wrote", func() (bool, bool) {
 			pending := service.hasPendingUpdates(rung.room) || service.hasDurableAppend(rung.room)
 			return pending, !pending
