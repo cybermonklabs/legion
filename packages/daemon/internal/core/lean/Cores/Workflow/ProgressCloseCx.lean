@@ -377,7 +377,7 @@ theorem cx_ownAttestationStale :
   have hc : closeFact step selfStale 300 [] = selfStale := by decide +kernel
   rw [hc]
   refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨staleSelf, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
+    by decide +kernel, ?_⟩
   exact not_progressing_of (t := staleSelf) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
@@ -446,7 +446,7 @@ theorem cx_ownAttestationStale_gate :
       ¬ Progressing (fun _ => True) (closeFact step gateDeadlock 300 []) := by
   rw [gateDeadlock_close]
   refine ⟨by inv_dec gateRank, by inv_dec gateRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨gateMerge "h1", by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
+    by decide +kernel, ?_⟩
   exact not_progressing_of (t := gateMerge "h1") (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (gate_no_moves _).2
 

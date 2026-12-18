@@ -201,25 +201,149 @@ theorem attesterInput_task {S : State} (hI : Inv S) {v : Task} (hv : v ∈ S.tas
   · rw [List.mem_singleton.mp h]; exact ⟨v, hv, rfl⟩
   · obtain ⟨w, hw, hid, -⟩ := implInput_task hI h; exact ⟨w, hw, hid⟩
 
+/-- A loop whose every step from an unanswered state yields an unanswered state answers nothing. -/
+theorem forIn_none_fst {α β γ : Type} (l : List α) (p0 : γ) (f : α → Option β × γ → Id (ForInStep (Option β × γ)))
+    (hf : ∀ x ∈ l, ∀ c, ∃ c', f x (none, c) = pure (ForInStep.yield (none, c'))) :
+    (forIn l ((none : Option β), p0) f).fst = none := by
+  induction l generalizing p0 with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.forIn_cons]
+    obtain ⟨c', hc⟩ := hf x List.mem_cons_self p0
+    simp only [hc, pure_bind]
+    exact ih c' fun y hy c => hf y (List.mem_cons_of_mem _ hy) c
+
+/-- The same, for a loop that counts its places from `k0 + 1`, one up at each step. -/
+theorem forIn_none_idx {α β : Type} (l : List α) (k0 : Nat)
+    (f : α → Option β × Int64 → Id (ForInStep (Option β × Int64)))
+    (hf : ∀ j < l.length, ∀ x ∈ l,
+      f x (none, Int64.ofNat (k0 + j + 1)) = pure (ForInStep.yield (none, Int64.ofNat (k0 + j + 1) + 1))) :
+    (forIn l ((none : Option β), Int64.ofNat (k0 + 1)) f).fst = none := by
+  induction l generalizing k0 with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.forIn_cons]
+    have h0 := hf 0 (by simp) x List.mem_cons_self
+    simp only [Nat.add_zero] at h0
+    simp only [h0, pure_bind]
+    have e : Int64.ofNat (k0 + 1) + 1 = Int64.ofNat (k0 + 1 + 1) := by rw [Int64.ofNat_add (k0 + 1) 1]; rfl
+    rw [e]
+    refine ih (k0 + 1) fun j hj y hy => ?_
+    have := hf (j + 1) (by simp; omega) y (List.mem_cons_of_mem _ hy)
+    rw [show k0 + (j + 1) + 1 = k0 + 1 + j + 1 by omega] at this
+    exact this
+
+/-- The same, from place 1. -/
+theorem forIn_none_one {α β : Type} (l : List α) (f : α → Option β × Int64 → Id (ForInStep (Option β × Int64)))
+    (hf : ∀ j < l.length, ∀ x ∈ l,
+      f x (none, Int64.ofNat (j + 1)) = pure (ForInStep.yield (none, Int64.ofNat (j + 1) + 1))) :
+    (forIn l ((none : Option β), (1 : Int64)) f).fst = none :=
+  forIn_none_idx l 0 f fun j hj x hx => by rw [Nat.zero_add]; exact hf j hj x hx
+
+theorem id_bind_eq {α β : Type} (m : Id α) (k : α → Id β) : (m >>= k) = k m := rfl
+
+/-- **What an attestation that does not cover names**: an attesting place of the task and an input its attestation
+there reads where `attesterCovered`'s check fails (`coverFails`). -/
+theorem attesterCovered_false {s : State} {t : Task} (h : attesterCovered s t = false) :
+    AtAttestedInput s t (fun p id => coverFails s t p id = true) := by
+  refine Classical.byContradiction fun hno => ?_
+  have H : ∀ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true →
+      ∀ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), coverFails s t (Int64.ofNat (k + 1)) id = false :=
+    fun k hk hp id hid => by
+      cases hc : coverFails s t (Int64.ofNat (k + 1)) id
+      · rfl
+      · exact absurd ⟨k, hk, hp, id, hid, hc⟩ hno
+  revert h
+  unfold attesterCovered
+  simp only [Id.run]
+  rw [id_bind_eq, forIn_none_one]
+  · simp
+  · intro j hj x _
+    by_cases hp : isStepPlace t (Int64.ofNat (j + 1)) = true
+    · simp only [hp, ↓reduceIte]
+      rw [id_bind_eq, forIn_none_fst]
+      intro id hid u
+      have := H j hj hp id hid
+      unfold coverFails at this
+      exact ⟨(), by simp only [this, Bool.false_eq_true, ↓reduceIte]⟩
+    · have hp' : isStepPlace t (Int64.ofNat (j + 1)) = false := by simpa using hp
+      simp only [hp', Bool.false_eq_true, ↓reduceIte]
+
+/-- An input of an attesting place is an input of the task's attestation. -/
+theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s t p) :
+    id ∈ attesterInputs s t := by
+  unfold attestedInputs at h
+  unfold attesterInputs
+  by_cases ha : s.attests = true
+  · by_cases hok : (stepAt t p).2 = true ∧ (stepAt t p).1.attests = true
+    · by_cases hi : implements t = true
+      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        split at h
+        · simp at h
+        · exact h
+      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        exact h
+    · exfalso
+      have : ((stepAt t p).2 = false ∨ (stepAt t p).1.attests = false) := by
+        by_cases h1 : (stepAt t p).2 = true
+        · exact Or.inr (by simpa using fun h2 => hok ⟨h1, h2⟩)
+        · exact Or.inl (by simpa using h1)
+      rcases this with h1 | h1 <;> simp [ha, h1] at h
+  · simp [ha] at h
+
+/-- A failed check whose input passed at a recorded head is stale evidence, or a verdict other than a pass at the
+input's current head. -/
+theorem stale_or_failAtHead {s : State} {t : Task} {p : Int64} {id : String} (hc : coverFails s t p id = true)
+    (hph : (taskOf s.tasks id).1.passedHead ≠ "") (hsp : id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true) :
+    EvidenceStale s t p id ∨ FailAtHead s t p id := by
+  unfold coverFails at hc
+  unfold EvidenceStale FailAtHead
+  generalize evidenceOf s.evidence id t.id p = e at hc ⊢
+  rcases e with ⟨a, ok⟩
+  cases ok
+  · exact Or.inl (Or.inl rfl)
+  · by_cases hs : a.sourceHead = (taskOf s.tasks id).1.passedHead
+    · by_cases hv : a.verdict = VerdictPass
+      · refine Or.inl (Or.inr (Or.inr ⟨hv, ?_⟩))
+        have hph' : ((taskOf s.tasks id).1.passedHead == "") = false := by simpa using hph
+        have hs' : (a.sourceHead != (taskOf s.tasks id).1.passedHead) = false := by simpa using hs
+        have hv' : (a.verdict != VerdictPass) = false := by simpa using hv
+        have hid' : (id != t.id && !stepsPassed (taskOf s.tasks id).1) = false := by
+          by_cases hid : id = t.id
+          · simp [hid]
+          · simp [hsp hid]
+        simp only [Bool.not_true, Bool.false_or, hph', hid', hs', hv', Bool.or_false] at hc
+        simpa using hc
+      · exact Or.inr ⟨rfl, hs, hv⟩
+    · exact Or.inl (Or.inr (Or.inl hs))
+
 /-- Outside the findings, an open attesting task whose own attestation does not cover reads an input of another task
-that has not passed. -/
+that has not passed: an input that passed at a recorded head with no cover is stale evidence (`OwnAttestationStale`)
+or a verdict other than a pass at its current head (`FailedAtHead`). -/
 theorem uncovered_input {S : State} (hI : Inv S) (hX : Excluded S) {v : Task} (hv : OpenAttesting S v)
     (hcov : attesterCovered S v = false) :
     ∃ w ∈ S.tasks, w.id ∈ attesterInputs S v ∧ w.id ≠ v.id ∧ stepsPassed w = false := by
   have hN := nodup_of_inv hI
-  refine Classical.byContradiction fun hno => hX.ownAttestationStale ⟨v, hv, hcov, fun id hid => ?_⟩
-  obtain ⟨w, hw, rfl⟩ := attesterInput_task hI hv.1 hid
-  rw [taskOf_mem hN hw]
-  refine ⟨fun h0 => ?_, fun hne => ?_⟩
-  · by_cases hsp : stepsPassed w = true
-    · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inl hsp⟩) h0
-    · by_cases hidv : w.id = v.id
-      · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inr hidv⟩) h0
-      · exact hno ⟨w, hw, hid, hidv, by simpa using hsp⟩
-  · show stepsPassed w = true
-    cases hsp : stepsPassed w
-    · exact absurd ⟨w, hw, hid, hne, hsp⟩ hno
-    · rfl
+  refine Classical.byContradiction fun hno => ?_
+  have hH : InputsHeaded S v := by
+    intro id hid
+    obtain ⟨w, hw, rfl⟩ := attesterInput_task hI hv.1 hid
+    rw [taskOf_mem hN hw]
+    refine ⟨fun h0 => ?_, fun hne => ?_⟩
+    · by_cases hsp : stepsPassed w = true
+      · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inl hsp⟩) h0
+      · by_cases hidv : w.id = v.id
+        · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inr hidv⟩) h0
+        · exact hno ⟨w, hw, hid, hidv, by simpa using hsp⟩
+    · show stepsPassed w = true
+      cases hsp : stepsPassed w
+      · exact absurd ⟨w, hw, hid, hne, hsp⟩ hno
+      · rfl
+  obtain ⟨k, hk, hp, id, hid, hc⟩ := attesterCovered_false hcov
+  obtain ⟨hph, hsp⟩ := hH id (attestedInputs_sub hid)
+  rcases stale_or_failAtHead hc hph hsp with h | h
+  · exact hX.ownAttestationStale ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
+  · exact hX.failedAtHead ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
 
 /-! ## The attesting tasks the close leaves -/
 

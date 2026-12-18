@@ -93,16 +93,71 @@ def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true
 
-/-- **Finding (an attestation that went stale).** An open attesting task whose own attestation does not cover the
-inputs it reads, though each of them passed at a recorded head (`InputsHeaded`): its evidence is of another head, of
-another verdict, or missing. No pass of the settle runs its attesting step again: the finish and the gate wait for its
-coverage, `returnLacking` reads only its own head's read. An instance is the merge task at its gate whose review read
-an input that passed again since, while the merge task's join already reads the input's new head: the gate waits for
-that input to be done, and the input's finish waits for the merge task's coverage (`ProgressCloseCx.lean`,
-`cx_ownAttestationStale_gate`; where the join still reads the old head, the settle rejoins the merge task,
-`gate_stale_control`). -/
+/-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean:637-641`):
+true where it fails. -/
+def coverFails (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
+  !(evidenceOf s.evidence id t.id p).2 || (taskOf s.tasks id).1.passedHead == "" ||
+    id != t.id && !stepsPassed (taskOf s.tasks id).1 ||
+    (evidenceOf s.evidence id t.id p).1.sourceHead != (taskOf s.tasks id).1.passedHead ||
+    (evidenceOf s.evidence id t.id p).1.verdict != VerdictPass ||
+    (evidenceOf s.evidence id t.id p).1.readHead == ""
+
+/-- `t`'s own evidence for the input `id` at the place `p` is stale: missing, of another source head than the input's
+current passed head, or a pass that records no read head. -/
+def EvidenceStale (s : State) (t : Task) (p : Int64) (id : String) : Prop :=
+  (evidenceOf s.evidence id t.id p).2 = false ∨
+    (evidenceOf s.evidence id t.id p).1.sourceHead ≠ (taskOf s.tasks id).1.passedHead ∨
+    (evidenceOf s.evidence id t.id p).1.verdict = VerdictPass ∧ (evidenceOf s.evidence id t.id p).1.readHead = ""
+
+/-- `t`'s own evidence for the input `id` at the place `p` is a verdict other than a pass, at the input's current
+passed head. -/
+def FailAtHead (s : State) (t : Task) (p : Int64) (id : String) : Prop :=
+  (evidenceOf s.evidence id t.id p).2 = true ∧
+    (evidenceOf s.evidence id t.id p).1.sourceHead = (taskOf s.tasks id).1.passedHead ∧
+    (evidenceOf s.evidence id t.id p).1.verdict ≠ VerdictPass
+
+/-- `R` holds at an attesting place of `t` (a step place of its line, `isStepPlace`) and an input its attestation
+there reads (`attestedInputs`): the pairs `attesterCovered` checks. -/
+def AtAttestedInput (s : State) (t : Task) (R : Int64 → String → Prop) : Prop :=
+  ∃ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true ∧
+    ∃ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), R (Int64.ofNat (k + 1)) id
+
+/-- **Finding (an attestation that went stale).** An open attesting task, each input its attestation reads passed at a
+recorded head (`InputsHeaded`), whose own evidence for one of them is stale (`EvidenceStale`): missing, of another
+source head than the input's current passed head, or a pass with no read head. No pass of the settle runs its
+attesting step again: the finish and the gate wait for its coverage, `returnLacking` reads only its own head's read.
+An instance is the merge task at its gate whose review read an input that passed again since, while the merge task's
+join already reads the input's new head: the gate waits for that input to be done, and the input's finish waits for
+the merge task's coverage (`ProgressCloseCx.lean`, `cx_ownAttestationStale_gate`; where the join still reads the old
+head, the settle rejoins the merge task, `gate_stale_control`). A verdict other than a pass at the input's current
+head is not stale: that is `FailedAtHead`. -/
 def OwnAttestationStale (s : State) : Prop :=
-  ∃ t, OpenAttesting s t ∧ attesterCovered s t = false ∧ InputsHeaded s t
+  ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ AtAttestedInput s t (EvidenceStale s t)
+
+/-- **Finding (an attester failed the input's current work, and nothing moves).** An open attesting task, each input
+its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is a verdict other
+than a pass at that input's current passed head (`FailAtHead`). Its coverage needs a pass there, which only its
+attesting step run again can write; the settle runs it again only by a rejoin, which needs its own row rejected or its
+join stale (`Step.lean:461-477`), and a review approved at its head moves it on instead. Where the input is finished
+(on main by its own pull request), nothing returns it (row 8's state, `ProgressCloseCx3.cx_failedAtHead_finished`);
+where it is open, its finish waits for the attester's coverage while the attester's gate waits for it
+(`cx_failedAtHead_open`). The copy reaches both after a failure the settle does not rejoin: a mixed failure (one input
+on main, one not), a review decision written back to approved, and the returned input passing again at the same
+head. -/
+def FailedAtHead (s : State) : Prop :=
+  ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ AtAttestedInput s t (FailAtHead s t)
+
+instance (s : State) (t : Task) : Decidable (OpenAttesting s t) := by unfold OpenAttesting; infer_instance
+instance (s : State) (t : Task) : Decidable (InputsHeaded s t) := by unfold InputsHeaded; infer_instance
+instance (s : State) (t : Task) (p : Int64) (id : String) : Decidable (EvidenceStale s t p id) := by
+  unfold EvidenceStale; infer_instance
+instance (s : State) (t : Task) (p : Int64) (id : String) : Decidable (FailAtHead s t p id) := by
+  unfold FailAtHead; infer_instance
+instance (s : State) (t : Task) (R : Int64 → String → Prop) [∀ p id, Decidable (R p id)] :
+    Decidable (AtAttestedInput s t R) := by
+  unfold AtAttestedInput; infer_instance
+instance (s : State) : Decidable (OwnAttestationStale s) := by unfold OwnAttestationStale; infer_instance
+instance (s : State) : Decidable (FailedAtHead s) := by unfold FailedAtHead; infer_instance
 
 /-- **Finding (a finish the settle owes).** An open passed task meets every condition of `finishAttested` on the state
 the close leaves. The settle finishes first (`settleAttestations` calls `finishAttested` before its moves,
@@ -177,12 +232,13 @@ def HeadsRecorded (s : State) : Prop :=
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
-next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` build each). -/
+next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, `ProgressCloseCx3.lean` build each). -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   ownAttestationStale : ¬ OwnAttestationStale s
+  failedAtHead : ¬ FailedAtHead s
   finishOwed : ¬ FinishOwed s
   staleJoinUnrejoined : ¬ StaleJoinUnrejoined s
   missingAttestationHead : ¬ MissingAttestationHead s
