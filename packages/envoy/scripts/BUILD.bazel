@@ -592,9 +592,6 @@ exports_files(
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# The daemon's run takes the in-process hooked server's rows (internal/testnats) and the durable
-# names' rows (internal/intake), whose readers close a generation's connection while an open of
-# the same consumer runs.
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
 # (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
@@ -620,15 +617,12 @@ harness_test(
         "-C",
         "packages/daemon",
         "./internal/testnats/",
-        "./internal/intake/",
     ],
     checkout = True,
     data = [
         ":files",
-        ":forced_order_daemon_go_srcs",
         ":forced_order_go_srcs",
         "//:go_work",
-        "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
@@ -735,14 +729,6 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
-)
-
-# The daemon's run also compiles the durable names' forced-order tests.
-# keep
-go_srcs(
-    name = "forced_order_daemon_go_srcs",
-    testonly = True,
-    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local

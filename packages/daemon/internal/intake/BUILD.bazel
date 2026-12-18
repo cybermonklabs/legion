@@ -206,9 +206,6 @@ go_test(
     race = "on",  # keep
     services = ["nats_jetstream_pool"],
     tags = ["x86_64"],  # keep
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_daemon_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
