@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 func TestRemovalEventUsesTheWholeExactGroupTimeline(t *testing.T) {
