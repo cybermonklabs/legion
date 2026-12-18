@@ -33,6 +33,10 @@ import (
 type roomState struct {
 	mu        sync.Mutex
 	connected map[uint64]model.Actor
+	// writers is the ids in connected whose connection was admitted writable (authorize,
+	// schemaAdmission.writable). Only they can send the room an update, so only they are credited
+	// with one or pinned as its sender (connectedCreditLocked, soleWriter).
+	writers map[uint64]struct{}
 	// inflight is F (pending_authors.go): each browser edit's credit from the moment the room's
 	// update observer records it (creditContentChange) until the edit's append lands, keyed by its
 	// creditSeq. creditSeq is atomic so forkLive, which every document write calls, reads it for
@@ -242,6 +246,7 @@ func (s *Service) lockExistingState(room string) *roomState {
 func newRoomState() *roomState {
 	return &roomState{
 		connected:         make(map[uint64]model.Actor),
+		writers:           make(map[uint64]struct{}),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
@@ -397,6 +402,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	}
 	successor := newRoomState()
 	maps.Copy(successor.connected, state.connected)
+	maps.Copy(successor.writers, state.writers)
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
