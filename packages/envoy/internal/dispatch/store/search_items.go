@@ -141,6 +141,14 @@ type searchItemSource struct {
 // search_vector would then keep only the markdown's first half. A strict function is never handed
 // a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
 // the empty vector.
+//
+// The document source also reads an uploaded text file (INFRA-9261): an artifact of kind file
+// whose file_text row (migration 20261218080734) is in state text is a document item, its text the
+// file's name, its slug and its file text, and its vector search_vector over search_document_text
+// of the file text, the function and bound a document's markdown goes through
+// (artifact_versions_search). Its time is its version's. One source holds both, so the fill's
+// cursor keeps one kind (searchItemSourceOf). The kind = 'file' test stays though a file that
+// becomes a document loses its row: the release before this one does not delete it during a roll.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -157,15 +165,17 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "document",
 		selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, coalesce(d.created_at, fv.created_at), 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, f.text, '')),
+		       coalesce(d.search, search_vector('', search_document_text(coalesce(f.text, ''))), ''::tsvector)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-		filter: `a.kind = 'doc'`,
+		  left join document_search d on a.kind = 'doc' and d.artifact_id = a.id
+		  left join artifact_versions v on v.artifact_id = a.id and v.number = d.number
+		  left join file_text f on a.kind = 'file' and f.artifact_id = a.id and f.state = 'text'
+		  left join artifact_versions fv on fv.artifact_id = a.id and fv.number = f.number`,
+		filter: `(a.kind = 'doc' and d.artifact_id is not null or a.kind = 'file' and f.artifact_id is not null)`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
 	},

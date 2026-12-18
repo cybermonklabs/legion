@@ -10,10 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// fileTextExtractorInterval is how often the extractor claims the owed rows of file_text. A
-// second, as the search items worker's, so a version the release before this one inserted, which
-// writes no file text, has its text within about a second of its commit.
-const fileTextExtractorInterval = time.Second
+// fileTextExtractorInterval is how often the extractor claims the owed rows of file_text: a
+// quarter of the search items worker's second, so a version the release before this one inserted,
+// which writes no file text, reaches the search table within the extractor's quarter second and
+// the worker's second after it, under the 2 s at p95 every write is held to (INFRA-9261 R5;
+// TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency). At a second the two waits in a
+// row came to 1.95 s at p95. A claim that finds nothing owed reads the partial index
+// file_text_pending, which holds only the owed rows.
+const fileTextExtractorInterval = 250 * time.Millisecond
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
 // version of each file stored before migration 20261218080735, and each version the release

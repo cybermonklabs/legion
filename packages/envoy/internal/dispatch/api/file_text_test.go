@@ -102,12 +102,13 @@ func insertFileVersionAsThePreviousBuild(t *testing.T, database *store.Store, me
 	}
 }
 
-// TestSearchSkipsFilesThatAreNotText (the storage half of INFRA-9261's check c-not-text): a file
-// with a phrase and then, after byte 512, a NUL byte, and one with a phrase and a Latin-1 byte,
-// are each stored, their downloads answer the bytes uploaded, and their file text is not_text. A
-// 2 MiB text file's file text is its first 1 MiB, and that of a file whose character crosses the
-// 1 MiB point stops before that character. With every upload's bytes in its row, and beside a
-// file store.
+// TestSearchSkipsFilesThatAreNotText (INFRA-9261's check c-not-text): a file with a phrase and
+// then, after byte 512, a NUL byte, and one with a phrase and a Latin-1 byte, are each stored,
+// their downloads answer the bytes uploaded, their file text is not_text, and a search finds
+// neither by its phrase. A 2 MiB text file's file text is its first 1 MiB: a search finds it by a
+// word of that MiB and not by a word only after it. That of a file whose character crosses the 1
+// MiB point stops before that character, and a search finds it by no word after the point. With
+// every upload's bytes in its row, and beside a file store.
 func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 	t.Parallel()
 	firstMiB := strings.Repeat("a first MiB phrase ", filetext.TextLimit/19+1)[:filetext.TextLimit]
@@ -115,11 +116,13 @@ func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 		name, declared string
 		content        []byte
 		state, text    string
+		// found and missed are words a search finds the file by, and does not.
+		found, missed []string
 	}{
-		{"nul.log", "text/plain", []byte("a phrase before the NUL byte " + strings.Repeat("x", 600) + "\x00 and after it"), "not_text", ""},
-		{"latin1.txt", "text/plain", []byte("caf\xe9 au lait, a phrase in Latin-1\n"), "not_text", ""},
-		{"large.txt", "text/plain", []byte(firstMiB + strings.Repeat("a phrase only after the first MiB ", filetext.TextLimit/34)), "text", firstMiB},
-		{"crossing.txt", "application/octet-stream", []byte(firstMiB[:filetext.TextLimit-1] + "é crosses the point"), "text", firstMiB[:filetext.TextLimit-1]},
+		{"nul.log", "text/plain", []byte("a nulzebra phrase before the NUL byte " + strings.Repeat("x", 600) + "\x00 and after it"), "not_text", "", nil, []string{"nulzebra"}},
+		{"latin1.txt", "text/plain", []byte("caf\xe9 au lait, a latinquoll phrase in Latin-1\n"), "not_text", "", nil, []string{"latinquoll"}},
+		{"large.txt", "text/plain", []byte(firstMiB + strings.Repeat("an afterwombat phrase only after the first MiB ", filetext.TextLimit/46)), "text", firstMiB, []string{"first"}, []string{"afterwombat"}},
+		{"crossing.txt", "application/octet-stream", []byte(firstMiB[:filetext.TextLimit-1] + "é crossmarten past the point"), "text", firstMiB[:filetext.TextLimit-1], []string{"first"}, []string{"crossmarten"}},
 	}
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, _ *filestest.Memory) {
 		for _, file := range uploads {
@@ -130,6 +133,16 @@ func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 					t.Fatalf("download: status=%d with %d bytes, want 200 with the %d bytes uploaded", downloaded.Code, downloaded.Body.Len(), len(file.content))
 				}
 				requireFileTextState(t, database, file.name, artifactID, number, file.state, file.text)
+				for _, word := range file.found {
+					if _, ok := searchFileHit(t, handler, word, artifactID); !ok {
+						t.Errorf("a search for %s does not find %s", word, file.name)
+					}
+				}
+				for _, word := range file.missed {
+					if _, ok := searchFileHit(t, handler, word, artifactID); ok {
+						t.Errorf("a search for %s finds %s, whose file text does not hold it", word, file.name)
+					}
+				}
 			})
 		}
 	})
@@ -154,27 +167,38 @@ func (g *gatedFileStore) Get(ctx context.Context, sha string) (*files.Object, er
 	return g.Memory.Get(ctx, sha)
 }
 
-// TestSearchReadsTheLatestFileVersionOnly (the file_text half of INFRA-9261's check c-latest):
-// version 1 of data.txt holds phrase A and version 2 phrase B, and the file text follows each;
-// version 3 is binary, and the file text is not_text, holding neither phrase. An extractor that
-// claimed a version 2 the previous build inserted, and read its bytes, before an upload of a
-// binary version 3, then writes its result, and the file text is still version 3's not_text.
+// TestSearchReadsTheLatestFileVersionOnly (INFRA-9261's check c-latest): version 1 of data.txt
+// holds one word and version 2 another, and the file text and a search follow each; version 3 is
+// binary, its file text is not_text, and a search finds data.txt by neither word. An extractor
+// that claimed a version 2 the previous build inserted, and read its bytes, before an upload of a
+// binary version 3, then writes its result: the file text is still version 3's not_text, and a
+// search finds the file by no word of version 2.
 func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	t.Parallel()
 	gated := &gatedFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{}), release: make(chan struct{})}
 	handler, database, _ := newTestServer(t, testServerOptions{files: gated})
 	issue := fileIssue(t, handler)
 	binary := []byte("\x00\x01\x02 a binary version")
+	searchFinds := func(word, artifactID string, want bool) {
+		t.Helper()
+		if _, found := searchFileHit(t, handler, word, artifactID); found != want {
+			t.Errorf("a search for %s finds the file: %v, want %v", word, found, want)
+		}
+	}
 
-	data, _ := uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("phrase A of version one\n"))
-	requireFileTextState(t, database, "data.txt at version 1", data, 1, "text", "phrase A of version one\n")
-	uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("phrase B of version two\n"))
-	requireFileTextState(t, database, "data.txt at version 2", data, 2, "text", "phrase B of version two\n")
+	data, _ := uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("alphaquince of version one\n"))
+	requireFileTextState(t, database, "data.txt at version 1", data, 1, "text", "alphaquince of version one\n")
+	searchFinds("alphaquince", data, true)
+	uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte("betaquince of version two\n"))
+	requireFileTextState(t, database, "data.txt at version 2", data, 2, "text", "betaquince of version two\n")
+	searchFinds("betaquince", data, true)
+	searchFinds("alphaquince", data, false)
 	uploadFileVersion(t, handler, issue, "data.txt", "application/octet-stream", binary)
 	requireFileTextState(t, database, "data.txt at its binary version 3", data, 3, "not_text", "")
-
+	searchFinds("alphaquince", data, false)
+	searchFinds("betaquince", data, false)
 	raced, _ := uploadFileVersion(t, handler, issue, "raced.txt", "text/plain", []byte("phrase A of version one\n"))
-	insertFileVersionAsThePreviousBuild(t, database, gated.Memory, raced, 2, []byte("phrase B the previous build stored\n"))
+	insertFileVersionAsThePreviousBuild(t, database, gated.Memory, raced, 2, []byte("previousquince the previous build stored\n"))
 	requireFileTextState(t, database, "raced.txt at the previous build's version 2", raced, 2, "pending", "")
 	type batch struct {
 		claimed int
@@ -193,12 +217,14 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 		t.Fatalf("the extractor's batch = (%d, %v), want it to have claimed version 2", result.claimed, result.err)
 	}
 	requireFileTextState(t, database, "raced.txt after the extractor's late write of version 2", raced, 3, "not_text", "")
+	searchFinds("previousquince", raced, false)
 }
 
-// TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted: the worker the server
-// runs (RunFileTextExtractor) writes the text of a version the release before this one inserted,
-// which writes none, from its row and from the file store, with no search or other read asking
-// for it.
+// TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted (INFRA-9261's check
+// c-existing, through the server): the worker the server runs (RunFileTextExtractor) writes the
+// text of a version the release before this one inserted, which writes none, from its row and from
+// the file store, with no search or other read asking for it, and a search then finds the file by
+// a phrase of that version.
 func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *testing.T) {
 	t.Parallel()
 	for _, withStore := range []bool{false, true} {
@@ -230,6 +256,9 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 				return row, row.number == 2 && row.state == "text"
 			})
 			requireFileTextState(t, database, "the version the previous build inserted", file, 2, "text", phrase)
+			if _, ok := searchFileHit(t, handler, `"whose project label differs from its owner"`, file); !ok {
+				t.Error("a search for a phrase of the version the previous build inserted does not find the file")
+			}
 		})
 	}
 }
