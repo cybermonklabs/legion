@@ -1,7 +1,8 @@
 # The image of the Dispatch front door's tailscale container, which production runs
 # (packages/envoy/infra/README.md, "The front door"): upstream tailscale/tailscale v1.104.7 with
 # its tailscaled rebuilt from the same source plus serve-disable-compression.patch, and nothing
-# else changed.
+# else changed. .github/workflows/frontdoor-tailscale-image.yaml builds it and, on main, pushes
+# ghcr.io/cybermonklabs/legion/frontdoor-tailscale.
 #
 # Why the patch: Tailscale Serve's HTTP proxy (ipn/ipnlocal/serve.go, reverseProxy.getTransport)
 # leaves Go's transparent decompression on. For a client that sends no Accept-Encoding, the proxy
@@ -12,8 +13,9 @@
 # servetest/serve_test.go reads the representations through that proxy; it fails against the
 # unpatched source, and this build runs it against the patched one before it builds tailscaled.
 #
-# Rebuild it at each Tailscale upgrade until a Tailscale release carries the fix: move both FROMs'
-# upstream version, the servetest module's tailscale.com requirement and the stamps below together.
+# Rebuild it at each Tailscale upgrade until a Tailscale release carries the fix: move the last
+# FROM (and its .github/ci-images.yaml row), the servetest module's tailscale.com requirement,
+# GOTOOLCHAIN and the stamps below together.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 # The go directive of tailscale.com v1.104.7's go.mod; the golang image sets GOTOOLCHAIN=local,
