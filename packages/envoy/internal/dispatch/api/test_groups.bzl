@@ -1897,7 +1897,7 @@ GROUPS = [
         "TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs",
         "TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes",
         "TestARewordlessHandBackKeepsTheQuestionsRevision",
-        "TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit",
+        "TestARewriteCallsTheModelBeforeTheAgentAnswers",
         "TestARewriteOfADecisionBlockKeepsItsOptionLines",
         "TestARewriteOfADecisionBlockKeepsItsPicture",
         "TestARewriteOfADecisionBlockWritesANewVersionOfItsDocument",
