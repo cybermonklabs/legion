@@ -214,7 +214,7 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
     h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho hc he => ?_⟩
   obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho hc
   obtain rfl := halone u hu (hu'.trans he)
-  rcases hidle with hi | ⟨-, hj⟩
+  rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
   · exact absurd (hw.symm.trans hi.2) (by decide)
   · exact absurd (hw.symm.trans hj) (by decide)
 
