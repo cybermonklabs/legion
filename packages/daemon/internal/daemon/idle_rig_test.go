@@ -101,9 +101,8 @@ const idleRigOutboxSweep = time.Second
 //   - the scripted Oh My Pi: packages/daemon/internal/capabilities/image_test.go's fakeOmp, grown
 //     a registration, a role claim and a record of every delivery (idle_rig_agent_test.go);
 //   - Postgres through internal/testpg's database (isolatedOutboxPool) and NATS through
-//     internal/testnats. This pod has no Docker, so testnats serves the nats-server
-//     LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name rather than a container, which is
-//     what that package does when both are set;
+//     internal/testnats: a nats-server of its target's nats_jetstream_pool service, or, in a
+//     pod, the one LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name;
 //   - the real Envoy listener, built from packages/envoy/cmd/listener and run as its own process
 //     (idle_rig_listener_test.go).
 type idleWakeRig struct {
@@ -740,7 +739,9 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
 	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
-		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
+		ghrepo.Renames{}, nil, nil, opts.RoleApps, nil,
+		opts.Log)
+
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// liveRepo's owner, the rig's one.
@@ -792,8 +793,8 @@ func (r *idleWakeRig) toolsDir() string {
 // (appauth.GitIdentity).
 type idleRigAppTokens struct{ *workflowTokenRecorder }
 
-func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
+func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	if err != nil {
 		return lease, err
 	}
@@ -814,12 +815,12 @@ func (idleRigTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 // token for an hour.
 type idleRigBundleTokens struct{}
 
-func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_idle_rig", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	return t.Token(ctx, role, owner)
+func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner, []string{"legion"})
 }
 
 func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {

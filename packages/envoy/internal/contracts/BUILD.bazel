@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "contracts",
     srcs = [
+        "ci_lane.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -22,6 +23,7 @@ go_test(
     name = "contracts_test",
     srcs = [
         "approval_frame_test.go",
+        "ci_lane_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "generated_test.go",
@@ -39,7 +41,6 @@ go_test(
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     embed = [":contracts"],
-    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/testparallel"],
 )
 

@@ -805,7 +805,7 @@ func (w *Writer) RecordSuite(ctx context.Context, observation normalize.CIObserv
 // it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
 // record keeps for its context, and one the record's bounds refuse (write) change nothing. It
 // refuses, with an error, a status with no context or in a state other than success, failure and
-// error (normalize.TerminalStatusState): normalize.GithubStatusObservation maps no other, so a
+// error (normalize.TerminalStatusState): normalize.NormalizeStatusObservation maps no other, so a
 // caller that sends one has skipped that mapping.
 func (w *Writer) RecordStatus(ctx context.Context, observation normalize.StatusObservation) (bool, error) {
 	return w.store.recordStatus(ctx, observation)

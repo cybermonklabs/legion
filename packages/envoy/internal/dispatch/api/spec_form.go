@@ -34,13 +34,13 @@ import (
 // reads the list (lockSpecTerms), and two approvals under one root take turns. A move into a root
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
-// nothing: the read route (getArtifactSpecForm) and the restore of a reopen, of the repair pass
-// (prepareRestoration) and of a deleted document (restoreDocumentAsks), whose approval requests
-// openRestoredRequests judges, at the versions each names once a reopen ends, leaving a broken one
-// resolved rather than open it again (docs.WriteRestoredAsks, which only the restores call, writes
-// the others open). Every route that opens an approval request or
-// answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
-// the code to that census, and to NewSpecForm as the one setter of the gate.
+// nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
+// (prepareRestoration), whose approval requests openRestoredRequests judges, at the versions each
+// names once a reopen ends, leaving a broken one resolved rather than open it again
+// (docs.WriteRestoredAsks, which only that restore calls, writes the others open). Every route that
+// opens an approval request or answers one reaches one of these calls;
+// TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds the code to that census, and to
+// NewSpecForm as the one setter of the gate.
 //
 // One way past the gate stays open, and it is known: an approval given before the setting named
 // the root, or while the issue stood outside it, never passed the gate, and a reparent out of a

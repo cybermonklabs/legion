@@ -9,6 +9,7 @@ import {
   composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
+  PROGRAM_TEST,
   RIG_GH_TOKEN,
   runDaemonPane,
   workerPane,
@@ -78,8 +79,9 @@ const inherited = {
 // a builds Job does. Under 8 busy loops on 2 CPUs the first row took 381,115.42 ms on a cold cache
 // (builds Job d2-c9-pl, run 1, 2026-11-19; 5,313.71 ms warm in its run 2) and 592,009.53 ms with an
 // empty GOCACHE (builds Job d4-final2, 2026-11-20), the slowest, so the guard is twice that plus
-// 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
-// through the shared wait, so none sets a row guard for it.
+// 30 s. ci.yaml's test-x86_64 leg restores the go-daemon cache before //packages/pi-legion:bun_test
+// runs it, so CI runs it warm. No row waits through the shared wait, so none sets a row guard
+// for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
 
 test.skipIf(skip)(
@@ -395,11 +397,7 @@ test.skipIf(skip)(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
       },
       "test",
       ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "normalize",
     srcs = [
+        "ci_lane.go",
         "github_authority_event.go",
         "message_envelope.go",
         "normalize.go",
@@ -18,6 +19,7 @@ go_library(
 go_test(
     name = "normalize_test",
     srcs = [
+        "ci_lane_test.go",
         "ci_observations_test.go",
         "envelope_size_test.go",
         "export_test.go",
@@ -33,9 +35,9 @@ go_test(
         "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":normalize"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

@@ -11,7 +11,6 @@ import (
 	"go/types"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -559,14 +558,18 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // comments mark and none of the calls inside their helper, and it must find statements inside the
 // helper in each, or it read nothing.
 func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
+	t.Parallel()
 	t.Run("this package", func(t *testing.T) {
-		entries, err := os.ReadDir(".")
+		t.Parallel()
+		// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document
+		// of its package (bazel/go/defs.bzl, test_files).
+		names, err := filepath.Glob("*.go")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var files []string
-		for _, entry := range entries {
-			if name := entry.Name(); strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+		for _, name := range names {
+			if !strings.HasSuffix(name, "_test.go") {
 				files = append(files, name)
 			}
 		}
@@ -606,6 +609,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	// shape with the connection pgx.Connect answers, which must type-check, so the refusal is the
 	// Conn's and no fault of the shape.
 	t.Run("the connection cannot leave the package", func(t *testing.T) {
+		t.Parallel()
 		shapes := map[string]string{
 			"held as another package's interface": `conn, err := OPEN(ctx, dsn)
 	if err != nil {
@@ -630,7 +634,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	err = store.Transact(ctx, conn, func(context.Context, pgx.Tx) error { return nil })
 	return nil, err`,
 		}
-		const refusal = "does not implement store.TxPool (missing method BeginTx)"
+		const refusal = "does not implement an interface (missing method BeginTx)"
 		for _, name := range slices.Sorted(maps.Keys(shapes)) {
 			for _, opener := range []string{"pgx.Connect", "ompsessions.ConnectURL"} {
 				err := typeCheckSource(t, strings.Replace(outsider, "BODY", strings.ReplaceAll(shapes[name], "OPEN", opener), 1),
@@ -638,7 +642,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 				switch {
 				case opener == "pgx.Connect" && err != nil:
 					t.Errorf("control: %s, with pgx.Connect's connection, does not type-check: %v", name, err)
-				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), refusal)):
+				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), "*ompsessions.Conn does not implement ") || !strings.Contains(err.Error(), "(missing method BeginTx)")):
 					t.Errorf("%s, with ConnectURL's connection: the type check answered %v, want it refused: %s", name, err, refusal)
 				default:
 					t.Logf("%s, with %s's connection: %v", name, opener, err)
@@ -656,6 +660,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	}
 	for _, fixture := range fixtures {
 		t.Run("control "+filepath.Base(fixture), func(t *testing.T) {
+			t.Parallel()
 			fset, parsed, info, pkg := typeCheck(t, "fixture", []string{fixture},
 				"github.com/jackc/pgx/v5/pgxpool", "database/sql", "github.com/sjawhar/legion/daemon/internal/store")
 			if helperOf(pkg) == nil {

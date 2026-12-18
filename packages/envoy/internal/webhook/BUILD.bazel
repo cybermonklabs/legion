@@ -4,6 +4,7 @@ go_library(
     name = "webhook",
     srcs = [
         "budget.go",
+        "ci_lane.go",
         "config.go",
         "github.go",
         "github_failures.go",
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/verify",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -30,6 +32,8 @@ go_test(
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
+        "ci_lane_lines_test.go",
+        "ci_lane_test.go",
         "config_test.go",
         "github_delivery_key_test.go",
         "github_identity_bounds_test.go",
@@ -49,7 +53,6 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":webhook"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -62,6 +65,8 @@ go_test(
         "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/topology",
+        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
