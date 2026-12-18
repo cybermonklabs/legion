@@ -433,6 +433,7 @@ function picture(operation: string, input: string): Check {
         blocks(fields(row.message).content).some((part) => part.type === "image")
     ),
     exactPart: PICTURE_PLACEHOLDER,
+    picture: true,
   };
 }
 
@@ -990,6 +991,7 @@ export async function scenarios(
       ),
       dispatch: stored,
       eventBody: messageBody,
+      picture: true,
     };
   };
 

@@ -135,6 +135,10 @@ export type Check = {
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
+  /** Whether the case is a picture: on the head its row must draw the picture's bytes
+   *  (`Row.pictures`), since the `[image]` part and the row's words stand also where every
+   *  picture draws its failed state. */
+  picture?: boolean;
   nativeOrder?: number;
 };
 
@@ -867,6 +871,10 @@ export function assess(
                 parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
     }
   }
+  const pictureDrawn =
+    check.picture === true && !baseline && !olderWeb && dom !== undefined
+      ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
+      : undefined;
   const projected = dom
     ? JSON.stringify({
         text: domText,
@@ -906,6 +914,7 @@ export function assess(
       }),
     ...(projected && { domDigest: digest(projected) }),
     ...(carried !== undefined && { carried }),
+    ...(pictureDrawn !== undefined && { pictureDrawn }),
   };
 }
 
@@ -929,6 +938,8 @@ type Result = {
   words?: { frame: string; drawn: string; own: boolean };
   /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
   carried?: string[];
+  /** For a picture case on the head, whether its row drew each picture's bytes. */
+  pictureDrawn?: boolean;
 };
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
@@ -1029,6 +1040,9 @@ export function problems(observed: Result, expected: Baseline): string[] {
   }
   if (observed.carried === undefined && observed.wireKeys.length > 1) {
     failures.push("duplicate wire identities");
+  }
+  if (observed.pictureDrawn === false) {
+    failures.push("the row did not draw its picture's bytes");
   }
   return failures;
 }

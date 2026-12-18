@@ -94,6 +94,7 @@ function row(id: string, body: string, dispatchMessageId?: string): Row {
     event: { source: null, body: null, expanded: null },
     model: "",
     pending: false,
+    pictures: [],
     reasoning: [],
     testId: "agent-message-user",
     text: [body.replaceAll("\n", " ")],
@@ -1438,14 +1439,14 @@ test("A person's picture Send is the session's row of its words and `[image]` un
   };
   // The row Claude Code wrote of the Send: the stored body as its text, then the picture.
   const crossed = [body, "[image]"];
-  const judged = (parts: string[], drawn: Row[], tag = stored.id) => {
+  const judged = (parts: string[], drawn: Row[], tag = stored.id, check = picture) => {
     const sent = frame(id, "", tag);
     const message = {
       ...fields(sent.message),
       parts: parts.map((part) => ({ text: part, type: "text" })),
     };
     const observed = assess(
-      picture,
+      check,
       { row: { line: 120, type: "user", uuid }, body: crossed },
       drawn,
       { messages: new Map([[id, { ...sent, message }]]), results: new Map() },
@@ -1478,6 +1479,14 @@ test("A person's picture Send is the session's row of its words and `[image]` un
   expect(judged(crossed, [copy, drawn([words, "[image]"], null)])).toContain(
     "2 matching rendered rows, expected one"
   );
+  // On the head the row must draw the picture's bytes too: its `[image]` and its words stand also
+  // where the picture drew its failed state.
+  const drawnPicture = { ...picture, picture: true };
+  const undrawn = "the row did not draw its picture's bytes";
+  const withPictures = (pictures: boolean[]) => [{ ...drawn([words, "[image]"]), pictures }];
+  expect(judged(crossed, withPictures([true]), stored.id, drawnPicture)).toEqual([]);
+  expect(judged(crossed, withPictures([false]), stored.id, drawnPicture)).toEqual([undrawn]);
+  expect(judged(crossed, withPictures([]), stored.id, drawnPicture)).toEqual([undrawn]);
 });
 
 test("A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block", () => {

@@ -190,6 +190,9 @@ export type Row = {
   id: string;
   model: string;
   pending: boolean;
+  /** Each picture the row draws from its frame's image cursor (`agent-image`): whether it drew
+   *  its bytes, a loaded `img`, rather than its waiting or failed state. */
+  pictures: boolean[];
   reasoning: string[];
   testId: string;
   text: string[];
@@ -1187,6 +1190,13 @@ export class ConversationPage {
               id: node.getAttribute("data-message-id") ?? "",
               model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
               pending: node.querySelector("[data-markdown-pending]") !== null,
+              pictures: Array.from(
+                node.querySelectorAll('[data-testid="agent-image"]'),
+                (picture) => {
+                  const image = picture.querySelector("img");
+                  return image?.complete === true && image.naturalWidth > 0;
+                }
+              ),
               reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
               testId: node.getAttribute("data-testid") ?? "",
               text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
