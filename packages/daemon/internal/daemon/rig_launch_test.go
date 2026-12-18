@@ -116,11 +116,9 @@ func TestRigLaunch(t *testing.T) {
 			t.Fatalf("the listener received %+v, want the one publish of the launch's notice", launched)
 		}
 		sent := launched[0]
-		// A transport of its own, as rigPublishKept's: the listeners of the parallel subtests close
-		// beside this publish.
-		transport := &http.Transport{}
-		t.Cleanup(transport.CloseIdleConnections)
-		if _, err := notify.NewWithTransport(daemonAt.URL, transport).PublishKept(context.Background(), sent.Topic, sent.Message,
+		// The default transport, which TestMain's testtransport.Install keeps open while the
+		// listeners of the parallel subtests close beside this publish.
+		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
 			json.RawMessage(sent.Payload), sent.Key); err != nil {
 			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
 		}
