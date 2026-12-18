@@ -55,6 +55,7 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 
 ## What the Job runs
 
+The Job's container runs `lib/dispatch-spec-job-container.sh`, which the script writes into the manifest, all of it after the header that ends at its first blank line, since a Job holds no checkout.
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
 in `packages/envoy`, `go build -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
 in `packages/dispatch`, `bun run build:contracts` and `bun run build:web`;
@@ -127,7 +128,7 @@ A delete that fails turns a run that passed into exit 2, so the script creates n
 
 ## A negative control
 
-With `--expect-fail <regex>` the run is a negative control, and the script reads its verdict from the JSON report, never from what a reporter printed.
+With `--expect-fail <regex>` the run is a negative control, and the script reads its verdict from the JSON report, never from what a reporter printed, through `lib/dispatch-spec-job-verdict.jq`, which jq runs in the pod that runs the script.
 The regular expression is jq's (`test`, Oniguruma), and the script refuses one that jq does not read before it creates anything.
 The control holds, and the script exits 0, only when all of these hold:
 
