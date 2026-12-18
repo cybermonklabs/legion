@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,7 +51,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	service := deps.Docs.(*docs.Service)
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(service.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	const socketID = "edit-decode-cap"
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifact.ID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	socket, response, err := dialLive(t, gws.DefaultDialer, url, http.Header{
@@ -60,7 +61,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the document's room: response=%v error=%v", response, err)
 	}
-	t.Cleanup(func() { _ = socket.Close() })
+	testcleanup.Add(t, func() { _ = socket.Close() })
 	const messagePing = 9
 	ping := encoding.EncodeBytes(func(message *encoding.Encoder) {
 		message.WriteVarString(artifact.ID)
