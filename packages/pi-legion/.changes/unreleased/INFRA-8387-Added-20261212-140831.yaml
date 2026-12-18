@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The `read_state` summary prints `intake repair give-ups <consumer> open <n>, each by its id` for
+  each consumer with open give-ups a coverage repair made, from the state's
+  `intakeGiveUps.repairs`. Those records are Dispatch events, which a replay or discard takes by
+  id only. A state whose only open give-ups are a repair's no longer reads `intake give-ups (none)`.
+time: 2026-12-12T14:08:31Z
+custom:
+    Issue: INFRA-8387

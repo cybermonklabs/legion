@@ -80,29 +80,29 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 	})
 }
 
-// The Dispatch consumer created where its stream may have passed events it never delivered tells
+// The Dispatch durable created where its stream may have passed events it never delivered tells
 // the daemon (ConsumerSpec.DispatchGap), which then reads every issue of its project from Dispatch:
-// created at the next message, the pool keeping no position for it, and created at a stored
-// position older than the stream's first message. One created at a stored position the stream still
-// holds, and one found in place, tell nothing; nor does the GitHub consumer created at an old
-// position, whose events move no issue's status, label or parent.
+// created at the next message, as the consumer's first epoch, and created past a gap, its last
+// epoch's checkpoint beyond what the stream holds. One created after a checkpoint the stream still
+// holds, and one found in place, tell nothing; nor does the GitHub durable created past a gap,
+// whose events move no issue's status, label or parent.
 func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// stored is the position the pool keeps for consumer before the open, none where consumer is
-		// empty, as an offset from now.
-		consumer string
-		stored   time.Duration
+		// checkpoint is the stream sequence of the opened epoch the pool keeps for consumer before
+		// the open, none where consumer is empty.
+		consumer   string
+		checkpoint uint64
 		// exists opens the consumers once before the open the row counts.
 		exists bool
 		told   int64
 	}{
-		{name: "created at the next message, with no stored position", told: 1},
-		{name: "created at a stored position older than the stream's first message", consumer: dispatchConsumerName("CAPTURE"), stored: -100 * time.Hour, told: 1},
-		{name: "created at a stored position the stream still holds", consumer: dispatchConsumerName("CAPTURE"), stored: time.Minute},
+		{name: "created at the next message, as the consumer's first epoch", told: 1},
+		{name: "created past a gap: its checkpoint is beyond the stream's last message", consumer: dispatchConsumerName("CAPTURE"), checkpoint: 100, told: 1},
+		{name: "created after a checkpoint the stream still holds", consumer: dispatchConsumerName("CAPTURE"), checkpoint: 1},
 		{name: "found in place", exists: true},
-		{name: "the GitHub consumer created at an old position, the Dispatch consumer in place", consumer: githubConsumerName("CAPTURE"), stored: -100 * time.Hour, exists: true},
+		{name: "the GitHub durable created past a gap, the Dispatch durable in place", consumer: githubConsumerName("CAPTURE"), checkpoint: 100, exists: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -110,7 +110,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			if row.exists {
-				if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+				if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers before the counted open: %v", err)
 				}
 				if row.consumer != "" {
@@ -121,14 +121,15 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			}
 			publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			if row.consumer != "" {
-				if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)`,
-					row.consumer, time.Now().Add(row.stored)); err != nil {
-					t.Fatalf("store the position of %s: %v", row.consumer, err)
+				if _, err := pool.Exec(context.Background(), `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+					values ($1, coalesce((select max(epoch) from intake_epochs where consumer = $1), 0) + 1, 1, $2, now(), now())`,
+					row.consumer, int64(row.checkpoint)); err != nil {
+					t.Fatalf("store the epoch of %s: %v", row.consumer, err)
 				}
 			}
 			var told atomic.Int64
 			spec.DispatchGap = func() { told.Add(1) }
-			if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+			if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			if got := told.Load(); got != row.told {

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -202,6 +204,7 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
 		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+		ReadDispatchLog: dispatchtest.NoStoredEventLogReader(t, "the rank bus's consumers"), RepairGitHub: githubtest.NoCoverageRepair(t, "the rank bus's consumers"),
 	})
 	if err != nil {
 		t.Fatal(err)

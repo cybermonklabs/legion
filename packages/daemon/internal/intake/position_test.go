@@ -205,12 +205,9 @@ func requireNoConsumers(t *testing.T, read func() (context.Context, context.Canc
 	}
 }
 
-// A GitHub consumer that is found missing — deleted, or lost with the NATS server's state — while
-// events were published is created at the last message it applied, so every event published while
-// it was missing is applied, and none twice: the one at its position, already applied, is
-// delivered again and dropped as a duplicate. Both ways a consumer is created do it: the boot's
-// OpenConsumers, and a SetRepositories mid-run, as a recording on a repository not heard yet makes.
-func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
+// A missing GitHub consumer resumes after its completed-prefix checkpoint, both at boot and
+// when a repository update remakes the durable while the daemon is running.
+func TestAMissingGitHubConsumerResumesAfterItsCheckpoint(t *testing.T) {
 	t.Parallel()
 	for _, reopen := range []struct {
 		name string
@@ -238,12 +235,16 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			js, stream := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
+			spec.CheckpointEvery = 100 * time.Millisecond
 			github := githubConsumerName(spec.Project)
 
 			stop := startConsume(t, js, spec, pool, factMarks())
 			publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 			waitDelivered(t, stream, github)
 			testwait.Eventually(t, "the first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"pr-1"}) })
+			testwait.Eventually(t, "the first GitHub event was checkpointed", func() bool {
+				return storedStreamSeq(t, pool, github) == 1
+			})
 			stop()
 
 			defer reopen.open(t, js, pool, spec, func() {
@@ -262,7 +263,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			if got := writeHandlers(t, pool); !slices.Equal(got, want) {
 				t.Fatalf("applied %q, want each event applied once, %q", got, want)
 			}
-			if line := logLine(logs.String(), "level=INFO", "created at the last message it applied", "consumer="+github); line == "" {
+			if line := logLine(logs.String(), "level=INFO", "created at its checkpoint", "consumer="+github); line == "" {
 				t.Errorf("no INFO line names the consumer created at its position; logs:\n%s", logs)
 			}
 			if line := logLine(logs.String(), "level=ERROR", "consumer="+github); line != "" {
@@ -272,9 +273,9 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			if err != nil {
 				t.Fatalf("stream info: %v", err)
 			}
-			if seq := storedStreamSeq(t, pool, github); seq != int64(info.State.LastSeq) {
-				t.Errorf("stored stream_seq = %d, want the last applied message's, %d", seq, info.State.LastSeq)
-			}
+			testwait.Eventually(t, "the final GitHub event was checkpointed", func() bool {
+				return storedStreamSeq(t, pool, github) == int64(info.State.LastSeq)
+			})
 		})
 	}
 }
@@ -300,7 +301,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
 	pushed := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	// A position stored for the GitHub consumer, so each creation of it reads the stream's info.
-	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)`,
+	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at) values ($1, 1, 0, $2, $3, now())`,
 		github, int64(pushed.Sequence), time.Now()); err != nil {
 		t.Fatalf("store the GitHub consumer's position: %v", err)
 	}
@@ -370,74 +371,62 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	}
 	// The control: OpenConsumers and every SetRepositories created the GitHub consumer at its
 	// stored position, the path that reads the stream's info.
-	if created := strings.Count(logs.String(), "created at the last message it applied"); created != creations+1 {
-		t.Fatalf("the GitHub consumer was created at its stored position %d times, want %d: once by OpenConsumers and once by each SetRepositories; logs:\n%s",
-			created, creations+1, logs)
+	if created := strings.Count(logs.String(), "a durable consumer is created at its checkpoint"); created != creations+3 {
+		t.Fatalf("durable consumers were created %d times, want %d: three at boot and each GitHub recreation; logs:\n%s",
+			created, creations+3, logs)
 	}
 	t.Logf("Lag read the waiting event's time %d times while the GitHub consumer was created %d times", lags, creations)
 }
 
-// A consumer that has applied nothing — here the GitHub consumer, whose only message was a push to
-// a tag, which is no fact of either kind and is acknowledged without a transaction, recording no
-// position — is created at the next message when it is
-// found missing, as a consumer created for the first time is: what was published before it is
-// not replayed.
-func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T) {
+// A consumer that acknowledged a message with no fact still checkpoints its acknowledged prefix,
+// so a missing durable receives messages published after that prefix.
+func TestAMissingConsumerResumesAfterAnIgnoredMessage(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.CheckpointEvery = 100 * time.Millisecond
 	github := githubConsumerName(spec.Project)
 
 	stop := startConsume(t, js, spec, pool, factMarks())
 	tag := strings.ReplaceAll(string(capturedGitHubEnvelope(t, "push.json")), "refs/heads/legion/LEGION-208", "refs/tags/v1.0.0")
 	publish(t, js, "notifications.github.sjawhar.legion.push.tag.v1.0.0", []byte(tag))
 	waitDelivered(t, stream, github)
+	testwait.Eventually(t, "the ignored message was checkpointed", func() bool {
+		return storedStreamSeq(t, pool, github) == 1
+	})
 	stop()
-	var positions int
-	if err := pool.QueryRow(context.Background(), `select count(*) from consumer_positions`).Scan(&positions); err != nil {
-		t.Fatalf("count consumer positions: %v", err)
-	}
-	if positions != 0 {
-		t.Fatalf("%d positions stored for a message acknowledged without a transaction, want none", positions)
-	}
 
 	if err := stream.DeleteConsumer(context.Background(), github); err != nil {
 		t.Fatalf("delete the GitHub consumer: %v", err)
 	}
 	publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	defer startConsume(t, js, spec, pool, factMarks())()
-	if pending := consumerInfo(t, stream, github).NumPending; pending != 0 {
-		t.Fatalf("the recreated consumer has %d messages pending, want none of what was published before it", pending)
-	}
 	publish(t, js, "notifications.github.sjawhar.legion.pr.2", pullRequestOpenedEnvelope(t, 2))
-	testwait.Eventually(t, "the next event applied", func() bool { return len(writeHandlers(t, pool)) >= 1 })
+	testwait.Eventually(t, "the two subsequent events applied", func() bool { return len(writeHandlers(t, pool)) >= 2 })
 	waitDelivered(t, stream, github)
-	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"pr-2"}) {
-		t.Fatalf("applied %q, want only the event published after the consumer was created", got)
+	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"pr-1", "pr-2"}) {
+		t.Fatalf("applied %q, want both events after the acknowledged prefix", got)
 	}
-	if line := logLine(logs.String(), "created at the last message it applied"); line != "" {
-		t.Errorf("a consumer with no position logged a start at one: %s", line)
+	if line := logLine(logs.String(), "created at its checkpoint", "consumer="+github); line == "" {
+		t.Errorf("the recreated consumer did not log its checkpoint: %s", logs)
 	}
 }
 
-// A position older than the stream's first message — the consumer was missing longer than the
-// stream keeps messages (72 hours), the stream was recreated, or the project was quiet, since only
-// an applied fact moves the position — starts the consumer at the stream's first message, and a
-// WARN line names the gap: the events published between may have been missed, the daemon applied
-// none of them, and the daemon's own read of each issue's pull request heals those it would have
-// acted on.
-func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *testing.T) {
+// A seeded checkpoint beyond the stream's last sequence records a restored-stream gap and starts
+// at the new stream's first message.
+func TestASeededCheckpointPastTheStreamsEndIsARestoredStreamGap(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.RepairGitHub = func(context.Context) (string, error) { return "", nil }
 	github := githubConsumerName(spec.Project)
-	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,
+	if _, err := pool.Exec(context.Background(), `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at) values ($1, 1, 0, 9000, $2, now())`,
 		github, time.Now().Add(-100*time.Hour)); err != nil {
 		t.Fatalf("store the old position: %v", err)
 	}
@@ -446,8 +435,8 @@ func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *
 	defer startConsume(t, js, spec, pool, factMarks())()
 	waitDelivered(t, stream, github)
 	testwait.Eventually(t, "the stream's first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"pr-1"}) })
-	if line := logLine(logs.String(), "level=WARN", "consumer="+github, "older than the stream's first message", "may have been missed"); line == "" {
-		t.Fatalf("no WARN line names the events that may have been missed before the stream's first message; logs:\n%s", logs)
+	if line := logLine(logs.String(), "level=WARN", "consumer="+github, "reason=\"stream restored\""); line == "" {
+		t.Fatalf("no WARN line names the restored-stream gap; logs:\n%s", logs)
 	}
 }
 
@@ -493,7 +482,7 @@ func waitDelivered(t *testing.T, stream jetstream.Stream, consumer string) {
 func storedStreamSeq(t *testing.T, pool *pgxpool.Pool, consumer string) int64 {
 	t.Helper()
 	var seq int64
-	if err := pool.QueryRow(context.Background(), `select stream_seq from consumer_positions where consumer = $1`, consumer).Scan(&seq); err != nil {
+	if err := pool.QueryRow(context.Background(), `select checkpoint_seq from intake_epochs where consumer = $1 order by epoch desc limit 1`, consumer).Scan(&seq); err != nil {
 		t.Fatalf("read the stored position of %s: %v", consumer, err)
 	}
 	return seq

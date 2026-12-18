@@ -11,10 +11,26 @@
 package githubtest
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+// NoCoverageRepair is a GitHub coverage repair (intake.ConsumerSpec.RepairGitHub) for a spec whose
+// consumers lose no stream range, so no repair runs: a repair fails t where it is not nil and
+// answers a failed read.
+func NoCoverageRepair(t testing.TB, standIn string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) {
+		err := fmt.Errorf("%s makes no GitHub coverage repair read", standIn)
+		if t != nil {
+			t.Helper()
+			t.Errorf("%v", err)
+		}
+		return "", err
+	}
+}
 
 // Spec is what a fake GitHub server is made of beyond its own handler.
 type Spec struct {

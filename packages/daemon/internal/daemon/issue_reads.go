@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -515,13 +517,17 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // failed or that a rate limit left unread, those whose record owed the start a read, and those a
 // fact was recovered of (startReads). A read the daemon's stop cuts short counts in none of them,
 // so a start whose reads fall short of those it listed shows that it read only part of the record.
-func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
+//
+// It answers each pull request GitHub answered 404 or 410 for, named for its issue (missing), and
+// every other failed read joined (failed). The boot ignores both: each failed read was logged and
+// handed on above. The GitHub durable's gap repair reads them (repairGitHubCoverage).
+func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) (missing []string, failed error) {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("list the issues to read the pull request of as the daemon starts", "error", err)
 		}
-		return
+		return nil, err
 	}
 	var counted startReads
 	for _, read := range reads {
@@ -534,7 +540,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
-			return
+			return missing, errors.Join(failed, ctx.Err())
 		}
 		answer, err := w.readStartRead(ctx, read)
 		if err == nil {
@@ -550,7 +556,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			counted.failed++
 		}
 		var limit *githubrest.Answer
-		if errors.As(err, &limit) && limit.RateLimited {
+		answered := errors.As(err, &limit)
+		if answered && (limit.Status == http.StatusNotFound || limit.Status == http.StatusGone) {
+			missing = append(missing, fmt.Sprintf("%s's pull request (GitHub answered %s %s with %d)", read.issue, limit.Method, limit.Path, limit.Status))
+		} else {
+			failed = errors.Join(failed, fmt.Errorf("read %s's pull request: %w", read.issue, err))
+		}
+		if answered && limit.RateLimited {
 			// Every read after this one on the same installation meets the same limit, so the start
 			// reads no more issues; the hand-off below makes no GitHub call, so this read and each
 			// one after it with an open pull request recorded go to the reads of their base, which
@@ -563,12 +575,30 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 				}
 				w.startReadFailed(ctx, left)
 			}
-			return
+			return missing, failed
 		}
 		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
 			"issue", read.issue, "task", read.task, "error", err)
 		w.startReadFailed(ctx, read)
 	}
+	return missing, failed
+}
+
+// repairGitHubCoverage is the GitHub durable's gap repair (intake.ConsumerSpec.RepairGitHub): the
+// start read, run again, which reads the present of every pull request the workflow follows. A pull
+// request GitHub answers 404 or 410 for is covered, since GitHub no longer has anything of it to
+// read, and the note names each one. Any other failed read fails the repair, which intake tries
+// again and gives up at its bound. Its connections count in the class the boot's start read takes.
+func (w *workflowRuntime) repairGitHubCoverage(ctx context.Context) (string, error) {
+	missing, err := w.readIssuesAtStart(pg.Worker(ctx, pg.ClassSupervise))
+	if err != nil {
+		return "", err
+	}
+	note := "the daemon's start read read every pull request the workflow follows"
+	if len(missing) != 0 {
+		note += "; GitHub no longer has " + strings.Join(missing, ", ")
+	}
+	return note, nil
 }
 
 // readStartRead makes one read of the start (startRead): of the open pull request it names by its
