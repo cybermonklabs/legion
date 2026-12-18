@@ -176,6 +176,9 @@ type PodStarts struct {
 	// clock is the gate's clock, the machines' own (Deps.Clock) in a deployment: it stamps each ask,
 	// each load's start and its registration, and it arms each load's bound and settle.
 	clock Clock
+	// loadSettle is how long after its agent's registration a load ends: podLoadSettle, or the
+	// settle NewPodStartsSettling was given.
+	loadSettle time.Duration
 	// post runs a grant's notify on a goroutine of its own, outside the gate's lock (grant):
 	// `go notify()`, which NewPodStarts sets. The package's test harness replaces it (podHarness).
 	post func(notify func())
@@ -317,7 +320,15 @@ type podAsk struct {
 // NewPodStarts builds the gate of a daemon whose roles run in issue pods, on clock, the machines'
 // own in a deployment (internal/daemon's openSupervision, under the Kubernetes runtime alone).
 func NewPodStarts(clock Clock) *PodStarts {
-	return &PodStarts{clock: clock, post: func(notify func()) { go notify() }, pods: map[string]*podQueue{}}
+	return NewPodStartsSettling(clock, podLoadSettle)
+}
+
+// NewPodStartsSettling is NewPodStarts whose loads end settle after their agents' registrations,
+// in place of podLoadSettle. It is for a daemon whose role processes are stand-ins that load no
+// session (internal/daemon's tests of whole walks under the Kubernetes runtime), whose starts
+// would otherwise each wait podLoadSettle of their clock for a load that never comes.
+func NewPodStartsSettling(clock Clock, settle time.Duration) *PodStarts {
+	return &PodStarts{clock: clock, loadSettle: settle, post: func(notify func()) { go notify() }, pods: map[string]*podQueue{}}
 }
 
 // ask asks for the pod's start of one try of a launch, and never waits: it answers the hold, and
@@ -384,11 +395,11 @@ func (g *PodStarts) started(h *podHold, line podLoadLine) {
 	}
 }
 
-// settle is h's agent registered: its load ends podLoadSettle from now (settled), unless an end
-// of its process, its suspension or its retirement comes first (end), and a settle already under
-// way is left as it is. The registration stops the bound, which holds a load only until its agent
-// registers (podLoadBound): the pod is held until the settle ends. It answers whether the load
-// has ended already, which the machine reads as its record of the load to drop.
+// settle is h's agent registered: its load ends the gate's loadSettle from now (settled), unless
+// an end of its process, its suspension or its retirement comes first (end), and a settle already
+// under way is left as it is. The registration stops the bound, which holds a load only until its
+// agent registers (podLoadBound): the pod is held until the settle ends. It answers whether the
+// load has ended already, which the machine reads as its record of the load to drop.
 func (g *PodStarts) settle(h *podHold) (ended bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -397,7 +408,7 @@ func (g *PodStarts) settle(h *podHold) (ended bool) {
 	}
 	if h.settle == nil {
 		h.registeredAt = g.clock.Now()
-		h.settle = g.clock.AfterFunc(podLoadSettle, func() { g.settled(h) })
+		h.settle = g.clock.AfterFunc(g.loadSettle, func() { g.settled(h) })
 		if h.bound != nil {
 			h.bound.Stop()
 		}

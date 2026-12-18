@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -59,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1959,26 +1959,32 @@ var dispatchTestParallelism = 8
 var twoBuildCLIDir string
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
-// before running the tests, makes Open's template and the package's two filled templates, the boot
-// test's (issueSessionsBootTemplate) and restoreTemplate
-// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
-// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
-// would be in the test's own time. So making it here moves them out of that test, and saves no
-// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
-// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
-// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
-// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
-// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
-// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
-// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
-// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
+// process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
+// -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
+// still wins. It starts selected builds, and, before running the tests, makes Open's template and
+// the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
+// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
+// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
+// write and fill of the short specs would be in the test's own time. So making it here moves them
+// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
+// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
+// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
+// run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
+// time, alone (BUILD.bazel). A
+// copy run as the server makes neither template: it runs main and exits before MainEager. Only
+// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
+// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
+// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
+		os.Exit(0)
+	}
+	if os.Getenv(iapFixtureServeEnv) == "1" {
+		serveIAPFixture()
 		os.Exit(0)
 	}
 	if dispatchTestParallelism > 0 {
@@ -2023,12 +2029,14 @@ func dispatchCopy(t *testing.T) string {
 }
 
 // dispatchCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has memoryTestServeEnv=1 was started as a Dispatch server, and TestMain runs such
-// a process as the server, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
+// A process that has memoryTestServeEnv=1 or iapFixtureServeEnv=1 was started as a Dispatch
+// server, and TestMain runs such a process as the server, so one that runs the tests runs in a
+// build without TestMain, and a copy started there would run the tests again.
 func dispatchCopyRefusal() error {
-	if os.Getenv(memoryTestServeEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		if os.Getenv(marker) == "1" {
+			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)
+		}
 	}
 	return nil
 }
@@ -2039,12 +2047,17 @@ func dispatchCopyRefusal() error {
 func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	fixtureenv.Unset(t, memoryTestServeEnv)
+	fixtureenv.Unset(t, iapFixtureServeEnv)
 	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
+		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
 	}
-	t.Setenv(memoryTestServeEnv, "1")
-	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
+				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
+			}
+		})
 	}
 }
 
@@ -2519,7 +2532,7 @@ func TestDevSignInRefusesAnAppJSONKeyWhateverTheBase(t *testing.T) {
 		t.Errorf("a key in app.json without the flag: %v, want accepted", err)
 	}
 
-	_, throwaway := githubapptest.Key(t)
+	_, throwaway := githubtest.Key(t)
 	app, source, err = loadAppCredentials(envGetter(map[string]string{
 		"DISPATCH_APP_CLIENT_ID": "Iv1.env",
 		"DISPATCH_APP_PEM_B64":   base64.StdEncoding.EncodeToString([]byte(throwaway)),
@@ -3156,9 +3169,9 @@ const quickProcessHeartbeat = time.Second
 // peer does not share the signing keys of the process, so the process waits for admission
 // (processes.Register: until a live window and a heartbeat after its first refusal, at
 // quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill starts only after
-// the registry admits it: the pause of the fill reads the answers reads that this process serves,
-// and a process that is not admitted serves none. So for the whole wait, and after the exit, the
-// fill has no hold, no row and no cursor, although 200 events wait for their rows.
+// the registry admits it: the fill's pause reads the answers reads that this process serves, and
+// a process that is not admitted serves none. So for the whole wait, and after the exit, the
+// keyword fill has no hold, no row and no cursor, although 200 events wait for their rows.
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3185,28 +3198,25 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	liveWindow := 3 * quickProcessHeartbeat
 	wait := liveWindow + quickProcessHeartbeat
 	// The test reads the database every 250 ms until the process exits, so it sees each moment of
-	// the wait in which a fill could take the hold and write.
-	stillRunning := observed.Add(wait + 30*time.Second)
-	for waiting := true; waiting; {
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
+	// the wait in which a fill could take the hold and write; each read counts three tables, too
+	// costly to ask a hundred times a second.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
 		select {
 		case <-process.Exited:
-			waiting = false
-		case <-time.After(250 * time.Millisecond):
-			if time.Now().After(stillRunning) {
-				t.Fatalf("the refused process still runs %v after the test read its first refusal:\n%s", time.Since(observed).Round(time.Millisecond), process.Output.String())
-			}
+			exited = true
+		default:
 		}
-	}
+		return readWith(since, process.Output), exited
+	})
 	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
 		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
 	}
-	// How long the process waited, by its own clock: the moment it logged its first refusal and
-	// the moment it logged the refusal it gave up on. The test's own reads of the output are a
-	// hang guard above and no part of this reading, since a loaded runner stretches them either
-	// way: late, a whole wait would read as a short one, and a stalled read would let an exit
-	// after one heartbeat read as a whole wait.
+	// Measure the admission wait by the process's own log timestamps. The test's observations
+	// above are no part of it: a loaded runner can stretch them either way.
 	gaveUpAt := process.loggedAt(t, gaveUpLine...)
 	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
 		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",

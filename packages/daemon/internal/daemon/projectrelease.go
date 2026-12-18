@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -59,7 +60,7 @@ const (
 
 // projectReleaseStartDivisor and projectReleaseStartFloor are projectReleaseStartBound's share of
 // the bound and its floor; the floor leaves the start of a short bound time for the store to run
-// its write again after its first wait of a second (store's transactUntilCommitted).
+// its write again after its first wait of a second (pg.UntilCommitted).
 const (
 	projectReleaseStartDivisor = 10
 	projectReleaseStartFloor   = 2 * time.Second
@@ -191,9 +192,9 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 // among them, has its claims held for an operator (hold). The result grows on the record as each
 // Sandbox ends, and the release finishes once each claim it held for an operator is stored
 // suspended or its wait ran out; a finish whose write fails is written again until it lands
-// (writeFinish). Every goroutine it starts takes a store mark of its own
-// (store.ForConcurrentWorker), since its reads, stops and holds run side by side and the pool
-// refuses a second connection under one mark.
+// (writeFinish). Every goroutine it starts takes a pool mark of its own, in the supervise class
+// (pg.Worker), since its reads, stops and holds run side by side and the pool refuses a second
+// connection under one mark.
 type projectReleaser struct {
 	// ctx is the release goroutine's lifetime, supervision's: a daemon that stops ends the release
 	// where it stands, and the next boot ends its record and starts the claims it had stopped.
@@ -411,9 +412,9 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	// reply was lost keeps the start it wrote while the store asks whether it committed, and all
 	// that time the mark holds every start of the project with no release running. So the start
 	// records under a deadline of its own (projectReleaseStartBound), with at most
-	// store.CommitSettleBound more for a commit already sent. An error clears the mark below
+	// pg.CommitSettleBound more for a commit already sent. An error clears the mark below
 	// (unmark), so the operator's next run gets a whole bound; a run whose outcome is still unknown
-	// at the deadline answers store.ErrCommitOutcomeUnknown, which unmark's doc follows.
+	// at the deadline answers pg.ErrCommitOutcomeUnknown, which unmark's doc follows.
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
 	release, takenOver, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
 	cancel()
@@ -578,7 +579,7 @@ func (run *releaseRun) askOfLocked(token claim.Token) (*api.ReleasedAsk, bool) {
 }
 
 func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverIdleRelease) {
-	ctx := store.ForConcurrentWorker(r.ctx)
+	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
 	r.armTakenOver(ctx, run, takenOver)
 	sandboxes, err := r.list(ctx, run, r.pods.ProjectSandboxes, "project release: list the project's Sandboxes; trying the list once more")
 	// The stop set's lines are written whatever the listing answered, so a release that stops
@@ -602,7 +603,7 @@ func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverId
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pending := r.stopClaims(store.ForConcurrentWorker(ctx), run, podless, "the project release stops it; it has no pod of the project")
+			pending := r.stopClaims(pg.Worker(ctx, pg.ClassSupervise), run, podless, "the project release stops it; it has no pod of the project")
 			if len(pending) == 0 {
 				return
 			}
@@ -639,7 +640,7 @@ func (r *projectReleaser) takePods(ctx context.Context, run *releaseRun, pods []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.takePod(store.ForConcurrentWorker(ctx), run, pod)
+			r.takePod(pg.Worker(ctx, pg.ClassSupervise), run, pod)
 		}()
 	}
 }

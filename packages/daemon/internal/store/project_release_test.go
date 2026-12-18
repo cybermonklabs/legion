@@ -287,11 +287,11 @@ func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	}
 }
 
-// A release's start runs until one run commits (transactUntilCommitted). A run whose commit landed
+// A release's start runs until one run commits (pg.UntilCommitted). A run whose commit landed
 // while its reply was lost, and whose outcome the store could not say until it answered again,
 // answers nil once the store says it committed, with that run's record, take-over and stop set,
 // and its record is the project's one. The negative control is plain Transact: the start answers
-// ErrCommitOutcomeUnknown.
+// pg.ErrCommitOutcomeUnknown.
 func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -329,7 +329,7 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	}
 }
 
-// A release's start whose first run did not commit runs again (transactUntilCommitted), and each
+// A release's start whose first run did not commit runs again (pg.UntilCommitted), and each
 // run reads its start from the clock again: the record holds the start the run that committed
 // read, and the whole bound counted from it, so a run that did not commit takes nothing of the time
 // the asked roles have to push their work. Here the first run's commit never reaches the server,

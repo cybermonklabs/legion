@@ -408,11 +408,14 @@ func podImageDrift(s *sandbox, want string) bool {
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (floorDrift). The daemon opens an update round over the pod for a kind that
-// breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without,
-// which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod
-// whose drift only drains otherwise keeps working until a release of it. The two facets whose
-// worker cannot be reached at all stay a launch's business and are never a round's (movedInPod).
+// against the floor (Contracts.Below). The daemon opens an update round over the pod for a kind
+// that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
+// without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
+// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
+// whose worker cannot be reached at all stay a launch's business and are never a round's
+// (movedInPod). No reason of it says that a review role's pod lacks the role-init that prepares
+// its recorded review commits: the daemon judges that by the claim's role and the plan in force
+// (PodLacksReviewCommits, internal/daemon's groupDrift), which a slot's name does not show.
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -481,8 +484,8 @@ func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles [
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
-// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for,
-// a claim or an issue, in an error.
+// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
+// claim or an issue, in an error.
 func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
@@ -546,7 +549,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if floor, below := r.floorDrift(annotations); below {
+	contract := templateContract(annotations)
+	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}
 	return drifted, nil
@@ -846,7 +850,7 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
 // its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents),
-// and a read of the App of each agent's first step whose name no role has (agentSlots). It
+// and a read of the App of each agent's own role whose name no runtime role has (agentSlots). It
 // reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
@@ -880,10 +884,9 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // longer names is no reason, since the pod still runs every agent there is, and neither is a pod no
 // launcher of this layout wrote, which binds none. Where the plan names no agent beside the
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
-// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
-// names no App on issue, which no build gives a slot, is no reason either: a round over it would
-// build the same pod again, and the next sweep would open another. A read of the plan that fails
-// there is returned, as PodSlotsDrift returns its own.
+// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose own role names
+// no App on issue gets no slot and causes no drift: rebuilding would produce the same pod.
+// A failed plan read is returned, as PodSlotsDrift returns its own.
 func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
 	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
 	if err != nil {

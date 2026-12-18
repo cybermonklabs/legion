@@ -143,7 +143,7 @@ func (r *projectRelease) finished() bool {
 // unmark clears the mark of a release whose start answered an error, the one way the mark is
 // cleared before the process ends: nothing of that release ran, so the mark holds nothing of the
 // project for it. Its record did not commit, but for one case: a commit whose outcome the store
-// had still not said when the start's context ended (store.ErrCommitOutcomeUnknown). Such a record
+// had still not said when the start's context ended (pg.ErrCommitOutcomeUnknown). Such a record
 // may have committed, and then, with no release running it, it refuses every pause until the
 // operator's retry runs a release whose finish leaves the newest record finished
 // (store.ProjectReleasingError), and every idle release until the next boot ends it

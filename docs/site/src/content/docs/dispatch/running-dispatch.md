@@ -455,9 +455,9 @@ The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
 Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
-Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
+Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent, and gives back what it did not use, by the provider's own count, when it ends.
 Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
-So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
+So set well more: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
@@ -513,7 +513,9 @@ period. `github` holds one entry for each loop, in this order:
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of every enabled architecture source, every 5 minutes.
+- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
+  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
+  the hour (below).
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes.
@@ -550,9 +552,15 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no enabled source, or a delivery reconcile with no
-delivery settings and no pull request to read again. A pass that the server's shutdown cut short
-records nothing either. The same reads made by a route or a command record nothing.
+repository to read, an architecture import with no source to read, or a delivery reconcile with
+no delivery settings and no pull request to read again. While a server runs the delivery intake,
+a push of a source's branch imports that source at once, and the architecture import reads a
+source only once an hour has passed since its last successful sync, so while pushes keep every
+source synced its newest attempt can be any age on a healthy server. The intake counts as running
+from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
+hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
+source. A pass that the server's shutdown cut short records nothing either. The same reads made
+by a route or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:
@@ -655,6 +663,33 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest this server had read in that hour, none for the first answer
+of an hour. GitHub's used count covers the whole installation, so a rise can include points another
+server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
+nothing and are in none of the three. No label holds a repository, a path or a token.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
@@ -693,10 +728,14 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
+  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -727,9 +766,14 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
-call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
-does not charge. A read of a repository that is named `rate_limit` is counted.
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
 
 ### Native cost receipts
 

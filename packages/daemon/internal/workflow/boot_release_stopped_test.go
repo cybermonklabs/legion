@@ -60,7 +60,7 @@ func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree strin
 //
 //   - the tree's architect, which the resume by rule never starts: a start with no task and no
 //     phase, so no phase fence ends it while it waits its turn;
-//   - a phase owner level with the entry its phases row names, and one whose turn the release
+//   - a phase owner level with the entry its run names, and one whose turn the release
 //     cut, holding that turn's task: a start of its phase carrying the phase's resume task, so its
 //     ready writes no second start (readyWorkerTask); the outbox sends a claim that still holds
 //     its cut turn's task that task and not this one, and the release's ask is no task;
@@ -92,14 +92,14 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 
 	seedReleaseStopped(t, pool, root, claim.RoleArchitect, 0)
 	levelOwner := seedReleaseStopped(t, pool, root, claim.RoleImplementer, seededEntry)
-	seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: levelOwner, Entry: seededEntry,
-		EntryTask: "Implement the root.", EntryRaisedAt: seededRaisedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: levelOwner})
+	seedEntry(t, pool, root, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: "Implement the root."}, seededRaisedAt)
 	seedReleaseStopped(t, pool, root, claim.RolePlanner, 0)
 
 	behindOwner := seedReleaseStopped(t, pool, "LEGION-209", claim.RoleTester, seededEntry-1)
 	behindTask := "Test LEGION-209 again: the implementer pushed a fix."
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: behindOwner, Entry: seededEntry,
-		EntryTask: behindTask, EntryRaisedAt: seededRaisedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: behindOwner})
+	seedEntry(t, pool, "LEGION-209", claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: behindTask}, seededRaisedAt)
 
 	cutTurn := seedReleaseStopped(t, pool, "LEGION-210", claim.RoleImplementer, 0)
 	if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)
@@ -109,8 +109,8 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 
 	started := seedReleaseStopped(t, pool, "LEGION-211", claim.RoleImplementer, seededEntry-1)
 	startedTask := "Implement LEGION-211 on entry 4."
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: started, Entry: seededEntry,
-		EntryTask: startedTask, EntryRaisedAt: seededRaisedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: started})
+	seedEntry(t, pool, "LEGION-211", claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: startedTask}, seededRaisedAt)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		row, err := record.NewOutboxRow("LEGION-211", record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
 			Task: startedTask, Generation: 1, Phase: phase.Implementing, Entry: seededEntry}, time.Now())
@@ -571,15 +571,15 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 	}
 }
 
-// A phase owner the project release stopped is started by the next boot from its phases row where
-// its task stands (Engine.phaseRow, record.RoleRowAt), the row the resume by rule reads, and not
-// from its row now (record.PhaseRowOf), the row with the highest entry that a reader with no walk
-// reads. The implementer keeps two rows, its step's and its retro's, and the two rules give one row
-// only while the role works where the task stands and its rows stand on two entries. Here the issue
-// stands in its retro and the implementer's two rows stand level on one entry, which the row now
-// tells apart by their step, the step's row first. The claim was given the entry before, so the
-// boot sends it the retro row's work at that row's entry, where the step's row would hand it the
-// implementation again. The run walks the line whose retro comes before the merge (its row of
+// A phase owner the project release stopped is started by the next boot from the run of its entry
+// where its task stands (entryRunOn, record.EntryRunAt), the run the resume by rule reads, and not
+// from its entry now (record.RoleEntryRun), the run of the highest entry that a reader with no walk
+// reads. The implementer keeps two runs, its step's and its retro's, and the two rules give one run
+// only while the role works where the task stands and its runs stand on two entries. Here the
+// issue stands in its retro and the implementer's two runs stand level on one entry, which the
+// entry now tells apart by their place, the step's run first. The claim was given the entry before,
+// so the boot sends it the retro run's work at that run's entry, where the step's run would hand it
+// the implementation again. The run walks the line whose retro comes before the merge (its row of
 // run_retros holds retro_beside_merge false, as migration 20261201090000 left every run it found),
 // the one line on which the implementer owns a phase after its step: on the line a run of this
 // release walks, the retro runs beside the merge and the merger owns the phase.
@@ -596,25 +596,26 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 
-	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
-	step, stepOK := rows[rowStep{"a", 1}]
-	retro, retroOK := rows[rowStep{"a", 0}]
-	if len(rows) != 2 || !stepOK || !retroOK || step.EntryTask == "" || retro.EntryTask == "" || step.EntryTask == retro.EntryTask || retro.Entry <= step.Entry {
-		t.Fatalf("the implementer's rows in the retro = %+v, want its step's and its retro's, each with its own work, the retro's on the higher entry", rows)
+	runs := roleEntryRuns(t, pool, root.Key, claim.RoleImplementer)
+	step, stepOK := runs[rowStep{"a", 1}]
+	retro, retroOK := runs[rowStep{"a", 0}]
+	if len(runs) != 2 || !stepOK || !retroOK || step.Entry.Task == "" || retro.Entry.Task == "" || step.Entry.Task == retro.Entry.Task ||
+		retro.Entry.Entry <= step.Entry.Entry {
+		t.Fatalf("the implementer's entry runs in the retro = %+v, want its step's and its retro's, each with its own work, the retro's on the higher entry", runs)
 	}
-	if _, err := pool.Exec(t.Context(), `update phases set entry = $3 where issue = $1 and role = $2 and step_task = 'a' and step_place = 1`,
-		root.Key, string(claim.RoleImplementer), retro.Entry); err != nil {
-		t.Fatalf("level the implementer's step row with its retro row: %v", err)
+	if _, err := pool.Exec(t.Context(), `update step_starts set entry = $3 where issue = $1 and generation = $2 and task = 'a' and kind = 'step'
+		and place = 1 and entry = $4`, root.Key, int64(root.Generation), retro.Entry.Entry, step.Entry.Entry); err != nil {
+		t.Fatalf("level the implementer's step run with its retro run: %v", err)
 	}
-	if now := roleRowNow(t, pool, root.Key, claim.RoleImplementer); now.StepPlace != 1 || now.Entry != retro.Entry {
-		t.Fatalf("the implementer's row now = %+v, want its step's row, level with its retro row on entry %d", now, retro.Entry)
+	if now := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(now) != (rowStep{"a", 1}) || now.Entry.Entry != retro.Entry.Entry {
+		t.Fatalf("the implementer's entry now = %+v, want its step's run, level with its retro run on entry %d", now, retro.Entry.Entry)
 	}
 	// The outbox ran the starts the moves queued, and the release stopped the implementer before
 	// the retro's task reached it.
 	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, root.Key); err != nil {
 		t.Fatalf("delete the starts the moves queued: %v", err)
 	}
-	seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, step.Entry)
+	seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, step.Entry.Entry)
 
 	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
@@ -623,18 +624,18 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	if len(starts) != 1 {
 		t.Fatalf("the boot left the implementer the starts %+v, want exactly one", starts)
 	}
-	if start := starts[0]; start.Task != retro.EntryTask || start.Entry != retro.Entry || start.Phase != phase.Retro || !start.RuleResume {
-		t.Fatalf("the boot's start of the implementer behind its retro's entry = %+v, want the retro row's work %q at entry %d, in retro, marked ruleResume",
-			start, retro.EntryTask, retro.Entry)
+	if start := starts[0]; start.Task != retro.Entry.Task || start.Entry != retro.Entry.Entry || start.Phase != phase.Retro || !start.RuleResume {
+		t.Fatalf("the boot's start of the implementer behind its retro's entry = %+v, want the retro run's work %q at entry %d, in retro, marked ruleResume",
+			start, retro.Entry.Task, retro.Entry.Entry)
 	}
 }
 
 // A claim of a role the deployment defines, which the project release stopped while its step ran,
 // is started by the next boot as the owner of its issue's phase. Every such role runs as the phase
 // step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner from
-// suspendedPhaseOwners (OpenRoleSteps and workersOf, indexed by token): the claim level with the
-// entry its step's row names starts with the phase's resume task, and the claim behind that entry
-// is sent the entry's work, as a phase owner of Legion's own role is.
+// suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry its
+// step's run names starts with the phase's resume task, and the claim behind that entry is sent
+// the entry's work, as a phase owner of Legion's own role is.
 func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	const work = "Check the widget against its spec."
@@ -654,8 +655,8 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 				Tree: key, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, false)
 			seedTreeLifecycle(t, pool, key)
 			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
-			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, Entry: seededEntry, EntryTask: work,
-				EntryRaisedAt: seededRaisedAt, StepTask: "a", StepPlace: 2})
+			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, StepTask: "a", StepPlace: 2})
+			seedEntry(t, pool, key, deploymentChecker, record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt)
 			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
@@ -684,10 +685,10 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 }
 
 // A keyed agent the project release stopped is decided by whether its claim token works an open
-// step of its issue (OpenRoleSteps, workersOf), as the boot's resume by rule decides it: a keyed
-// agent working a step of another role starts behind that step's entry with that step's work, and
-// a claim that works no open step — even one whose stored role matches the open step's role —
-// starts as a member with no phase and no task.
+// step of its issue (OpenStepsOf, StepWorker: the claim of the step's open run), as the boot's
+// resume by rule decides it: a keyed agent working a step of another role starts behind that
+// step's entry with that step's work, and a claim that works no open step — even one whose stored
+// role matches the open step's role — starts as a member with no phase and no task.
 func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -710,8 +711,11 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 		})
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, Entry: seededEntry, EntryTask: work,
-			EntryRaisedAt: seededRaisedAt, StepTask: "a", StepPlace: 2})
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, StepTask: "a", StepPlace: 2})
+		// The keyed agent works the tester's step on its open run, which carries the step's entry.
+		seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, worker,
+			record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt, true)
+		standAsRows(t, pool, key)
 	}
 	seedStopped := func(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, given int64) {
 		t.Helper()

@@ -1,7 +1,9 @@
-// Package topology declares JetStream stores of Envoy's hub that no serving program makes for
-// itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
-// Legion task bucket. Each call to Declared returns fresh values that callers may change.
+// Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
+// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
+// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream. No
+// serving program makes these stores for itself but the webhook listener, which creates the CI
+// events stream when the hub lacks it. Each call to Declared returns fresh values that callers may
+// change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -35,6 +37,15 @@ const (
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
+	// CIEventsStream is the CI lane's stream: each GitHub workflow_job delivery, of every action,
+	// the webhook listener takes, GitHub's body whole in its envelope, on CIEventsSubjects. Until the
+	// provisioning Job applies this table, the webhook listener creates it when it is absent and
+	// never changes it (cmd/listener, ENVOY_CI_LANE).
+	CIEventsStream = "ENVOY_CI_EVENTS"
+	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
+	// notifications.ci.<owner>.<repo>.<kind> (contracts.CITopicPrefix), which the notification
+	// stream does not capture.
+	CIEventsSubjects = "notifications.ci.>"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -53,15 +64,15 @@ const (
 	// VersionMetadataKey holds Version.
 	VersionMetadataKey = "envoy.topology.version"
 	// InputsMetadataKey holds "sha256:" and the lowercase hex SHA-256 of the canonical JSON of the
-	// inputs the apply took (inputsDigest).
+	// inputs the apply took (InputsDigest).
 	InputsMetadataKey = "envoy.topology.inputs"
 )
 
 // noInputs is the canonical JSON of the inputs an apply of this table takes: none.
 const noInputs = "{}"
 
-// inputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
-func inputsDigest() string {
+// InputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
+func InputsDigest() string {
 	sum := sha256.Sum256([]byte(noInputs))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -75,6 +86,11 @@ const revisionsMaxBytes = 48_424 << 20
 // measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
 // require a limit.
 const measureMaxBytes = 1 << 20
+
+// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × r × s ÷ 0.7⌉ rounded up to a
+// whole MiB (ciEventsLimit): r = 27.014722222222222 messages a second and s = 10,615 B give
+// 106,183,604,057.14 B, 101,264.58 MiB, so 101,265 MiB, which is 106,184,048,640 bytes.
+const ciEventsMaxBytes = 101_265 << 20
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -91,8 +107,8 @@ type Store struct {
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
-	// readings, and nil for every other row.
+	// Limit is how the stream's byte limit is sized, for a row whose limit comes from readings,
+	// and nil for every other row.
 	Limit *ByteLimit
 }
 
@@ -106,10 +122,13 @@ type Consumer struct {
 	Source string
 }
 
-// ByteLimit is how a stream's byte limit is sized from measured readings: Budget of messages that
-// no reader has acknowledged, written at Multiplier times Rate, each of Size bytes, fills Fill of
-// the limit, so the limit is ⌈Budget × Multiplier × Rate × Size ÷ Fill⌉ bytes, rounded up to a
-// whole MiB. The stream has no age limit, so Budget is a capacity, not an expiry.
+// ByteLimit is how a stream's byte limit is sized from readings: Budget of the writes the stream
+// holds (under interest retention, those no reader has acknowledged), written at Multiplier times
+// Rate, each of Size bytes, fills Fill of the limit, so the limit is ⌈Budget ×
+// Multiplier × Rate × Size ÷ Fill⌉ bytes, rounded up to a whole MiB. For a stream with no age limit
+// Budget is a capacity, not an expiry; for one with an age limit it is that age, so at that rate
+// and size the stream holds each message until it ages out. Larger messages or a higher rate fill
+// it sooner.
 type ByteLimit struct {
 	// Size is the bytes of one message.
 	Size Reading
@@ -125,14 +144,29 @@ type ByteLimit struct {
 	Source string
 }
 
-// Reading is one value read from Managed Prometheus, as topology/testdata/revisions-measured.json records
-// it beside the other readings of its time.
+// The sources a Reading is read from.
+const (
+	// FromPrometheus is Managed Prometheus, read by a PromQL query.
+	FromPrometheus = "Managed Prometheus"
+	// FromBigQuery is BigQuery, read by a SQL query.
+	FromBigQuery = "BigQuery"
+	// FromLogs is a program's log lines, read by a log query.
+	FromLogs = "logs"
+	// FromModel is a model of a value no source holds yet, such as a test that stores an example
+	// as the deployed program would.
+	FromModel = "model"
+)
+
+// Reading is one value a byte limit takes, as a file of topology/testdata records it beside the
+// other readings of its time.
 type Reading struct {
-	// Value is the value as Prometheus returned it, with every digit.
+	// Value is the value as its source returned it, with every digit.
 	Value string
-	// Query is the PromQL query that returned it.
+	// Source is where it was read: FromPrometheus, FromBigQuery, FromLogs or FromModel.
+	Source string
+	// Query is the query that returned it, or for a model the test or the rule that gives it.
 	Query string
-	// EvaluatedAt is the time the query was evaluated at, its time= parameter.
+	// EvaluatedAt is the time the query was evaluated at, or the model read.
 	EvaluatedAt time.Time
 }
 
@@ -149,11 +183,13 @@ func ciRevisionsLimit() *ByteLimit {
 	return &ByteLimit{
 		Size: Reading{
 			Value:       "11652.436880503144",
+			Source:      FromPrometheus,
 			Query:       `max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_ci_state"} / nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_ci_state"})[7d:1h]))`,
 			EvaluatedAt: readingsTakenAt,
 		},
 		Rate: Reading{
 			Value:       "84.73025210084033",
+			Source:      FromPrometheus,
 			Query:       `max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace="envoy",stream_name="KV_envoy_ci_state"}[1h])[7d:1h]))`,
 			EvaluatedAt: readingsTakenAt,
 		},
@@ -164,10 +200,40 @@ func ciRevisionsLimit() *ByteLimit {
 	}
 }
 
+// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
+// workflow_job deliveries, of every action, at the busiest hour's rate and the modelled size fill
+// 70% of the limit, so at that rate and size each message ages out (the stream's 72-hour age)
+// before the limit drops it; larger messages or a higher rate make the limit drop the oldest
+// sooner. Size and Rate are the readings of topology/testdata/ci-events-readings.json named "size"
+// and "rate": GitHub's App is not subscribed to workflow_job, so the rate is modelled from GitHub's
+// job records, three deliveries for each job that ran and two for each skipped one, and the size is
+// GitHub's documented completed example, the largest of the four actions, as the webhook route
+// stores it.
+func ciEventsLimit() *ByteLimit {
+	return &ByteLimit{
+		Size: Reading{
+			Value:       "10615",
+			Source:      FromModel,
+			Query:       "internal/webhook's TestACompletedJobTakesTheRowsSizeOnTheStream: the bytes the stream holds once the GitHub route has stored scripts/fixtures/github/recorded/workflow_job-completed.json, compact as GitHub sends a body, its envelope, subject and headers included",
+			EvaluatedAt: time.Unix(1797460496, 0).UTC(),
+		},
+		Rate: Reading{
+			Value:       "27.014722222222222",
+			Source:      FromModel,
+			Query:       "(3 × 15,451 jobs that ran + 2 × 25,450 jobs skipped before they ran) ÷ 3,600 s = 97,253 deliveries an hour; the counts are the busiest hour of completed jobs in `<project>.<dataset>.ci_job_times` over the 168 hours to 2026-12-16T18:00Z (2026-12-11T07:00Z: 40,901 completed, 40,415 queued, 15,451 in progress, 486 waiting), as the INFRA-3663 plan's W1-A section records them",
+			EvaluatedAt: time.Unix(1797489007, 0).UTC(),
+		},
+		Multiplier: 1,
+		Budget:     72 * time.Hour,
+		Fill:       0.7,
+		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 steps 1-2, every action as LINUX-2194's spec R17 asks; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c",
+	}
+}
+
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; and the bucket
-// legiontasks.Bucket. Every row is on file storage at 3 replicas. Each call returns fresh values,
-// so a caller may change its copy.
+// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
+// legiontasks.Bucket; and CIEventsStream. Every row is on file storage at 3 replicas. Each call
+// returns fresh values, so a caller may change its copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -181,7 +247,7 @@ func Declared() []Store {
 				MaxAge:     0,
 				Duplicates: 2 * time.Minute,
 				MaxBytes:   revisionsMaxBytes,
-				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: inputsDigest()},
+				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: InputsDigest()},
 			},
 			Consumers: []Consumer{{
 				Config: nats.ConsumerConfig{
@@ -230,6 +296,22 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIEventsStream,
+				Subjects:   []string{CIEventsSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardOld,
+				MaxAge:     72 * time.Hour,
+				Duplicates: 2 * time.Minute,
+				MaxBytes:   ciEventsMaxBytes,
+			},
+			Owner:  "dispatch://INFRA-3663",
+			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
+			Limit:  ciEventsLimit(),
 		},
 	}
 }

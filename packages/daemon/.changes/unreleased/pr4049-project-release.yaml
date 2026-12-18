@@ -78,5 +78,5 @@ body: |-
   release finished and left no Sandbox of the project. `--dry-run` shows what a release would do
   from the reads now, without the settle of replacement records, and changes nothing. `POST` and
   `GET /legion/v1/operator/project/release` start and read the release, and `legion state --json`
-  shows it as `projectRelease`. docs/kubernetes.md, "Releasing a project's pods" and "Moving a
-  project's pods to another cluster", give the steps of a move.
+  shows it as `projectRelease`. docs/kubernetes/releasing-a-projects-pods.md and
+  docs/kubernetes/moving-a-projects-pods-to-another-cluster.md give the steps of a move.

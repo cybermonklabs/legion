@@ -183,7 +183,7 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 // no task. So where the project release stopped both the tester's own claim and the keyed agent
 // the tester's phases row names as the step's worker, the repair's replacement of a held tester
 // start that names no claim starts the tester's own claim and names none. Its control: the claim
-// of the step's worker (record.WorkerClaimOf) in place of the row's own, which names the keyed
+// of the step's worker in place of the row's own (record.OwedStart.Claim), which names the keyed
 // agent and leaves the tester's own claim stopped with no start.
 func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *testing.T) {
 	t.Parallel()

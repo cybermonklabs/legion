@@ -179,7 +179,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}
-			restarted := newSupervisor(r.ctx, r.st, "legion", t.TempDir(), quietLogger())
+			restarted := newSupervisor(r.ctx, r.st, "legion", "LEGION", t.TempDir(), quietLogger())
 			restarted.deps = r.sup.deps
 			t.Cleanup(restarted.stop)
 			if _, err := restarted.restore(r.ctx, stored); err != nil {

@@ -25,11 +25,12 @@ import (
 )
 
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
-// apply, over a real Postgres and the GitHub stand-in a completing implementer reads, as the daemon
-// wires it. The workflow judges sign_off and close_root before they write in Dispatch
-// (Options.Acceptance), as the daemon wires it too. It answers the engine the test applies its own
-// facts with — a settlement, a status a person set, a failed claim — and the recorder of every fact
-// the routes applied.
+// apply, over a real Postgres and the GitHub stand-in a completing implementer reads; the routes
+// read which role works each place of a task's line from record.PlaceRole, as the daemon's do.
+// The workflow judges sign_off and close_root before they write in Dispatch (Options.Acceptance),
+// as the daemon wires it. It answers the engine the test applies its own facts with — a
+// settlement, a status a person set, a failed claim — and the recorder of every fact the routes
+// applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -43,7 +44,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
-		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, engine, facts
 }
@@ -244,9 +245,9 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 	if p := c.Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look {
 		t.Fatalf("the tester's delivery is %+v, want look 1's task read and unconfirmed", p)
 	}
-	if c.ServingRun() != 1 || c.ServingEntry() != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
+	if c.ServingRun() != 1 || c.ServingEntry(claim.RoleTester) != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
 		t.Fatalf("the tester serves run %d, entry %d, look %+v; want run 1, entry 1 and no look: one serving, not three",
-			c.ServingRun(), c.ServingEntry(), c.ServingCheck())
+			c.ServingRun(), c.ServingEntry(claim.RoleTester), c.ServingCheck())
 	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
@@ -310,7 +311,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
-				seedRetroAfterClose(t, h, "LEGION-208", agent)
+				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
 			session := newLiveClaim(t, h, "LEGION-208", tc.role)
 			req := tc.req

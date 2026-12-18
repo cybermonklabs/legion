@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -132,12 +133,12 @@ type ProjectReleaseClaim struct {
 // *ProjectPausedError before anything is written, and a pause that comes after it reads this
 // release's record and is refused (ProjectReleasingError).
 //
-// It runs until one run commits (transactUntilCommitted), since its caller must know its outcome.
+// It runs until one run commits (pg.UntilCommitted), since its caller must know its outcome.
 // Each run writes and reads everything again, so what it answers is the committed run's. Each run
 // reads its start from now and counts the bound from that start, so the record's start and bound
 // are the committed run's, and a run that did not commit takes nothing of the bound. It answers
-// ErrCommitOutcomeUnknown when ctx ends, or the pool closes, before the store says a run's outcome,
-// and that run's record, which Runs, may then stand.
+// pg.ErrCommitOutcomeUnknown when ctx ends, or the pool closes, before the store says a run's
+// outcome, and that run's record, which Runs, may then stand.
 func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []TakenOverIdleRelease, []ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
@@ -154,29 +155,31 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 		takenOver []TakenOverIdleRelease
 		stop      []ProjectReleaseClaim
 	)
-	err = transactUntilCommitted(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		takenOver, stop = nil, nil
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
+		return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			takenOver, stop = nil, nil
+			if err := treelifecycle.Serialize(ctx, tx); err != nil {
+				return err
+			}
+			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
+				return err
+			}
+			// Read in each run, once its wait for the serializer is over, so neither that wait nor a
+			// run the store refused and ran again costs the release any of its bound, which counts
+			// from the run that commits.
+			startedAt := now().UTC()
+			var err error
+			release, err = scanProjectRelease(tx.QueryRow(ctx, `insert into project_releases (project, started_at, bound_at)
+				values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
+			if err != nil {
+				return fmt.Errorf("record the release: %w", err)
+			}
+			if takenOver, err = takeOverIdleReleases(ctx, tx, project); err != nil {
+				return err
+			}
+			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
-		}
-		if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
-			return err
-		}
-		// Read in each run, once its wait for the serializer is over, so neither that wait nor a
-		// run the store refused and ran again costs the release any of its bound, which counts
-		// from the run that commits.
-		startedAt := now().UTC()
-		var err error
-		release, err = scanProjectRelease(tx.QueryRow(ctx, `insert into project_releases (project, started_at, bound_at)
-			values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
-		if err != nil {
-			return fmt.Errorf("record the release: %w", err)
-		}
-		if takenOver, err = takeOverIdleReleases(ctx, tx, project); err != nil {
-			return err
-		}
-		stop, err = projectReleaseStopSet(ctx, tx, project)
-		return err
+		})
 	})
 	if err != nil {
 		return ProjectRelease{}, nil, nil, fmt.Errorf("start the project release of %s: %w", project, err)

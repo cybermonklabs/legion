@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -36,7 +37,7 @@ func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx := store.ForConcurrentWorker(ctx)
+			ctx := pg.Worker(ctx, pg.ClassSupervise)
 			if pod.class == releaseByLauncher {
 				reads[i] = r.launcherRead(ctx, pod.sandbox.Issue)
 			} else {
@@ -758,7 +759,7 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx := store.ForConcurrentWorker(ctx)
+			ctx := pg.Worker(ctx, pg.ClassSupervise)
 			if holds {
 				requestSuspend(ctx, m, token, supervise.RequestSuspend{By: supervise.SuspendedByOperator, Reason: reason}, run.heldRefused)
 			}

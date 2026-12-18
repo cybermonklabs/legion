@@ -34,7 +34,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 
 	newRig := func(t *testing.T) (*priorityWakeRig, []claim.Token) {
 		r := newSignOffWakeRig(t)
-		r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+		r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 		r.runner.notices = &outboxPublisher{}
 		return r, r.displacedRelaunches(4)
 	}
@@ -87,9 +87,9 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			r.t.Fatal(err)
 		}
 	}
-	queueWake := func(r *priorityWakeRig, key string) record.OutboxRow {
+	queueWake := func(r *priorityWakeRig, key string, token claim.Token) record.OutboxRow {
 		r.t.Helper()
-		if err := r.st.ArmPodBackstop(r.t.Context(), store.PodWakeBackstop{Project: "legion", Issue: key, Role: claim.RoleMerger,
+		if err := r.st.ArmPodBackstop(r.t.Context(), store.PodWakeBackstop{Project: "legion", Issue: key, Claim: token, Role: claim.RoleMerger,
 			ArmedAt: r.clock.Now().Add(-time.Hour), DueAt: r.clock.Now()}); err != nil {
 			r.t.Fatal(err)
 		}
@@ -97,7 +97,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		if err := r.pool.QueryRow(r.t.Context(), `select id from pod_wake_backstops where issue = $1 and role = 'merger' and not fired`, key).Scan(&id); err != nil {
 			r.t.Fatal(err)
 		}
-		applyFact(r.t, r.pool, "backstop", "wake-"+key, intake.PodBackstopDue{ID: id, Issue: key, Role: claim.RoleMerger}, r.engine())
+		applyFact(r.t, r.pool, "backstop", "wake-"+key, intake.PodBackstopDue{ID: id, Issue: key, Claim: token, Role: claim.RoleMerger}, r.engine())
 		return r.superviseRowOf(key, "the workflow's backstop wake start", `payload->>'role' = 'merger' and payload->>'wakeKind' = 'backstop'`)
 	}
 	leaveEntry := func(r *priorityWakeRig, key string, start record.OutboxRow, enterAgain bool) {
@@ -197,7 +197,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				holdSlot(t, r.pool, key)
 				token = mustClaimToken(t, key, claim.RoleMerger)
 				m = releasedMergerOf(t, r.sup, r.st, key)
-				wake = queueWake(r, key)
+				wake = queueWake(r, key, token)
 				owner := mustClaimToken(t, key, claim.RoleArchitect)
 				seedAcceptanceRun(t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 				engine := r.engine()
@@ -210,7 +210,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				}
 			} else {
 				key, token, start, m = signedOff(r)
-				wake = queueWake(r, key)
+				wake = queueWake(r, key, token)
 			}
 			runDelivery(r, wake, true)
 			if !m.Claim().Released() || m.Claim().LastStartRow != 0 {
@@ -285,11 +285,11 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		t.Run(boot.name, func(t *testing.T) {
 			t.Parallel()
 			r := newSignOffWakeRig(t)
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			r.runner.notices = &outboxPublisher{}
 			older := r.start(pods.WakeChecks)
 			key, token, start, m := signedOff(r)
-			wake := queueWake(r, key)
+			wake := queueWake(r, key, token)
 			finishStart(r, start)
 			r.wantWaitingInThePacing(token)
 			if held := m.Claim(); !held.SignOffMarked() || held.LastStartRow != start.ID || held.Locator != nil {
@@ -320,7 +320,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				r.sup.deps.Store = admits
 			}
 			r.rt.fake().InPod = true
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			r.runner.notices = &outboxPublisher{}
 			unfinished, err := r.sup.restore(t.Context(), claims)
 			if err != nil {
@@ -470,7 +470,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				if removeFirst {
 					finishStart(r, start)
 				}
-				wake := queueWake(r, key)
+				wake := queueWake(r, key, token)
 				if !removeFirst {
 					runDelivery(r, wake, true)
 					if !m.Claim().Released() || m.Claim().LastStartRow != 0 || len(r.rt.launches()) != 0 {
@@ -514,7 +514,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		holdSlot(t, r.pool, key)
 		token := mustClaimToken(t, key, claim.RoleMerger)
 		releasedMergerOf(t, r.sup, r.st, key)
-		queueWake(r, key)
+		queueWake(r, key, token)
 		resume, _, found, err := r.st.OpenPodResume(t.Context(), "legion", key, token)
 		if err != nil || !found {
 			t.Fatalf("the workflow wake left no open resume: %t, %v", found, err)
@@ -530,7 +530,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		t.Parallel()
 		r := newSignOffWakeRig(t)
 		pauses := r.pausable()
-		r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+		r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 		r.runner.notices = &outboxPublisher{}
 		backlog := r.displacedRelaunches(4)
 		key := r.signedOffIntoMerging()

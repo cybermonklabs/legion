@@ -1,0 +1,17 @@
+# proxy-token-revoke-delete-exact-case: the revoke refusal matches DELETE alone and the path's exact case, so a call in capitals, which
+# GitHub's authentication matches as the same path, or in another method is carried.
+# Applied with patch -p1 from a copy.
+# must fail: TestAGrantCannotRevokeItsScopesTokenThroughTheProxy
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -553,7 +553,8 @@
+ 		}
+ 	}
+ 	if revokePath := fold.ASCII(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+-		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
++		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) { // MUTANT: DELETE and exact case alone.
++		_ = revokePath
+ 		// A value-token profile's token is its scope's, which the broker serves every grant of
+ 		// that scope (requests' scope tokens), and a github-installations token is the stored
+ 		// value every release of it hands out: a revoke a grant sent through here would end the

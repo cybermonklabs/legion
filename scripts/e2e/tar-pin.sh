@@ -28,19 +28,20 @@
 #   bash scripts/e2e/tar-pin.sh
 # or on a GitHub-hosted runner as
 #   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are copies that
-# .github/ci-images.yaml makes, named by digest: alpine 3.24.4 compiles
-# packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory;
+# and e2e.yaml's nightly runs it on main. Its three containers are images .github/ci-images.yaml
+# pins by digest: the tar-build image, which the worker's tar stage starts from, compiles
+# packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory with the
+# stage's own gcc, with no network, so it downloads nothing and compiles what the stage compiles;
 # ubuntu 26.04 turns deb-src on, runs apt-get update, which checks each InRelease against the
 # image's archive keyring, reads the Sources stanzas of tar that apt-get indextargets names,
 # upgrades the stock tar and installs binutils (readelf and nm, for --imports), and runs the
 # checks; debian trixie-slim upgrades the stock tar from trixie, trixie-updates and
 # trixie-security, and runs the checks. dpkg --compare-versions in the Ubuntu container decides
 # the newest version of a pocket, and the verdict reads its answer. Each container mounts the
-# checkout read-only; the alpine one mounts the work directory read-write for the wrapper it
+# checkout read-only; the tar-build one mounts the work directory read-write for the wrapper it
 # compiles, and the two others mount it read-only. Each run of tar-check.sh but --imports runs as
-# uid 1000 through setpriv. The run reaches ghcr.io and the Alpine, Ubuntu and Debian archives,
-# and needs no secret.
+# uid 1000 through setpriv. The run reaches ghcr.io and the Ubuntu and Debian archives, and needs
+# no secret.
 #
 # TAR_PIN_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp, kept and printed) keeps
 # the transcript, the compile and apt logs, and every file the verdict reads, as the header of
@@ -61,9 +62,10 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-# The three ci copies of .github/ci-images.yaml: alpine 3.24.4, the base of the tar stage, which
-# compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's runtime-base.
-alpine_image=ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# The three images of .github/ci-images.yaml: the tar-build image the worker's tar stage starts
+# from, which compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's
+# runtime-base.
+tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
@@ -163,11 +165,13 @@ note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, ori
 pass
 
 begin wrapper
-docker run --rm --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" \
-  sh -c 'apk add --no-cache gcc musl-dev linux-headers && gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
+# The tar stage's own compile (worker.Dockerfile's RUN that writes /out/openat2-enosys), in the
+# image the stage starts from, with no network.
+docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
+  sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
   indent "$evidence/wrapper.log"
-  fail "alpine 3.24.4 did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
+  fail "the tar-build image did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
 indent "$evidence/wrapper.log"
 pass

@@ -54,8 +54,9 @@ func (a *issueSandboxAPI) createdNames() []string {
 // image mark reads, sandbox's imageDrift), and the Sandbox's template records the shape that
 // daemon built it to, image and all (the pod-shape annotation, which the pod update sweep reads,
 // sandbox's podShapeDrift), and that daemon's contract, one below the floor of this daemon's
-// version.go (the contract annotation, sandbox's floorDrift). The image and the shape are drift
-// the pod's roles keep working under; the floor is what breaks the pod and opens its update round.
+// version.go (the contract annotation, which sandbox's templateContract reads and
+// Contracts.Below holds to the floor). The image and the shape are drift the pod's roles keep
+// working under; the floor is what breaks the pod and opens its update round.
 // It answers whether the API held both.
 func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 	a.mu.Lock()

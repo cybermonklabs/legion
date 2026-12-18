@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -328,7 +329,7 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	go func() {
 		defer close(swept)
 		// The pass runs on a hold mark of its own, as the orphan sweep's goroutine does.
-		rig.s.sweepOnce(store.ForConcurrentWorker(context.Background()))
+		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
 	}()
 	t.Cleanup(func() { letGo(); <-swept })
 	rig.awaitRecordWriteHeld()
@@ -386,7 +387,7 @@ func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		rig.s.sweepOnce(store.ForConcurrentWorker(context.Background()))
+		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
 	}()
 	t.Cleanup(func() { letGo(); <-swept })
 	rig.awaitRecordWriteHeld()
@@ -420,7 +421,7 @@ func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
 	testwait.Receive(t, "the held pass of the sweep to end", swept)
 	// A later pass runs the acts the mark holds (ReconcileOrphans among them) only if the
 	// cancelled start cleared the mark.
-	rig.s.sweepOnce(store.ForConcurrentWorker(context.Background()))
+	rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
 	if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != 2 {
 		t.Errorf("the sweep called ReconcileOrphans %d time(s) across the held pass and the pass after, want 2: the cancelled start clears the mark", reconciled)
 	}

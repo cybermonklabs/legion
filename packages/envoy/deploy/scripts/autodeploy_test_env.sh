@@ -398,10 +398,11 @@ printf 'PASS: %s\n' 'a start keeps a staging file younger than a minute and dele
 # nothing else in the directory. A TERM exits the deployer and its EXIT trap removes the file.
 # Under Bazel this harness runs in a copy of its declared files (bazel/sh/harness.sh), which no git
 # repository holds, so git reads the checkout's ignore rules: the checkout is where the runfiles'
-# .bazelrc links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
+# .bazelversion links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
 # files that hold rules for the directory.
 if [[ -n ${TEST_SRCDIR:-} ]]; then
-  repo_root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || fail 'no .bazelversion runfile: the target holds //:bazel_pins'
+  repo_root=$(dirname "$pins")
 else
   repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 fi

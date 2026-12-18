@@ -88,7 +88,8 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				engine := workflow.New(rig.records, workflow.Config{Project: root.Project, Repositories: testRepositories,
 					Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.StartNextChange(ctx, tx, root, nil, workflow.ChangeInPlace(root))
+					_, err := engine.StartNextChange(ctx, tx, root, nil, workflow.ChangeInPlace(root))
+					return err
 				}); err != nil {
 					t.Fatalf("the next change of %s: %v", root.Key, err)
 				}

@@ -62,7 +62,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing,
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issueFixture(tc.key)))
+				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
 				putSuspendedClaim(t, tx, tc.key, tc.role, tc.by)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.role, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
@@ -251,7 +251,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.laterRole, Claim: tc.laterClaim,
 				Generation: 3, Phase: phase.Implementing, Task: "Carry on.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issueFixture(tc.key)))
+				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
 				putSuspendedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, supervise.SuspendedByProjectRelease)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owedRole,
 					Claim: tc.owedClaim, Generation: 3, Phase: phase.Testing, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
@@ -334,10 +334,8 @@ func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRo
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.later, Generation: tc.laterAt, Phase: phase.Implementing,
 				Task: "Carry on.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, root))
-				stored, err := records.Issue(ctx, tx, tc.key)
-				must(t, err)
-				if stored == nil || stored.GenerationOf("start", claim.RoleArchitect) != 2 || stored.GenerationOf("start", claim.RoleTester) != 3 {
+				stored := seedAt(t, tx, root, phase.Implementing)
+				if stored.GenerationOf("start", claim.RoleArchitect) != 2 || stored.GenerationOf("start", claim.RoleTester) != 3 {
 					t.Fatalf("the root as stored = %+v, want its architect's start at the tree's run 2 and every other start at its generation 3: the case's premise", stored)
 				}
 				putSuspendedClaim(t, tx, tc.key, tc.owed, supervise.SuspendedByProjectRelease)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -77,7 +78,7 @@ func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, req
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go requestSuspend(store.ForConcurrentWorker(ctx), m, token, request, refused)
+		go requestSuspend(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
 	}
 	return refused
 }

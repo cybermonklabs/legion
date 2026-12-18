@@ -233,7 +233,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		sup := newSupervisor(context.Background(), outboxTreeStore(t, pool), "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(context.Background(), outboxTreeStore(t, pool), "legion", "LEGION", t.TempDir(), quietLogger())
 		t.Cleanup(sup.stop)
 		rt := fake.NewRuntime()
 		release := releasedMark(t)
@@ -253,7 +253,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	t.Run("the relaunch of the unfinished launches", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		ctx, cancel := context.WithCancel(context.Background())
-		sup := newSupervisor(ctx, outboxTreeStore(t, pool), "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(ctx, outboxTreeStore(t, pool), "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps.Clock = stillClock{}
 		rt := fake.NewRuntime()
 		release := releasedMark(t)
@@ -345,8 +345,12 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // write queues for a session it left behind among them: it
 // starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
 // The publish of the project's controller to Dispatch (project_controller_publish), the write of an
-// issue's close wait onto its document (close_wait_publish) and the GitHub branch of a task of an
-// issue's plan (task_branch) run: none of them starts or prompts a role.
+// issue's close wait onto its document (close_wait_publish), the GitHub branch of a task of an
+// issue's plan (task_branch), the close of open pull requests of tasks of an issue
+// (task_pull_requests_close) and the removal of the working copy of a task a later version of the
+// plan removed (task_copy_remove) run: none of them starts or prompts a role. The time of a
+// worker's declared wait (wait_due) waits: its fact hands the worker the task of its wait's time or
+// wakes its released pod for it.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -399,6 +403,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
+		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
 		record.OutboxKindIssueBundle:       {{"an idle release's workspace check", record.IssueWorkspaceCheck{}, true}},
 		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
@@ -422,6 +427,8 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
 		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
 		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
+		record.OutboxKindTaskPullRequestsClose:    {{"the close of open pull requests of tasks of an issue", record.TaskPullRequestsClose{}, false}},
+		record.OutboxKindTaskCopyRemove:           {{"the removal of a removed task's working copy", record.TaskCopyRemove{}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},

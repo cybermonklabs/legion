@@ -196,6 +196,16 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// NamedForRole is the claim a row names beside role: empty for the role's own token, and
+// token otherwise. project is already a ProjectToken.
+func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	own, err := NewToken(project, issue, role)
+	if err != nil || t == own {
+		return "", err
+	}
+	return t, nil
+}
+
 // ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
 // the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
 // The row's writer and decoder check a named claim's issue. The idle view, waiting-start record
@@ -288,6 +298,20 @@ func (t Token) Project() (project string, ok bool) {
 func splitClaimPrefix(prefix string) (project, key string) {
 	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
 	return project, key
+}
+
+// Issue is the key of the issue t is a claim of: its issue part after the project token,
+// upper-cased (`legion-acme-acme-204-reviewer` is a claim of ACME-204), the key AgentToken built
+// t from, since a token spells the issue's project lowercased. ok is false for a token that is no
+// claim of an issue's agent (Cut). Whether the key is an issue of the token's own project is the
+// caller's to ask (KeyOfProject).
+func (t Token) Issue() (string, bool) {
+	issue, _, ok := t.Cut()
+	if !ok {
+		return "", false
+	}
+	_, key, _ := strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	return strings.ToUpper(key), true
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

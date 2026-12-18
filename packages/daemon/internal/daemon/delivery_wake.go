@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -18,8 +19,8 @@ import (
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
-// review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), a kept
+// prompt to an agent of a task whose claim is (capPrompt), the message that tells a released
 // merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
 // forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
 // or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
@@ -220,7 +221,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		if took, err = r.trees.TakeDeliveryWake(ctx, r.project, issue.Key, token, held.Role, issue.GenerationOf("start", held.Role), r.now().UTC(), mark); err != nil || !took.Taken {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("wake: a released pod is coming back for a delivery the daemon holds for one of its roles",
 				"issue", held.Issue, "role", held.Role, "detail", detail)
 		})

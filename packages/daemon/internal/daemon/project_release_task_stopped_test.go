@@ -57,21 +57,20 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 				version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: architect, GivenAt: rig.clock.Now()}
 				task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+					State: record.TaskWaiting}
 				steps := []record.PlanStep{
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: string(tc.role), Type: "testing"},
 				}
-				for _, put := range []error{
-					rig.records.PutIssue(ctx, tx, issue),
-					rig.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: rig.clock.Now()}),
-					rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
-				} {
-					if put != nil {
-						return put
-					}
+				// The plan goes first, its task waiting, and the issue's seed places the task at the
+				// step of tc.at, as a start of that step leaves it (recordtest.SeedAt).
+				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+					return err
 				}
-				return nil
+				if _, err := seedIssueAt(ctx, tx, rig.records, issue, tc.at); err != nil {
+					return err
+				}
+				return rig.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: rig.clock.Now()})
 			}); err != nil {
 				t.Fatalf("seed %s at step 2 of task a: %v", issue.Key, err)
 			}
@@ -88,7 +87,7 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 				if held, err = rig.records.Issue(ctx, tx, issue.Key); err != nil || held == nil {
 					return err
 				}
-				stopped, err = workflow.StoppedStepRole(ctx, rig.records, tx, *held)
+				stopped, err = workflow.StoppedStepRole(ctx, rig.records, tx, *held, "a")
 				return err
 			}); err != nil || held == nil || !record.HeldFor(*held, record.HoldTaskStopped) || stopped != tc.role {
 				t.Fatalf("the premise: %s after the stop is %+v with its stopped step's role %q, %v; want it held for its stopped task, whose step is the %s's",
@@ -159,21 +158,20 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect.Token, GivenAt: rig.clock.Now()}
 		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+			State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "acceptance", AgentKey: "owner", Type: "review"},
 		}
-		for _, put := range []error{
-			rig.records.PutIssue(ctx, tx, issue),
-			rig.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: rig.clock.Now()}),
-			rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
-		} {
-			if put != nil {
-				return put
-			}
+		// The plan goes first, its task waiting, and the issue's seed places the task at the
+		// acceptance, as a start of that step leaves it (recordtest.SeedAt).
+		if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
 		}
-		return nil
+		if _, err := seedIssueAt(ctx, tx, rig.records, issue, phase.Accepting); err != nil {
+			return err
+		}
+		return rig.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: rig.clock.Now()})
 	}); err != nil {
 		t.Fatalf("seed %s at the acceptance of task a: %v", issue.Key, err)
 	}
@@ -191,7 +189,7 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		if held, err = rig.records.Issue(ctx, tx, issue.Key); err != nil || held == nil {
 			return err
 		}
-		stopped, err = workflow.StoppedStepRole(ctx, rig.records, tx, *held)
+		stopped, err = workflow.StoppedStepRole(ctx, rig.records, tx, *held, "a")
 		return err
 	}); err != nil || held == nil || !record.HeldFor(*held, record.HoldTaskStopped) || held.Hold.From != phase.Accepting || stopped != "" {
 		t.Fatalf("the premise: %s after the stop is %+v with its stopped step's role %q, %v; want it held from accepting for its stopped task, at no role's step",

@@ -22,7 +22,7 @@ import (
 // turns it off, because a daemon whose idle release is off cannot hold a pause and answers
 // PAUSE_UNAVAILABLE (pause.Unavailable). Its idle period and backstop are longer than any test here
 // runs, so no pod is released and no stopped role is woken behind the test's back. Each test boots
-// on the wall clock (idleRigOptions.wallClock), as the move test does: the pacing lets a launch out
+// on the wall clock (idleRigOptions.Clock), as the move test does: the pacing lets a launch out
 // on a timer, which the rig's still clock never fires, so on it every launch after the first token
 // waits for ever.
 func pauseReleaseConfiguration(cfg *config.Config) {
@@ -107,7 +107,7 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	const check = "E17"
 	turn := &idleRigPlan{TakeTurn: true}
 	implementer := []claim.Role{claim.RoleImplementer}
-	rig := newIdleRigWith(t, idleRigOptions{wallClock: true, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: implementer, plan: turn},
 		idleRigSeed{name: "beta", roles: implementer, plan: turn},
 		idleRigSeed{name: "gamma", roles: implementer, plan: turn})
@@ -246,7 +246,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	rig := newIdleRigWith(t, idleRigOptions{wallClock: true, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "waiting", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}}},
 		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
@@ -335,7 +335,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	const check = "R13 after the release"
-	rig := newIdleRigWith(t, idleRigOptions{wallClock: true, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
 		idleRigSeed{name: "alpha", roles: []claim.Role{claim.RoleImplementer}, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
 	rig.launchAll()

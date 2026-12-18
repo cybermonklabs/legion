@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The search record: one row of search_records for each search runSearch handles,
@@ -53,6 +53,8 @@ const (
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"
+	// searchStepBM25Read is the candidate scoring read before the page statement.
+	searchStepBM25Read = "bm25_read"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
 	// searchStepKeywordFallback is the one keyword read, under the budget searchBounds gives it, a
@@ -353,6 +355,31 @@ func (t *searchTrace) startStatement(name string) {
 	}
 }
 
+// startBM25 starts the candidate read inside the open statement step. The statement step keeps
+// the work before and after the read, and finishBM25 takes the read's own time out of it.
+func (t *searchTrace) startBM25() searchStepClock {
+	if t == nil || t.statement.trace == nil {
+		return searchStepClock{}
+	}
+	return t.start(searchStepBM25Read)
+}
+
+// finishBM25 records the candidate read. Where the read answered, it moves the statement's start
+// later by the read's recorded time, so the statement step is its whole time less the read's and
+// the two steps add up to the time the statement step spanned. Where the read failed, the page
+// statement never runs, and the statement step is dropped.
+func (c searchStepClock) finishBM25(ctx context.Context, err error) {
+	if c.trace == nil {
+		return
+	}
+	us := c.end(searchOutcome(ctx, err))
+	if err != nil {
+		c.trace.statement = searchStepClock{}
+		return
+	}
+	c.trace.statement.started = c.trace.statement.started.Add(time.Duration(us) * time.Microsecond)
+}
+
 // endStatement ends the open statement step now with the outcome of err on ctx, and records
 // nothing where no statement step is open, as after handOffStatement.
 func (t *searchTrace) endStatement(ctx context.Context, err error) {
@@ -541,11 +568,11 @@ const searchRecordInsert = `
 // refuses every write under a cut (asof.Bind). It is bounded by searchRecordStoreTimeout, which is
 // what bounds it once cancellation no longer does.
 //
-// The hold mark is the goroutine's own (store.ForConcurrentWorker), as every other detached run of
+// The hold mark is the goroutine's own (poolguard.ForConcurrentWorker), as every other detached run of
 // this server takes one: the caller's mark may still be in use when the store starts - a route's
 // keyed or traced layers, an answer run's next search - and the pool refuses a second connection
-// under a mark that already holds one (store.ErrNestedAcquire). It does not ask
-// store.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
+// under a mark that already holds one (poolguard.ErrNestedAcquire). It does not ask
+// poolguard.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
 // that store skips optional work, and a record is no optional work, each search storing exactly
 // one. Nor does the fresh mark risk the deadlock that rule guards: the caller never waits for this
 // goroutine, so a connection the caller holds is given back whatever the store waits on, and every
@@ -555,7 +582,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
 	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
