@@ -29,9 +29,12 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # The image's and the binaries' third-party notices, and the archives' target list.
+      # The image's and the binaries' third-party notices, the module the Go notices build
+      # go-licenses from, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
       - ".github/agent-secrets-client-targets.json"
@@ -65,10 +68,12 @@ env:
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
+    --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
+    scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
+    scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 

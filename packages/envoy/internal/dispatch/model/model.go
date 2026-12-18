@@ -46,7 +46,8 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
@@ -737,10 +738,9 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
-// verified GitHub event ended the authority of one or more repositories. This release appends
-// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
-// is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -2233,10 +2233,9 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
-// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
-// release appends none and stores each state alone, since its rollback target does not know the
-// type (api's check states settler, publish).
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -2275,6 +2274,13 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
+	// Quiet marks an event that publishes a state a release that withheld check.state_changed
+	// stored before this process's settler started, unchanged since: the backlog the first start
+	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
+	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
+	// stream, the event log and the Legion daemon read it as every other. A change of state never
+	// sets it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
@@ -3209,6 +3215,61 @@ type OpenAskDocument struct {
 	Project string `json:"project"`
 	Slug    string `json:"slug"`
 	Name    string `json:"name"`
+}
+
+// MyAnswerToken is the personal token an answer was made through, as the act of its event
+// recorded it: the session that presented it, the token's name, and the scopes it held. Scopes
+// are the act's own snapshot (ActorAct.Scopes); where the act recorded none, they are the token's
+// scopes as its row holds them now, and empty where neither holds any. ScopeApprove is among them
+// only where the token held it.
+type MyAnswerToken struct {
+	Session   string   `json:"session,omitempty"`
+	TokenName string   `json:"token_name,omitempty"`
+	Scopes    []string `json:"scopes"`
+}
+
+// MyAgreementRow is one of the caller's agree marks: the answer it endorses, named by the id of
+// that answer's ask.answered event and its `at`, when its maker marked it, whether that answer is
+// still its ask's current one, the first answer the ask took after it, absent while it took none,
+// and the agent's act the mark was made through (a personal token or a signed-in session), absent
+// on a mark the person made in the browser.
+type MyAgreementRow struct {
+	AskID         string             `json:"ask_id"`
+	AnswerEventID int64              `json:"answer_event_id"`
+	AnswerAt      time.Time          `json:"answer_at"`
+	AgreedAt      time.Time          `json:"agreed_at"`
+	Current       bool               `json:"current"`
+	Change        *MyAgreementChange `json:"change,omitempty"`
+	// ThroughToken names the agent's act that made the mark - a personal token, or a session the
+	// person signed in - so a mark the person's agent made for them (the owner proxy of
+	// dispatch://INFRA-2897) is not read as the person's own word: only a mark without it, made in
+	// the browser, is the person's agreement.
+	ThroughToken *MyAgreementToken `json:"through_token,omitempty"`
+}
+
+// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
+// mark's write named, and the name of the personal token it presented as its row of agent_tokens
+// holds it now, each absent where there is none (a signed-in session presents no personal token).
+type MyAgreementToken struct {
+	Session   string `json:"session,omitempty"`
+	TokenName string `json:"token_name,omitempty"`
+}
+
+// MyAgreementChange is the first answer an ask took after a marked one: the id of its
+// ask.answered event, its `at`, and the actor that event records, with the act of the agent that
+// gave it for the person where one did.
+type MyAgreementChange struct {
+	AnswerEventID int64     `json:"answer_event_id"`
+	At            time.Time `json:"at"`
+	By            Actor     `json:"by"`
+}
+
+// MyAgreementsResponse is a page of the caller's agree marks, newest mark first.
+type MyAgreementsResponse struct {
+	Rows   []MyAgreementRow `json:"rows"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
 }
 
 // MyReviewDocument identifies the document a direct review was given on.
@@ -4490,9 +4551,12 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
-// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
-// omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
+// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
+// Legion daemon of the issue's own project names when it writes the handoff a step's completion
+// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
@@ -4501,6 +4565,7 @@ type HandoffSummary struct {
 	Author            Actor     `json:"author"`
 	CreatedAt         time.Time `json:"created_at"`
 	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
+	StepSession       *string   `json:"step_session,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON

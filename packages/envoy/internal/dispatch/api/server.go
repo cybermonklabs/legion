@@ -919,9 +919,9 @@ type Background struct {
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it stores each change of the state of a
-	// `before_merge` check at an open head, or at a head an open pull request has left, and
-	// appends no check.state_changed for it in this release (publish).
+	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+	// change of the state of a `before_merge` check at an open head, or at a head an open pull
+	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1974,8 +1974,9 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
 // legion-status, which a Legion daemon's own broker token holds and holds alone, proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders
-// (isIssueDaemon). It is not a grant an act carries, so such a credential's act records no scope.
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (isIssueDaemon). It is not a grant an act
+// carries, so such a credential's act records no scope.
 // No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
 func actScopes(credential *model.Credential) []string {
