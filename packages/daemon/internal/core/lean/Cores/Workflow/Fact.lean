@@ -1,4 +1,6 @@
 import Cores.Workflow.Step
+import Cores.Workflow.PullHeadRules
+import Cores.Workflow.ReviewHandler
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -173,6 +175,41 @@ def AncestryWrite (s : State) (tasks : List Task) : Prop :=
       t' = { t with passedHeadOnMain := t'.passedHeadOnMain } ∧
         (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
 
+/-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
+(`settleRound`, `workflow/review.go:1733-1734`, its body `settleReview` at `:1737-1809`, at daemon-cutover 1f57adef):
+where the task's review round stands, a request for changes rejects the round (for a task that implements nothing, a
+fail of its input, then the return), and an approval passes the review step and moves the task on. The engine settles a
+round so after a push, a draft change or a merge (`reaskRound`, `workflow/pullrequest.go:799-830`, called at `:627`,
+`:629`, `:710`, `:739`, `:1067`, `:1134`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at
+`:663`, `:1862` and `workflow/resume.go:195`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in
+reviewing (`workflow/engine_retry.go:496-517`). It is `reviewHandler` (`ReviewHandler.lean`) without the decision's
+write, with the copy's own `reviewRound`, `rejectedAttestation`, `returnWork`, `approveAttestation` and `moveOn`. -/
+def roundSettle (s : State) («at» : Core.Time) (task : String) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks task
+  let t := s.tasks.getD ti default
+  if !found || standing t != Reviewing then
+    return (s, [])
+  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+  let st : Stepping := { s, effects := [], «at» }
+  let carried : Handoff := { word := "", version := row.version, role := row.role, session := row.session,
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+  let r := reviewRound st.s t row «at»
+  if r.outcome == .roundRejected then
+    if s.lingers then
+      return (st.s, st.effects)
+    let (returns, st) := rejectedAttestation st t row
+    if !returns then
+      return (st.s, st.effects)
+    let st := returnWork st ti 0 carried r.body default default
+    return (st.s, st.effects)
+  else if r.outcome == .roundApproved then
+    let (approves, st) := approveAttestation st t row
+    if !approves then
+      return (st.s, st.effects)
+    let st := moveOn st ti carried default default
+    return (st.s, st.effects)
+  return (st.s, st.effects)
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
@@ -181,14 +218,17 @@ these writes. Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/interna
 `local-notes/go-writes.md`. The first list is the starts the write leaves the fact to give the core (task and place);
 the second the starts it gives. -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
-  /-- The answer of a read the core asked (`read_attestations`): the task's joined inputs, with any content. The outbox
-  reads GitHub and the engine writes `head:<task>` into the joined inputs (`daemon/outbox_task_attestations.go:24-136`,
-  `workflow/attestation.go:486-545` `attestationJoined`); the issue write makes the fact settle. The core asks the read
-  only where it is due (`queueAttestationRead`, `Attest.lean:673-681`), so the answer is of a task whose read is due.
+  /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
+  `PullHeadRules.lean`, `workflow/attestation.go:507-560` `attestationJoined`): the outbox reads GitHub
+  (`daemon/outbox_task_attestations.go:24-136`) and the engine puts the answer's inputs over the task's joined inputs
+  (`answered`, `attestation.go:551-556`); the issue write makes the fact settle. The core asks the read only where it is
+  due (`queueAttestationRead`, `Attest.lean:673-681`), so the answer is of a task whose read is due.
   Known limit: a read asked while due and answered after a need of the task was returned is outside this write. -/
   | readAnswer (s : State) (i : Nat) (inputs : List Input) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) →
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with joinedInputs := inputs }) [] []
+      PullHeadRules.ReadAnswerOK s i inputs →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with
+        joinedInputs := PullHeadRules.answered (s.tasks.getD i default) inputs }) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
   `SetStepWait(none)`, then `startWaited`). -/
@@ -250,6 +290,13 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
   coming back leaves the fact to give the core each running task's start. -/
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
+  /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
+  `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean`): the
+  decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). -/
+  | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
+      EngineWrite s (Workflow.reviewHandler s «at» v).1 [] []
+  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`). -/
+  | roundSettle (s : State) («at» : Core.Time) (task : String) : EngineWrite s (roundSettle s «at» task).1 [] []
 
 /-! ## Acts, the close and the fact -/
 
