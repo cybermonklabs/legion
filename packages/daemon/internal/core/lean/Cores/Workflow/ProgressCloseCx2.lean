@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressWhole
+import Cores.Workflow.ProgressKept
 
 /-!
 # Two configurations the close leaves with no next move (INFRA-6532)
@@ -8,8 +9,8 @@ import Cores.Workflow.ProgressWhole
 the close's result that has no next move (`Excluded`). This file builds a counterexample for two of them. Each has the
 shape: the state `s` keeps the invariant (`Inv`), the close with no engine acts between its events (`closeFact step s 5
 []`, `mid = []`: `Settle`, then `AgentAvailable`) keeps it and meets its contract (`CloseOK step 5 [] s`: both events
-mint ids above 0), the named configuration holds of the close's result, and the issue, which wants agents, does not
-progress there.
+mint ids above 0), the result keeps `Kept` (every pass of its evidence records a read head), the named configuration
+holds of the close's result, and the issue, which wants agents, does not progress there.
 
 Neither is an ordering inside the settle: no pass of the settle handles them, and the close changes no task
 (`close_static`).
@@ -136,9 +137,10 @@ read's answer only the heads that are ancestors of the task's head (`daemon/outb
 copy states nothing of that. A guard on the read's answer, like the one asked for `PullMovedAfterPass` (`ReadAnswerOK`),
 or a rule for the merge task's fence may close this case. -/
 theorem cx_mergeMissingAttestationHead :
-    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧
+    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧ Kept (closeFact step sM 5 []) ∧
       MergeMissingAttestationHead (closeFact step sM 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 []) := by
-  refine ⟨by inv_dec rankM, by inv_dec rankM, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, ?_⟩
+  refine ⟨by inv_dec rankM, by inv_dec rankM, closeOK_nil (by decide +kernel) (by decide +kernel),
+    ⟨by unfold PassReadHead; decide +kernel⟩, by decide +kernel, ?_⟩
   exact not_progressing_at (t := (closeFact step sM 5 []).tasks.getD 2 default) (by decide +kernel)
     (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
@@ -171,9 +173,10 @@ finish waits for a current join, and `returnLacking` returns it only where its j
 read. The close changes no task (`close_static`). `u` is done, so `t` waits for no task (M6 needs `u` open). Its own
 head's read stands, so it has no next move. -/
 theorem cx_headsRecorded :
-    Inv sE ∧ Inv (closeFact step sE 5 []) ∧ CloseOK step 5 [] sE ∧
+    Inv sE ∧ Inv (closeFact step sE 5 []) ∧ CloseOK step 5 [] sE ∧ Kept (closeFact step sE 5 []) ∧
       ¬ HeadsRecorded (closeFact step sE 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5 []) := by
-  refine ⟨by inv_dec rankE, by inv_dec rankE, closeOK_nil (by decide +kernel) (by decide +kernel), fun h => ?_, ?_⟩
+  refine ⟨by inv_dec rankE, by inv_dec rankE, closeOK_nil (by decide +kernel) (by decide +kernel),
+    ⟨by unfold PassReadHead; decide +kernel⟩, fun h => ?_, ?_⟩
   · exact h ((closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
       ((closeFact step sE 5 []).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
       (by decide +kernel)
@@ -194,7 +197,7 @@ theorem close_static : (closeFact step sM 5 []).tasks = sM.tasks ∧ (closeFact 
 (`mid = []`). -/
 theorem closeProgress_false_heads : ¬ CloseProgress step := by
   intro h
-  obtain ⟨h0, h1, hC, -, hn⟩ := cx_mergeMissingAttestationHead
+  obtain ⟨h0, h1, hC, -, -, hn⟩ := cx_mergeMissingAttestationHead
   exact hn (h (fun _ => True) sM 5 [] h0 h1 hC (fun _ _ _ => trivial))
 
 /--

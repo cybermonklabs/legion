@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressWhole
+import Cores.Workflow.ProgressKept
 
 /-!
 # The close of a fact against progress: a state for each finding `ProgressClose.lean` names (INFRA-6532)
@@ -8,20 +9,23 @@ import Cores.Workflow.ProgressWhole
 state `s` and the close at time 300 with no engine acts between its events (`closeFact step s 300 []`, `mid = []`:
 `Settle`, then `AgentAvailable` at the issue's generation) such that `s` and the close's result keep the invariant
 (`Inv`), the close meets its contract (`CloseOK step 300 [] s`: both events of the close mint ids above 0), the result
-is in the finding's configuration, and the issue, which wants agents, has an open task with no next move
-(`¬ Progressing`). Every state is decided by the kernel (`decide +kernel`); the needs' rank is given where a task needs
-another.
+keeps `Kept` (every pass of its evidence records a read head), it is in the finding's configuration, and the issue,
+which wants agents, has an open task with no next move (`¬ Progressing`). Every state is decided by the kernel
+(`decide +kernel`); the needs' rank is given where a task needs another.
 
 - `cx_mergeAtClosedPull`: the merge at rest while the issue holds no pull request (neither open, merged nor closed).
   `fact_mergeAtClosedPull` reaches it by one fact, the merger's report, from a state with a next move (M3), so
   `factKeepsProgress_false : ¬ FactKeepsProgress step`.
-- `cx_pullMovedAfterPass`, `cx_finishedAttesterOnMain` (a done attester on main, which the rerun of done attesters
-  skips), `cx_ownAttestationStale` (one implementing task, which the stale-evidence rerun skips),
-  `cx_approvalNotAtHead`, `cx_gateUnreadable`, `cx_workNotStanding`.
-  `ProgressCloseCx3.lean` holds the other cases the rerun leaves (an attester that implements and failed itself, one
-  on main, a current pass with no read head).
-- One fact from a state with a next move reaches each of these: `fact_pullMovedAfterPass` and
-  `fact_approvalNotAtHead` (the answer of a read that was due, M4), `fact_gateUnreadable` (a re-admission, from M4).
+- `cx_finishedAttesterOnMain` (a done attester on main, which the rerun of the done attesters skips),
+  `cx_ownAttestationStale` (one implementing task, which the stale-evidence rerun skips), `cx_workNotStandingImpl` and
+  `cx_workNotStandingMain` (a wait whose work does not stand, of a task that implements, and of one on main).
+  `ProgressCloseCx3.lean` holds the other case of an attester that implements (`cx_selfFail`) and the control that
+  `Kept` excludes a current pass with no read head.
+- The states the copy now moves, each read by the kernel, once counterexamples of findings since removed or narrowed:
+  `pullMoved_control` (the last pass returns the task whose pull request moved after its pass; the read answer that led
+  there is refused by the engine's guard, `pullMoved_answer_refused`), `approvalBehind_control` (the settle enters the
+  review again), `unreadableGate_control` (the last pass rejoins the unreadable merge) and `workUnstood_control` (the
+  settle rejoins the wait whose work does not stand).
 - `gate_rerun_control`: the merge task at its gate and its input wait for each other in `gateDeadlock` (`gate_cycle`,
   `gate_no_moves`), and the close's stale-evidence rerun (LEGION 2026-12-18 07:39Z) rejoins the merge task (M5), so
   every open task has a next move. `gate_stale_control`: where the merge task's join is stale the settle rejoins it
@@ -65,7 +69,32 @@ instance (s : State) : Decidable (NoMergeAtClosedPull s) := by unfold NoMergeAtC
 instance (s : State) (t : Task) : Decidable (OpenAttesting s t) := by unfold OpenAttesting; infer_instance
 instance (s : State) (t : Task) : Decidable (InputsHeaded s t) := by unfold InputsHeaded; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkUnstood s t) := by unfold WorkUnstood; infer_instance
-instance (s : State) (t : Task) : Decidable (GateOpens s t) := by unfold GateOpens; infer_instance
+instance (s : State) : Decidable (WorkNotStanding s) := by unfold WorkNotStanding; infer_instance
+
+/-- The finding that quantifies over any task reads only a task of the state (`OpenAttesting` names one), so it is
+decided over the state's tasks. -/
+instance (s : State) : Decidable (HeadsRecorded s) :=
+  decidable_of_iff (∀ t ∈ s.tasks, OpenAttesting s t → ∀ u ∈ s.tasks,
+      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+        (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
+    ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
+
+/-- `FinishedAttesterUncovered` reads a reach (`AttestReach`) that is not decided; it fails where no finished attester
+other than an open attesting task leaves its inputs uncovered, whatever it reaches. -/
+theorem not_finishedAttesterUncovered {s : State}
+    (h : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, OpenAttesting s t → u.id ≠ t.id →
+      u.line.any (fun step => step.attests) = true → attesterCovered s u = false → Finished u = false) :
+    ¬ FinishedAttesterUncovered s := by
+  rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf, -⟩
+  have := h t ht.1 u hu ht hne ha hc
+  rw [hf] at this
+  exact absurd this (by decide)
+
+/-- `Kept` of a concrete state: every pass of its evidence records a read head. -/
+theorem kept_of {s : State} (h : PassReadHead s) : Kept s := ⟨h⟩
+
+/-- `Kept` of a concrete state, decided. -/
+macro "kept_dec" : tactic => `(tactic| exact kept_of (by unfold PassReadHead; decide +kernel))
 
 /-- `Contract` of a concrete state, the needs ranked by `r`: every other part is decided. -/
 syntax "contract_dec " term : tactic
@@ -156,6 +185,27 @@ theorem not_progressing_of {reaches : Notice → Prop} {s : State} {t : Task} (h
     (ht : t ∈ s.tasks) (hF : Finished t = false) (h : ¬ NextMove reaches s t) : ¬ Progressing reaches s :=
   fun hp => h (hp hout t ⟨ht, hF⟩)
 
+/-- A state of one task progresses where that task, if open, has a next move. -/
+theorem progressing_one {reaches : Notice → Prop} {s : State} (hl : s.tasks = [s.tasks.getD 0 default])
+    (h0 : Finished (s.tasks.getD 0 default) = false → NextMove reaches s (s.tasks.getD 0 default)) :
+    Progressing reaches s := by
+  intro _ x ⟨hx, hF⟩
+  rw [hl, List.mem_singleton] at hx
+  subst hx
+  exact h0 hF
+
+/-- A state of two tasks progresses where each, if open, has a next move. -/
+theorem progressing_two {reaches : Notice → Prop} {s : State}
+    (hl : s.tasks = [s.tasks.getD 0 default, s.tasks.getD 1 default])
+    (h0 : Finished (s.tasks.getD 0 default) = false → NextMove reaches s (s.tasks.getD 0 default))
+    (h1 : Finished (s.tasks.getD 1 default) = false → NextMove reaches s (s.tasks.getD 1 default)) :
+    Progressing reaches s := by
+  intro _ x ⟨hx, hF⟩
+  rw [hl, List.mem_cons, List.mem_singleton] at hx
+  rcases hx with rfl | rfl
+  · exact h0 hF
+  · exact h1 hF
+
 /-! ## The steps -/
 
 def implStep : LineStep :=
@@ -220,16 +270,16 @@ neither open, nor merged, nor closed. The close changes nothing: the settle keep
 place, `runOver`), no pass of the settle moves a task idle at its merge, and no agent waits. No case of `NextMove` reads
 the configuration: the report is taken (M3 needs it owed), M8 needs the pull request open, M7's merge notices need it
 merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. A fact reaches
-it: `fact_mergeAtClosedPull`, the merger's report, which `report` takes and which moves nothing (`Step.lean:673-690`
+it: `fact_mergeAtClosedPull`, the merger's report, which `report` takes and which moves nothing (`Step.lean:756-771`
 has no branch for `Merging`). Whether the engine can stand a task at its merge while the issue holds no pull request is
 read from no Go code here. -/
 theorem cx_mergeAtClosedPull :
     Inv mergeAtRest ∧ Inv (closeFact step mergeAtRest 300 []) ∧ CloseOK step 300 [] mergeAtRest ∧
-      ¬ NoMergeAtClosedPull (closeFact step mergeAtRest 300 []) ∧
+      Kept (closeFact step mergeAtRest 300 []) ∧ ¬ NoMergeAtClosedPull (closeFact step mergeAtRest 300 []) ∧
       ¬ Progressing (fun _ => True) (closeFact step mergeAtRest 300 []) := by
   rw [mergeAtRest_close]
   refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
-    by decide +kernel, ?_⟩
+    by kept_dec, by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel))
@@ -246,8 +296,8 @@ theorem fact_mergeAtClosedPull :
   refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), ?_, hf, ?_, ?_⟩
   · simp only [mergeFact, FactActs, ActsOK, CloseOK]
     decide +kernel
-  · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.1
-  · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.2
+  · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.2.1
+  · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.2.2
 
 /-- **Progress over a fact is false over the copy**: the merger's report while the issue holds no pull request
 (`fact_mergeAtClosedPull`), its close with no engine acts (`mid = []`). -/
@@ -256,7 +306,7 @@ theorem factKeepsProgress_false : ¬ FactKeepsProgress step := by
   obtain ⟨hI, -, hF, -, -, hP⟩ := fact_mergeAtClosedPull
   exact hP (h (fun _ => True) mergeOwed mergeFact 300 [] hI hF (fun _ _ _ => trivial)).2
 
-/-! ## A pull request that moved after the pass (`PullMovedAfterPass`) -/
+/-! ## A pull request that moved after the pass: the copy returns the task -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull
 request is open at `h2`. -/
@@ -276,43 +326,25 @@ def pullMoved : State :=
 /-- Before the read of `a`'s head is answered: `a`'s read is due (M4), the settle asked it (`finishPass`). -/
 def pullMovedUnread : State := { pullMoved with tasks := [{ movedTask with joinedInputs := [] }] }
 
-/-- The fact: the answer of the read of `a`'s head `h1`, then the close with no engine acts. -/
-def movedFact : List Act :=
-  [.write (withTask pullMovedUnread 0
-    { (pullMovedUnread.tasks.getD 0 default) with joinedInputs := [{ key := "head:a", head := "h1" }] })]
+/-- **The state the finding `PullMovedAfterPass` named now moves** (LEGION 2026-12-18 08:34Z, `PullHeadRules`). Task
+`a` passed at `h1` and its own head's read stands, while its own pull request is open at `h2`: the settle's last pass
+returns it to its implementation (`returnsLacking`: it implements and `pullMovedAfterPass`), running there with its
+start owed (M1), its count of returns raised. Before the decision the close changed nothing and `a` had no next move
+(`cx_pullMovedAfterPass` at `infra-6532/progress` da0c2cae). -/
+theorem pullMoved_control :
+    Inv pullMoved ∧ ((closeFact step pullMoved 300 []).tasks.getD 0 default).state = TaskRunning ∧
+      ((closeFact step pullMoved 300 []).tasks.getD 0 default).pass = 1 ∧
+      ∀ reaches, Progressing reaches (closeFact step pullMoved 300 []) := by
+  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  exact progressing_one (by decide +kernel) fun _ => NextMove.owed (by decide +kernel) (by decide +kernel)
 
-theorem pullMoved_close : closeFact step pullMoved 300 [] = pullMoved := by decide +kernel
-
-/-- **Copy defect (a pull request that moved after the pass).** Task `a` passed at `h1` and its own head's read stands,
-while its own pull request is open at `h2`. The close changes nothing: `finishAttested` skips `a`
-(`passedHeadCurrent` is false), the settle's loop skips a passed task that implements, and `returnLacking` returns it
-neither for a lacking read (the read stands and lacks nothing) nor as unreadable (the read stands). A fact reaches it:
-`fact_pullMovedAfterPass`, the answer of the read of `a`'s head after its pull request moved to `h2`; the GitHub write
-of `a`'s own pull request at a new head (`EngineWrite.gitHub`) after the read is answered reaches it as well (read
-from the code, not built here). -/
-theorem cx_pullMovedAfterPass :
-    Inv pullMoved ∧ Inv (closeFact step pullMoved 300 []) ∧ CloseOK step 300 [] pullMoved ∧
-      PullMovedAfterPass (closeFact step pullMoved 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step pullMoved 300 []) := by
-  rw [pullMoved_close]
-  refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨movedTask, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
-  exact not_progressing_of (t := movedTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
-
-/-- **The fact that leaves the pull request moved.** From `pullMovedUnread`, which keeps the invariant and where `a`'s
-read is due (M4), the answer of that read (`EngineWrite.readAnswer`) meets the fact's contract, and the close leaves
-`pullMoved`, where `a` has no next move. -/
-theorem fact_pullMovedAfterPass :
-    Inv pullMovedUnread ∧ NextMove (fun _ => True) pullMovedUnread (pullMovedUnread.tasks.getD 0 default) ∧
-      FactActs step 300 [] pullMovedUnread [] movedFact ∧ factOf step pullMovedUnread movedFact 300 [] = pullMoved ∧
-      ¬ Progressing (fun _ => True) (factOf step pullMovedUnread movedFact 300 []) := by
-  have hf : factOf step pullMovedUnread movedFact 300 [] = pullMoved := by decide +kernel
-  refine ⟨by inv_dec (fun _ => 0), NextMove.read (by decide +kernel) (by decide +kernel), ?_, hf, ?_⟩
-  · simp only [movedFact, FactActs, ActsOK, CloseOK, true_and]
-    exact ⟨[], [], EngineWrite.readAnswer _ _ _ (by decide +kernel) (by decide +kernel) (by decide +kernel),
-      by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · rw [hf, ← pullMoved_close]; exact cx_pullMovedAfterPass.2.2.2.2
+/-- **The read answer that reached `PullMovedAfterPass` is refused.** The answer of the read of `a`'s head at `h1`,
+while `a`'s own pull request stands at `h2`, is outside the engine's guard (`PullHeadRules.ReadAnswerOK`: a task with a
+pull request is read at its pull request's head), so `EngineWrite.readAnswer` no longer takes it; the fact
+`fact_pullMovedAfterPass` (da0c2cae) is no fact of the copy. -/
+theorem pullMoved_answer_refused :
+    ¬ PullHeadRules.ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
+  decide +kernel
 
 /-! ## An attester finished before its input passed again (`FinishedAttesterUncovered`) -/
 
@@ -342,23 +374,24 @@ def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 /-- **A done attester on main whose evidence went stale.** Task `a` passed again at `h1`; its tester `b` is done, its
 last passed head on main, and attests `a` at `h0`; `b`'s one input `a` passed its steps, so `a` waits for no input
 through `b` (`WaitsFor.throughFinished` needs one that has not passed). The close changes nothing: `finishAttested`
-skips `a` (`taskAttested` reaches `b`, which does not cover `a` at `h1`), the settle's rerun of a done attester whose
-evidence is stale (LEGION 2026-12-18 08:34Z, `RejoinsIdle`) skips `b` because its work is on main (`onMain`), and
-`returnLacking` does not return `a` (its read stands and lacks nothing). `WaitsFor.attester` needs the attester open,
-so `a` has no next move. The same state with `b` not on main was this finding's witness until the rerun covered done
-attesters: the copy now rejoins that `b` (planted against the old settle in `Faults/FinishedAttesterUncovered.lean`).
-Whether a fact reaches this one is read from the code, not built: the engine's ancestry read sets `b`'s
-`passedHeadOnMain` (`EngineWrite.ancestry`), and a later failure that names `a` returns it while its own work is not on
-main (`revocable`). -/
+skips `a` (`taskAttested` reaches `b`, which does not cover `a` at `h1`), the settle's rerun of the done attesters
+(`rerunDone`, LEGION 2026-12-18 08:34Z and 15:08Z) skips `b` because its work is on main (`rerunsDone` false), the
+merge's gate on main (15:49Z) reads no done task, and `returnLacking` does not return `a` (its read stands and lacks
+nothing). `WaitsFor.attester` needs the attester open, so `a` has no next move. The same state with `b` not on main was
+this finding's witness until the rerun covered done attesters: the copy now reruns that `b` (planted against the old
+settle in `Faults/FinishedAttesterUncovered.lean`). Whether a fact reaches this one is read from the code, not built:
+the engine's ancestry read sets `b`'s `passedHeadOnMain` (`EngineWrite.ancestry`), and a later failure that names `a`
+returns it while its own work is not on main (`revocable`). -/
 theorem cx_finishedAttesterOnMain :
     Inv testerOnMain ∧ Inv (closeFact step testerOnMain 300 []) ∧ CloseOK step 300 [] testerOnMain ∧
-      FinishedAttesterUncovered (closeFact step testerOnMain 300 []) ∧
+      Kept (closeFact step testerOnMain 300 []) ∧ FinishedAttesterUncovered (closeFact step testerOnMain 300 []) ∧
       ¬ Progressing (fun _ => True) (closeFact step testerOnMain 300 []) := by
   have hc : closeFact step testerOnMain 300 [] = testerOnMain := by decide +kernel
   rw [hc]
   refine ⟨by inv_dec testerRank, by inv_dec testerRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-      AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
+    by kept_dec, ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel⟩, ?_⟩
   exact not_progressing_of (t := inputAgain) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
@@ -382,21 +415,21 @@ theorem selfStale_close : closeFact step selfStale 300 [] = selfStale := by deci
 
 /-- **Invariant gap (one implementing task whose own attestation went stale).** Task `a` passed at `h1`, its own head
 read, while its own test's evidence attests it at `h0`. The close changes nothing (`selfStale_close`): `finishAttested`
-skips `a` (its own attestation is not covered), the stale-evidence rerun skips it because it implements (`RerunSkips`;
-`rejoinAttester` returns at once for a task that implements), and `returnLacking` does not return it (its read stands,
+skips `a` (its own attestation is not covered), the stale-evidence rerun skips it because it implements
+(`rejoinAttester` returns at once for a task that implements), and `returnLacking` does not return it (its read stands,
 and `containsAttestationHeads` reads only the evidence of `a`'s implementation inputs, of which it has none). Facts the
 copy's contract accepts reach it only through two acts wider than the Go: a re-admission that carries an owed start
 with no open run, and an open run in no run row, so the report of `a`'s test writes its pass at entry 0 and
 `putAttestation` keeps the older pass. No run of the engine reaches it; the invariant that excludes it is that each
-passed implementing task holds its own current pass at each attesting place, which the copy keeps by hypothesis, read
-from the code (`a`'s own report is the only writer of that row and writes `a`'s current passed head). -/
+passed implementing task holds its own current pass at each attesting place (`ProgressSelfCovered.lean`, not yet a
+part of `Kept`). -/
 theorem cx_ownAttestationStale :
     Inv selfStale ∧ Inv (closeFact step selfStale 300 []) ∧ CloseOK step 300 [] selfStale ∧
-      OwnAttestationStale (closeFact step selfStale 300 []) ∧
+      Kept (closeFact step selfStale 300 []) ∧ OwnAttestationStale (closeFact step selfStale 300 []) ∧
       ¬ Progressing (fun _ => True) (closeFact step selfStale 300 []) := by
   rw [selfStale_close]
   refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
-    by decide +kernel, ?_⟩
+    by kept_dec, by decide +kernel, ?_⟩
   exact not_progressing_of (t := staleSelf) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
@@ -530,7 +563,7 @@ theorem read_after_return_control :
   · exact NextMove.waitsOn (u := returnedInput) (Or.inr (by decide +kernel))
       (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel)) ht
 
-/-! ## An approval that is not at the head (`ApprovalNotAtHead`) -/
+/-! ## An approval that is not at the head: the copy enters the review again -/
 
 /-- Task `d` implements and is done. -/
 def doneInput : Task :=
@@ -557,59 +590,22 @@ def approvalBehind : State :=
       task := "m", place := 1, role := Reviewer, completed := 5, commit := "h1",
       decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }] }
 
-/-- Before the read of `m`'s head `h1` is answered: `m`'s read is due (M4), asked when `m` reached its gate
-(`mergeAttested`). -/
-def approvalUnread : State :=
-  { approvalBehind with tasks := [doneInput, { approvedMerge with joinedInputs := [{ key := "d", head := "hd" }] }] }
-
-/-- The fact: the answer of the read of `m`'s head `h1`, then the close. -/
-def approvalReadFact : List Act :=
-  [.write (withTask approvalUnread 1
-    { (approvalUnread.tasks.getD 1 default) with
-      joinedInputs := [{ key := "d", head := "hd" }, { key := "head:m", head := "h1" }] })]
-
 /-- `m` needs `d`. -/
 def approvedRank (x : String) : Nat := if x = "m" then 1 else 0
 
-theorem approvalBehind_close : closeFact step approvalBehind 300 [] = approvalBehind := by decide +kernel
+/-- **The state the finding `ApprovalNotAtHead` named now moves** (R13's stale-pass rerun, LEGION 2026-12-18 08:34Z,
+`reenterReview`). The merge task `m` waits at its gate at its review, its row approved at `h1` while its own pull
+request stands at `h2`: the settle enters its review again, so `m` runs there waiting for nothing, its reviewer's
+start owed (M1); `d` is done. Before the decision the close changed nothing and `m` had no next move
+(`cx_approvalNotAtHead` at `infra-6532/progress` da0c2cae). -/
+theorem approvalBehind_control :
+    Inv approvalBehind ∧ ((closeFact step approvalBehind 300 []).tasks.getD 1 default).wait = "" ∧
+      ∀ reaches, Progressing reaches (closeFact step approvalBehind 300 []) := by
+  refine ⟨by inv_dec approvedRank, by decide +kernel, fun reaches => ?_⟩
+  exact progressing_two (by decide +kernel) (fun hF => absurd hF (by decide +kernel))
+    fun _ => NextMove.owed (by decide +kernel) (by decide +kernel)
 
-/-- **Copy defect (an approval that is not at the head).** The merge task `m` waits at its gate at its review; every
-other task is done; its row is approved at `h1` while its own pull request stands at `h2` with no recorded state; its
-own head is read. Its gate reads open (`approvalBehind_gateOpens`: `passedHeadCurrent` ignores the pull head where its
-state is empty), but the close changes nothing: the settle's loop finds `m`'s work standing and its join current, and
-skips it since its review holds no approval at its pull request's head (`Step.lean:479-481`); `returnLacking` returns
-no task that implements nothing and is read. No step asks a review of `h2`: the review step does not run while `m`
-waits. A fact reaches it: `fact_approvalNotAtHead`, the answer of the read of `m`'s head, which leaves `m` no move. -/
-theorem cx_approvalNotAtHead :
-    Inv approvalBehind ∧ Inv (closeFact step approvalBehind 300 []) ∧ CloseOK step 300 [] approvalBehind ∧
-      ApprovalNotAtHead (closeFact step approvalBehind 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step approvalBehind 300 []) := by
-  rw [approvalBehind_close]
-  refine ⟨by inv_dec approvedRank, by inv_dec approvedRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨approvedMerge, by decide +kernel, by decide +kernel⟩, ?_⟩
-  exact not_progressing_of (t := approvedMerge) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
-
-/-- The gate of `approvalBehind` reads open on the close's result. -/
-theorem approvalBehind_gateOpens : GateOpens (closeFact step approvalBehind 300 []) approvedMerge := by
-  decide +kernel
-
-/-- **The fact that leaves the approval behind the head.** From `approvalUnread`, which keeps the invariant and where
-`m`'s read is due (M4), the answer of that read (`EngineWrite.readAnswer`) meets the fact's contract, and the close
-leaves `approvalBehind`, where `m` has no next move. -/
-theorem fact_approvalNotAtHead :
-    Inv approvalUnread ∧ NextMove (fun _ => True) approvalUnread (approvalUnread.tasks.getD 1 default) ∧
-      FactActs step 300 [] approvalUnread [] approvalReadFact ∧
-      factOf step approvalUnread approvalReadFact 300 [] = approvalBehind ∧
-      ¬ Progressing (fun _ => True) (factOf step approvalUnread approvalReadFact 300 []) := by
-  have hf : factOf step approvalUnread approvalReadFact 300 [] = approvalBehind := by decide +kernel
-  refine ⟨by inv_dec approvedRank, NextMove.read (by decide +kernel) (by decide +kernel), ?_, hf, ?_⟩
-  · simp only [approvalReadFact, FactActs, ActsOK, CloseOK, true_and]
-    exact ⟨[], [], EngineWrite.readAnswer _ _ _ (by decide +kernel) (by decide +kernel) (by decide +kernel),
-      by contract_dec approvedRank, by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · rw [hf, ← approvalBehind_close]; exact cx_approvalNotAtHead.2.2.2.2
-
-/-! ## An unreadable merge that implements nothing (`GateUnreadable`) -/
+/-! ## An unreadable merge that implements nothing: the copy rejoins it -/
 
 /-- The merge task `m` implements nothing; it waits at its merge's gate at its test, place 1, whose row passed; it
 needs nothing, no read of its own head stands. -/
@@ -619,52 +615,21 @@ def unreadMerge : Task :=
 
 def testerRow : Row := { (default : Row) with task := "m", place := 1, role := Tester, completed := 5, verdict := VerdictPass }
 
-/-- Generation 3: the run of `m`'s test, entry 1, stands in the generation's runs. -/
-def readableGate : State :=
+/-- Generation 4, after a re-admission: no run of the generation stands at `m`'s place. -/
+def unreadableGate : State :=
   { (default : State) with
-    attests := true, generation := 3, tasks := [unreadMerge], runningAgentsKnown := true, rows := [testerRow],
-    runs := [{ (default : Run) with task := "m", place := 1, role := Tester, claim := "t", entry := 1, given := true,
-                                    phase := Testing }] }
+    attests := true, generation := 4, tasks := [unreadMerge], runningAgentsKnown := true, rows := [testerRow] }
 
-/-- Generation 4, after a re-admission: no run of the generation stands. -/
-def unreadableGate : State := { readableGate with generation := 4, runs := [] }
-
-/-- The close leaves the unreadable gate as it is. -/
-theorem unreadableGate_close : closeFact step unreadableGate 300 [] = unreadableGate := by decide +kernel
-
-/-- **Copy defect (an unreadable merge that implements nothing).** The merge task `m` implements nothing and waits at
-its gate; its needs are done, no read of its own head stands, and no run of the generation stands at its place. The
-close changes nothing: the settle's loop moves `m` on (its work stands, its join is current, its test is no review),
-`mergeAttested` asks no read (no run names its entry, `queueAttestationRead`) and stays shut (`passedHeadCurrent` is
-false), and `returnLacking` returns only a task that implements and rejoins only a passed one. M4 needs a run. A fact
-reaches it: `fact_gateUnreadable`, a re-admission (`EngineWrite.readmit`: the runs of the old generation are not the
-new one's). -/
-theorem cx_gateUnreadable :
-    Inv unreadableGate ∧ Inv (closeFact step unreadableGate 300 []) ∧ CloseOK step 300 [] unreadableGate ∧
-      GateUnreadable (closeFact step unreadableGate 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step unreadableGate 300 []) := by
-  rw [unreadableGate_close]
-  refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨unreadMerge, by decide +kernel, by decide +kernel⟩, ?_⟩
-  exact not_progressing_of (t := unreadMerge) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
-
-/-- The fact: the re-admission into generation 4, then the close at 300 with no engine acts. -/
-def readmitFact : List Act := [.write unreadableGate]
-
-/-- **The fact that leaves the gate unreadable.** From `readableGate`, which keeps the invariant and where `m`'s read is
-due (M4: its run stands at its place), the re-admission into generation 4 meets the fact's contract (it leaves no start
-owed: `m` waits for its attestation), and the close leaves `unreadableGate`, where `m` has no next move. -/
-theorem fact_gateUnreadable :
-    Inv readableGate ∧ NextMove (fun _ => True) readableGate unreadMerge ∧
-      FactActs step 300 [] readableGate [] readmitFact ∧ factOf step readableGate readmitFact 300 [] = unreadableGate ∧
-      ¬ Progressing (fun _ => True) (factOf step readableGate readmitFact 300 []) := by
-  have hf : factOf step readableGate readmitFact 300 [] = unreadableGate := by decide +kernel
-  refine ⟨by inv_dec (fun _ => 0), NextMove.read (by decide +kernel) (by decide +kernel), ?_, hf, ?_⟩
-  · simp only [readmitFact, FactActs, ActsOK, CloseOK, true_and]
-    exact ⟨handOffs unreadableGate, [], EngineWrite.readmit _ _ (by decide +kernel), by contract_dec (fun _ => 0),
-      by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · rw [hf, ← unreadableGate_close]; exact cx_gateUnreadable.2.2.2.2
+/-- **The state the finding `GateUnreadable` named now moves** (LEGION 2026-12-18 08:34Z, `GateUnreadRules`). The merge
+task `m` implements nothing and waits at its gate; its needs are done, no read of its own head stands, and no run of
+the generation stands at its place: the settle's last pass rejoins it (`rejoinsUnread`), so it waits for its join
+(M5). Before the decision the close changed nothing and `m` had no next move (`cx_gateUnreadable` at
+`infra-6532/progress` da0c2cae). -/
+theorem unreadableGate_control :
+    Inv unreadableGate ∧ ((closeFact step unreadableGate 300 []).tasks.getD 0 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step unreadableGate 300 []) := by
+  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, fun reaches => ?_⟩
+  exact progressing_one (by decide +kernel) fun _ => NextMove.join (by decide +kernel) (by decide +kernel)
 
 /-! ## A wait for attestation at a step whose work does not stand (`WorkNotStanding`) -/
 
@@ -683,34 +648,87 @@ def workUnstood : State := { (default : State) with attests := true, tasks := [d
 /-- `w` needs `a`. -/
 def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 
-/-- **Invariant gap (a wait for attestation at a step whose work does not stand).** Task `w` implements nothing and
-waits for its attestation at its test, its input `a` done, while its row there is not completed and holds no approval.
-The close changes nothing: the settle's loop skips `w` (`Step.lean:470-473`), and `returnLacking` reads only passed
-tasks and merges at their gate. `w`'s read is not due (no run stands at its place). Read from the code: no fact reaches
-it. The copy waits a task for its attestation only after a report at that place completed its row: `returnAttested`
-from a failing report, `passAttested`'s gate from `moveOn` after a report or after a pull request event that reads the
-implementer's written row; `report` writes `completed` as the event's time, no write resets a row (the GitHub write
-changes decisions alone, a re-admission keeps the rows), and a task that enters the place again runs there before it
-waits. A report at time 0 writes `completed` 0; no engine event has that time. -/
-theorem cx_workNotStanding :
-    Inv workUnstood ∧ Inv (closeFact step workUnstood 300 []) ∧ CloseOK step 300 [] workUnstood ∧
-      WorkNotStanding (closeFact step workUnstood 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step workUnstood 300 []) := by
-  have hc : closeFact step workUnstood 300 [] = workUnstood := by decide +kernel
-  rw [hc]
-  refine ⟨by inv_dec unstoodRank, by inv_dec unstoodRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨unstoodWait, by decide +kernel, by decide +kernel⟩, ?_⟩
-  exact not_progressing_of (t := unstoodWait) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+/-- **The state the finding `WorkNotStanding` named, of a task that implements nothing and is not on main, now moves**
+(LEGION 2026-12-18 08:34Z, item (9); `ReviewHandler.sheet_state_moves` reads the same state). Task `w` implements
+nothing and waits for its attestation at its test, its input `a` done, while its row there is not completed and holds
+no approval: the settle rejoins it (`unstood`, `Step.lean:509-512`), so it waits for its join (M5); `a` is done. Before
+the decision the close changed nothing and `w` had no next move (`cx_workNotStanding` at `infra-6532/progress`
+da0c2cae). -/
+theorem workUnstood_control :
+    Inv workUnstood ∧ ((closeFact step workUnstood 300 []).tasks.getD 1 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step workUnstood 300 []) := by
+  refine ⟨by inv_dec unstoodRank, by decide +kernel, fun reaches => ?_⟩
+  exact progressing_two (by decide +kernel) (fun hF => absurd hF (by decide +kernel))
+    fun _ => NextMove.join (by decide +kernel) (by decide +kernel)
+
+/-- Task `a` implements at place 1, reviews at place 2 (attesting) and merges at place 3; it waits for its attestation
+at its review, joined at `ha`, the read of its own head standing; its reviewer's row is not written. -/
+def implWaits : Task :=
+  { (default : Task) with
+    id := "a", line := [implStep, reviewStep, mergeStep], «at» := 2, state := TaskRunning, wait := WaitAttestation,
+    joinedHead := "ha", joinedInputs := [{ key := "head:a", head := "ha" }] }
+
+def implUnstood : State :=
+  { (default : State) with attests := true, owner := "L-1/architect", tasks := [implWaits], runningAgentsKnown := true }
+
+/-- The close leaves `implUnstood` as it is. -/
+theorem implUnstood_close : closeFact step implUnstood 300 [] = implUnstood := by decide +kernel
+
+/-- **Invariant gap (a wait whose work does not stand, of a task that implements).** Task `a` implements and waits for
+its attestation at its review, the read of its own head standing, while its reviewer's row is not completed and holds
+no approval. The close changes nothing (`implUnstood_close`): the settle's rejoin of a wait whose work does not stand
+takes only an attester that implements nothing (`Step.lean:509-512`), so the settle skips `a` (`Step.lean:513-514`), and
+`returnLacking` does not return it (its read stands and lacks nothing, its pull request did not move). `a`'s read is not
+due (its head is read) and it waits for no task. Whether a fact reaches it is not read here: a report completes the
+row of the place it reports, and the engine's review handler (`ReviewHandler.lean`) writes a decision on a row no
+report completed. -/
+theorem cx_workNotStandingImpl :
+    Inv implUnstood ∧ Inv (closeFact step implUnstood 300 []) ∧ CloseOK step 300 [] implUnstood ∧
+      Kept (closeFact step implUnstood 300 []) ∧ WorkNotStanding (closeFact step implUnstood 300 []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step implUnstood 300 []) := by
+  rw [implUnstood_close]
+  refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
+    by kept_dec, by decide +kernel, ?_⟩
+  exact not_progressing_of (t := implWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-- The merge task `m` implements nothing; it waits for its attestation at its test, place 1, its own pull request
+merged to main (so its work is on main); its tester's row is not written, and no read of its own head stands. -/
+def mainWaits : Task :=
+  { (default : Task) with
+    id := "m", line := [testStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
+    pullState := PullRequestMerged, pullHead := "hm" }
+
+def mainUnstood : State :=
+  { (default : State) with attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
+
+/-- The close leaves `mainUnstood` as it is. -/
+theorem mainUnstood_close : closeFact step mainUnstood 300 [] = mainUnstood := by decide +kernel
+
+/-- **Invariant gap (a wait whose work does not stand, of a task on main).** The merge task `m` implements nothing,
+its own pull request merged to main, and waits for its attestation at its test, whose row is not completed and holds no
+approval. The close changes nothing (`mainUnstood_close`): the settle's rejoin of a wait whose work does not stand takes
+only an attester whose work is not on main, so the settle skips `m` (`Step.lean:513-514`) before its gate, which would
+open on main, is read; `returnLacking` takes no task on main. `m`'s read is not due (no run stands at its place) and it
+waits for no task. Whether a fact reaches it is not read here. -/
+theorem cx_workNotStandingMain :
+    Inv mainUnstood ∧ Inv (closeFact step mainUnstood 300 []) ∧ CloseOK step 300 [] mainUnstood ∧
+      Kept (closeFact step mainUnstood 300 []) ∧ WorkNotStanding (closeFact step mainUnstood 300 []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step mainUnstood 300 []) := by
+  rw [mainUnstood_close]
+  refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
+    by kept_dec, by decide +kernel, ?_⟩
+  exact not_progressing_of (t := mainWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
 /-! ## The close's part is false over the copy -/
 
-/-- **`CloseProgress step` is false**: the pull request that moved after the pass (`cx_pullMovedAfterPass`), at the
-close with no engine acts (`mid = []`). -/
+/-- **`CloseProgress step` is false**: the merge at rest while the issue holds no pull request
+(`cx_mergeAtClosedPull`), at the close with no engine acts (`mid = []`). -/
 theorem closeProgress_false : ¬ CloseProgress step := by
   intro h
-  obtain ⟨h0, h1, hC, -, hP⟩ := cx_pullMovedAfterPass
-  exact hP (h (fun _ => True) pullMoved 300 [] h0 h1 hC (fun _ _ _ => trivial))
+  obtain ⟨h0, h1, hC, -, -, hP⟩ := cx_mergeAtClosedPull
+  exact hP (h (fun _ => True) mergeAtRest 300 [] h0 h1 hC (fun _ _ _ => trivial))
 
 /-! ## The axioms check -/
 
@@ -724,10 +742,10 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms fact_mergeAtClosedPull
 /-- info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms factKeepsProgress_false
-/-- info: 'Workflow.Progress.Close.Cx.cx_pullMovedAfterPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_pullMovedAfterPass
-/-- info: 'Workflow.Progress.Close.Cx.fact_pullMovedAfterPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fact_pullMovedAfterPass
+/-- info: 'Workflow.Progress.Close.Cx.pullMoved_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pullMoved_control
+/-- info: 'Workflow.Progress.Close.Cx.pullMoved_answer_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pullMoved_answer_refused
 /-- info: 'Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cx_finishedAttesterOnMain
 /-- info: 'Workflow.Progress.Close.Cx.cx_ownAttestationStale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -742,18 +760,16 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms gate_stale_control
 /-- info: 'Workflow.Progress.Close.Cx.read_after_return_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms read_after_return_control
-/-- info: 'Workflow.Progress.Close.Cx.cx_approvalNotAtHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_approvalNotAtHead
-/-- info: 'Workflow.Progress.Close.Cx.approvalBehind_gateOpens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approvalBehind_gateOpens
-/-- info: 'Workflow.Progress.Close.Cx.fact_approvalNotAtHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fact_approvalNotAtHead
-/-- info: 'Workflow.Progress.Close.Cx.cx_gateUnreadable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_gateUnreadable
-/-- info: 'Workflow.Progress.Close.Cx.fact_gateUnreadable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fact_gateUnreadable
-/-- info: 'Workflow.Progress.Close.Cx.cx_workNotStanding' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_workNotStanding
+/-- info: 'Workflow.Progress.Close.Cx.approvalBehind_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms approvalBehind_control
+/-- info: 'Workflow.Progress.Close.Cx.unreadableGate_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unreadableGate_control
+/-- info: 'Workflow.Progress.Close.Cx.workUnstood_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workUnstood_control
+/-- info: 'Workflow.Progress.Close.Cx.cx_workNotStandingImpl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_workNotStandingImpl
+/-- info: 'Workflow.Progress.Close.Cx.cx_workNotStandingMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_workNotStandingMain
 /-- info: 'Workflow.Progress.Close.Cx.closeProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeProgress_false
 

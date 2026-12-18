@@ -9,28 +9,31 @@ own head's read lacks an input, waited at the gate forever: the gate needed its 
 input never gives, and the settle's last pass does not return a task whose own pull request merged
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
-The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:831-839`) is called only by
-`passAttested` (`Attest.lean:878`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
-settle's pass `settlePass`, `pullRequestEvent` and `report` call; `settleRounds` repeats `settlePass` and
-`settleAttestations` runs it, `settle` and `report` call `settleAttestations`, and `step` calls `report`,
-`pullRequestEvent` and `settle`. So this module copies each of them over a gate `gate` (`passAttestedGate`,
-`moveOnGate`, `settleRoundGate`, `settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`, `pullRequestEventGate`,
-`reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`), and the plant
-`stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested` replaced by `todayGate` and nothing else.
+The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:855-865`) is called only by
+`passAttested` (`Attest.lean:904`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
+settle's pass `settlePass`, `pullRequestEvent` and `report` call (and the engine's review handler and round settle,
+`ReviewHandler.lean`, `Fact.lean`, engine writes the plant leaves as the copy has them); `settleRounds` repeats
+`settlePassDone`, the rerun of the done attesters (`rerunDone`) then `settlePass`, and `settleAttestations` runs it;
+`settle` and `report` call `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and `settle`. So this
+module copies each of them over a gate `gate` (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settlePassGate`,
+`settleRoundsGate`, `settleAttestationsGate`, `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the
+copy's gate they are the copy's step (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's
+step with `mergeAttested` replaced by `todayGate` and nothing else.
 
 The fact, on `Witnesses/MergedGate.lean`'s `mergedLacking` before the read's answer (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
 its implementer's row completed at `h`, its own pull request #7, the issue's, merged to main at `h`, no read of `h`, its
 run standing, so its read is due (M4, `before_read`). The fact's one act is the engine's write of that read's answer,
-which lacks `a` (`EngineWrite.readAnswer`); then its close.
+which holds `m`'s own head and not `a`, an answer the engine's guard takes (`PullHeadRules.ReadAnswerOK`) and puts over
+`m`'s joined inputs, which hold none (`PullHeadRules.answered`, `EngineWrite.readAnswer`); then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `m` open with no next move (`stuck`): the planted gate stays
   shut, the settle's last pass does not return `m`, its read is answered, and every other task is done.
 - `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
-  (`ProgressStated.lean`), fails on the same fact: its result holds none of them (`planted_excluded`). Before the
-  settle's fixpoint (LEGION 2026-12-18 01:41Z) the result fell into the exclusion `AttestationReleasable`, which read
-  the copy's gate, the rule the plant replaces; the fixpoint removed that exclusion, so the stall now refutes the
-  guarantee itself.
+  (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `Kept` (no evidence, `kept_empty`):
+  its result holds none of them (`planted_excluded`). Before the settle's fixpoint (LEGION 2026-12-18 01:41Z) the result
+  fell into the exclusion `AttestationReleasable`, which read the copy's gate, the rule the plant replaces; the fixpoint
+  removed that exclusion, so the stall refutes the guarantee itself.
 - `control`: the copy's `step` on the same fact lets `m` through the gate: `m` is verifying at its merge, finished, and
   every open task of the state it leaves has a next move (there is none).
 -/
@@ -53,7 +56,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean:858-887`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:884-913`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -134,7 +137,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean:464-506`) over the gate `gate`. -/
+/-- `settlePass` (`Step.lean:479-527`) over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -144,23 +147,25 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && !onMain t && ready &&
-        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked ||
-          t.state == TaskDone && ownEvidenceStale settled t) &&
-        (!joinedCurrent settled.tasks t || (t.state == TaskPassed || t.state == TaskDone) && ownEvidenceStale settled t) then
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      continue
+    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
+    if !implements t && !onMain t &&
+        (unstood || rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
+      continue
+    if unstood then
       continue
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      st := reenterReview st ti
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -171,19 +176,20 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean:511-516`) over the gate `gate`: the pass again until a pass changes nothing. -/
+/-- `settleRounds` (`Step.lean:559-564`) over the gate `gate`: the rerun of the done attesters (`rerunDone`, which reads
+no gate) and the pass again, until a pass changes nothing. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
-    let next := settlePassGate gate st
+    let next := settlePassGate gate (rerunDone st)
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRoundsGate gate fuel next
 
-/-- `settleAttestations` (`Step.lean:521-522`) over the gate `gate`. -/
+/-- `settleAttestations` (`Step.lean:571-572`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `pullRequestEvent` (`Step.lean:524-551`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:574-601`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
@@ -213,7 +219,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
-/-- `report` (`Step.lean:561-727`) over the gate `gate`. -/
+/-- `report` (`Step.lean:611-784`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -308,13 +314,15 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  if current && passesHeadless s t stands { row with commit := r.commit } r then
+    return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -383,13 +391,13 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:960-963`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1030-1033`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:971-982`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1041-1052`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -428,7 +436,8 @@ theorem settleRoundsGate_copy : settleRoundsGate mergeAttested = settleRounds :=
   | zero => funext st; rfl
   | succ n ih =>
     funext st
-    simp only [settleRoundsGate, settleRounds, settlePassGate_copy, ih]
+    simp only [settleRoundsGate, settleRounds, settlePassDone, settlePassGate_copy, ih]
+    rfl
 
 theorem settleAttestationsGate_copy : settleAttestationsGate mergeAttested = settleAttestations := by
   funext st
@@ -498,15 +507,9 @@ instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
 instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
-instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
-instance (s : State) : Decidable (Close.GateUnreadable s) := by unfold Close.GateUnreadable; infer_instance
 
-/-- The findings that quantify over any task read only a task of the state (`OpenAttesting` names one), so each is
+/-- The finding that quantifies over any task reads only a task of the state (`OpenAttesting` names one), so it is
 decided over the state's tasks. -/
-instance (s : State) : Decidable (Close.PullMovedAfterPass s) :=
-  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧
-      t.pullHead ≠ t.joinedHead)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 instance (s : State) : Decidable (Close.HeadsRecorded s) :=
   decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,
       (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
@@ -527,12 +530,12 @@ theorem not_finishedAttesterUncovered {s : State}
 /-- A fact's close leaves a result that holds none of the close's exclusions, in an issue that wants agents, with an
 open task that has no next move: the guarantee with the exclusions carried fails for the step. -/
 theorem refute_excluded_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act}
-    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hA : FactActs stepFn at_ mid s [] acts)
+    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
     (hX : Close.Excluded (factOf stepFn s acts at_ mid)) (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgressExcluded stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
@@ -564,11 +567,15 @@ def before : State :=
     runs := [{ (default : Run) with
       task := "m", place := 1, role := Implementer, claim := "impl-m", entry := 1, given := true }] }
 
-/-- The read of `h` that found `a` missing. -/
+/-- The answer of the read of `h`: `m`'s own head, and not `a`. -/
 def lackingRead : List Input := [{ key := "head:m", head := "h" }]
 
-/-- The engine's write of the read's answer, lacking `a` (`Witnesses/MergedGate.lean`'s `mergedLacking`). -/
-def answered : State := withTask before 1 { (before.tasks.getD 1 default) with joinedInputs := lackingRead }
+/-- The engine's write of the read's answer, put over `m`'s joined inputs (`PullHeadRules.answered`), which hold none:
+the read lacks `a` (`Witnesses/MergedGate.lean`'s `mergedLacking`). -/
+def answered : State :=
+  withTask before 1
+    { (before.tasks.getD 1 default) with
+      joinedInputs := PullHeadRules.answered (before.tasks.getD 1 default) lackingRead }
 
 def acts : List Act := [.write answered]
 
@@ -584,18 +591,24 @@ def rank (id : String) : Nat := if id == "m" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
+/-- `before` has no evidence, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the read's answer is a
-write of the engine, which leaves the loader's contract, no hold and the running steps as they were. -/
+write of the engine that its guard takes (`PullHeadRules.ReadAnswerOK`: of `m`'s joined head, the join ready, the
+answer `m`'s own head, the pull request at the joined head), which leaves the loader's contract, no hold and the
+running steps as they were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn answered (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn answered (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
-  refine ⟨trivial, [], [], .readAnswer before 1 lackingRead (by decide +kernel) (by decide +kernel) (by decide +kernel),
+  refine ⟨trivial, [], [],
+    .readAnswer before 1 lackingRead (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for
@@ -625,7 +638,7 @@ theorem planted_excluded : Close.Excluded planted := by
 `ProgressStated.lean`): the same fact, whose result is not excluded. -/
 theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact refute_excluded_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+  exact refute_excluded_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) planted_excluded hout hm hf hn
 
 /-- A state whose every task is finished has no open task, so it is progressing. -/

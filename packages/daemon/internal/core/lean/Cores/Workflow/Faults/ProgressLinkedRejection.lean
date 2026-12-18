@@ -14,17 +14,19 @@ The plant puts s2's rule back as a whole step. It copies, word for word from 324
 changed on the report's path: `onMainFailure` (with `failedOnceKept`) and `attestationOf` (s2's, also without the fix's
 refusals of a failure of the task's own merged work and of an implementation with no pull request, which `b1` does not
 reach), `tellLateReview`, `rejectedAttestation`, and `settleRound`'s silence after a rejection that returns nothing.
-`report` is their only caller (`Step.lean:639`, `:689`, `:714`; `settleRound` is the only caller of
+`report` is their only caller (`Step.lean:689`, `:746`, `:771`; `settleRound` is the only caller of
 `rejectedAttestation` and `tellRejection`), so this module copies `report` and `settleRound` over those functions as
 parameters (`reportWith`, `settleRoundWith`) and `step` over its `report` (`stepRep`); over the copy's functions they
 are the copy's (`reportWith_copy`, `settleRoundWith_copy`, `stepRep_copy`), and the plant `stepWith` is `stepRep` over
 s2's. The fix's other changes (`settlePass`'s and `pullRequestEvent`'s guards on a task whose own pull request merged
-to main) are left as the copy has them: they read only such a task, which `c` is not.
+to main) are left as the copy has them: they read only such a task, which `c` is not. So are the copy's later rules on
+the same path (rule 16b's refusal of a completion that passes at no head, `passesHeadless`; a completion written as at
+least 1; the settle's rerun of the done attesters, `rerunDone`; its rejoin of an attester whose work does not stand).
 
 On the copy before the stale-evidence rerun (LEGION 2026-12-18 07:39Z) the plant stalled: once the read of `c`'s head
 answered, `c`'s gate needed a pass of `a` that nothing could bring (`refutes` and `run_refutes`, up to c777f042). The
 rerun's settle rejoins an attester whose own evidence for an input it reads is no pass at that input's current passed
-head (`ownEvidenceStale`, `Step.lean:476-480, 492-494`), so the plant's run from (b1) no longer stalls: it loops. In
+head (`ownEvidenceStale`, `Step.lean:491-495, 509-512`), so the plant's run from (b1) no longer stalls: it loops. In
 each round the reviewer's report makes the planted rule write a fresh fail of `a` at `a1` (the linked pull request
 still requests changes), and the report's settle rejoins `c`; the join's answer and the start of `c`'s review bring `c`
 back to its review, and the next report does the same at the next join attempt. `a` never passes again. That is no
@@ -184,8 +186,8 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   funext st ti row before at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:561-727`, the same text at 324e7d84) over `attOf`, `tellLate` and `round` in place of
-`attestationOf`, `tellLateReview` and `settleRound` (`reportWith_copy`). -/
+/-- `report` (`Step.lean:611-784`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
+`settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
     (round : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping)
@@ -282,13 +284,15 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  if current && passesHeadless s t stands { row with commit := r.commit } r then
+    return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -364,7 +368,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:971-982`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1041-1052`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -570,23 +574,37 @@ theorem round1 :
   refine ⟨by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
+/-- Round 2's first fact, the join's answer with the start of `c`'s review, meets the contract: the join's answer leaves
+`c`'s start owed (`EngineWrite.joinAnswer`), and the engine's start gives it (`EngineWrite.startRun`). -/
+theorem joinActs_plant : FactActs stepWith 300 [] planted1 [] (joinActs planted1) := by
+  refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, trivial, [], _,
+    .startRun _ reviewerRun (by decide +kernel) (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+
+theorem started1_started : Started 1 started1 := by decide +kernel
+
+theorem started1_inv : Inv started1 := by
+  refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
+
+/-- Round 2's second fact, the reviewer's report, meets the contract. -/
+theorem reportActs_plant : FactActs stepWith 410 [] started1 [] (reportActs "rev-2" 400) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+
+theorem rejoined2_rejoined : Rejoined 2 rejoined2 := by decide +kernel
+
+theorem rejoined2_inv : Inv rejoined2 := by
+  refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
+
 /-- **Round 2**, the loop's step: from round 1's state, the join's answer with the start of `c`'s review (a fact), then
-the reviewer's report (a fact), each meeting the contract (the join's answer leaves `c`'s start owed,
-`EngineWrite.joinAnswer`, and the engine's start gives it, `EngineWrite.startRun`), lead back to round 1's state with
-the join attempt, the count of returns and the fail's attempt raised: the plant fails `a` again, and the settle rejoins
-`c` again. Each state keeps `Inv`. `a` does not pass again between the rejoins: each rejoin follows the fresh fail the
-planted rule writes. -/
+the reviewer's report (a fact), each meeting the contract (`joinActs_plant`, `reportActs_plant`), lead back to round 1's
+state with the join attempt, the count of returns and the fail's attempt raised: the plant fails `a` again, and the
+settle rejoins `c` again. Each state keeps `Inv`. `a` does not pass again between the rejoins: each rejoin follows the
+fresh fail the planted rule writes. -/
 theorem round2 :
     FactActs stepWith 300 [] planted1 [] (joinActs planted1) ∧ Started 1 started1 ∧ Inv started1 ∧
-      FactActs stepWith 410 [] started1 [] (reportActs "rev-2" 400) ∧ Rejoined 2 rejoined2 ∧ Inv rejoined2 := by
-  refine ⟨?_, by decide +kernel, ?_, ?_, by decide +kernel, ?_⟩
-  · refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] (by decide +kernel),
-      ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, trivial, [], _,
-      .startRun _ reviewerRun (by decide +kernel) (by decide +kernel),
-      ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
-  · refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
-  · refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
+      FactActs stepWith 410 [] started1 [] (reportActs "rev-2" 400) ∧ Rejoined 2 rejoined2 ∧ Inv rejoined2 :=
+  ⟨joinActs_plant, started1_started, started1_inv, reportActs_plant, rejoined2_rejoined, rejoined2_inv⟩
 
 /-- A state of two tasks, the first finished, whose second has a next move, is progressing. -/
 theorem progressing_of {reaches : Notice → Prop} {s : State} (hlen : s.tasks.length = 2)

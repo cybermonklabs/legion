@@ -9,17 +9,21 @@ returned, and the read of the same head cannot change: it waited forever (`Fault
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:962`), and the plant `stepWith` is `stepPass waitsPass`.
+called only in `settle`, `Step.lean:1032`), and the plant `stepWith` is `stepPass waitsPass`.
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known, which the loader's
-contract asks): `a` done at `head-a`; `c` implements, needs `a`, passed at `head-c`, its pull request open, its run at
-place 1 standing and no read of `head-c`, so its read is due (M4, `before_read`). The fact's one act is the engine's
-write of that read's answer, which lacks `a` (`EngineWrite.readAnswer`); then its close (`Settle`, `AgentAvailable`).
+contract asks): `c` implements, needs `a`, passed at `head-c`, its pull request open at `head-c`, its run at place 1
+standing and no read of `head-c`, so its read is due (M4, `before_read`); `c`'s join took `a` at `head-a`, and `a` has
+since passed again and is done at `head-a2`. The fact's one act is the engine's write of that read's answer: `head-c`
+holds its own head and not `a` at `head-a2`, an answer the engine's guard takes (`PullHeadRules.ReadAnswerOK`) and puts
+over `c`'s joined inputs (`PullHeadRules.answered`, `EngineWrite.readAnswer`), which keep `a` at `head-a` only; then its
+close (`Settle`, `AgentAvailable`).
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv`, the fact meets `FactActs` and leaves `c`
   open with no next move (`stuck`): passed, its head's read standing, nothing it waits for.
 - `refutes_excluded : ¬ FactKeepsProgressExcluded stepWith`: the registered guarantee, the close's exclusions carried
-  (`ProgressStated.lean`), fails on the same fact: its result holds none of them (`planted_excluded`).
+  (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `Kept` (no evidence, `kept_empty`):
+  its result holds none of them (`planted_excluded`).
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, running, its start owed (M1).
 -/
 
@@ -32,13 +36,13 @@ open Workflow Workflow.Progress
 /-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
 def waitsPass (st : Stepping) : Stepping := st
 
-/-- `settle` (`Step.lean:960-963`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1030-1033`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:971-982`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1041-1052`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -100,15 +104,9 @@ instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
 instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
-instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
-instance (s : State) : Decidable (Close.GateUnreadable s) := by unfold Close.GateUnreadable; infer_instance
 
-/-- The findings that quantify over any task read only a task of the state (`OpenAttesting` names one), so each is
+/-- The finding that quantifies over any task reads only a task of the state (`OpenAttesting` names one), so it is
 decided over the state's tasks. -/
-instance (s : State) : Decidable (Close.PullMovedAfterPass s) :=
-  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧
-      t.pullHead ≠ t.joinedHead)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 instance (s : State) : Decidable (Close.HeadsRecorded s) :=
   decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,
       (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
@@ -129,26 +127,26 @@ theorem not_finishedAttesterUncovered {s : State}
 /-- A fact's close leaves a result that holds none of the close's exclusions, in an issue that wants agents, with an
 open task that has no next move: the guarantee with the exclusions carried fails for the step. -/
 theorem refute_excluded_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act}
-    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hA : FactActs stepFn at_ mid s [] acts)
+    {at_ : Core.Time} {mid : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid s [] acts)
     (hX : Close.Excluded (factOf stepFn s acts at_ mid)) (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgressExcluded stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA).2 hX (fun _ _ _ => trivial) hout t ⟨hm, hf⟩)
 
 /-! ## The fact -/
 
 def implStep : LineStep :=
   { (default : LineStep) with phase := Implementing, role := Implementer, claim := "impl", implements := true }
 
-/-- `a`: done at `head-a`. -/
+/-- `a`: done at `head-a2`, the head it passed at again after `c`'s join took it at `head-a`. -/
 def aTask : Task :=
-  { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "head-a" }
+  { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "head-a2" }
 
-/-- What `c`'s pass carried to `head-c`: its join's input `a@head-a`, which no read of `head-c` found. -/
+/-- What `c`'s pass carried to `head-c`: its join's input `a@head-a`, older than `a`'s passed head `head-a2`. -/
 def carried : List Input := [{ key := "a", head := "head-a" }]
 
-/-- The read of `head-c` that found `a` missing. -/
+/-- The answer of the read of `head-c`: its own head, and not `a` at `head-a2`. -/
 def lacking : List Input := [{ key := "head:c", head := "head-c" }]
 
 /-- `c`: needs `a`, passed at `head-c`, with the record `inputs`, its pull request open at `head-c`. -/
@@ -166,8 +164,12 @@ def before : State :=
   { (default : State) with
     attests := true, runningAgentsKnown := true, tasks := [aTask, cTask carried], runs := [cRun] }
 
-/-- The engine's write of the read's answer, lacking `a`. -/
-def answered : State := withTask before 1 { (before.tasks.getD 1 default) with joinedInputs := lacking }
+/-- The engine's write of the read's answer, put over `c`'s joined inputs (`PullHeadRules.answered`): they hold `c`'s
+own head and `a` at `head-a` only, so the read lacks `a` at `head-a2`. -/
+def answered : State :=
+  withTask before 1
+    { (before.tasks.getD 1 default) with
+      joinedInputs := PullHeadRules.answered (before.tasks.getD 1 default) lacking }
 
 def acts : List Act := [.write answered]
 
@@ -183,18 +185,24 @@ def rank (id : String) : Nat := if id == "c" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
+/-- `before` has no evidence, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+
 /-- Before the fact `c` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the read's answer is a
-write of the engine, which leaves the loader's contract, no hold and the running steps as they were. -/
+write of the engine that its guard takes (`PullHeadRules.ReadAnswerOK`: of `c`'s joined head, the join ready, the
+answer `c`'s own head, the pull request at the joined head), which leaves the loader's contract, no hold and the
+running steps as they were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn answered (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn answered (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
-  refine ⟨trivial, [], [], .readAnswer before 1 lacking (by decide +kernel) (by decide +kernel) (by decide +kernel),
+  refine ⟨trivial, [], [],
+    .readAnswer before 1 lacking (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
@@ -223,7 +231,7 @@ theorem planted_excluded : Close.Excluded planted := by
 `ProgressStated.lean`): the same fact, whose result is not excluded. -/
 theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact refute_excluded_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+  exact refute_excluded_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) planted_excluded hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and returns `c` to its implementation step, running
