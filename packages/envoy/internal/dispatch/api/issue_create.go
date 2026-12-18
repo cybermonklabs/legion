@@ -470,37 +470,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	seeded, err := s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
+	// seed, its version, its stored display tree, its task count off the tree the seed stored,
+	// and its references. documentReadBack is the rendering the seed stored, read back by its own
+	// parse, which the advice's blocks read in place of parsing the same markdown again
+	// (documentBlocksFor).
+	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	markdown = seeded.Markdown
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The spec is a stored text, so its display tree is stored once this transaction commits
-	// (docs.Ledger.storeVersionTrees); this route queues the version row itself.
-	ledger.WroteVersionText(artifactID, markdown)
-	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
-	// again (documentBlocksFor).
-	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542). It
-	// is taken from the tree the seed rendered its markdown from (docs.Stored), which stands where
-	// the read-back does not: a seed that takes a server-owned attribute off the text stores
-	// markdown the read-back's own does not match.
-	if err := docs.RecordTaskProgress(documentCtx, tx, artifactID, seeded.Tree); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	markdown = spec.Markdown
+	documentReadBack := spec.ReadBack
+	specChanges, specBlocks := spec.Changes, spec.Blocks
 	var parentRef *string
 	if parentKey != "" {
 		parentRef = &parentKey
