@@ -119,8 +119,9 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 // pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
 // declares that tree where the answer carries it. The routes covered here are the issue's
 // comment list and one comment's thread, the issue's ask list and one ask, the answer of an ask
-// the issue's Decisions read lists, the issue's message list, the issue's event log, a
-// document's text, the caller's own answers, the caller's own replies (each row's subject line),
+// the issue's Decisions read lists, the issue's message list, the issue's event log, the whole
+// event log (GET /api/v1/events/log) and its /api/v2 page (GET /api/v2/events), a document's
+// text, the caller's own answers, the caller's own replies (each row's subject line),
 // a project's architecture, one node's references and the excerpt of each of its backlinks; the
 // search snippet, whose tree is cut and marked rather than read whole, has its own test below.
 func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
