@@ -42,7 +42,7 @@ func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Vi
 		if err != nil {
 			return nil, fmt.Errorf("begin the read of each project's visibility: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		rows, err := tx.Query(ctx, projectVisibilitiesStatement)
 		if err != nil {
 			return nil, fmt.Errorf("read each project's visibility: %w", err)

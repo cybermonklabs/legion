@@ -38,7 +38,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer inFlight.Rollback(ctx)
+	defer func() { _ = inFlight.Rollback(ctx) }()
 	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", ""); err != nil {
 		t.Fatalf("take P's lock: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer committed.Rollback(ctx)
+	defer func() { _ = committed.Rollback(ctx) }()
 	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "QQ", model.ProjectPrivate, by)
 	if err != nil {
 		t.Fatalf("make Q private: %v", err)
@@ -96,7 +96,7 @@ func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var newest int64
 	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
 		t.Fatal(err)
