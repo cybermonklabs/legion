@@ -48,11 +48,14 @@ const (
 	StackMergeFailed  = "failed"
 )
 
-// LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, the commit
-// a branch points at, a commit's tree and parents, and the merge-bot check of the bot's own App at
-// a head.
+// LandReads are the landing's reads of GitHub: a pull request as GitHub holds it now, every open
+// pull request, the commit a branch points at, a commit's tree and parents, and the merge-bot check
+// of the bot's own App at a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
+	// OpenPullRequests is every open pull request of repo, each as a MergeLayer with no commit: its
+	// number and its head now. A list it cannot read whole is an error.
+	OpenPullRequests(ctx context.Context, repo string) ([]MergeLayer, error)
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	// MergeBotCheck is the conclusion of the latest merge-bot check run that the bot's App posted

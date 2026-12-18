@@ -1,10 +1,12 @@
 package mergebot_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -275,9 +277,12 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 
 // At each start, before its first merge, the bot resolves the merge its journal shows in flight,
 // posts failure on each head where its journal holds a success with no merge and no later failure,
-// whatever the state of that pull request now, reads the merge-bot check at every head its journal
-// names, closed pull requests and earlier heads included, and at the current head of each open pull
-// request, and posts failure on each success there that did not merge.
+// whatever the state of that pull request now, reads the merge-bot check at the current head of
+// each open pull request, the window's subjects or not, and posts failure on each success there
+// that did not merge. A head whose journal row records the failure posted is not read again. The
+// sweep keeps what it read across steps: a step that cannot read a head, or whose lease is about to
+// end, stops there, and the next step reads only what is left, so the sweep ends however many open
+// pull requests there are.
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
@@ -316,7 +321,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		before(t, g, "post #0 old-head-3 failure", "merge #1 head-1")
 		before(t, g, "post #9 head-9 failure", "merge #1 head-1")
 	})
-	t.Run("a journal success that stands though its row records the failure posted", func(t *testing.T) {
+	t.Run("a journal head whose row records the failure posted", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
 		for _, row := range []struct {
@@ -328,11 +333,27 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 				stagingRepo, r.first(t).ID, row.number, row.head); err != nil {
 				t.Fatal(err)
 			}
-			g.checks[row.head] = "success"
+			g.checks[row.head] = "failure"
 		}
 		r.step(t)
-		before(t, g, "post #0 old-head-3 failure", "merge #1 head-1")
-		before(t, g, "post #9 head-9 failure", "merge #1 head-1")
+		g.mu.Lock()
+		reads := slices.Clone(g.checkReads)
+		g.mu.Unlock()
+		if slices.ContainsFunc(reads, func(read string) bool {
+			return strings.HasPrefix(read, "old-head-3 ") || strings.HasPrefix(read, "head-9 ")
+		}) {
+			t.Fatalf("the sweep read a head whose failure the journal records: reads=%v", reads)
+		}
+		if !landed(t, r) {
+			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
+		}
+	})
+	t.Run("an open pull request the window holds no read of", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.pulls[7] = &landingPull{head: "head-7", base: botBranch}
+		g.checks["head-7"] = "success"
+		r.step(t)
+		before(t, g, "post #7 head-7 failure", "merge #1 head-1")
 		if !landed(t, r) {
 			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
 		}
@@ -397,6 +418,76 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		r.step(t)
 		if !landed(t, r) {
 			t.Fatalf("after the read came back: staging=%+v calls=%v", r.first(t), g.calls)
+		}
+	})
+	t.Run("a step that cannot read every head keeps what it read", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.checkReadFail["head-3"] = true
+		r.step(t)
+		g.mu.Lock()
+		first := slices.Clone(g.checkReads)
+		delete(g.checkReadFail, "head-3")
+		from := len(g.checkReads)
+		g.mu.Unlock()
+		if len(g.merges()) != 0 || !slices.Contains(first, "head-3 unreadable") {
+			t.Fatalf("setup: with head-3 unreadable the bot read %v and merged %v", first, g.merges())
+		}
+		r.step(t)
+		g.mu.Lock()
+		again := slices.Clone(g.checkReads[from:])
+		g.mu.Unlock()
+		for _, read := range first {
+			head, answer, _ := strings.Cut(read, " ")
+			if answer != "unreadable" && slices.ContainsFunc(again, func(r string) bool { return strings.HasPrefix(r, head+" ") }) {
+				t.Errorf("the next step read %s again, which the step before read: reads %v, then %v", head, first, again)
+			}
+		}
+		if !slices.Contains(again, "head-3 ") || !landed(t, r) {
+			t.Fatalf("after the read came back: reads=%v staging=%+v calls=%v", again, r.first(t), g.calls)
+		}
+	})
+	t.Run("a head that moved after a step read it is read again", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.pulls[7] = &landingPull{head: "head-7", base: botBranch}
+		g.pulls[8] = &landingPull{head: "head-8", base: botBranch}
+		g.checkReadFail["head-8"] = true
+		r.step(t)
+		g.mu.Lock()
+		read := slices.Contains(g.checkReads, "head-7 ")
+		delete(g.checkReadFail, "head-8")
+		g.pulls[7].head = "head-7b"
+		g.checks["head-7b"] = "success"
+		g.mu.Unlock()
+		if !read || len(g.merges()) != 0 {
+			t.Fatalf("setup: the first step read %v and merged %v", g.checkReads, g.merges())
+		}
+		r.step(t)
+		before(t, g, "post #7 head-7b failure", "merge #1 head-1")
+		if !landed(t, r) {
+			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
+		}
+	})
+	t.Run("a lease about to end reads no more heads", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		lease := r.b.WindowLease
+		r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+			return lease(ctx, func(ctx context.Context) error {
+				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				return fn(ctx)
+			})
+		}
+		r.step(t)
+		g.mu.Lock()
+		reads := slices.Clone(g.checkReads)
+		g.mu.Unlock()
+		if len(reads) != 0 || len(g.posts()) != 0 || len(g.merges()) != 0 || strings.Contains(r.logs.String(), "sweep cannot read") {
+			t.Fatalf("with 5 s of its lease left the bot read %v, posted %v and merged %v; logs:\n%s", reads, g.posts(), g.merges(), r.logs.String())
+		}
+		r.b.WindowLease = lease
+		r.step(t)
+		if !landed(t, r) {
+			t.Fatalf("with the whole lease: staging=%+v calls=%v", r.first(t), g.calls)
 		}
 	})
 }

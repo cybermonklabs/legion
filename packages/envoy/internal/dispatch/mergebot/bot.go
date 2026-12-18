@@ -172,6 +172,10 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 	// swept holds each repository whose start sweep this process finished (sweepAtStart).
 	swept map[string]bool
+	// sweep holds, for each repository, what this process learned of the merge-bot check of the
+	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
+	// cannot finish goes on at the next.
+	sweep map[string]map[string]headSweep
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.

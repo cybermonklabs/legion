@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -127,6 +128,20 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
 	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
+}
+
+// OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
+// its head now, whether or not the window's read holds it.
+func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.MergeLayer, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var open []mergebot.MergeLayer
+	for _, n := range slices.Sorted(maps.Keys(g.pulls)) {
+		if p := g.pulls[n]; !p.closed && !p.merged {
+			open = append(open, mergebot.MergeLayer{Number: n, Head: p.head})
+		}
+	}
+	return open, nil
 }
 
 func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
