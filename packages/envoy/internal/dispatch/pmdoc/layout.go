@@ -9,37 +9,34 @@ import (
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
 // B0 … Bn-1 as `B0 "\n\n" B1 … "\n\n" Bn-1 "\n"` (renderer.blocks); the layout holds, for each
-// block, where its bytes end, what of it the rest of the document depends on (blockFlags), what
-// its bytes and its own rendering measure (blockRecord), the schema version it needs, the cells
-// its tables' spans charged and the footnote labels it defines; and whether the render is one
-// that Splice can continue at all. It holds those few bytes for each top-level block and a few
-// words. A Layout is never modified once made: Splice answers a new one and leaves the one it
-// was called on valid with the markdown it came with.
+// block, where its bytes end, what of it the rest of the document depends on (blockFlags), the
+// schema version it needs, the cells its tables' spans charged and the footnote labels it
+// defines; whether the render is one that Splice can continue at all; and, once a read has
+// measured them (MeasureBlocks), what each block's bytes and its own rendering measure
+// (blockRecords). It holds no tree. A Layout is never modified once made, but for its records,
+// measured once and shared by every copy: Splice answers a new one and leaves the one it was
+// called on valid with the markdown it came with.
 //
-// Each per-block value a caller of this package keeps is one more slice below, dense where every
-// block holds a value and sparse, under the block's index, where few do: the cells its tables'
-// spans charged, the elements it holds that this build cannot create, its stored-ask attribute
-// inputs, its check marks, its question blocks and its reader state. A value is written where the
-// layout writes the block (Layout.appendRendered, which
-// the whole render and a splice's rendered block share, and Layout.measure), and a splice takes it
-// into the new layout: for a kept block where splicer.keepRun and splicer.carry take the values
-// below, and for a rendered one where splicer.render and splicer.measure record them.
+// Each per-block value a caller of this package keeps is one more slice below, or in
+// blockRecords, dense where every block holds a value and sparse, under the block's index, where
+// few do: the cells its tables' spans charged, the elements it holds that this build cannot
+// create, its stored-ask attribute inputs, its check marks, its question blocks and its reader
+// state. A value is written where the layout writes the block (Layout.appendRendered, which the
+// whole render and a splice's rendered block share, Layout.recordStructure and
+// Layout.measureRecords), and a splice takes it into the new layout: for a kept block where
+// splicer.keepRun and splicer.carry take the values below, and for a rendered one where
+// splicer.render and splicer.measure record them.
 type Layout struct {
 	// ends is each top-level block's end offset in the markdown, the separator after it excluded.
 	ends []uint32
 	// flags is each top-level block's blockFlags.
 	flags []blockFlags
-	// blocks is what the render measured of each top-level block (blockRecord), as many as ends,
-	// or none where the render measured no block (measuredBlocks).
-	blocks []blockRecord
-	// stored retains exceptional stored readings and the spread slots needed by alignment.
-	stored []blockStored
+	// records is what a read measured of each top-level block's bytes (blockRecords), none until
+	// one does (MeasureBlocks), or what a splice of a measured layout carried and measured: shared
+	// by every copy of the layout. A render's and a splice's own layouts always hold one.
+	records *layoutRecords
 	// emptyRootAttrs records the root projection no per-block comparison can see.
 	emptyRootAttrs bool
-	// since is the schema version each top-level block needs (DocumentSince of the block as
-	// written), as many as ends: the document's own is the largest of them and the root node's
-	// (Layout.Since).
-	since []int32
 	// labels is, for each top-level block that defines footnote labels, the labels it defines,
 	// in document order: the document's own labels, as the nodes of its definitions name them,
 	// which the renderer escapes every block's text against (Layout.FootnoteLabels), kept in
@@ -79,29 +76,8 @@ type Layout struct {
 	// charge held, and the document's spanCells is the sum of them. A document with no spanned
 	// table holds none.
 	charges []blockCharge
-	// uncreatable is, for each top-level block holding an element this build reads but cannot
-	// create (refuseUncreatable), those elements. Almost every document holds none.
-	uncreatable []blockElements
-	// carried is, for each top-level block the readers of the document's text carry something
-	// into - a fenced code block opened before it, the document's open front matter - what they
-	// carry there (blockCarry), in document order: the state a block-local mention scan and a
-	// block-local question-block read start from. Almost every document holds none.
-	carried []blockCarried
-	// questions is every question block the document's top-level blocks declare, in document
-	// order, each under the index of the block that declares it: the document's own
-	// (Layout.QuestionBlocks), kept in place of a read of the whole markdown. A document that
-	// declares none holds none.
-	questions []blockQuestion
-	// askAttributes records, for each top-level block, the attributes its ask blocks carry
-	// that their type declares (Layout.AskAttributeBlocks), in document order. This metadata
-	// stays available to callers. Approval carry compares recorded variants through
-	// Layout.CarryStream rather than re-rendering these blocks. A document with no ask holds none.
-	askAttributes []askBlockAttributes
-	// checkMarks records marked check block ids by top-level block (Layout.MarkedCheckIDs),
-	// in document order. This metadata stays available to callers. Approval carry uses
-	// Layout.CarryStream's recorded variants with gained marks removed, without re-rendering.
-	// Almost every document holds none.
-	checkMarks []checkBlockMarks
+	// uncreatable, carried, questions, askAttributes and checkMarks are in records
+	// (blockRecords), measured with the blocks' bytes.
 	// spanCells is how many empty cells the tables' spans added in all (tableGrid).
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
@@ -112,10 +88,10 @@ type Layout struct {
 	// readerErrors parallels readerRefused, retaining the strict reader's refusal
 	// captured when that live block was last read or flagged.
 	readerErrors []error
-	// measuredBlocks reports whether blocks holds a measure of each block's bytes that the
-	// whole document's parse makes of them: a render of a document holding a block flagged
-	// blockVerbatimText, or whose first block opens front matter its own bytes leave open,
-	// measures none, since no block of it reads as its own bytes alone (readRenderingBlock).
+	// measuredBlocks reports whether each block's bytes read as the whole document's parse reads
+	// them there, so that records measured of them stand for that parse: a render of a document
+	// holding a block flagged blockVerbatimText, or whose first block opens front matter its own
+	// bytes leave open, reads none so (readRenderingBlock).
 	measuredBlocks bool
 }
 
@@ -176,13 +152,13 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.
 func newLayout(blocks int) *Layout {
-	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), blocks: make([]blockRecord, 0, blocks), since: make([]int32, 0, blocks), incremental: true}
+	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
-		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, blocks: []blockRecord{emptyBlockRecord()},
-		since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}, measuredBlocks: true, emptyRootAttrs: true,
+		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, measuredBlocks: true, emptyRootAttrs: true,
+		records: heldRecords(&blockRecords{blocks: []blockRecord{emptyBlockRecord()}, since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}}),
 	}
 }
 
@@ -195,24 +171,22 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
 		l.incremental = false
 	}
-	l.appendRendered(written, flags, end, spans-r.spanBudget)
+	l.appendRendered(flags, end, spans-r.spanBudget)
 }
 
 // appendRendered records one top-level block a renderer has just written, the whole render's
-// (Layout.record) or a splice's (splicer.render), as the next block of l: its end, its flags, the
-// cells its tables' spans charged, where they charged any, with blockChargesSpanCells, an empty
-// measurement slot and the schema version it needs. The slot is filled once the block's bytes
-// are measured: by Layout.measure for every block of a whole render, after the render has
-// written them all, and by splicer.measure for a block a splice renders, right after it.
-func (l *Layout) appendRendered(written *Node, flags blockFlags, end, charged int) {
+// (Layout.record) or a splice's (splicer.render), as the next block of l: its end, its flags and
+// the cells its tables' spans charged, where they charged any, with blockChargesSpanCells. Its
+// records, the schema version it needs among them, are measured by the first read that needs them
+// for a whole render (MeasureBlocks), and by splicer.measure for a block a splice of a measured
+// layout renders, right after it.
+func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 	if charged > 0 {
 		flags |= blockChargesSpanCells
 		l.charges = append(l.charges, blockCharge{block: int32(len(l.ends)), cells: int32(charged)})
 	}
 	l.ends = append(l.ends, uint32(end))
 	l.flags = append(l.flags, flags)
-	l.blocks = append(l.blocks, blockRecord{})
-	l.since = append(l.since, int32(DocumentSince(written)))
 }
 
 // finish completes the layout of a render of written, a document as written (asWritten), with
@@ -233,7 +207,7 @@ func (l *Layout) appendRendered(written *Node, flags blockFlags, end, charged in
 //   - the first block opens no front matter its own bytes leave open (opensFrontMatterItLeavesOpen):
 //     which blocks lie inside that front matter can change through any later block's line, so no
 //     block of it reads as its own bytes alone, and the layout takes its labels and flags from the
-//     whole parse (Layout.measure);
+//     whole parse (Layout.recordStructure);
 //   - no two labels the blocks' parses define fold to one key (folded): the first definition by
 //     key that a call resolves to can change through a change that keeps the label set.
 //
@@ -249,7 +223,7 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 		}
 	}
 	wholeFront := len(written.Children) > 0 && opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
-	l.measure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
+	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
 	l.incremental = l.incremental && !wholeFront && !l.folded
 	l.labels = exactLabelRecords(l.labels)
 }
@@ -271,18 +245,25 @@ func exactLabelRecords(labels []blockLabels) []blockLabels {
 }
 
 // Since is the schema version the document l was recorded with needs, DocumentSince of its whole
-// tree: the largest since of its top-level blocks, which the render recorded as it wrote each of
-// them, beside the root node's own, which no block holds. doc is that document's tree, read for
-// its root node alone. The blocks are measured as the render wrote them (asWritten), which keeps
-// every element the manifest declares but the marks the renderer drops; those are declared since
-// 1, as the root node is, so they raise the answer nowhere (TestTheBlocksSinceEqualsDocumentSince
-// holds the two together).
+// tree: the largest since of its top-level blocks, which MeasureBlocks measured of each of them,
+// beside the root node's own, which no block holds. doc is that document's tree, read for its root
+// node alone where l's records are measured, and whole (DocumentSince) where they are not. The
+// blocks are measured as the render wrote them (asWritten), which keeps every element the manifest
+// declares but the marks the renderer drops; those are declared since 1, as the root node is, so
+// they raise the answer nowhere (TestTheBlocksSinceEqualsDocumentSince holds the two together).
 func (l *Layout) Since(doc *Node) int {
+	records := l.measuredRecords()
+	if records == nil {
+		if doc == nil {
+			return 0
+		}
+		return DocumentSince(doc)
+	}
 	since := 0
 	if doc != nil {
 		since = DocumentSince(&Node{Type: doc.Type, Attrs: doc.Attrs, Marks: doc.Marks})
 	}
-	for _, block := range l.since {
+	for _, block := range records.since {
 		since = max(since, int(block))
 	}
 	return since

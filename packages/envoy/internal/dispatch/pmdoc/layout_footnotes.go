@@ -8,7 +8,7 @@ import "slices"
 // set (G4).
 
 // definesLabels reports whether any of old blocks [from, to) holds a footnote definition, whose
-// labels the layout keeps for it (blockHoldsFootnoteDefinition, Layout.measure): the blocks the
+// labels the layout keeps for it (blockHoldsFootnoteDefinition, Layout.recordStructure): the blocks the
 // change leaves behind, whose labels the new document keeps only where the change keeps them.
 func (l *Layout) definesLabels(from, to int) bool {
 	for _, flags := range l.flags[from:to] {

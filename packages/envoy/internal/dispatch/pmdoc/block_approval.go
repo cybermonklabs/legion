@@ -72,7 +72,7 @@ func CheckMarksOf(node *Node) CheckMarks {
 // ask attributes its ask blocks carry and the ids of the check blocks it holds that carry a
 // mark. It walks the block once, as recordUncreatable walks it, and records nothing for a block
 // holding neither, which is almost every block of almost every document.
-func (l *Layout) recordApproval(index int, block *Node) {
+func (records *blockRecords) recordApproval(index int, block *Node) {
 	ask, declared := typedBlock(askBlockType)
 	var held uint32
 	var ids []string
@@ -96,10 +96,10 @@ func (l *Layout) recordApproval(index int, block *Node) {
 		return true
 	})
 	if declared && held != 0 {
-		l.askAttributes = append(l.askAttributes, askBlockAttributes{block: int32(index), held: held})
+		records.askAttributes = append(records.askAttributes, askBlockAttributes{block: int32(index), held: held})
 	}
 	if len(ids) > 0 {
-		l.checkMarks = append(l.checkMarks, checkBlockMarks{block: int32(index), ids: ids})
+		records.checkMarks = append(records.checkMarks, checkBlockMarks{block: int32(index), ids: ids})
 	}
 }
 
@@ -107,11 +107,11 @@ func (l *Layout) recordApproval(index int, block *Node) {
 // under the index the new document gives the block: a block the change leaves alone holds the
 // nodes it held, so it carries what the render that wrote it recorded.
 func (s *splicer) carryApproval(old, index int) {
-	for _, attributes := range takeBlock(s.l.askAttributes, &s.atAskAttributes, func(record askBlockAttributes) int32 { return record.block }, old) {
-		s.next.askAttributes = append(s.next.askAttributes, askBlockAttributes{block: int32(index), held: attributes.held})
+	for _, attributes := range takeBlock(s.old.askAttributes, &s.atAskAttributes, func(record askBlockAttributes) int32 { return record.block }, old) {
+		s.records.askAttributes = append(s.records.askAttributes, askBlockAttributes{block: int32(index), held: attributes.held})
 	}
-	for _, marks := range takeBlock(s.l.checkMarks, &s.atCheckMarks, func(record checkBlockMarks) int32 { return record.block }, old) {
-		s.next.checkMarks = append(s.next.checkMarks, checkBlockMarks{block: int32(index), ids: marks.ids})
+	for _, marks := range takeBlock(s.old.checkMarks, &s.atCheckMarks, func(record checkBlockMarks) int32 { return record.block }, old) {
+		s.records.checkMarks = append(s.records.checkMarks, checkBlockMarks{block: int32(index), ids: marks.ids})
 	}
 }
 
@@ -121,19 +121,21 @@ func (s *splicer) carryApproval(old, index int) {
 // manifest does not declare for an ask block is held by no block, since a typed block carries no
 // attribute its type does not declare.
 //
-// ok is false where the layout cannot answer: it is nil, or the installed manifest declares more
-// ask attributes than a block's record holds (askAttributeBits), and the caller reads the tree
-// itself. The names are the caller's: this package keeps which declared attributes each block's
-// ask blocks carry and spells no list of its own.
+// ok is false where the layout cannot answer: it is nil, its records are not measured
+// (MeasureBlocks), or the installed manifest declares more ask attributes than a block's record
+// holds (askAttributeBits), and the caller reads the tree itself. The names are the caller's: this
+// package keeps which declared attributes each block's ask blocks carry and spells no list of its
+// own.
 func (l *Layout) AskAttributeBlocks(names []string) (blocks []int, ok bool) {
-	if l == nil {
+	records := l.measuredRecords()
+	if records == nil {
 		return nil, false
 	}
 	wanted, ok := askAttributeMask(names)
 	if !ok {
 		return nil, false
 	}
-	for _, attributes := range l.askAttributes {
+	for _, attributes := range records.askAttributes {
 		if attributes.held&wanted != 0 {
 			blocks = append(blocks, int(attributes.block))
 		}
@@ -163,36 +165,41 @@ func askAttributeMask(names []string) (uint32, bool) {
 // MarkedCheckBlocks is the index of each top-level block holding a check block that carries a
 // mark (CheckMarksOf), in document order: the blocks whose checks may hold a mark an approval
 // carry takes off, where the approved version's check of the same id lacked it (docs'
-// checkMarksCase), and the blocks a document holding no mark at all has none of.
-func (l *Layout) MarkedCheckBlocks() []int {
-	if l == nil {
-		return nil
+// checkMarksCase), and the blocks a document holding no mark at all has none of. ok is false
+// where the layout is nil or its records are not measured (MeasureBlocks), and the caller reads
+// the tree itself.
+func (l *Layout) MarkedCheckBlocks() (blocks []int, ok bool) {
+	records := l.measuredRecords()
+	if records == nil {
+		return nil, false
 	}
-	blocks := make([]int, 0, len(l.checkMarks))
-	for _, marks := range l.checkMarks {
+	if len(records.checkMarks) == 0 {
+		return nil, true
+	}
+	blocks = make([]int, 0, len(records.checkMarks))
+	for _, marks := range records.checkMarks {
 		blocks = append(blocks, int(marks.block))
 	}
-	if len(blocks) == 0 {
-		return nil
-	}
-	return blocks
+	return blocks, true
 }
 
 // MarkedCheckIDs is the block ids of the check blocks top-level block index holds that carry a
 // mark (CheckMarksOf), in document order: none for a block holding no marked check. A check block
 // carrying no id of its own stands under "". What it answers is the layout's own slice, which the
-// caller only reads.
-func (l *Layout) MarkedCheckIDs(index int) []string {
-	if l == nil {
-		return nil
+// caller only reads. ok is false where the layout is nil or its records are not measured
+// (MeasureBlocks).
+func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
+	records := l.measuredRecords()
+	if records == nil {
+		return nil, false
 	}
-	for _, marks := range l.checkMarks {
+	for _, marks := range records.checkMarks {
 		if marks.block > int32(index) {
 			break
 		}
 		if marks.block == int32(index) {
-			return marks.ids
+			return marks.ids, true
 		}
 	}
-	return nil
+	return nil, true
 }

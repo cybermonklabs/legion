@@ -117,9 +117,10 @@ func (editCostPrimitives) BlockMentions(markdown string, layout *Layout, origins
 }
 
 // BlockQuestionBlocks is the question blocks the document's top-level blocks declare, which the
-// render that wrote each of them read: QuestionBlocks of the whole markdown.
+// measure of each of them read: QuestionBlocks of the whole markdown. layout's records must be
+// measured (MeasureBlocks), which the probe's renders do.
 func (editCostPrimitives) BlockQuestionBlocks(_ string, layout *Layout) []QuestionBlock {
-	return layout.QuestionBlocks()
+	return measuredAnswer(layout.QuestionBlocks())
 }
 
 // BlockMentionsIn is the index's scan of the top-level blocks first to last, and of each block
@@ -151,13 +152,28 @@ func (editCostPrimitives) AskAttributeBlocks(layout *Layout, names []string) ([]
 }
 
 // MarkedCheckBlocks is the top-level blocks holding a check block that carries a mark, and
-// MarkedCheckIDs the ids of those checks in one of them.
+// MarkedCheckIDs the ids of those checks in one of them. layout's records must be measured.
 func (editCostPrimitives) MarkedCheckBlocks(layout *Layout) []int {
-	return layout.MarkedCheckBlocks()
+	return measuredAnswer(layout.MarkedCheckBlocks())
 }
 
 func (editCostPrimitives) MarkedCheckIDs(layout *Layout, index int) []string {
-	return layout.MarkedCheckIDs(index)
+	return measuredAnswer(layout.MarkedCheckIDs(index))
+}
+
+// MeasureBlocks is Layout.MeasureBlocks: the probe's renders measure each layout's records, which
+// every other primitive reads, once each, from the document they rendered.
+func (editCostPrimitives) MeasureBlocks(markdown string, layout *Layout, read func(index int) (*Node, error)) error {
+	return layout.MeasureBlocks(markdown, read)
+}
+
+// measuredAnswer is a layout reader's answer, which the probe asks only of a layout whose records
+// are measured: a reader that cannot say fails the probe rather than answer none.
+func measuredAnswer[T any](answer T, ok bool) T {
+	if !ok {
+		panic("pmdoc: the edit-cost probe read a layout whose records are not measured")
+	}
+	return answer
 }
 
 // SpliceSum is the SHA-256 of the markdown the agent edit's splice answers, taken over the

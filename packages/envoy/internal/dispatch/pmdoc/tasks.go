@@ -128,7 +128,7 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
 	item.Attrs = item.Attrs.withoutCarried("checked")
-	if err := validateRemoval(doc, out, path); err != nil {
+	if err := validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil

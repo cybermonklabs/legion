@@ -79,11 +79,20 @@ func validateChanged(out *Node, changed ...int) error {
 	return nil
 }
 
-// validateRemoval is Validate of out, the document a removal at path made from doc: the
-// top-level block the removal changed, where the removal left it standing, and the document's
-// own rule. A removal empties at most one top-level block, so a document with as many blocks as
-// before kept that one, changed (removeAtPath).
-func validateRemoval(doc, out *Node, path []int) error {
+// validateRemoval is Validate of out, the document a removal at path made from doc, kept being how
+// many blocks the removal put in the removed block's place (keptBlocks): the top-level blocks the
+// removal changed and the document's own rule. A removal of a top-level block changes the kept
+// blocks standing in its place, path[0] onwards, each a top-level block of out now, and no other.
+// A removal inside a top-level block changes that block alone and empties at most it, so a
+// document with as many blocks as before kept that one, changed (removeAtPath).
+func validateRemoval(doc, out *Node, path []int, kept int) error {
+	if len(path) == 1 {
+		changed := make([]int, kept)
+		for at := range changed {
+			changed[at] = path[0] + at
+		}
+		return validateChanged(out, changed...)
+	}
 	if len(out.Children) == len(doc.Children) {
 		return validateChanged(out, path[0])
 	}

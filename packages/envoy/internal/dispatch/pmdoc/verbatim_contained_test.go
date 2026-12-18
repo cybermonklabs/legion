@@ -506,7 +506,7 @@ func (s *narrowedSoundness) splice(t *testing.T, name string, r editCostRenderin
 			t.Errorf("%s: %s spliced a document whose whole render refuses it: %v", name, who, wantErr)
 		case markdown != want:
 			t.Errorf("%s: %s answers %q; the whole render %q", name, who, markdown, want)
-		case !reflect.DeepEqual(layout, wantLayout):
+		case !sameLayout(t, layout, wantLayout, want, change.next):
 			t.Errorf("%s: %s records %+v; the whole render %+v", name, who, layout, wantLayout)
 		case !reflect.DeepEqual(offsets, wantOffsets):
 			t.Errorf("%s: %s answers the offsets %+v; the whole render %+v", name, who, offsets, wantOffsets)
@@ -525,9 +525,12 @@ func (s *narrowedSoundness) splice(t *testing.T, name string, r editCostRenderin
 	return ok, why
 }
 
-// renderingOfTree is tree's whole render, or the render's refusal.
+// renderingOfTree is tree's whole render, its layout's records measured, or the render's refusal.
 func renderingOfTree(tree *Node) (editCostRendering, error) {
 	markdown, offsets, layout, err := RenderWithLayout(tree)
+	if err == nil {
+		err = layout.MeasureBlocks(markdown, blocksOf(tree))
+	}
 	return editCostRendering{markdown: markdown, offsets: offsets, layout: layout}, err
 }
 

@@ -76,7 +76,7 @@ func TestValidDocumentRenderWithLayoutIsTheValidatingRender(t *testing.T) {
 		if !reflect.DeepEqual(gotOffsets, wantOffsets) {
 			t.Errorf("%s: the validated render's %d block offsets are not the validating render's %d", name, len(gotOffsets), len(wantOffsets))
 		}
-		if gotLayout == nil || !reflect.DeepEqual(gotLayout, wantLayout) {
+		if gotLayout == nil || !sameLayout(t, gotLayout, wantLayout, want, doc) {
 			t.Errorf("%s: the validated render's layout is not the validating render's", name)
 		}
 		rendered++

@@ -109,6 +109,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 		var written, back []*Node
 		layout := newLayout(32)
 		layout.measuredBlocks, layout.emptyRootAttrs = true, true
+		records := &blockRecords{}
 		for index := range rng.IntN(24) + 1 {
 			want := cloneNode(palette[rng.IntN(len(palette))])
 			EnsureBlockIDs(want)
@@ -123,11 +124,12 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 			back = append(back, nodes...)
 			record := blockRecord{flags: blockReadsBack}
 			stored := recordStored(want, nodes, &record)
-			layout.blocks = append(layout.blocks, record)
+			records.blocks = append(records.blocks, record)
 			layout.ends = append(layout.ends, uint32(index+1))
 			layout.flags = append(layout.flags, 0)
-			layout.appendStored(index, stored)
+			records.appendStored(index, stored)
 		}
+		layout.records = heldRecords(records)
 		wh, rh, _, _, _, readBlocks := layout.storedSequence()
 		for _, aside := range []bool{false, true} {
 			ignore := skip{}

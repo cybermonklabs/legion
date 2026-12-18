@@ -11,7 +11,7 @@ package pmdoc
 
 import (
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,8 +113,12 @@ func TestEveryReadingRefusalIsClassed(t *testing.T) {
 // block a paragraph, a heading, a bullet list, a blockquote, a table, a code block, a footnote
 // definition or a typed block, holding text, an inline html value, a code span, a link with a
 // title or a code block language, each value taken from the input as it stands, so a value can
-// misread; and the index of the block an edit touches.
-func fuzzDocument(data []byte) (*Node, int) {
+// misread; and the ascending indexes of the blocks an edit touches. After the blocks and the first
+// touched index, the input draws each block's footnote label (among labels that fold to one key
+// and labels that do not), its typed block's id (repeated ids among them), its table's spans, and
+// which other blocks the edit touches; an input that ends sooner draws the first of each, which
+// is how the seeds decode.
+func fuzzDocument(data []byte) (*Node, []int) {
 	next := func() byte {
 		if len(data) == 0 {
 			return 0
@@ -130,52 +134,70 @@ func fuzzDocument(data []byte) (*Node, int) {
 		data = data[size:]
 		return value
 	}
+	type blockSpec struct {
+		kind, writer byte
+		value        string
+	}
 	count := 2 + int(next())%4
-	var blocks []*Node
-	for range count {
-		kind, writer, value := next()%8, next()%5, text()
+	specs := make([]blockSpec, count)
+	for index := range specs {
+		specs[index].kind, specs[index].writer = next()%8, next()%5
+		specs[index].value = text()
+	}
+	first := int(next()) % count
+	labels := []string{"fd", "FD", "n", "note-1", "ß", "SS", "a b"}
+	ids := []string{"fuzz-callout", "fuzz-other", "fuzz-callout"}
+	spans := [][][2]int{{{1, 1}, {1, 1}}, {{2, 1}}, {{1, 2}, {1, 1}}, {{1, 1}, {1, 1}, {1, 1}}}
+	blocks := make([]*Node, count)
+	for index, spec := range specs {
+		label, id, span := labels[int(next())%len(labels)], ids[int(next())%len(ids)], spans[int(next())%len(spans)]
 		var inline *Node
-		switch writer {
+		switch spec.writer {
 		case 0:
-			inline = textOf("text " + value)
+			inline = textOf("text " + spec.value)
 		case 1:
-			inline = narrowedHTML(value)
+			inline = narrowedHTML(spec.value)
 		case 2:
-			inline = textOf("code "+value, Mark{Type: "inlineCode"})
+			inline = textOf("code "+spec.value, Mark{Type: "inlineCode"})
 		default:
-			inline = narrowedLink(value)
+			inline = narrowedLink(spec.value)
 		}
 		holder := paragraphOf(textOf("Before "), inline, textOf(" after."))
-		var block *Node
-		switch kind {
+		switch spec.kind {
 		case 0:
-			block = holder
+			blocks[index] = holder
 		case 1:
-			block = &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: holder.Children}
+			blocks[index] = &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: holder.Children}
 		case 2:
-			block = bulletList(false, listItem(false, holder))
+			blocks[index] = bulletList(false, listItem(false, holder))
 		case 3:
-			block = &Node{Type: "blockquote", Children: []*Node{holder}}
+			blocks[index] = &Node{Type: "blockquote", Children: []*Node{holder}}
 		case 4:
-			table := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}, {1, 1}})
+			table := spanTable(span, [][2]int{{1, 1}, {1, 1}})
 			table.Children[1].Children[0].Children = []*Node{holder}
-			block = table
+			blocks[index] = table
 		case 5:
-			block = codeBlockOf(value, "x := 1")
+			blocks[index] = codeBlockOf(spec.value, "x := 1")
 		case 6:
-			block = footnoteDefinition("fd", holder)
+			blocks[index] = footnoteDefinition(label, holder)
 		default:
-			block = &Node{Type: "callout", Attrs: Attrs{BlockID: Some("fuzz-callout"), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{holder}}
+			blocks[index] = &Node{Type: "callout", Attrs: Attrs{BlockID: Some(id), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{holder}}
 		}
-		blocks = append(blocks, block)
 	}
-	return document(blocks...), int(next()) % count
+	others := next()
+	var touched []int
+	for index := range count {
+		if index == first || others&(1<<index) != 0 {
+			touched = append(touched, index)
+		}
+	}
+	return document(blocks...), touched
 }
 
 // fuzzSeed encodes a document of a plain paragraph and a paragraph whose inline html value holds
 // a blank line and then markdown, touched at touched, as fuzzDocument decodes it: the count byte
 // (two blocks), the first block's kind, writer and empty value, the second's kind, the html
-// writer and its value, and the touched index.
+// writer and its value, and the touched index; the rest it draws first.
 func fuzzSeed(markdown string, touched byte) []byte {
 	value := "\n\n" + markdown
 	if len(value) > 63 {
@@ -187,11 +209,13 @@ func fuzzSeed(markdown string, touched byte) []byte {
 	return append(seed, touched)
 }
 
-// FuzzParseBlocksDetectsEveryRefusal holds the detection over documents a fuzzer writes: the
-// input decodes into a document (fuzzDocument), which Validate accepts or the input is skipped;
-// wherever ParseRendering refuses its rendering, ParseBlocks of the touched block detects a
-// refusal and answers the whole parse's. Its seeds are the table's reachable fixtures that fit in
-// one value, each asserted first to give a refusal.
+// FuzzParseBlocksDetectsEveryRefusal holds the detection over documents a fuzzer writes, both
+// ways: the input decodes into a document (fuzzDocument), which Validate accepts or the input is
+// skipped; wherever ParseRendering refuses its rendering, ParseBlocks of the touched blocks
+// detects a refusal and answers the whole parse's, and wherever it accepts, ParseBlocks accepts
+// too and answers the whole parse's nodes for those blocks. The layout's records are measured
+// first, as an agent edit's are (MeasureBlocks): an unmeasured layout parses whole. Its seeds are
+// the table's reachable fixtures that fit in one value, each asserted first to give a refusal.
 func FuzzParseBlocksDetectsEveryRefusal(f *testing.F) {
 	for _, row := range readingRefusals() {
 		if len(row.markdown) > 61 {
@@ -209,15 +233,28 @@ func FuzzParseBlocksDetectsEveryRefusal(f *testing.F) {
 		if err != nil {
 			t.Skip()
 		}
+		measureLayout(t, markdown, layout, doc)
+		touched = slices.DeleteFunc(touched, func(index int) bool { return index >= len(layout.ends) })
+		if len(touched) == 0 {
+			touched = []int{len(layout.ends) - 1}
+		}
 		_, want := ParseRendering(markdown)
-		if want == nil {
+		got, gotErr := layout.ParseBlocks(markdown, touched)
+		if want != nil {
+			if !sameRefusal(gotErr, want) {
+				t.Fatalf("ParseBlocks of blocks %v answers %v; the whole parse refuses with %v, of the rendering\n%q", touched, gotErr, want, markdown)
+			}
 			return
 		}
-		if touched >= len(layout.ends) {
-			touched = len(layout.ends) - 1
+		if gotErr != nil {
+			t.Fatalf("ParseBlocks of blocks %v refuses with %v; the whole parse accepts the rendering\n%q", touched, gotErr, markdown)
 		}
-		if _, got := layout.ParseBlocks(markdown, []int{touched}); !sameRefusal(got, want) {
-			t.Fatalf("ParseBlocks of block %d answers %v; the whole parse refuses with %v, of the rendering\n%s", touched, got, want, fmt.Sprintf("%q", markdown))
+		wantNodes, wholeErr := wholeParseTouchedBlocks(markdown, layout, touched)
+		if wholeErr != nil {
+			t.Fatalf("the whole parse grouped by block refuses with %v where ParseRendering accepts the rendering\n%q", wholeErr, markdown)
+		}
+		if !document(got...).Equal(document(wantNodes...)) {
+			t.Fatalf("ParseBlocks of blocks %v answers\n%s\nthe whole parse\n%s\nof the rendering\n%q", touched, readerDump(document(got...)), readerDump(document(wantNodes...)), markdown)
 		}
 	})
 }

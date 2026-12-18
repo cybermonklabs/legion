@@ -141,23 +141,26 @@ func TestBlockScansRespectTheLeadingMarkPosition(t *testing.T) {
 		{"\ufeff\ufeff---", ask, "\ufeff:::ask{#hidden}\nQuestion?\n:::"},
 	} {
 		markdown := strings.Join(chunks, "\n\n") + "\n"
-		layout := &Layout{}
+		records := &blockRecords{}
 		carry := blockCarry{}
 		end := 0
+		var ends []uint32
 		for index, own := range chunks {
 			if index > 0 {
 				end += 2
 			}
 			end += len(own)
-			layout.ends = append(layout.ends, uint32(end))
-			carry = layout.recordCarry(index, carry, own)
+			ends = append(ends, uint32(end))
+			carry = records.recordCarry(index, carry, own)
 		}
+		layout := &Layout{ends: ends, records: heldRecords(records)}
 		got, err := layout.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		want, wholeErr := mentions.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		if err != nil || wholeErr != nil || !slices.Equal(got, want) {
 			t.Fatalf("%q: block mentions %+v (%v), whole %+v (%v)", markdown, got, err, want, wholeErr)
 		}
-		if got, want := layout.QuestionBlocks(), QuestionBlocks(markdown); !slices.Equal(got, want) {
+		if got, ok := layout.QuestionBlocks(); !ok || !slices.Equal(got, QuestionBlocks(markdown)) {
+			want := QuestionBlocks(markdown)
 			t.Fatalf("%q: block questions %+v, whole %+v", markdown, got, want)
 		}
 	}

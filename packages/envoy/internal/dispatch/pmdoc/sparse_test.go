@@ -560,6 +560,15 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	if _, err := SetBlockBody(sparse, "no-such-block", nil, nil); !errors.Is(err, ErrStandIn) {
 		t.Errorf("setting body on a block no document holds answers %v; want ErrStandIn", err)
 	}
+	if _, _, err := valid.InsertInto("no-such-block", func(string) (*Node, error) { return paragraphOf(textOf("Added.")), nil }); !errors.Is(err, ErrStandIn) {
+		t.Errorf("inserting into a block no document holds answers %v; want ErrStandIn", err)
+	}
+	if _, err := valid.BlockRemoval("no-such-block", nil); !errors.Is(err, ErrStandIn) {
+		t.Errorf("the removal of a block no document holds answers %v; want ErrStandIn", err)
+	}
+	if _, err := BlockPathOf(sparse, "no-such-block"); !errors.Is(err, ErrStandIn) {
+		t.Errorf("the path of a block no document holds answers %v; want ErrStandIn", err)
+	}
 	// The whole tree, which holds every block, answers the miss it always answered.
 	wholeValid, err := ValidateDocument(whole, "test")
 	if err != nil {
@@ -573,6 +582,15 @@ func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	}
 	if _, err := SetBlockBody(whole, "no-such-block", nil, nil); !errors.Is(err, ErrTargetNotFound) {
 		t.Errorf("setting body on a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
+	}
+	if _, _, err := wholeValid.InsertInto("no-such-block", func(string) (*Node, error) { return paragraphOf(textOf("Added.")), nil }); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("inserting into a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
+	}
+	if _, err := wholeValid.BlockRemoval("no-such-block", nil); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("the removal of a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
+	}
+	if _, err := BlockPathOf(whole, "no-such-block"); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("the path of a block the whole tree does not hold answers %v; want ErrTargetNotFound", err)
 	}
 }
 
