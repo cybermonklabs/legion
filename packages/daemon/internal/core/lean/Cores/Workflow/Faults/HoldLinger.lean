@@ -26,10 +26,8 @@ def s0 : State :=
     issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect", tasks := [w0], lastEffect := 5,
     agentWaiters := [held] }
 
-theorem s0_contract : HoldContract s0 :=
-  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem s0_contract : HoldContract s0 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The control: the copy's fact starts `w` and leaves no obsolete hold. -/
 theorem control : NoObsoleteHold (fact1 step s0 (NewSettle 100)) ∧

@@ -38,10 +38,8 @@ def s0 : State :=
     issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect", pullRequest := openPull,
     tasks := [b0, w0], runs := [implRun "b"], rows := [implRow "b"], lastEffect := 5, agentWaiters := [held] }
 
-theorem s0_contract : HoldContract s0 :=
-  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem s0_contract : HoldContract s0 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The control: in `s0`, `w` is held with its reason (`b` runs `ann`); the copy's fact makes `b` done and starts `w`,
 and leaves no obsolete hold. -/

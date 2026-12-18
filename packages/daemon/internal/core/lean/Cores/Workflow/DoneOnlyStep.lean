@@ -1,7 +1,7 @@
 import Cores.Workflow.DoneOnlyWalk
 
 /-!
-# Over every step: a task is made done only through the settle of the attestations
+# Over every step: a task is made done only through the settle of the attestations, and none is held
 
 LEGION's decision of 2026-12-16 16:46Z (INFRA-3570): a revoked input "becomes done again only as any task does, through
 `finishAttested`". `done_only_through_attestation` states it over every event of the copy's `step`, from every state
@@ -9,10 +9,16 @@ with distinct task ids on a plan that attests: a task that does not merge, done 
 input, holds a pass from every attester that reads it, in the output's evidence (`AttestedByAll`, the passes the
 gate of the settle reads).
 
+LEGION's decision of 2026-12-18 14:58Z and 15:01Z keeps the state `TaskHeld` for the loader's reading of a stop alone
+(the owner's, `StopOwner`, and the lost role's, `StopLostRole`). `DoneOnly.step_keeps_held` states that no step of the
+copy writes it: a task held in the output is held in the input, at its index and for the same cause
+(`DoneOnly.step_keeps_held_mem` by its id).
+
 The proof: before a step makes any task done it may write evidence (`keepAttestations` in rule 17, a reviewer's
-approval or rejection in `settleRound`), and it makes no task done that does not merge (`NoNew`); from there every
-function keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done tasks is the settle's finish, through its
-gate (`KeepsDone.finishPass`). A report reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
+approval or rejection in `settleRound`), and it makes no task done that does not merge, and holds none, that the
+input does not (`NoNew`); from there every function keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done
+tasks is the settle's finish, through its gate (`KeepsDone.finishPass`), and which holds a task only where it was held.
+A report reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
 -/
 
 namespace Workflow
@@ -23,35 +29,43 @@ open DoneOnly
 
 namespace DoneOnly
 
-/-- `x` keeps the step's input `s`'s plan and task shapes, and holds no task done that `s` does not hold done, but
-where it merges or the plan does not attest: what a step writes before it makes any task done. -/
+/-- `x` keeps the step's input `s`'s plan and task shapes, holds no task done that `s` does not hold done, but
+where it merges or the plan does not attest, and holds a task held only where `s` holds it held for the same cause:
+what a step writes before it makes any task done. -/
 def NoNew (s : State) (x : Stepping) : Prop :=
   (s.tasks.map (·.id)).Nodup ∧ x.s.attests = s.attests ∧ x.s.tasks.map shape = s.tasks.map shape ∧
-    ∀ i, (x.s.tasks.getD i default).state = TaskDone →
-      (s.tasks.getD i default).state = TaskDone ∨ merges (x.s.tasks.getD i default) = true ∨ s.attests = false
+    (∀ i, (x.s.tasks.getD i default).state = TaskDone →
+      (s.tasks.getD i default).state = TaskDone ∨ merges (x.s.tasks.getD i default) = true ∨ s.attests = false) ∧
+    ∀ i, (x.s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).state = TaskHeld ∧
+        (s.tasks.getD i default).stopCause = (x.s.tasks.getD i default).stopCause
 
-/-- What the statement reads of a step's stepping `x` from its input `s`: `s`'s plan and shapes, and each task done
+/-- What the statements read of a step's stepping `x` from its input `s`: `s`'s plan and shapes; each task done
 in `x` that is not done in `s` merges, or the plan does not attest, or every attester reading it holds a pass for it
-in `x`'s evidence. -/
+in `x`'s evidence; and each task held in `x` is held in `s` for the same cause. -/
 def DoneSince (s : State) (x : Stepping) : Prop :=
   x.s.attests = s.attests ∧ x.s.tasks.map shape = s.tasks.map shape ∧
-    ∀ i, (x.s.tasks.getD i default).state = TaskDone →
+    (∀ i, (x.s.tasks.getD i default).state = TaskDone →
       (s.tasks.getD i default).state = TaskDone ∨ merges (x.s.tasks.getD i default) = true ∨ s.attests = false ∨
-        AttestedByAll x.s (x.s.tasks.getD i default).id
+        AttestedByAll x.s (x.s.tasks.getD i default).id) ∧
+    ∀ i, (x.s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).state = TaskHeld ∧
+        (s.tasks.getD i default).stopCause = (x.s.tasks.getD i default).stopCause
 
 theorem NoNew.refl {s : State} (hN : (s.tasks.map (·.id)).Nodup) (E : List Effect) (t : Core.Time) :
     NoNew s { s, effects := E, «at» := t } :=
-  ⟨hN, rfl, rfl, fun _ hd => Or.inl hd⟩
+  ⟨hN, rfl, rfl, fun _ hd => Or.inl hd, fun _ hh => ⟨hh, rfl⟩⟩
 
 theorem NoNew.same {s : State} {x y : Stepping} (h : NoNew s x) (ht : y.s.tasks = x.s.tasks)
     (hat : y.s.attests = x.s.attests) : NoNew s y :=
-  ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i hd => by rw [ht] at hd ⊢; exact h.2.2.2 i hd⟩
+  ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i hd => by rw [ht] at hd ⊢; exact h.2.2.2.1 i hd,
+    fun i hh => by rw [ht] at hh ⊢; exact h.2.2.2.2 i hh⟩
 
 theorem NoNew.put {s : State} {x y : Stepping} {i : Nat} {T : Task} (h : NoNew s x)
     (ht : y.s.tasks = putTask x.s.tasks i T) (hat : y.s.attests = x.s.attests)
-    (hsh : shape T = shape (x.s.tasks.getD i default)) (hst : T.state = (x.s.tasks.getD i default).state) :
-    NoNew s y := by
-  refine ⟨h.1, hat.trans h.2.1, ?_, fun j hd => ?_⟩
+    (hsh : shape T = shape (x.s.tasks.getD i default)) (hst : T.state = (x.s.tasks.getD i default).state)
+    (hsc : T.stopCause = (x.s.tasks.getD i default).stopCause) : NoNew s y := by
+  refine ⟨h.1, hat.trans h.2.1, ?_, fun j hd => ?_, fun j hh => ?_⟩
   · rw [ht, putTask, ← h.2.2.1]
     refine List.ext_getElem (by simp) fun j h1 h2 => ?_
     simp only [List.getElem_map, List.getElem_set]
@@ -70,20 +84,35 @@ theorem NoNew.put {s : State} {x y : Stepping} {i : Nat} {T : Task} (h : NoNew s
       · have e : (x.s.tasks.set i T).getD i default = T := by
           rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
         rw [e] at hd ⊢
-        rcases h.2.2.2 i (hst ▸ hd) with h1 | h1 | h1
+        rcases h.2.2.2.1 i (hst ▸ hd) with h1 | h1 | h1
         · exact Or.inl h1
         · exact Or.inr (Or.inl ((merges_shape hsh).trans h1))
         · exact Or.inr (Or.inr h1)
       · rw [List.set_eq_of_length_le (by omega)] at hd ⊢
-        exact h.2.2.2 i hd
+        exact h.2.2.2.1 i hd
     · have e : (x.s.tasks.set i T).getD j default = x.s.tasks.getD j default := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij, ← List.getD_eq_getElem?_getD]
       rw [e] at hd ⊢
-      exact h.2.2.2 j hd
+      exact h.2.2.2.1 j hd
+  · rw [ht, putTask] at hh ⊢
+    by_cases hij : i = j
+    · subst hij
+      by_cases hi : i < x.s.tasks.length
+      · have e : (x.s.tasks.set i T).getD i default = T := by
+          rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+        rw [e] at hh ⊢
+        obtain ⟨h1, h2⟩ := h.2.2.2.2 i (hst ▸ hh)
+        exact ⟨h1, h2.trans hsc.symm⟩
+      · rw [List.set_eq_of_length_le (by omega)] at hh ⊢
+        exact h.2.2.2.2 i hh
+    · have e : (x.s.tasks.set i T).getD j default = x.s.tasks.getD j default := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij, ← List.getD_eq_getElem?_getD]
+      rw [e] at hh ⊢
+      exact h.2.2.2.2 j hh
 
 theorem NoNew.doneSince {s : State} {x : Stepping} (h : NoNew s x) : DoneSince s x := by
-  refine ⟨h.2.1, h.2.2.1, fun i hd => ?_⟩
-  rcases h.2.2.2 i hd with h1 | h1 | h1
+  refine ⟨h.2.1, h.2.2.1, fun i hd => ?_, h.2.2.2.2⟩
+  rcases h.2.2.2.1 i hd with h1 | h1 | h1
   · exact Or.inl h1
   · exact Or.inr (Or.inl h1)
   · exact Or.inr (Or.inr (Or.inl h1))
@@ -94,30 +123,32 @@ theorem NoNew.toKeeps {s : State} {x : Stepping} (h : NoNew s x) : KeepsDone x x
 
 theorem DoneSince.keeps {s : State} {y z : Stepping} (h : DoneSince s y) (hk : KeepsDone y z) : DoneSince s z := by
   have hsh : z.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans h.2.1
-  refine ⟨hk.2.1.trans h.1, hsh, fun i hd => ?_⟩
-  have hzy : shape (z.s.tasks.getD i default) = shape (y.s.tasks.getD i default) := getD_shape hk.shapes i
-  have hA : ∀ id, AttestedByAll y.s id → AttestedByAll z.s id := fun id hA =>
-    attested_congr hk.2.1.symm hk.shapes.symm hk.2.2.1.symm hA
-  rcases (hk.task i).2 hd with h1 | h1 | h1 | h1
-  · rcases h.2.2 i h1 with h2 | h2 | h2 | h2
-    · exact Or.inl h2
-    · exact Or.inr (Or.inl ((merges_shape hzy).trans h2))
-    · exact Or.inr (Or.inr (Or.inl h2))
-    · exact Or.inr (Or.inr (Or.inr ((shape_eq hzy).1 ▸ hA _ h2)))
-  · exact Or.inr (Or.inl h1)
-  · exact Or.inr (Or.inr (Or.inl (h.1.symm.trans h1)))
-  · exact Or.inr (Or.inr (Or.inr (hA _ h1)))
-
-theorem NoNew.keeps {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDone x y) : DoneSince s y :=
-  h.doneSince.keeps hk
+  refine ⟨hk.2.1.trans h.1, hsh, fun i hd => ?_, fun i hh => ?_⟩
+  · have hzy : shape (z.s.tasks.getD i default) = shape (y.s.tasks.getD i default) := getD_shape hk.shapes i
+    have hA : ∀ id, AttestedByAll y.s id → AttestedByAll z.s id := fun id hA =>
+      attested_congr hk.2.1.symm hk.shapes.symm hk.2.2.1.symm hA
+    rcases (hk.task i).2.1 hd with h1 | h1 | h1 | h1
+    · rcases h.2.2.1 i h1 with h2 | h2 | h2 | h2
+      · exact Or.inl h2
+      · exact Or.inr (Or.inl ((merges_shape hzy).trans h2))
+      · exact Or.inr (Or.inr (Or.inl h2))
+      · exact Or.inr (Or.inr (Or.inr ((shape_eq hzy).1 ▸ hA _ h2)))
+    · exact Or.inr (Or.inl h1)
+    · exact Or.inr (Or.inr (Or.inl (h.1.symm.trans h1)))
+    · exact Or.inr (Or.inr (Or.inr (hA _ h1)))
+  · obtain ⟨h1, h2⟩ := (hk.task i).2.2 hh
+    obtain ⟨h3, h4⟩ := h.2.2.2 i h1
+    exact ⟨h3, h4.trans h2⟩
 
 end DoneOnly
 
 /-! ## What a step writes before it makes a task done -/
 
-theorem joinedOf_ok (u : Task) (r : Report) : shape (joinedOf u r) = shape u ∧ (joinedOf u r).state = u.state := by
+theorem joinedOf_ok (u : Task) (r : Report) :
+    shape (joinedOf u r) = shape u ∧ (joinedOf u r).state = u.state ∧ (joinedOf u r).stopCause = u.stopCause := by
   unfold joinedOf
-  refine forIn_inv (fun t : Task => shape t = shape u ∧ t.state = u.state) ⟨rfl, rfl⟩ ?_
+  refine forIn_inv (fun t : Task => shape t = shape u ∧ t.state = u.state ∧ t.stopCause = u.stopCause)
+    ⟨rfl, rfl, rfl⟩ ?_
   intro a _ b hb
   dsimp only
   split
@@ -137,8 +168,8 @@ theorem NoNew.keepAttestations {s : State} {x : Stepping} {ti : Nat} {r : Report
   rw [keepAttestations_eq]
   split
   · exact hK
-  · obtain ⟨hsh, hst⟩ := joinedOf_ok ((keepEvidence x kept).s.tasks.getD ti default) r
-    exact NoNew.put hK rfl rfl hsh hst
+  · obtain ⟨hsh, hst, hsc⟩ := joinedOf_ok ((keepEvidence x kept).s.tasks.getD ti default) r
+    exact NoNew.put hK rfl rfl hsh hst hsc
 
 theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
     (h : C5Reach.Pre s t r st) : NoNew s st := by
@@ -325,13 +356,14 @@ read back there, entered as `EnterOK` reads it. Stated on `putTask` itself: read
 would make unification find a stepping whose tasks are the written list, which unfolds the list write. -/
 theorem EnterOK.put_fresh {a y z : Stepping} {T : Task} (hy : KeepsDone a y) (hz : KeepsDone a z) (id : String)
     (hsh : shape T = shape (y.s.tasks.getD (taskIndex z.s.tasks id).1 default))
-    (hst : T.state = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).state) :
+    (hst : T.state = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).state)
+    (hsc : T.stopCause = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).stopCause) :
     EnterOK a ((putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default) := by
   by_cases hlt : (taskIndex z.s.tasks id).1 < y.s.tasks.length
   · have hg : (putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default = T := by
       simp [putTask, List.getD_eq_getElem?_getD, hlt]
     rw [hg]
-    exact EnterOK.congr (EnterOK.fresh hy hz id) hsh hst
+    exact EnterOK.congr (EnterOK.fresh hy hz id) hsh hst hsc
   · have hg : putTask y.s.tasks (taskIndex z.s.tasks id).1 T = y.s.tasks :=
       List.set_eq_of_length_le (Nat.le_of_not_gt hlt)
     rw [hg]
@@ -347,7 +379,7 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact doneOut_same hN []
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
-         repeat' (first | refine EnterOK.put_fresh ?_ ?_ _ rfl rfl | kd_step))
+         repeat' (first | refine EnterOK.put_fresh ?_ ?_ _ rfl rfl rfl | kd_step))
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
 three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
@@ -421,7 +453,7 @@ theorem done_only_through_attestation : DoneOnlyThroughAttestation step := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlen, Option.getD_some]
   have hsh := getD_shape hD.2.1 i
   rw [hgi, hsi] at hsh
-  rcases hD.2.2 i (by rw [hgi]; exact hd) with h1 | h1 | h1 | h1
+  rcases hD.2.2.1 i (by rw [hgi]; exact hd) with h1 | h1 | h1 | h1
   · rw [hsi] at h1
     exact absurd h1 (hU s.tasks[i] (List.getElem_mem hlen) (shape_eq hsh).1.symm)
   · rw [hgi] at h1
@@ -446,5 +478,64 @@ theorem done_only_through_attestation_coverage :
 info: 'Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms done_only_through_attestation_coverage
+
+/-! ## No step holds a task -/
+
+namespace DoneOnly
+
+/-- No step of the copy writes `TaskHeld`: from every state with distinct task ids, over every event, a task held in
+the output is held in the input at its index, for the same cause. LEGION's decision of 2026-12-18 14:58Z and 15:01Z
+keeps that state for the loader's reading of a stop alone, the owner's (`StopOwner`) and the lost role's
+(`StopLostRole`), so the core makes no task held and gives none another cause. -/
+theorem step_keeps_held (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) (i : Nat)
+    (h : ((step s e).1.tasks.getD i default).state = TaskHeld) :
+    (s.tasks.getD i default).state = TaskHeld ∧
+      (s.tasks.getD i default).stopCause = ((step s e).1.tasks.getD i default).stopCause := by
+  obtain ⟨x, hx, hD⟩ := step_doneOut s e hN
+  rw [hx] at h ⊢
+  exact hD.2.2.2 i h
+
+/-- `step_keeps_held` by membership: a task held in a step's output has a task of the input with its id, held for
+the same cause. -/
+theorem step_keeps_held_mem (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) {T : Task}
+    (hT : T ∈ (step s e).1.tasks) (h : T.state = TaskHeld) :
+    ∃ U ∈ s.tasks, U.id = T.id ∧ U.state = TaskHeld ∧ U.stopCause = T.stopCause := by
+  obtain ⟨x, hx, hD⟩ := step_doneOut s e hN
+  rw [hx] at hT
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hT
+  have hgi : x.s.tasks.getD i default = x.s.tasks[i] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+  have hlen : i < s.tasks.length := by rw [← length_of_shape hD.2.1]; exact hi
+  have hsi : s.tasks.getD i default = s.tasks[i] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlen, Option.getD_some]
+  have hsh := getD_shape hD.2.1 i
+  rw [hgi, hsi] at hsh
+  obtain ⟨h1, h2⟩ := hD.2.2.2 i (by rw [hgi]; exact h)
+  rw [hgi, hsi] at h2
+  rw [hsi] at h1
+  exact ⟨s.tasks[i], List.getElem_mem hlen, ((shape_eq hsh).1).symm, h1, h2⟩
+
+/-- A plan with one task, `completeCase`'s, that its owner stopped. -/
+def heldCase : State :=
+  { SettleAttest.completeCase.s with
+    tasks := SettleAttest.completeCase.s.tasks.map fun t => { t with state := TaskHeld, stopCause := StopOwner } }
+
+/-- The statement's case occurs: a settle leaves the task its owner stopped held, for the owner's stop. -/
+theorem step_keeps_held_coverage :
+    (heldCase.tasks.map (·.id)).Nodup ∧ (heldCase.tasks.getD 0 default).state = TaskHeld ∧
+    ((step heldCase (NewSettle 300)).1.tasks.getD 0 default).state = TaskHeld ∧
+    ((step heldCase (NewSettle 300)).1.tasks.getD 0 default).stopCause = StopOwner := by
+  decide +kernel
+
+end DoneOnly
+
+/-- info: 'Workflow.DoneOnly.step_keeps_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneOnly.step_keeps_held
+/-- info: 'Workflow.DoneOnly.step_keeps_held_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneOnly.step_keeps_held_mem
+/--
+info: 'Workflow.DoneOnly.step_keeps_held_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms DoneOnly.step_keeps_held_coverage
 
 end Workflow

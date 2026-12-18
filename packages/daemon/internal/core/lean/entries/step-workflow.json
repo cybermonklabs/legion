@@ -83,7 +83,8 @@
       "Cores.Workflow.NoObsoleteHoldHand",
       "Cores.Workflow.NoObsoleteHoldContract",
       "Cores.Workflow.NoObsoleteHoldProof",
-      "Cores.Workflow.NoObsoleteHoldSettleAll"
+      "Cores.Workflow.NoObsoleteHoldSettleAll",
+      "Cores.Workflow.Faults.StopUnreturned"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5319,6 +5320,11 @@
       "name": "Workflow.NoObsoleteHold.run_keeps",
       "module": "Cores.Workflow.NoObsoleteHoldProof",
       "test": "TestLean_NoObsoleteHold_run_keeps"
+    },
+    {
+      "name": "Workflow.Faults.HoldHeldState.control_stopped",
+      "module": "Cores.Workflow.Faults.HoldHeldState",
+      "test": "TestLean_Faults_HoldHeldState_control_stopped"
     }
   ],
   "faults": [
@@ -7140,6 +7146,16 @@
       "test": "TestLean_Faults_CurrentNoPlace_refutes_placed",
       "valid": "Workflow.Faults.CurrentNoPlace.control_placed",
       "valid_test": "TestLean_Faults_CurrentNoPlace_control_placed"
+    },
+    {
+      "id": "stop-unreturned",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StopUnreturned",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps",
+      "witness": "Workflow.Faults.StopUnreturned.refutes",
+      "test": "TestLean_Faults_StopUnreturned_refutes",
+      "valid": "Workflow.Faults.StopUnreturned.control",
+      "valid_test": "TestLean_Faults_StopUnreturned_control"
     }
   ]
 }

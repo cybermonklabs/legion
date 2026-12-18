@@ -2283,3 +2283,22 @@ func TestLean_NoObsoleteHold_fact_keeps(t *testing.T) {
 func TestLean_NoObsoleteHold_run_keeps(t *testing.T) {
 	regNoObsoleteHoldProofAll.Check(t, "Workflow.NoObsoleteHold.run_keeps")
 }
+
+var regFaultsHoldHeldState = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldHeldState",
+	"Workflow.Faults.HoldHeldState.control_stopped")
+
+func TestLean_Faults_HoldHeldState_control_stopped(t *testing.T) {
+	regFaultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.control_stopped")
+}
+
+var regFaultsStopUnreturned = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StopUnreturned",
+	"Workflow.Faults.StopUnreturned.refutes",
+	"Workflow.Faults.StopUnreturned.control")
+
+func TestLean_Faults_StopUnreturned_refutes(t *testing.T) {
+	regFaultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.refutes")
+}
+
+func TestLean_Faults_StopUnreturned_control(t *testing.T) {
+	regFaultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.control")
+}

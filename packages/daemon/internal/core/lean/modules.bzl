@@ -960,6 +960,10 @@ MODULES = {
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
     ],
+    "Cores.Workflow.Faults.StopUnreturned": [
+        "Cores.Workflow.Faults.HoldsToday",
+        "Cores.Workflow.Witnesses.NoFailedInputs",
+    ],
     "Cores.Workflow.Faults.UnreadWaits": [
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
@@ -1442,6 +1446,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.Faults.StopUnreturned",
             "Cores.Workflow.NoObsoleteHold",
             "Cores.Workflow.NoObsoleteHoldCompose",
             "Cores.Workflow.NoObsoleteHoldContract",

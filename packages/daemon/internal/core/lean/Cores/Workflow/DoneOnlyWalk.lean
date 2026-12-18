@@ -2,14 +2,15 @@ import Cores.Workflow.DoneOnly
 import Cores.Workflow.SettleRepeat
 
 /-!
-# The walk: every function of the copy makes a task done only through the gate
+# The walk: every function of the copy makes a task done only through the gate, and holds none
 
 `KeepsDone a b`: `b` keeps `a`'s plan, evidence, task count and each task's shape (`DoneOnly.shape`), and holds a
 task done only where `a` holds it done, it merges, the plan does not attest, or every attester reading it holds a pass
-for it in `a`'s evidence (`DoneOnly.TaskOK`). Every function of the copy but the three writers of evidence
+for it in `a`'s evidence, and a task held (`TaskHeld`) only where `a` holds it held for the same cause
+(`DoneOnly.TaskOK`). Every function of the copy but the three writers of evidence
 (`keepAttestations`, `approveAttestation`, `rejectedAttestation`) keeps it (`KeepsDone.f` for each function `f`,
 through its body by `kd_step`, the walk `keeps_step` takes in `C5Starts.lean`); the writers of evidence run before any
-task is made done in a step (`NoNew`). The statement over every step is `DoneOnlyStep.lean`.
+task is made done in a step (`NoNew`). The statements over every step are `DoneOnlyStep.lean`.
 -/
 
 namespace Workflow
@@ -20,42 +21,48 @@ open DoneOnly
 
 namespace DoneOnly
 
-/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape, and done only where `a`'s task there
+/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape; done only where `a`'s task there
 is done, `T` merges, `a`'s plan does not attest, or every attester of `a` reading it holds a pass for it in `a`'s
-evidence. -/
+evidence; and held (`TaskHeld`) only where `a`'s task there is held for the same cause (LEGION's decision of
+2026-12-18 14:58Z and 15:01Z: the loader alone gives that state, for the owner's stop and the lost role's). -/
 def TaskOK (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
     (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ merges T = true ∨ a.attests = false ∨
-      AttestedByAll a T.id)
+      AttestedByAll a T.id) ∧
+    (T.state = TaskHeld →
+      (a.tasks.getD i default).state = TaskHeld ∧ (a.tasks.getD i default).stopCause = T.stopCause)
 
 theorem merges_shape {u v : Task} (h : shape u = shape v) : merges u = merges v := by
   unfold merges; rw [(shape_eq h).2.2]
 
 theorem TaskOK.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
-    (hst : T'.state = T.state) : TaskOK a i T' := by
-  refine ⟨hsh.trans hT.1, fun hd => ?_⟩
-  rcases hT.2 (hst ▸ hd) with h | h | h | h
-  · exact Or.inl h
-  · exact Or.inr (Or.inl ((merges_shape hsh).trans h))
-  · exact Or.inr (Or.inr (Or.inl h))
-  · exact Or.inr (Or.inr (Or.inr ((shape_eq hsh).1 ▸ h)))
+    (hst : T'.state = T.state) (hsc : T'.stopCause = T.stopCause) : TaskOK a i T' := by
+  refine ⟨hsh.trans hT.1, fun hd => ?_, fun hh => ?_⟩
+  · rcases hT.2.1 (hst ▸ hd) with h | h | h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl ((merges_shape hsh).trans h))
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr ((shape_eq hsh).1 ▸ h)))
+  · obtain ⟨h1, h2⟩ := hT.2.2 (hst ▸ hh)
+    exact ⟨h1, h2.trans hsc.symm⟩
 
+/-- A task written in a state that is neither done nor held, in the shape of one `TaskOK` holds of. -/
 theorem TaskOK.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
-    (hst : T'.state ≠ TaskDone) : TaskOK a i T' :=
-  ⟨hsh.trans hT.1, fun hd => absurd hd hst⟩
+    (hst : T'.state ≠ TaskDone) (hh : T'.state ≠ TaskHeld) : TaskOK a i T' :=
+  ⟨hsh.trans hT.1, fun hd => absurd hd hst, fun h => absurd h hh⟩
 
 end DoneOnly
 
-/-- `b` keeps `a`'s plan, evidence, task count and shapes, and holds a task done only as `TaskOK` says. -/
+/-- `b` keeps `a`'s plan, evidence, task count and shapes, and holds a task done or held only as `TaskOK` says. -/
 def KeepsDone (a b : Stepping) : Prop :=
   (a.s.tasks.map (·.id)).Nodup ∧ b.s.attests = a.s.attests ∧ b.s.evidence = a.s.evidence ∧
     b.s.tasks.length = a.s.tasks.length ∧ ∀ i, TaskOK a.s i (b.s.tasks.getD i default)
 
-/-- A task the stepping from `a` enters: `a`'s task of its id in shape, and done only as `TaskOK` says. -/
+/-- A task the stepping from `a` enters: `a`'s task of its id in shape, and done or held only as `TaskOK` says. -/
 abbrev EnterOK (a : Stepping) (t : Task) : Prop := TaskOK a.s (taskIndex a.s.tasks t.id).1 t
 
 theorem KeepsDone.refl (a : Stepping) (hN : (a.s.tasks.map (·.id)).Nodup) : KeepsDone a a :=
-  ⟨hN, rfl, rfl, rfl, fun _ => ⟨rfl, fun hd => Or.inl hd⟩⟩
+  ⟨hN, rfl, rfl, rfl, fun _ => ⟨rfl, fun hd => Or.inl hd, fun hh => ⟨hh, rfl⟩⟩⟩
 
 theorem KeepsDone.task {a b : Stepping} (h : KeepsDone a b) (i : Nat) : TaskOK a.s i (b.s.tasks.getD i default) :=
   h.2.2.2.2 i
@@ -78,19 +85,22 @@ theorem KeepsDone.nodup {a b : Stepping} (h : KeepsDone a b) : (b.s.tasks.map (�
   rw [h.ids]; exact h.1
 
 /-- The state a move past a task's line leaves (`doneState`): passed where the plan attests and the task does not merge,
-so done only where `TaskOK`'s second or third case holds. -/
+so done only where `TaskOK`'s second or third case holds, and never held. -/
 theorem DoneOnly.TaskOK.doneState {a y : Stepping} {i : Nat} {T : Task} (hT : TaskOK a.s i T) (hy : KeepsDone a y) :
     TaskOK a.s i { T with state := doneState y.s T } := by
-  refine ⟨hT.1, fun hd => ?_⟩
-  unfold Workflow.doneState at hd
-  dsimp only at hd
-  split at hd
-  · exact absurd hd (by decide)
-  · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true', not_and, Bool.not_eq_false] at hc
-    cases hat : y.s.attests
-    · exact Or.inr (Or.inr (Or.inl (hy.2.1.symm.trans hat)))
-    · exact Or.inr (Or.inl (by simpa [merges] using hc hat))
+  refine ⟨hT.1, fun hd => ?_, fun hh => absurd hh ?_⟩
+  · unfold Workflow.doneState at hd
+    dsimp only at hd
+    split at hd
+    · exact absurd hd (by decide)
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true', not_and, Bool.not_eq_false] at hc
+      cases hat : y.s.attests
+      · exact Or.inr (Or.inr (Or.inl (hy.2.1.symm.trans hat)))
+      · exact Or.inr (Or.inl (by simpa [merges] using hc hat))
+  · show Workflow.doneState y.s T ≠ TaskHeld
+    unfold Workflow.doneState
+    split <;> decide
 
 /-- A record update that keeps the tasks, the evidence and the plan. -/
 theorem KeepsDone.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsDone a x)
@@ -131,16 +141,16 @@ theorem KeepsDone.fresh_at {a x : Stepping} (h : KeepsDone a x) {ti : Nat} (hti 
   exact h.task ti
 
 theorem EnterOK.congr {a : Stepping} {t t' : Task} (ht : EnterOK a t) (hsh : shape t' = shape t)
-    (hst : t'.state = t.state) : EnterOK a t' := by
+    (hst : t'.state = t.state) (hsc : t'.stopCause = t.stopCause) : EnterOK a t' := by
   show TaskOK a.s (taskIndex a.s.tasks t'.id).1 t'
   rw [(shape_eq hsh).1]
-  exact TaskOK.congr ht hsh hst
+  exact TaskOK.congr ht hsh hst hsc
 
 theorem EnterOK.notDone {a : Stepping} {t t' : Task} (ht : EnterOK a t) (hsh : shape t' = shape t)
-    (hst : t'.state ≠ TaskDone) : EnterOK a t' := by
+    (hst : t'.state ≠ TaskDone) (hh : t'.state ≠ TaskHeld) : EnterOK a t' := by
   show TaskOK a.s (taskIndex a.s.tasks t'.id).1 t'
   rw [(shape_eq hsh).1]
-  exact TaskOK.notDone ht hsh hst
+  exact TaskOK.notDone ht hsh hst hh
 
 /-- A task read from one stepping from `a` at the index another finds for an id is entered as `EnterOK` reads it. -/
 theorem EnterOK.fresh {a y z : Stepping} (hy : KeepsDone a y) (hz : KeepsDone a z) (id : String) :
@@ -157,12 +167,13 @@ theorem EnterOK.fresh_ref {s : State} {E : List Effect} {t : Core.Time} (hN : (s
 theorem KeepsDone.putId {a x : Stepping} {S : State} {E : List Effect} {at' : Core.Time} {t T : Task}
     (h : KeepsDone a x) (ht : EnterOK a t) (htk : S.tasks = putTask x.s.tasks (taskIndex x.s.tasks t.id).1 T)
     (he : S.evidence = x.s.evidence) (hat : S.attests = x.s.attests) (hsh : shape T = shape t)
-    (hst : T.state = t.state ∨ T.state ≠ TaskDone) : KeepsDone a { s := S, effects := E, «at» := at' } := by
+    (hst : (T.state = t.state ∧ T.stopCause = t.stopCause) ∨ (T.state ≠ TaskDone ∧ T.state ≠ TaskHeld)) :
+    KeepsDone a { s := S, effects := E, «at» := at' } := by
   refine KeepsDone.put h htk he hat ?_
   rw [h.index]
-  rcases hst with hst | hst
-  · exact TaskOK.congr ht hsh hst
-  · exact TaskOK.notDone ht hsh hst
+  rcases hst with ⟨hst, hsc⟩ | ⟨hst, hh⟩
+  · exact TaskOK.congr ht hsh hst hsc
+  · exact TaskOK.notDone ht hsh hst hh
 
 /-! ### The functions that keep the tasks -/
 
@@ -406,8 +417,8 @@ elab "kd_step" : tactic => withMainContext do
       return
     if hd == some ``Workflow.Task.mk then
       evalTactic (← `(tactic| first
-        | (refine TaskOK.congr (KeepsDone.task ?_ _) rfl rfl)
-        | (refine TaskOK.notDone (KeepsDone.task ?_ _) rfl (by dsimp only; decide))
+        | (refine TaskOK.congr (KeepsDone.task ?_ _) rfl rfl rfl)
+        | (refine TaskOK.notDone (KeepsDone.task ?_ _) rfl (by dsimp only; decide) (by dsimp only; decide))
         | (refine TaskOK.doneState (KeepsDone.task ?_ _) ?_)))
       return
     throwError "kd_step: no closer for {T}"
@@ -421,10 +432,11 @@ elab "kd_step" : tactic => withMainContext do
       return
     if hd == some ``Workflow.Task.mk then
       evalTactic (← `(tactic| first
-        | (refine EnterOK.congr (EnterOK.fresh ?_ ?_ _) rfl rfl)
-        | (refine EnterOK.notDone (EnterOK.fresh ?_ ?_ _) rfl (by dsimp only; decide))
-        | (refine EnterOK.congr (EnterOK.fresh_ref (by assumption) _) rfl rfl)
-        | (refine EnterOK.notDone (EnterOK.fresh_ref (by assumption) _) rfl (by dsimp only; decide))))
+        | (refine EnterOK.congr (EnterOK.fresh ?_ ?_ _) rfl rfl rfl)
+        | (refine EnterOK.notDone (EnterOK.fresh ?_ ?_ _) rfl (by dsimp only; decide) (by dsimp only; decide))
+        | (refine EnterOK.congr (EnterOK.fresh_ref (by assumption) _) rfl rfl rfl)
+        | (refine EnterOK.notDone (EnterOK.fresh_ref (by assumption) _) rfl (by dsimp only; decide)
+            (by dsimp only; decide))))
       return
     throwError "kd_step: no closer for {T}"
   unless pred == some ``Workflow.KeepsDone || pred == some ``Workflow.KeepsDoneP ||
@@ -577,13 +589,13 @@ theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kd_step
-  all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide)
+  all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide) (by dsimp only; decide)
 
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
   repeat' kd_step
-  all_goals (rw [(KeepsDone.emit (KeepsDone.mootAgentTask h)).index]; exact TaskOK.congr ht rfl rfl)
+  all_goals (rw [(KeepsDone.emit (KeepsDone.mootAgentTask h)).index]; exact TaskOK.congr ht rfl rfl rfl)
 
 theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
@@ -636,7 +648,8 @@ theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
     split
     · rename_i hc
       exact ⟨hx.1, fun _ => Or.inr (Or.inr (Or.inr
-        (attested_congr h.2.1 h.shapes h.2.2.1 (attested_of_taskAttested hc.2.2.2.1))))⟩
+        (attested_congr h.2.1 h.shapes h.2.2.1 (attested_of_taskAttested hc.2.2.2.1)))),
+        fun hh => absurd hh (by dsimp only; decide)⟩
     · exact hx
   · have e1 : (x.s.tasks.map (SettleAttest.finished { x.s with tasks := x.s.tasks })).getD i default =
         x.s.tasks.getD i default := by
@@ -678,6 +691,14 @@ theorem passRecorded_shape (st : Stepping) (ti : Nat) :
   · split <;> split <;> split <;> rfl
   · rfl
 
+theorem passRecorded_stopCause (st : Stepping) (ti : Nat) :
+    (SettleFrame.passRecorded st ti).1.stopCause = (st.s.tasks.getD ti default).stopCause := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> rfl
+  · rfl
+
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): it writes only its task, of
 the shape and state of the task it is given, and calls the merge's gate and `waitAttestation`. The merge's result
 stays named, so that the unifier does not reduce it. -/
@@ -692,10 +713,10 @@ theorem KeepsDone.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch
   · split
     · exact KeepsDone.waitAttestation hM
     · split
-      · exact KeepsDone.put hM rfl rfl rfl (TaskOK.congr (hM.task j) rfl rfl)
+      · exact KeepsDone.put hM rfl rfl rfl (TaskOK.congr (hM.task j) rfl rfl rfl)
       · exact hM
   · split
-    · exact KeepsDone.put h rfl rfl rfl (TaskOK.congr ht rfl rfl)
+    · exact KeepsDone.put h rfl rfl rfl (TaskOK.congr ht rfl rfl rfl)
     · exact h
 
 theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
@@ -703,7 +724,8 @@ theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
   show KeepsDone a (Workflow.passAttested x ti).2
   rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
   exact KeepsDone.passGate h
-    (TaskOK.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti))
+    (TaskOK.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti)
+      (passRecorded_stopCause x ti))
 
 theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) : KeepsDone a (moveOn x ti c n w) := by
@@ -713,10 +735,15 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
   all_goals
     rename_i hc
     by_cases hti : ti < (Workflow.passAttested x ti).2.s.tasks.length
-    · exact EnterOK.congr (KeepsDone.fresh_at hp hti) rfl rfl
+    · exact EnterOK.congr (KeepsDone.fresh_at hp hti) rfl rfl rfl
     · exfalso
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
+
+/-- The task a failed input's return writes: running at its last implementation step, so neither done nor held. -/
+theorem returnedInput_plain (s : State) (id : String) :
+    (returnedInput s id).state ≠ TaskDone ∧ (returnedInput s id).state ≠ TaskHeld := by
+  simp only [returnedInput]; decide
 
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
@@ -725,10 +752,10 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   dsimp only
   split
   · exact h
-  · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
+  · have hs := returnedInput_plain p.s id
     have hput : KeepsDone a
         { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-      KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
+      KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs.1 hs.2)
     exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
       (KeepsDone.enter hput))
 
@@ -737,10 +764,10 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     KeepsDone a (returnMoved p id why) := by
   unfold Workflow.returnMoved
   dsimp only
-  have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
+  have hs := returnedInput_plain p.s id
   have hput : KeepsDone a
       { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
+    KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs.1 hs.2)
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
     (KeepsDone.enter hput))
 
@@ -792,7 +819,7 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl
+  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
 
 theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
