@@ -343,7 +343,7 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 // group's calls are charged. The boot is asked first. Then the answerer and the group join a pacer
 // as main joins them (newAnswerer, modelGroup.pace), and the group is charged a call of the
 // shortest system prompt of the rewrites and definitions and a user message of one token, as it
-// charges every call (modelpace.Caller.WaitFor): the pacer refuses it for good in the rows the
+// charges every call (modelpace.Caller.Reserve): the pacer refuses it for good in the rows the
 // boot refuses, and serves it in the others. The boot models how the pacer picks a deployment's
 // rate and what it charges, and this holds the two together.
 func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T) {
@@ -389,7 +389,7 @@ func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T
 			if row.refused {
 				want = modelpace.ErrPastDeadline
 			}
-			if err := pace.WaitFor(t.Context(), runes+modelpace.CharsPerToken, bound); !errors.Is(err, want) {
+			if _, err := pace.Reserve(t.Context(), runes+modelpace.CharsPerToken, bound); !errors.Is(err, want) {
 				t.Errorf("the pacer, charged the shortest call: %v, want %v", err, want)
 			}
 		})

@@ -73,14 +73,14 @@ func (startup *startupState) openLeasePool() {
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the file text extractor (api.RunFileTextExtractor, at the same pace) the
-	//     ninth, and these two are not leased: each runs in every process and records no pass.
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
+	//     first pass of a display parser version runs until every stored text has a tree at it)
+	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
+	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
+	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
+	//     is the ninth, and the file text extractor (api.RunFileTextExtractor, at the same pace)
+	//     the tenth, and these two are not leased: each runs in every process and records no pass.
 	//     Each of the worker's batches takes the one transaction-scoped advisory lock the search
 	//     items fill's batches take too, so two processes' workers and the fill write search_items
 	//     one batch at a time; each of the extractor's batches claims its rows of file_text for a
@@ -173,6 +173,7 @@ func (startup *startupState) reserveLeases() {
 	leases.referenceExcerpt = reserve("reference excerpts")
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
+	leases.hnswFreeze = reserve("HNSW freeze")
 	leases.blockIndex = reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the
