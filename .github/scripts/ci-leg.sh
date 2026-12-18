@@ -199,7 +199,8 @@
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
-#             from nothing, then `bazel-cache daily` over the two BEPs.
+#             from nothing, then `bazel-cache daily` over the two BEPs, with Bazel told not to wait
+#             for a held lock (--noblock_for_lock), as the verdict's read is.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
@@ -207,6 +208,10 @@
 #             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
 #             complete true overall and for every label of the part, so a FLAKY summary or any
 #             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
+#             The read runs with --noblock_for_lock: nothing else in the step runs Bazel, so a held
+#             lock is a command a client that lost its server left running there (an ordinary run
+#             that ended "Server terminated abruptly", exit 37), and the read fails the leg at once
+#             by name (Bazel's exit 9) where it would wait for that lock with no bound.
 #             Where a daily pair is owed, it also judges the run from nothing the same way, and
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
@@ -987,7 +992,8 @@ cmd_daily() {
     targets+=(--target "$label")
   done
   status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+  # --noblock_for_lock: as in judge, a lock held here is a command a lost client left on the server.
+  bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
     --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
     --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/daily/status"
@@ -1026,8 +1032,18 @@ judge() {
     return 0
   fi
   local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  # Nothing else in this step runs Bazel on the leg's server, so a lock held here is a command a
+  # client that lost its server left running there: the ordinary run's client can end with "Server
+  # terminated abruptly" (exit 37) while the server runs on and keeps the command's lock, and a
+  # read that waits for that lock waits with no bound (run 50343562266, test-arm64 leg 7, 2 h 49 min
+  # until the run was cancelled). --noblock_for_lock makes Bazel exit 9 at once instead.
+  bazel --bazelrc="$rc" --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
     --requested "$requested" "$bep" > "$verdict" || status=$?
+  if [ "$status" -eq 9 ]; then
+    problem "the verdict reader did not run: Bazel's server still runs another command (Bazel exited 9 under --noblock_for_lock), as one a client that lost its server leaves; the $run run's BEP is not judged"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
+    return 0
+  fi
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi

@@ -45,7 +45,9 @@
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
-#     SUCCESS), fails it;
+#     SUCCESS), fails it; and the verdict's and the comparator's reads tell Bazel not to wait for a
+#     held lock, so a lock an ordinary run's lost client left on the server (exit 37) fails the
+#     verdict within seconds, by name, where the stand-in's waiting client holds it 30 s;
 #   - validate's change base in the checkout, read and never fetched: origin/main pointed at
 #     base.txt's commit once git finds it under HEAD in a checkout that is not shallow, and a
 #     shallow checkout, a base the checkout does not hold, a base that is no ancestor of HEAD and
@@ -194,6 +196,24 @@ interrupted() {
 [ -z "${STUB_ORDINARY_STALL:-}" ] || trap interrupted INT
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_LOG"
+# With $STUB_LOCK_HELD set, the server still runs another command, as one whose client lost the
+# server leaves it: a command waits for that lock as Bazel's client does, here for $STUB_LOCK_WAIT
+# seconds (60 by default) before it gives up and exits 37, and a command whose startup options say
+# --noblock_for_lock exits 9 at once, with Bazel 8.9.0's line.
+if [ -n "${STUB_LOCK_HELD:-}" ]; then
+  noblock=false
+  for option in "$@"; do
+    [ "${option#--}" != "$option" ] || break
+    [ "$option" != --noblock_for_lock ] || noblock=true
+  done
+  if [ "$noblock" = true ]; then
+    echo "Another command (pid=4242) is running. Exiting immediately." >&2
+    exit 9
+  fi
+  echo "Another command (pid=4242) is running. Waiting for it to complete on the server (server_pid=4243)..." >&2
+  sleep "${STUB_LOCK_WAIT:-60}"
+  exit 37
+fi
 while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
@@ -457,7 +477,7 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by STUB_LOCK_HELD STUB_LOCK_WAIT
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1144,7 +1164,7 @@ leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
 check "verdict asks the reader about exactly the part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
@@ -1188,6 +1208,29 @@ check "exits 0" "$(is "$status" 0)"
 check "records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "runs Bazel once: a failed ordinary run is never started again" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+
+# Run 50343562266, test-arm64 leg 7: the ordinary run's client lost its server ("Server terminated
+# abruptly ... Server sendMessage() failed", exit 37) while the server ran on and kept the command's
+# lock, and the verdict step's Bazel waited on that lock ("Another command (pid=19376) is running.
+# Waiting for it to complete on the server") from 17:34:33Z until the run was cancelled at
+# 20:23:49Z. Nothing else in the verdict step runs Bazel, so a held lock there is such a command:
+# the verdict asks Bazel not to wait (--noblock_for_lock) and fails the leg at once, naming it.
+new_case "a lock a lost client left on the server fails the verdict at once"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_EXIT=37
+leg ordinary test-arm64 1
+check "ordinary records 37" "$(is "$(cat "$temp/leg/ordinary/status")" 37)"
+export STUB_LOCK_HELD=1 STUB_LOCK_WAIT=30
+started=$SECONDS
+leg verdict test-arm64 1
+took=$((SECONDS - started))
+check "verdict fails" "$(is "$status" 1)"
+check "within seconds, not after the lock's wait ($took s)" "$( [ "$took" -lt 10 ] && echo true || echo false)"
+check "names the command the server still runs" \
+  "$(contains "$err" "the verdict reader did not run: Bazel's server still runs another command")"
+check "the verdict asks Bazel not to wait for the lock" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
 
 # --------------------------------------- the ordinary step cut at the leg's deadline or its limit
 
@@ -1539,14 +1582,14 @@ check "the fresh run keeps its own Go ledger: the set as its targets.txt, and it
   "$(is "$(cat "$temp/leg/fresh/go-test-events/bazel/invocations.jsonl") $(paste -sd ' ' "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/targets.txt") $(cmp -s "$temp/leg/fresh/bep.json" "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/bep.json" && echo same)" \
     '{"name":"test-arm64-1"} //:pass_test //:reports_test same')"
 check "one comparator call, a --target for each label of the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
 check "only one" "$(is "$(count "$calls" "bazel-cache -- daily")" 1)"
 check "records the comparator's status and output" \
   "$(is "$(cat "$temp/leg/daily/status") $(count "$(cat "$temp/leg/daily/comparison.txt")" "same //:")" "0 2")"
 leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict judges the fresh run over the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc --noblock_for_lock run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
 
 new_case "a comparator difference fails the leg verdict"
 ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
