@@ -6,7 +6,6 @@ package daemon
 // (`k1: …`), failing when a count it reads is 0.
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"

@@ -305,8 +305,7 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 	// these tests run, only the controller notice reads the store, for the registered controller
 	// (controllerHolds): a role message publishes to the claim its row names, and a hook prompt to
 	// the claim its row names, else its role's own token (record.ClaimOrOwn), and neither reads a
-	// claim from the record. A role message the listener answers with no holder reads the claim's
-	// open resume from the tree store (wokenMessageOwed).
+	// claim from the record.
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)

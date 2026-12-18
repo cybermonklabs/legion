@@ -1480,7 +1480,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// confirmation would retire a task nobody sent, whose working-copy command nobody ran: of the
 	// two faults, the resend is the one that loses nothing.
 	restarted := m.askFirst
-	askAgent := restarted && !m.askFirstNeverTakes(ctx, *p)
+	askAgent := restarted && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -2466,9 +2466,8 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // (Delivery), and the shim answers a send of an id it holds from its record, so the send records
 // what it carries against what the shim's record of the id may carry (Machine.shimCopy), and its
 // acknowledgement, and a turn taken for the task's while it is in flight, credit that record's
-// copy (creditNews, acked, turnAnswers). commits is the claim's role's answer to roleCommits, which
-// sendPending read before it.
-func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
+// copy (creditNews, acked, turnAnswers).
+func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
@@ -2710,13 +2709,6 @@ func (m *Machine) raiseBranchStart(ctx context.Context) {
 		m.log.Warn("supervise: the daemon's store did not take the issue's mark of its start at the branch; a later task of the generation carries the start command again",
 			"delivery", d.ID, "issue", c.Issue, "generation", d.Generation, "branch", d.StartAt.Bookmark, "error", err)
 	}
-	told := m.current()
-	if err := m.write(ctx, func(ctx context.Context) error { return m.deps.StartAtRefused(ctx, told, *p, reason) }); err != nil {
-		m.log.Warn("supervise: the owning architect could not be told that the shim refused to start the working copy; the next refusal tells again",
-			"delivery", p.ID, "error", err)
-		return
-	}
-	p.StartAt.Told = true
 }
 
 // confirmCarrying records that the pending delivery's turn started: the claim and the delivery
@@ -2897,7 +2889,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return news, turnByTurnTimer
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
 		return news, turnByQuestion
 	}
 	return news, turnNone
@@ -3408,9 +3400,6 @@ func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
 	m.markedThrough = 0
 	m.copyTurnNews(p)
-	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
-		m.agentCopy = ""
-	}
 }
 
 // markUnread drops the pending task's read mark without touching its id or its budget: an

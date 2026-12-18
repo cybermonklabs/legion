@@ -2,7 +2,11 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -161,4 +165,149 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	}
 	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
 	return 0, architect, err
+}
+
+// wakeChecksBytes bounds the entries of the list of check runs and commit statuses a CI message
+// carries (ciListed). A settlement can name thousands of checks, up to the listener's bound on its
+// bytes, near a megabyte, and the message is read into each live role's prompt.
+const wakeChecksBytes = 8 << 10
+
+// The fixed words of the list of a head's CI that ciListed writes, each named so a test builds or
+// reads a list back from them and from its own data rather than from the words: the lead of the
+// check runs, the text for none, the count of entries the bound left out, the parts of a check's
+// parenthesis (its red run, its App, no App), the lead of the commit statuses, the sentence for a
+// settlement whose statuses the decoder could not read, and the sentence that ends the list.
+const (
+	listedChecksLead     = ". Check runs, the newest of each name: "
+	listedNoChecks       = ". Check runs: none listed"
+	listedLeftOut        = "; %d more not listed"
+	listedRun            = "run "
+	listedApp            = "App "
+	listedNoApp          = "no App named"
+	listedStatusesLead   = ". Commit statuses, each context's last state that reached an end (no pending state is recorded): "
+	listedStatusesUnread = ". This settlement's commit statuses were unread"
+	listedStatusesEnd    = ". A commit status's current state is on GitHub"
+)
+
+// ciListed is the head's CI as a role reads it from the CI message a live role is told
+// (tellChecks), in two parts. checks is each check of pr's settlement as settledChecks names it,
+// quoted, with the word it is named by, the id of the run whose log tells why the check failed or
+// was cancelled (its own run, or the older run that decides it beside a newer one GitHub skipped),
+// and the App that posted the run, or that no settlement named one. statuses is each commit status
+// pr keeps for the checked head, with its state, which is the context's last state that reached an
+// end: the listener records no pending status (cistore's RecordStatus), and a context run again
+// keeps its older state until another ends. So statuses says that a status's current state is on
+// GitHub, and, where statusesUnread says the decoder could not read this settlement's statuses
+// (intake.PullRequestChecks .StatusesUnread), that they were unread. The checks that failed or
+// were cancelled come first, then the rest, each in name order. wakeChecksBytes bounds the
+// entries, taken in this order: the failed and cancelled checks, then the statuses, then the
+// checks that passed, so a cut takes the passed checks first and never a failed check's run id for
+// a status. Each list says how many entries the bound left out of it, the statuses keep their lead
+// whenever pr keeps any, and the sentence on where a status's state is always ends statuses. pr is
+// the record once the settlement applied, whose checked head is the settlement's (Engine.checks).
+func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
+	view := settledViewOf(pr)
+	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
+	for _, run := range pr.CheckRuns {
+		runs[run.Name] = run
+	}
+	redNames := make(map[string]struct{}, len(pr.Failing)+len(pr.Cancelled))
+	for _, name := range slices.Concat(pr.Failing, pr.Cancelled) {
+		redNames[name] = struct{}{}
+	}
+	red := func(name string) bool {
+		_, isRed := redNames[name]
+		return isRed
+	}
+	names := slices.Sorted(maps.Keys(view.shown))
+	slices.SortStableFunc(names, func(a, b string) int {
+		switch redA, redB := red(a), red(b); {
+		case redA && !redB:
+			return -1
+		case redB && !redA:
+			return 1
+		}
+		return 0
+	})
+	budget := wakeChecksBytes
+	fits := func(entry string) bool {
+		if len(entry)+len(", ") > budget {
+			budget = 0
+			return false
+		}
+		budget -= len(entry) + len(", ")
+		return true
+	}
+	entry := func(name string) string {
+		run := runs[name]
+		var about []string
+		// A red check whose newest run GitHub skipped is red by an older run of it (its verdict,
+		// record.AttemptRun.Verdict), and that run's log holds the failure: the skipped one ran
+		// nothing.
+		logRunID := run.ID
+		if run.RanNothing() && run.Verdict.ID != 0 {
+			logRunID = run.Verdict.ID
+		}
+		if logRunID > 0 && red(name) {
+			about = append(about, listedRun+strconv.FormatInt(logRunID, 10))
+		}
+		if run.AppID > 0 {
+			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
+		} else {
+			about = append(about, listedNoApp)
+		}
+		return strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"
+	}
+	reds := 0
+	for reds < len(names) && red(names[reds]) {
+		reds++
+	}
+	// Once an entry does not fit, fits has spent the budget and no later entry fits, so each loop
+	// stops there rather than write entries the bound would drop.
+	var listedChecks, listedStatuses []string
+	for _, name := range names[:reds] {
+		listed := entry(name)
+		if !fits(listed) {
+			break
+		}
+		listedChecks = append(listedChecks, listed)
+	}
+	kept := keptStatuses(pr, pr.CheckedHead)
+	for _, status := range kept {
+		if budget == 0 {
+			break
+		}
+		listed := strconv.Quote(status.Context) + " " + string(status.State)
+		if !fits(listed) {
+			break
+		}
+		listedStatuses = append(listedStatuses, listed)
+	}
+	for _, name := range names[reds:] {
+		if budget == 0 {
+			break
+		}
+		listed := entry(name)
+		if !fits(listed) {
+			break
+		}
+		listedChecks = append(listedChecks, listed)
+	}
+	checks = listedChecksLead + strings.Join(listedChecks, ", ")
+	if len(listedChecks) == 0 {
+		checks = listedNoChecks
+	}
+	if left := len(names) - len(listedChecks); left > 0 {
+		checks += fmt.Sprintf(listedLeftOut, left)
+	}
+	if len(kept) > 0 {
+		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
+	}
+	if left := len(kept) - len(listedStatuses); left > 0 {
+		statuses += fmt.Sprintf(listedLeftOut, left)
+	}
+	if statusesUnread {
+		statuses += listedStatusesUnread
+	}
+	return checks, statuses + listedStatusesEnd
 }

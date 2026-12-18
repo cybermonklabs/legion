@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -57,7 +58,7 @@ func (s *Store) claimEventOnCommit(ctx context.Context, issue string) {
 		return
 	}
 	if event := s.claimEvents.Load(); event != nil {
-		OnCommit(ctx, func() { (*event)(issue) })
+		pg.OnCommit(ctx, func() { (*event)(issue) })
 	}
 }
 

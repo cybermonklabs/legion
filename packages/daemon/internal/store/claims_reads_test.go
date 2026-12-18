@@ -521,9 +521,9 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 }
 
 // The reads of the project's live claims plan with storetext.LiveReadPageCost and keep it inside
-// the read (storetext.LiveRead): LiveClaims and IdlePods, each in a read-only transaction of its
-// own, send the setting before their read and leave the next transaction on their pool's one
-// connection at the random_page_cost that connection had before them; in a transaction that set a
+// the read (storetext.LiveRead): LiveClaims, in a read-only transaction of its own, sends the
+// setting before its read and leaves the next transaction on its pool's one connection at the
+// random_page_cost that connection had before it; in a transaction that set a
 // random_page_cost of its own, LiveClaimsTx and RecordClaimsTx each send the setting before their
 // read, answer their claims, and leave that transaction at its own value and in no savepoint: a row
 // it writes after the read takes the transaction's own id, as its row written before any read did,
@@ -621,19 +621,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	planted = slices.Insert(planted, slices.Index(planted, "savepoint claims_live_read")+1, "set local enable_seqscan = off")
 	if onlyThePageCost(planted) == nil {
 		t.Error("LiveClaims' statements with set local enable_seqscan = off added inside its savepoint pass the check, so it cannot see a live read that sets another planner setting")
-	}
-
-	mark = len(sent.statements())
-	issues, err := st.IdlePods(ctx, "legion")
-	if err != nil {
-		t.Fatalf("IdlePods: %v", err)
-	}
-	if want := []string{"LEGION-1"}; !slices.Equal(issues, want) {
-		t.Errorf("IdlePods answered %v, want %v", issues, want)
-	}
-	setFirst("IdlePods", mark)
-	if after := nextTransaction(); after != connection {
-		t.Errorf("after IdlePods the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
 	}
 
 	const own = "7"

@@ -617,11 +617,11 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	}()
 	go func() {
 		defer s.wg.Done()
-		s.runQuietReplacements(store.ForConcurrentWorker(s.supervisor.ctx))
+		s.runQuietReplacements(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	go func() {
 		defer s.wg.Done()
-		s.runSilenceDeadlines(store.ForConcurrentWorker(s.supervisor.ctx))
+		s.runSilenceDeadlines(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass

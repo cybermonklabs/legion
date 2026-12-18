@@ -2160,19 +2160,14 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
-// (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
-// answers the pending delivery.
+// (Machine.prompts). It records no news: what a turn of the task is credited with is the one
+// rule's (creditNews), read when the turn is credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID)
 	if a, ok := ev.(PromptAcked); ok {
 		m.notePrompt(p.ID, a.Request, true)
-	}
-	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
 	}
 	return p
 }

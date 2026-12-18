@@ -923,15 +923,16 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 			wrote := mark + strings.Repeat("Q", 1<<20)
 
 			result := async(func() error {
-				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
+				return err
 			})
-			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-			p.sendChunked("adopt-refused-1", mustJSON(t, shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote}))
+			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+			p.sendChunked("read-refused-1", mustJSON(t, shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: wrote}))
 			err := awaitResult(t, result)
 
 			var refused *RefusedError
 			if !errors.As(err, &refused) {
-				t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's words", err)
+				t.Fatalf("WorkspaceWork = %v, want a RefusedError carrying the shim's words", err)
 			}
 			paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
 			paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))

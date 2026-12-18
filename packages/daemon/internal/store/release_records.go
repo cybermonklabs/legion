@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PodRelease is one release of an issue pod no claim owns: the run it released and when.
