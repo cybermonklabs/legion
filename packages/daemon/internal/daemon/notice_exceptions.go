@@ -272,6 +272,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
+	if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
+	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 

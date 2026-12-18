@@ -99,6 +99,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	if woke, err := e.sessionWake(ctx, tx, named, fact); err != nil || woke {
+		return intake.Result{}, err
+	}
 	if fact.Kind == intake.ListenerWakeRole {
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}

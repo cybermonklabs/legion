@@ -4088,6 +4088,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
+		if found && sessionWakeStale(payload, machine.Claim()) {
+			r.log.Info("outbox wake of a root architect whose session ended finds it running again; finished without acting", "row", row.ID,
+				"issue", issue.Key, "wake", payload.WakeKind, "detail", payload.WakeDetail, "state", machine.Claim().State)
+			return nil
+		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
