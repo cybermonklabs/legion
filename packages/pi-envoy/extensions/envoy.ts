@@ -20,7 +20,6 @@ import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
-  type AgentStreamControlMessage,
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -33,6 +32,7 @@ import {
   legacyAgentSubject,
   type OpenAsk,
   type OpenAsksResponse,
+  parseAgentStreamControlMessage,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
@@ -268,6 +268,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import { OmpAgentStreamTools } from "../src/agent-stream-tools";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -4271,6 +4272,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
   const agentStreamUserOrigins = new WeakMap<AgentStreamPublisher, UserTurnOrigins>();
   const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
+  const agentStreamTools = new WeakMap<AgentStreamPublisher, OmpAgentStreamTools>();
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
@@ -4284,15 +4286,68 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let ring = agentStreams.get(session);
     if (ring === undefined) {
       pruneAgentStreams(agentStreamControlSession);
-      ring = new AgentStreamPublisher({
+      // A cursor is answered from the session's own records only while its host serves it.
+      const served = () =>
+        sessionOpen(session) ? activeSessionContext?.sessionManager : undefined;
+      const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
+        mint: (body) => created.mintCursor(body),
+        sessionFile: () => served()?.getSessionFile(),
+      });
+      const created: AgentStreamPublisher = new AgentStreamPublisher({
+        answerCursor: (answerSession, body) =>
+          tools.answer(answerSession, body, {
+            branch: () => served()?.getBranch?.(),
+            page: (messages, earlier) => created.adapterPage(answerSession, messages, earlier),
+          }),
+        describeTools: tools.describer,
         now: () => Date.now(),
         journalOrder: true,
         publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
       });
+      ring = created;
+      agentStreamTools.set(ring, tools);
       agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);
     }
     return ring;
+  };
+  /** Sends the to-do list and the subagents a session's records hold, each kept for a replay
+   *  that names it and published at once when it changed while a viewer watches. */
+  const publishAgentStreamTools = (session: string): void => {
+    const ring = agentStreams.get(session);
+    const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
+    if (ring === undefined || tools === undefined) return;
+    const subject = agentStreamFramesSubject(session);
+    const { plan, toolCallId } = tools.plan();
+    try {
+      ring.setPlan(subject, plan, toolCallId);
+      ring.setSubagents(subject, tools.subagents());
+    } catch (error) {
+      // A live-view failure must not fail the host's event.
+      logger.warn("envoy: could not stream the to-do list and subagents", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+  /** Reads `branch` into the tool records of `ring` again, its live part from `liveStart`. */
+  const restoreAgentStreamTools = (
+    ring: AgentStreamPublisher,
+    context: SessionContext,
+    branch: readonly unknown[],
+    liveStart: number
+  ): void => {
+    // A child its host no longer runs is one whose process ended with no record of its end.
+    const running = context.getAsyncJobSnapshot?.()?.running;
+    agentStreamTools
+      .get(ring)
+      ?.restore(
+        branch,
+        liveStart,
+        running === undefined
+          ? undefined
+          : (id) => running.some((job) => job.agentId === id || job.id === id)
+      );
   };
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
     session === sessionID
@@ -4469,6 +4524,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       whole
     );
     if (replace) ring.publishReplacement(subject);
+    restoreAgentStreamTools(ring, context, branch, liveStart);
+    publishAgentStreamTools(session);
   };
 
   const refreshAgentStreamBranch = (
@@ -4553,10 +4610,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       if (from === -1) {
         const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
+        const live = liveContext(inspectedBranch);
+        restoreAgentStreamTools(
+          stream,
+          context,
+          inspectedBranch,
+          inspectedBranch.length - live.length
+        );
         const messages = projectStreamBranch(
           stream,
           inspectedBranch,
-          liveContext(inspectedBranch),
+          live,
           context,
           session,
           dispatchIdOf
@@ -4565,8 +4629,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           stream.record(subject, message, false, dispatchIdOf(message), "journal");
         }
       } else {
+        const tools = agentStreamTools.get(stream);
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
+          tools?.entry(entry);
           const turn = journalUserTurn(entry);
           const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
           const origin =
@@ -4595,6 +4661,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
       if (inspected === undefined) agentStreamTip.delete(stream);
       else agentStreamTip.set(stream, inspected);
+      publishAgentStreamTools(session);
     } catch (error) {
       // A live-view failure must not change the context the hook returns to the host.
       logger.warn("envoy: could not stream agent conversation events", {
@@ -4908,7 +4975,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return decision === undefined || decision.kind === "continued";
     };
     if (!current()) return;
-    const answer = await ring.history(session, before);
+    const answer = await ring.answerHistory(session, before);
     if (answer !== undefined && current()) {
       transport.publish(reply, codec.encode(JSON.stringify(answer)));
     }
@@ -5258,8 +5325,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             continue;
           }
-          const request = parsed as AgentStreamControlMessage;
-          if (request.type !== "replay" && request.type !== "watch") continue;
+          const request = parseAgentStreamControlMessage(parsed);
+          if (request === null) continue;
           // A message already queued when the control subject moved belongs to a session whose
           // ring was dropped: answered, it would make that ring again and arm it.
           if (agentStreamControlSession !== session) continue;
@@ -5297,7 +5364,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const reply = message.reply;
           const answer =
             request.type === "replay" && reply !== undefined
-              ? JSON.stringify(ring.replay(session))
+              ? JSON.stringify(ring.replay(session, request.frames))
               : undefined;
           // Arming a previously unwatched session sends its current state and can ask the view
           // to replay turns written before streaming resumed.
@@ -5512,6 +5579,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       () => context.sessionManager.getBranch?.() ?? []
     );
     if (mayMatchDispatch) await unwritten.written(message);
+  });
+  // A call's start and end as the host runs it, and a `task` call's progress while its children
+  // run: the times and status its frames carry, the to-do list a `todo` call leaves and the
+  // subagents a `task` call starts. Only the top-level instance publishes, as for its messages
+  // (`recordAgentStreamMessage`).
+  const agentStreamToolsFor = (
+    context: SessionContext
+  ): { readonly session: string; readonly tools: OmpAgentStreamTools } | undefined => {
+    const host = eventSessionID(context);
+    if (sessionID === "" || host === "" || context.agent?.kind === "sub") return undefined;
+    const tools = agentStreamTools.get(agentStreamOf(host));
+    return tools === undefined ? undefined : { session: host, tools };
+  };
+  pi.on("tool_execution_start", async (event, context) => {
+    agentStreamToolsFor(context)?.tools.started(event.toolCallId, event.intent, Date.now());
+  });
+  pi.on("tool_execution_update", async (event, context) => {
+    const found = agentStreamToolsFor(context);
+    if (found?.tools.updated(event.toolCallId, event.toolName, event.partialResult) === true) {
+      publishAgentStreamTools(found.session);
+    }
+  });
+  pi.on("tool_execution_end", async (event, context) => {
+    const found = agentStreamToolsFor(context);
+    if (found === undefined) return;
+    const toolName = typeof event.toolName === "string" ? event.toolName : "";
+    found.tools.ended(event.toolCallId, toolName, event.result, event.isError === true, Date.now());
+    publishAgentStreamTools(found.session);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its
   // background compaction off, but never these two: handling them changes nothing it does. A

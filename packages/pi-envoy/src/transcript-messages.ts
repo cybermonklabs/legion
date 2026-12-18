@@ -717,6 +717,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     origin,
     role: "event",
     timestamp,
+    ...(entry.type === "compaction" && { eventKind: "compaction" as const }),
   } as const;
   return {
     ...event,

@@ -11,6 +11,7 @@ import {
   type AgentStreamCommand,
   type AgentStreamConversationFrame,
   type AgentStreamDeliveredMessage,
+  type AgentStreamEventKind,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
@@ -19,6 +20,7 @@ import {
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
+  type AgentStreamToolResult,
   type AgentStreamTurnFrame,
   agentStreamFramesSubject,
   agentStreamPiCardId,
@@ -27,8 +29,23 @@ import {
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   isTypableCommandName,
+  readAgentStreamEventKind,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamImage,
+  type AgentStreamImagePiece,
+  type AgentStreamPlan,
+  type AgentStreamStateFrameName,
+  type AgentStreamSubagent,
+  capAgentStreamList,
+  readAgentStreamImages,
+  readAgentStreamToolCallView,
+  readAgentStreamToolKind,
+  readAgentStreamToolResultView,
+  readAgentStreamToolStatus,
+} from "@legion/contracts/agent-stream-tools";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -39,12 +56,14 @@ import {
   type ConversationRow,
   compareHistory,
   type HistoryBoundary,
+  adapterCursor,
   historyCursor,
   historyTie,
   JSON_ARRAY_BYTES,
   jsonBytes,
   type OrderedHistoryEntry,
   placedLast,
+  readAdapterCursor,
   readHistoryCursor,
   selectHistoryPage,
   selectRestoreTail,
@@ -115,6 +134,8 @@ export interface AgentStreamEvent {
   readonly timestamp: number | undefined;
   readonly origin: string;
   readonly content?: unknown;
+  /** What kind of row the runtime records: a viewer draws a `compaction` as a divider. */
+  readonly eventKind?: AgentStreamEventKind;
 }
 
 /** A row's place in the conversation, from a host that places its rows itself on its transcript's
@@ -154,6 +175,9 @@ interface HostMessage {
    *  (`AgentStreamDeliveredMessage`): its frame is that message's (`AgentStreamMessage.sender`),
    *  and its content is not read. */
   readonly delivered?: unknown;
+  /** On a runtime event, its kind as the adapter read it from the runtime's record
+   *  (`AgentStreamMessage.eventKind`). */
+  readonly eventKind?: unknown;
 }
 
 interface HostPart {
@@ -214,6 +238,58 @@ export interface AgentStreamPublisherDeps {
    *  says the journal holds it; a record the host hands over before that stands where its commit
    *  would place it now, and no later row stands after it until then. */
   readonly journalOrder?: boolean;
+  /** The runtime adapter's table of kinds: what each call and result says beyond its name and
+   *  text. A publisher with none sends calls as an older publisher does. */
+  readonly describeTools?: AgentStreamToolDescriber;
+  /** Answers a history request whose cursor the adapter minted (`mintCursor`): a page of a
+   *  subagent's own rows, or a piece of an image's bytes. Undefined for a body it does not know. */
+  readonly answerCursor?: (
+    sessionID: string,
+    body: string
+  ) => Promise<AgentStreamHistoryPage | AgentStreamImagePiece | undefined>;
+}
+
+/** A tool call as the host message holds it, for the adapter's table of kinds. */
+export interface AgentStreamHostCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: unknown;
+  /** The host's own part, for a field the adapter's runtime keeps beside the arguments. */
+  readonly part: unknown;
+}
+
+export type AgentStreamToolCallFields = Partial<
+  Pick<
+    Extract<AgentStreamPart, { type: "tool-call" }>,
+    "kind" | "title" | "status" | "startedAt" | "view"
+  >
+>;
+
+export type AgentStreamToolResultFields = Partial<
+  Pick<AgentStreamToolResult, "status" | "endedAt" | "view" | "images">
+>;
+
+/**
+ * What a runtime's adapter says of its tool calls, read from the runtime's own structured records
+ * and never from text: each call's kind from the adapter's table of its tool names, its one-line
+ * title, its status and start, and the view its arguments give; each result's final status, end,
+ * and the view and images only the result gives. The publisher caps the title and reads each
+ * field as `@legion/contracts/agent-stream-tools` does, so a field that does not check out goes
+ * out as no field.
+ */
+export interface AgentStreamToolDescriber {
+  /** `streaming` says whether the call's message is still streaming its arguments. */
+  readonly call: (
+    call: AgentStreamHostCall,
+    message: unknown,
+    streaming: boolean
+  ) => AgentStreamToolCallFields | undefined;
+  /** `content` is the result's content as the frame read it, as for `images`. */
+  readonly result: (message: unknown, content: unknown) => AgentStreamToolResultFields | undefined;
+  /** The images a user or assistant message holds, each with a cursor the adapter minted.
+   *  `content` is the message's content as the frame read it, so a body the host materializes on
+   *  read is read once per frame. */
+  readonly images?: (message: unknown, content: unknown) => readonly AgentStreamImage[] | undefined;
 }
 
 interface AttachedHistory {
@@ -281,6 +357,37 @@ type AgentStreamContextSlot =
 const encoder = new TextEncoder();
 
 type ConversationCleared = Extract<AgentStreamFrame, { kind: "conversation-cleared" }>;
+
+type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
+
+type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
+
+/** The plan's first entries whose frame fits `stateFrameBytes`, the rest counted as left out. */
+function fitPlan(plan: AgentStreamPlan, frame: (plan: AgentStreamPlan) => unknown): AgentStreamPlan {
+  const capped = capAgentStreamList(plan.entries, AGENT_STREAM_TOOL_LIMITS.planEntries);
+  let entries = capped.items;
+  let omitted = (plan.omitted ?? 0) + (capped.omitted ?? 0);
+  const fitted = () => ({ entries, ...(omitted === 0 ? {} : { omitted }) });
+  while (entries.length > 0 && jsonBytes(frame(fitted())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes) {
+    entries = entries.slice(0, -1);
+    omitted += 1;
+  }
+  return fitted();
+}
+
+/** The newest subagents whose frame fits `stateFrameBytes`: a finished one goes before a running
+ *  one, oldest first, since the bar pins only a child that still runs. */
+function fitSubagents(
+  subagents: readonly AgentStreamSubagent[],
+  frame: (subagents: readonly AgentStreamSubagent[]) => unknown
+): readonly AgentStreamSubagent[] {
+  let kept = subagents.slice(-AGENT_STREAM_TOOL_LIMITS.subagents);
+  while (kept.length > 0 && jsonBytes(frame(kept)) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes) {
+    const finished = kept.findIndex((child) => child.state !== "running" && child.state !== "pending");
+    kept = kept.filter((_, index) => index !== (finished === -1 ? 0 : finished));
+  }
+  return kept;
+}
 
 const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
 
@@ -497,6 +604,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     origin: host.origin,
     timestamp: host.timestamp,
     content: kept,
+    eventKind: host.eventKind,
   };
 }
 
@@ -553,7 +661,50 @@ function renderArguments(value: unknown): string {
   }
 }
 
-function conversationParts(content: unknown): AgentStreamPart[] {
+/** The fields of `fields` that check out as the contract reads them, the title cut to one line's
+ *  cap: what an adapter's table adds to a call. */
+function checkedCallFields(fields: AgentStreamToolCallFields | undefined): AgentStreamToolCallFields {
+  if (fields === undefined) return {};
+  const kind = readAgentStreamToolKind(fields.kind);
+  const status = readAgentStreamToolStatus(fields.status);
+  const view = readAgentStreamToolCallView(fields.view);
+  return {
+    ...(kind === undefined ? {} : { kind }),
+    ...(typeof fields.title === "string" && fields.title !== ""
+      ? { title: capAgentStreamText(fields.title, AGENT_STREAM_TOOL_LIMITS.lineChars) }
+      : {}),
+    ...(status === undefined ? {} : { status }),
+    ...(Number.isFinite(fields.startedAt) ? { startedAt: fields.startedAt } : {}),
+    ...(view === undefined ? {} : { view }),
+  };
+}
+
+/** As `checkedCallFields`, for what an adapter's table adds to a result. */
+function checkedResultFields(
+  fields: AgentStreamToolResultFields | undefined
+): AgentStreamToolResultFields {
+  if (fields === undefined) return {};
+  const status = readAgentStreamToolStatus(fields.status);
+  const view = readAgentStreamToolResultView(fields.view);
+  const images = readAgentStreamImages(fields.images);
+  return {
+    ...(status === undefined ? {} : { status }),
+    ...(Number.isFinite(fields.endedAt) ? { endedAt: fields.endedAt } : {}),
+    ...(view === undefined ? {} : { view }),
+    ...(images === undefined ? {} : { images }),
+  };
+}
+
+/** A message's images as the contract reads them, as a spread: none where they do not check out. */
+function messageImages(images: unknown): { images?: readonly AgentStreamImage[] } {
+  const read = readAgentStreamImages(images);
+  return read === undefined || read.length === 0 ? {} : { images: read };
+}
+
+function conversationParts(
+  content: unknown,
+  describe?: (call: AgentStreamHostCall) => AgentStreamToolCallFields | undefined
+): AgentStreamPart[] {
   const { partChars, toolChars } = AGENT_STREAM_LIMITS;
   if (typeof content === "string") {
     return content === "" ? [] : [{ text: capAgentStreamText(content, partChars), type: "text" }];
@@ -568,11 +719,15 @@ function conversationParts(content: unknown): AgentStreamPart[] {
     } else if (part.type === "thinking" && typeof part.thinking === "string") {
       parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
     } else if (part.type === "toolCall" && typeof part.id === "string") {
+      const toolName = typeof part.name === "string" ? part.name : "tool";
       parts.push({
         argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
         toolCallId: part.id,
-        toolName: typeof part.name === "string" ? part.name : "tool",
+        toolName,
         type: "tool-call",
+        ...checkedCallFields(
+          describe?.({ arguments: part.arguments, id: part.id, name: toolName, part: raw })
+        ),
       });
     } else if (typeof part.type === "string") {
       // An image, or any part kind this build does not know: named, never dropped silently,
@@ -740,27 +895,28 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
- *  conversation order can have moved past the message's own stamp (`ConversationOrder`). */
+ *  conversation order can have moved past the message's own stamp (`ConversationOrder`).
+ *  `describe` is the runtime adapter's table of kinds (`AgentStreamPublisherDeps.describeTools`). */
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
   replayFrameBytes?: number,
-  hasHistory = false
+  hasHistory = false,
+  describe?: AgentStreamToolDescriber
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
+    const content = message.host.content;
     return {
       kind: "tool-result",
       result: {
         at: entry.at,
         isError: message.isError,
-        output: capAgentStreamText(
-          contentText(message.host.content),
-          AGENT_STREAM_LIMITS.toolChars
-        ),
+        output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
+        ...checkedResultFields(describe?.result(message.host, content)),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
@@ -787,6 +943,8 @@ function frameFor(
   if (message.role === "custom" || message.role === "event" || delivered !== undefined) {
     if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
     const parts: EventTextPart[] = [];
+    const eventKind =
+      message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
     const frame = {
       kind: "message",
       message: {
@@ -799,6 +957,7 @@ function frameFor(
         parts,
         role: "user",
         ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
+        ...(eventKind === undefined ? {} : { eventKind }),
         streaming: false,
       },
       seq: entry.seq,
@@ -830,22 +989,33 @@ function frameFor(
     }
     return fillEventParts(parts, texts, room) ? frame : undefined;
   }
+  const content = message.host.content;
   return {
     kind: "message",
     message: {
       at: entry.at,
       id: entry.key.slice(2),
       ...(hasHistory && { historyTie: historyTie(entry) }),
-      parts: conversationParts(message.host.content),
+      parts: conversationParts(
+        content,
+        describe === undefined
+          ? undefined
+          : (call) => describe.call(call, message.host, entry.streaming)
+      ),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
-      ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+      // A row an adapter says delivered a message it could not read (`readDelivered` refused it)
+      // is no person's own turn, so it carries no tag a viewer would draw a stored message for.
+      ...(dispatchMessageId === undefined || message.host.delivered !== undefined
+        ? {}
+        : { dispatchMessageId }),
       // Only an assistant turn ever carries one: the host's own UserMessage has no model or
       // provider field to read, but a forged frame on the bus could still claim one, and the
       // contract promises "absent on a user message".
       ...(message.role === "assistant" && message.model !== undefined
         ? { model: message.model }
         : {}),
+      ...messageImages(describe?.images?.(message.host, content)),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
     seq: entry.seq,
@@ -855,6 +1025,9 @@ function frameFor(
 
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
+  /** The key of every cursor the adapter mints, for this process's life: a cursor in a state
+   *  frame or a view outlives a history attachment. */
+  readonly #adapterSecret = randomBytes(32);
   /** Newest state per message or tool result, in the order each was first seen. */
   readonly #history = new Map<string, RingEntry>();
   #historySource: AttachedHistory | undefined;
@@ -910,6 +1083,14 @@ export class AgentStreamPublisher {
    *  against; undefined while it holds none. The caller's record of the reading is left out, so
    *  the same figures in a later interval are no news. */
   #contextJson: string | undefined;
+  /** The session's to-do list and the subagents it started, as last kept (`setPlan`,
+   *  `setSubagents`): state a replay carries only to a viewer that names it, and that `publishState`
+   *  sends live to every viewer. */
+  #plan: AgentStreamPlanFrame | undefined;
+  #subagents: AgentStreamSubagentsFrame | undefined;
+  /** Each slot as last kept, as JSON without its sequence, which a new state is compared against. */
+  #planJson: string | undefined;
+  #subagentsJson: string | undefined;
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
@@ -946,6 +1127,8 @@ export class AgentStreamPublisher {
     if (this.#context !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#contextFrame(this.#context)));
     }
+    if (this.#plan !== undefined) this.#deps.publish(subject, JSON.stringify(this.#plan));
+    if (this.#subagents !== undefined) this.#deps.publish(subject, JSON.stringify(this.#subagents));
     if (this.#commands !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#commandsFrame(this.#commands)));
     }
@@ -1049,6 +1232,10 @@ export class AgentStreamPublisher {
     this.#settingsJson = undefined;
     this.#context = undefined;
     this.#contextJson = undefined;
+    this.#plan = undefined;
+    this.#planJson = undefined;
+    this.#subagents = undefined;
+    this.#subagentsJson = undefined;
   }
 
   /** Replace the conversation without changing its subject, watch, header, or current turn. */
@@ -1104,7 +1291,7 @@ export class AgentStreamPublisher {
 
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
-    for (const frame of this.#replay("", this.#attachedHistory(subject)).frames) {
+    for (const frame of this.#replay("", this.#attachedHistory(subject), []).frames) {
       if (
         frame.seq > after &&
         (frame.kind === "conversation-cleared" ||
@@ -1250,20 +1437,72 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
+  /**
+   * The session's to-do list, whole, as its runtime last wrote it, with the call that wrote it
+   * where a call did: kept for each replay that names `plan`, and published at once when it
+   * differs from what was last kept while a viewer is attached. A list past one state frame's
+   * bound keeps its first entries and counts the rest as left out.
+   */
+  setPlan(subject: string, plan: AgentStreamPlan, toolCallId?: string): void {
+    const frame = (fitted: AgentStreamPlan, seq = this.#seq + 1): AgentStreamPlanFrame => ({
+      kind: "plan",
+      plan: fitted,
+      seq,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(toolCallId === undefined ? {} : { toolCallId }),
+    });
+    const kept = fitPlan(plan, frame);
+    const json = JSON.stringify([kept, toolCallId]);
+    if (json === this.#planJson) return;
+    this.#planJson = json;
+    this.#seq += 1;
+    this.#plan = frame(kept, this.#seq);
+    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#plan));
+    this.#fitCommands(subject);
+  }
+
+  /**
+   * The subagents the session started, newest last, each as its runtime's lifecycle records last
+   * told: kept for each replay that names `subagents`, and published at once when the list
+   * differs from what was last kept while a viewer is attached. A list past one state frame's
+   * bound keeps the newest, a finished child going before a running one.
+   */
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
+    const frame = (
+      fitted: readonly AgentStreamSubagent[],
+      seq = this.#seq + 1
+    ): AgentStreamSubagentsFrame => ({
+      kind: "subagents",
+      seq,
+      subagents: fitted,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    const kept = fitSubagents(subagents, frame);
+    const json = JSON.stringify(kept);
+    if (json === this.#subagentsJson) return;
+    this.#subagentsJson = json;
+    this.#seq += 1;
+    this.#subagents = frame(kept, this.#seq);
+    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#subagents));
+    this.#fitCommands(subject);
+  }
+
   /** Keeps the host-order prefix of the listed commands whose frame fits the replay's byte budget
-   *  after the conversation clear, turn, settings and context frames, and publishes it when it
-   *  differs from the list last kept. */
+   *  after the conversation clear, turn, settings, context, plan and subagents frames, and
+   *  publishes it when it differs from the list last kept. */
   #fitCommands(subject: string): void {
     const listed = this.#listedCommands;
     if (listed === undefined) return;
     // Measured as `replay` pays for it: the whole tail frames before commands and the comma after
     // each, then this frame under the highest sequence number it can carry, then each command and
-    // the comma before it.
+    // the comma before it. A replay that names no state frame has room to spare.
     const turn = this.#turn === undefined ? 0 : jsonBytes(this.#turn) + 1;
     const settings =
       this.#settings === undefined ? 0 : jsonBytes(this.#settingsFrame(this.#settings)) + 1;
     const context =
       this.#context === undefined ? 0 : jsonBytes(this.#contextFrame(this.#context)) + 1;
+    const plan = this.#plan === undefined ? 0 : jsonBytes(this.#plan) + 1;
+    const subagents = this.#subagents === undefined ? 0 : jsonBytes(this.#subagents) + 1;
     const clear = this.#cleared === undefined ? 0 : jsonBytes(this.#cleared) + 1;
     const emptyBytes = jsonBytes(this.#commandsFrame(EMPTY_COMMANDS, this.#seq + 1));
     const limit =
@@ -1273,6 +1512,8 @@ export class AgentStreamPublisher {
       turn -
       settings -
       context -
+      plan -
+      subagents -
       emptyBytes;
     const { commandJson, commands, prefixBytes } = listed;
     const previous = this.#commands;
@@ -1386,7 +1627,8 @@ export class AgentStreamPublisher {
       entry,
       this.#cleared,
       undefined,
-      this.#attachedHistory(subject) !== undefined
+      this.#attachedHistory(subject) !== undefined,
+      this.#deps.describeTools
     );
     if (frame === undefined) return;
     // Keep the throttle's clock above separate from the stamp on the finished wire frame.
@@ -1570,9 +1812,7 @@ export class AgentStreamPublisher {
         this.#history.set(key, { ...entry, at });
         continue;
       }
-      const draft = { ...entry, at, seq: ++this.#seq };
-      this.#history.set(key, draft);
-      moved.push(draft);
+      moved.push(this.#moveDraft(entry, at));
     }
     for (const entry of [...this.#history.values()]) {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
@@ -1585,6 +1825,14 @@ export class AgentStreamPublisher {
     this.#order = order;
     for (const draft of moved) this.#show(history.framesSubject, draft);
     return true;
+  }
+
+  /** The draft at its new place `at`, kept under a new `seq`, since a viewer holds the draft's
+   *  frame, and returned for publication. */
+  #moveDraft(draft: RingEntry, at: number): RingEntry {
+    const moved = { ...draft, at, seq: ++this.#seq };
+    this.#history.set(draft.key, moved);
+    return moved;
   }
 
   /**
@@ -1754,9 +2002,7 @@ export class AgentStreamPublisher {
       at = slot.place ?? this.#order.place(kind, message.timestamp, key, uncounted);
       if (kind === "counted") {
         for (const { at: place, draft } of this.#order.take({ at, key }, uncounted.drafts)) {
-          const entry = { ...draft, at: place, seq: ++this.#seq };
-          this.#history.set(draft.key, entry);
-          moved.push(entry);
+          moved.push(this.#moveDraft(draft, place));
         }
       }
     }
@@ -1820,27 +2066,43 @@ export class AgentStreamPublisher {
    * a history of box-drawing tool output or CJK text build a reply three times its measured size,
    * over the server's 1 MiB `max_payload`, and the publish would throw. It bounds what `frames`
    * serialises to: every frame, the commas between them and the array's brackets.
+   *
+   * `stateFrames` names the state frames the viewer reads (`AgentStreamControlMessage.frames`):
+   * the replay carries the `plan` and `subagents` frames only when they are named, since a viewer
+   * older than them counts a frame it does not know in a replay as an unreadable record.
    */
-  replay(sessionID: string): AgentStreamReplay {
+  replay(
+    sessionID: string,
+    stateFrames: readonly AgentStreamStateFrameName[] = []
+  ): AgentStreamReplay {
     if (!this.watched) return { frames: [], session_id: sessionID, v: AGENT_STREAM_PROTOCOL };
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return this.#replay(sessionID, history);
+    return this.#replay(sessionID, history, stateFrames);
   }
 
-  #replay(sessionID: string, history: AttachedHistory | undefined): AgentStreamReplay {
+  #replay(
+    sessionID: string,
+    history: AttachedHistory | undefined,
+    stateFrames: readonly AgentStreamStateFrameName[]
+  ): AgentStreamReplay {
     // Select a contiguous suffix of history order so every omitted row remains pageable. Without a
     // history source, the ring's own record order breaks an equal place.
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
     );
     // The conversation clear rides first. The turn, settings, context slot (a reading or the
-    // clearing frame) and commands ride last, in that order. All are paid for first, so a full
-    // history never crowds them out. `#fitCommands` keeps them inside the budget.
+    // clearing frame), the state frames the viewer names and commands ride last, in that order.
+    // All are paid for first, so a full history never crowds them out. `#fitCommands` keeps them
+    // inside the budget.
     const tail: AgentStreamFrame[] = [];
     const clear = this.#cleared === undefined ? 0 : jsonBytes(this.#cleared) + 1;
     if (this.#turn !== undefined) tail.push(this.#turn);
     if (this.#settings !== undefined) tail.push(this.#settingsFrame(this.#settings));
     if (this.#context !== undefined) tail.push(this.#contextFrame(this.#context));
+    if (this.#plan !== undefined && stateFrames.includes("plan")) tail.push(this.#plan);
+    if (this.#subagents !== undefined && stateFrames.includes("subagents")) {
+      tail.push(this.#subagents);
+    }
     if (this.#commands !== undefined) tail.push(this.#commandsFrame(this.#commands));
     let used =
       JSON_ARRAY_BYTES +
@@ -1853,7 +2115,13 @@ export class AgentStreamPublisher {
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
-      const frame = frameFor(entry, this.#cleared, replayFrameBytes, history !== undefined);
+      const frame = frameFor(
+        entry,
+        this.#cleared,
+        replayFrameBytes,
+        history !== undefined,
+        this.#deps.describeTools
+      );
       if (frame === undefined) continue;
       const cost = jsonBytes(frame) + (frames.length > 0 || tail.length > 0 ? 1 : 0);
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
@@ -1884,6 +2152,92 @@ export class AgentStreamPublisher {
     };
   }
 
+  /** A cursor for a page the adapter answers itself (`AgentStreamPublisherDeps.answerCursor`), or
+   *  undefined when the body would pass the contract's cursor bound. */
+  mintCursor(body: string): string | undefined {
+    return adapterCursor(this.#adapterSecret, body);
+  }
+
+  /**
+   * A page of rows an adapter read from a record of its own, such as a subagent's session file,
+   * built as the session's own rows are: the newest of `messages` (host messages, oldest first, as
+   * `record` takes them) that fit a history page, oldest first, each at its own time or a
+   * millisecond after the row before it, as copies read from a transcript
+   * (`AGENT_STREAM_TRANSCRIPT_SEQ`). `earlier(start)` gives the cursor of the page before, called
+   * only when the messages before index `start` did not fit.
+   */
+  adapterPage(
+    sessionID: string,
+    messages: readonly unknown[],
+    earlier: (start: number) => string | undefined
+  ): AgentStreamHistoryPage {
+    const entries: (RingEntry | undefined)[] = [];
+    let newest: number | undefined;
+    for (const raw of messages) {
+      const read = readMessage(raw, newest === undefined ? 0 : newest + 1);
+      const message =
+        read === null
+          ? null
+          : { ...read, timestamp: newest === undefined ? read.timestamp : Math.max(read.timestamp, newest + 1) };
+      const key = message === null ? null : keyFor(message);
+      if (message === null || key === null) {
+        entries.push(undefined);
+        continue;
+      }
+      newest = message.timestamp;
+      entries.push({
+        at: message.timestamp,
+        committed: true,
+        dispatchMessageId: undefined,
+        key,
+        message,
+        seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+        streaming: false,
+        written: true,
+      });
+    }
+    const frames: AgentStreamFrame[] = [];
+    let bytes = JSON_ARRAY_BYTES;
+    let start = entries.length;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      if (frames.length >= AGENT_STREAM_LIMITS.historyMessages) break;
+      const entry = entries[index];
+      const frame =
+        entry === undefined
+          ? undefined
+          : frameFor(entry, undefined, undefined, false, this.#deps.describeTools);
+      if (frame !== undefined) {
+        const cost = jsonBytes(frame) + (frames.length > 0 ? 1 : 0);
+        if (bytes + cost > AGENT_STREAM_LIMITS.historyBytes) break;
+        bytes += cost;
+        frames.push(frame);
+      }
+      start = index;
+    }
+    frames.reverse();
+    const cursor = start > 0 ? earlier(start) : undefined;
+    return {
+      frames,
+      kind: "history",
+      session_id: sessionID,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(cursor === undefined ? {} : { earlier: cursor }),
+    };
+  }
+
+  /** The answer to a history request: a page the adapter answers for a cursor it minted
+   *  (`mintCursor`), else the conversation's older turns (`history`). */
+  async answerHistory(
+    sessionID: string,
+    before: string
+  ): Promise<AgentStreamHistoryPage | AgentStreamImagePiece | undefined> {
+    const minted = readAdapterCursor(this.#adapterSecret, before);
+    if (minted === undefined) return this.history(sessionID, before);
+    if (!this.watched) return undefined;
+    const answer = await this.#deps.answerCursor?.(sessionID, minted);
+    return this.watched ? answer : undefined;
+  }
+
   /** Read older turns for an attached viewer. A probe checks support without reading the source. */
   async history(sessionID: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
@@ -1907,7 +2261,7 @@ export class AgentStreamPublisher {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry) =>
-      Promise.resolve(frameFor(entry, this.#cleared, undefined, true))
+      Promise.resolve(frameFor(entry, this.#cleared, undefined, true, this.#deps.describeTools))
     );
   }
 
@@ -1946,7 +2300,9 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
         if (!("raw" in entry))
-          return Promise.resolve(frameFor(entry, this.#cleared, undefined, true));
+          return Promise.resolve(
+            frameFor(entry, this.#cleared, undefined, true, this.#deps.describeTools)
+          );
         return materialize(entry.raw).then((body) => {
           const message = readMessage(body, entry.at);
           if (message === null || this.#attachedHistory() !== history || !this.watched) {
@@ -1964,7 +2320,8 @@ export class AgentStreamPublisher {
             },
             this.#cleared,
             undefined,
-            true
+            true,
+            this.#deps.describeTools
           );
         });
       })

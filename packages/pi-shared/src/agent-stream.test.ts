@@ -11,6 +11,7 @@ import {
   agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
+import { AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts/agent-stream-tools";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 
@@ -155,6 +156,24 @@ describe("AgentStreamPublisher", () => {
         .replay("s1")
         .frames.map((frame) => frame.kind === "message" && frame.message.id)
     ).toEqual(["e:z", "a50"]);
+  });
+
+  test("a compaction keeps its kind once the host settles it, live and in a replay", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const compaction = {
+      content: "The summary the runtime kept.",
+      eventKind: "compaction",
+      id: "c1",
+      origin: "Oh My Pi compaction",
+      role: "event",
+      timestamp: 70,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, compaction, false);
+    const settled = published.at(-1);
+    expect(settled?.kind === "message" && settled.message.eventKind).toBe("compaction");
+    const replayed = publisher.replay("s1").frames.find((frame) => frame.kind === "message");
+    expect(replayed?.kind === "message" && replayed.message.eventKind).toBe("compaction");
   });
 
   test("the journal commits a settled snapshot without republishing an unchanged position", () => {
@@ -882,6 +901,179 @@ describe("the session's settings", () => {
     publisher.publishState(SUBJECT);
     expect(published).toEqual([...publisher.replay("s1").frames]);
     expect(published.map((frame) => frame.kind)).toEqual(["settings", "commands"]);
+  });
+});
+
+// A runtime adapter's table of kinds rides on the call's part and its result, each field as the
+// contract reads it: a field that does not check out goes out as no field, and the call as before.
+describe("a call the runtime adapter describes", () => {
+  const commandOf = (args: unknown): string =>
+    typeof args === "object" && args !== null && "command" in args && typeof args.command === "string"
+      ? args.command
+      : "";
+  const describeTools = {
+    call: (call: { id: string; name: string; arguments: unknown }) =>
+      call.name === "bash"
+        ? {
+            kind: "execute" as const,
+            status: "in_progress" as const,
+            title: `$ ${commandOf(call.arguments)}`,
+            view: { command: commandOf(call.arguments), kind: "execute" as const },
+          }
+        : { kind: "teleport" as never, view: { kind: "read" as const, path: 7 as never } },
+    result: () => ({ endedAt: 70, status: "completed" as const, view: { exitCode: 0, kind: "execute" as const } }),
+  };
+
+  test("its kind, title, status and views reach the frames, and a field that does not check out does not", () => {
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools,
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      assistant(60, [
+        { arguments: { command: "ls" }, id: "t1", name: "bash", type: "toolCall" },
+        { arguments: { path: "a.txt" }, id: "t2", name: "read", type: "toolCall" },
+      ]),
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "a.txt", type: "text" }], role: "toolResult", timestamp: 70, toolCallId: "t1", toolName: "bash" },
+      false
+    );
+    const [message, result] = unstamped(published);
+    if (message?.kind !== "message" || result?.kind !== "tool-result") throw new Error("no frames");
+    expect(message.message.parts).toEqual([
+      {
+        argsText: '{\n  "command": "ls"\n}',
+        kind: "execute",
+        status: "in_progress",
+        title: "$ ls",
+        toolCallId: "t1",
+        toolName: "bash",
+        type: "tool-call",
+        view: { command: "ls", kind: "execute" },
+      },
+      { argsText: '{\n  "path": "a.txt"\n}', toolCallId: "t2", toolName: "read", type: "tool-call" },
+    ]);
+    expect(result.result).toMatchObject({ endedAt: 70, status: "completed", view: { exitCode: 0, kind: "execute" } });
+  });
+
+  test("a cursor the adapter minted is answered by the adapter, and one it did not mint is not", async () => {
+    const asked: string[] = [];
+    const publisher = new AgentStreamPublisher({
+      answerCursor: (sessionID, body) => {
+        asked.push(body);
+        return Promise.resolve({ frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL });
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    const cursor = publisher.mintCursor("child:ChronicPerch");
+    if (cursor === undefined) throw new Error("no cursor");
+    expect(await publisher.answerHistory("s1", cursor)).toEqual({ frames: [], kind: "history", session_id: "s1", v: 1 });
+    const forged = cursor.replace("ChronicPerch", "DefiniteSparrow");
+    expect(await publisher.answerHistory("s1", forged)).toBeUndefined();
+    expect(asked).toEqual(["child:ChronicPerch"]);
+    expect(publisher.mintCursor("x".repeat(300))).toBeUndefined();
+  });
+
+  test("an adapter's page holds its newest rows that fit, and asks for a cursor only for the rest", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    const count = AGENT_STREAM_LIMITS.historyMessages + 2;
+    const rows = Array.from({ length: count }, (_, index) => ({
+      content: [{ text: `row ${index}`, type: "text" }],
+      role: "assistant",
+      timestamp: 5_000,
+    }));
+    const starts: number[] = [];
+    const page = publisher.adapterPage("s1", rows, (start) => {
+      starts.push(start);
+      return `before:${start}`;
+    });
+    expect(starts).toEqual([2]);
+    expect(page.earlier).toBe("before:2");
+    const texts = page.frames.map((frame) =>
+      frame.kind === "message" && frame.message.parts[0]?.type === "text" ? frame.message.parts[0].text : ""
+    );
+    expect(texts).toEqual(rows.slice(2).map((_, index) => `row ${index + 2}`));
+    const ats = page.frames.map((frame) => (frame.kind === "message" ? frame.message.at : 0));
+    expect(new Set(ats).size).toBe(ats.length);
+    expect(ats).toEqual([...ats].sort((left, right) => left - right));
+    const ids = page.frames.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
+    expect(new Set(ids).size).toBe(ids.length);
+    const whole = publisher.adapterPage("s1", rows.slice(0, 3), () => "never");
+    expect(whole.frames).toHaveLength(3);
+    expect(whole.earlier).toBeUndefined();
+  });
+});
+
+// The to-do list and the subagents are state a viewer pins: a replay carries them only to a viewer
+// that names them, since an older viewer counts a frame of a kind it does not know in a replay as
+// an unreadable record; live, every viewer gets them.
+describe("the session's plan and subagents", () => {
+  const plan = {
+    entries: [
+      { content: "read a.txt", status: "completed" as const },
+      { content: "count its letters", status: "in_progress" as const },
+    ],
+  };
+  const child = {
+    id: "ChronicPerch",
+    state: "running" as const,
+    title: "Print the current date using bash",
+    toolCallId: "toolu_task",
+  };
+
+  test("a replay carries each state frame only when its request names it", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setSubagents(SUBJECT, [child]);
+    expect(published.map((frame) => frame.kind)).toEqual(["plan", "subagents"]);
+
+    const kinds = (frames: readonly AgentStreamFrame[]) => frames.map((frame) => frame.kind);
+    expect(kinds(publisher.replay("s1").frames)).toEqual([]);
+    expect(kinds(publisher.replay("s1", ["subagents"]).frames)).toEqual(["subagents"]);
+    expect(publisher.replay("s1", ["plan", "subagents"]).frames).toEqual([
+      { kind: "plan", plan, seq: SEQ_START + 1, toolCallId: "toolu_todo", v: 1 },
+      { kind: "subagents", seq: SEQ_START + 2, subagents: [child], v: 1 },
+    ]);
+  });
+
+  test("the same list again is no news, and an arming viewer gets both live", () => {
+    const { published, publisher } = harness();
+    publisher.setPlan(SUBJECT, plan);
+    publisher.setSubagents(SUBJECT, [child]);
+    expect(published).toEqual([]);
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan);
+    expect(published).toEqual([]);
+    publisher.publishState(SUBJECT);
+    expect(published.map((frame) => frame.kind)).toEqual(["plan", "subagents"]);
+  });
+
+  test("a plan past one state frame's bound keeps its first entries and counts the rest", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const long = "x".repeat(AGENT_STREAM_TOOL_LIMITS.planEntryChars);
+    const entries = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.planEntries + 20 }, () => ({
+      content: long,
+      status: "pending" as const,
+    }));
+    publisher.setPlan(SUBJECT, { entries });
+    const [frame] = publisher.replay("s1", ["plan"]).frames;
+    if (frame?.kind !== "plan") throw new Error("the replay carries no plan");
+    expect(new TextEncoder().encode(JSON.stringify(frame)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+    );
+    expect(frame.plan.entries.length + (frame.plan.omitted ?? 0)).toBe(entries.length);
+    expect(frame.plan.entries.length).toBeGreaterThan(0);
   });
 });
 
@@ -2205,6 +2397,27 @@ describe("a runtime's user message that carries a delivered message", () => {
       sender: "alice",
       streaming: false,
     });
+  });
+
+  test("whose delivery it cannot read carries no tag, so a viewer never draws it as a person's own turn", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [],
+        delivered: { body: "Ship the", notes: [], sender: "" },
+        role: "user",
+        streamId: "u:row-2",
+        tag: "row-2",
+        timestamp: 30,
+      },
+      false,
+      DELIVERED_ID
+    );
+    const frame = published[0];
+    expect(frame?.kind === "message" && frame.message.dispatchMessageId).toBeUndefined();
+    expect(frame?.kind === "message" && frame.message.sender).toBeUndefined();
   });
 
   test("keeps an empty body the second part, and reads none of the content", () => {

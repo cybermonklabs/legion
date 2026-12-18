@@ -120,3 +120,39 @@ test("a user turn the transcript holds with no time reaches the live view a mill
   ]);
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
 });
+
+// A compaction's summary is drawn as a divider in the conversation, a branch summary as a notice:
+// only the compaction's frame says so, from the kind of the host's own record.
+test("a compaction's summary reaches the live view as a compaction, a branch summary as a notice", () => {
+  const branch = [
+    {
+      id: "c1",
+      parentId: null,
+      summary: "The work so far.",
+      timestamp: "1970-01-01T00:00:00.100Z",
+      type: "compaction",
+    },
+    {
+      id: "b1",
+      parentId: "c1",
+      summary: "The branch left behind.",
+      timestamp: "1970-01-01T00:00:00.200Z",
+      type: "branch_summary",
+    },
+  ];
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+  });
+  publisher.restore(transcriptMessages(branch, branch).messages);
+  publisher.noteViewer();
+
+  const shown = publisher
+    .replay("s1")
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+  expect(shown.map(({ eventKind, id }) => [id, eventKind])).toEqual([
+    ["e:omp:c1", "compaction"],
+    ["e:omp:b1", undefined],
+  ]);
+});
