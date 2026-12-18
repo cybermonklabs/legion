@@ -48,17 +48,18 @@ bazel-bep->/targets.txt in a run directory. Each testResult event of a bun_test 
 target's test.xml among its testActionOutput, and the run keeps that file at testlogs/<its path
 after the first `/testlogs/`> beside its bep.json; bun_test_record.read_report reads it. A
 bun_test target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's
-targets. One whose configured tags hold BUN_RUNNER is one whatever any file declares. An untagged
-one is left out as the reader leaves out any other target where its package's BUILD.bazel under
+targets. One whose configured tags hold BUN_RUNNER, or that is configured as one of SERVICE_KINDS,
+is one whatever any file declares. Any other is left out, as the reader leaves out any other
+target, where its package's BUILD.bazel under
 --root, or a .bzl file of the main repository that BUILD file loads (not the files that one
 loads), gives its name as a literal string to a call of another function, where none of them
 gives it to a bun_test call and none gives a bun_test call a name that is no literal string
 (.github/scripts/BUILD.bazel calls ci_run_targets() of families/ci_run.bzl, which gives
 bun_test_reports_test to a harness_test). A loaded file the reader cannot look up, read or parse
 gives no name, so a target only it declares stays unknown, on a line that names the file.
-The names decide because the BEP's kind of every target of the Bun macros, and of a job's steps
-target, is `sh_test rule`, and the runner's --junit, which marks a bun_test, is an argument no
-build event holds. The directory bun ran in is the `directory` of the target's bun_test call in
+The names decide because the BEP's kind of a bun_test target without services, of a harness and of
+a job's steps target is `sh_test rule`, and the runner's --junit, which marks a bun_test, is an
+argument no build event holds. The directory bun ran in is the `directory` of the target's bun_test call in
 its package's BUILD.bazel under --root (this checkout by default), else the package, as defs.bzl
 passes it to the runner: read a run from a checkout whose BUILD files hold the run's bun_test
 calls. `report` names the artifact and the target
@@ -252,6 +253,9 @@ BUN_TARGET = re.compile(r"bun_test(_.+)?")
 # The tag bazel/bun/defs.bzl gives every Bun test target but the public one of a bun_test with
 # services (it moves the tag to that test's inner target): a target that carries it is a bun_test.
 BUN_RUNNER = "bun-runner"
+# The kinds of that public test (bazel/sh/defs.bzl's service_runner_test, a rules_itest
+# service_test that a deadline wraps in a timed_service_test): a target of one is a bun_test.
+SERVICE_KINDS = ("service_test rule", "timed_service_test rule")
 # The build events whose ids name a target in a configuration.
 CONFIGURED = ("targetCompleted", "testSummary", "testResult")
 # The statuses of a Bazel test result that need no failure in its report to explain them.
@@ -541,12 +545,12 @@ def bun_target(label):
     return (found[1], found[2]) if found and BUN_TARGET.fullmatch(found[2]) else None
 
 
-def harness(root: Path, label, tags) -> bool:
-    """Whether the bun_test-named `label`, configured with `tags`, is a harness the reader leaves out:
-    never a target tagged BUN_RUNNER, which bazel/bun/defs.bzl gives every Bun test target but the
-    public one of a bun_test with services; else a target other_target says another function's call
-    declares."""
-    return BUN_RUNNER not in tags and other_target(root, *bun_target(label))
+def harness(root: Path, label, tags, kind) -> bool:
+    """Whether the bun_test-named `label`, configured with `tags` as `kind`, is a harness the reader
+    leaves out: never a target tagged BUN_RUNNER, which bazel/bun/defs.bzl gives every Bun test
+    target but the public one of a bun_test with services, nor one of SERVICE_KINDS, that public
+    one's kinds; else a target other_target says another function's call declares."""
+    return BUN_RUNNER not in tags and kind not in SERVICE_KINDS and other_target(root, *bun_target(label))
 
 
 def execution(result: dict) -> str:
@@ -577,7 +581,7 @@ def read_bep(where: Path, member: str, bun):
     except (OSError, UnicodeDecodeError) as error:
         return None, f"holds a {member} that cannot be read: {error}"
     leg = {"command": None, "start": None, "finished": False, "bun": set(), "tags": {}, "configured": {},
-           "results": []}
+           "kinds": {}, "results": []}
 
     def single(ident, what: str):
         if not isinstance(ident, dict):
@@ -614,6 +618,7 @@ def read_bep(where: Path, member: str, bun):
                 if bun(ident["label"]):
                     leg["bun"].add(ident["label"])
                     leg["tags"][ident["label"]] = set(event.get("configured", {}).get("tag", []))
+                    leg["kinds"][ident["label"]] = event.get("configured", {}).get("targetKind")
             elif kind == "testResult" and bun(ident["label"]):
                 result = event.get("testResult", {})
                 outputs = {output["name"]: output.get("uri") for output in result.get("testActionOutput", [])}
@@ -659,10 +664,11 @@ def kept(where: Path, uri):
     """The copy in the artifact of a file Bazel wrote under testlogs/: a leg keeps each target's
     testlogs directory at testlogs/<its path after the first /testlogs/ of its file:// URI> under
     `where`, the directory of its run's bep.json (.github/scripts/leg-evidence.sh; the older layout
-    at the artifact's root). None for a URI of no such path, and for one that holds a percent escape
-    or a `..` segment anywhere: a reader that decodes or folds them names another file, so neither
-    this reader nor the proof reader's profile reads such a URI."""
-    if not isinstance(uri, str) or not uri.startswith("file://") or "%" in uri \
+    at the artifact's root). None for a URI of no such path, and for one that is no file:/// URI or
+    holds a percent escape, a `..` segment, a ? or a # anywhere: a reader that decodes, folds or
+    cuts them, or takes what follows file:// as a host, names another file, so neither this reader
+    nor the proof reader's profile reads such a URI."""
+    if not isinstance(uri, str) or not uri.startswith("file:///") or any(c in uri for c in "%?#") \
             or ".." in PurePosixPath(uri.removeprefix("file://")).parts:
         return None
     _, found, rest = uri.partition("/testlogs/")
@@ -934,7 +940,8 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
                               "stopped before its build ended, so a bun_test target it had not reached is unknown")
         # A bun_test target the run took is in its targets file, or in its build events.
         took = leg["bun"] | {label for label in listed or () if bun_named(label)}
-        left_out = {label for label in took if harness(root, label, leg["tags"].get(label, ()))}
+        left_out = {label for label in took
+                    if harness(root, label, leg["tags"].get(label, ()), leg["kinds"].get(label))}
         expected = took - left_out
         results = [result for result in leg["results"] if result[0] not in left_out]
         tested = leg["command"] == "test"

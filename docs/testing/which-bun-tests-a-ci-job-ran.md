@@ -114,9 +114,9 @@ The reader below still reads them.
   A run's targets file is `targets.txt` at the root, or `<run>/go-test-events/bazel/<job>-<leg>/targets.txt`, where `<job>-<leg>` is the artifact's name after `bazel-bep-`.
   For each run, the reader takes each `testResult` event of a `bun_test` target from its `bep.json`, and the `test.xml` that result names, which the leg keeps under `testlogs/` beside that `bep.json`.
 
-- A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give every target of the Bun macros the kind `sh_test rule`, and hold none of the runner's arguments.
-  A target of such a name whose configured tags in `bep.json` hold `bun-runner` is a `bun_test` target, whatever any file declares: `defs.bzl` gives that tag to every Bun test target but the public one of a `bun_test` with services, which it moves to that test's inner target.
-  An untagged target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel`, or a `.bzl` file of the main repository that `BUILD.bazel` loads, gives that name, as a literal string, to a call of another function, and none of them gives it to a `bun_test` call.
+- A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give a `bun_test` target without services, a harness and a job's steps target alike the kind `sh_test rule`, and hold none of the runner's arguments.
+  A target of such a name whose configured tags in `bep.json` hold `bun-runner`, or whose kind is `service_test rule` or `timed_service_test rule`, is a `bun_test` target, whatever any file declares: `defs.bzl` gives that tag to every Bun test target but the public one of a `bun_test` with services, which it moves to that test's inner target, and that public test has one of those kinds.
+  Any other target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel`, or a `.bzl` file of the main repository that `BUILD.bazel` loads, gives that name, as a literal string, to a call of another function, and none of them gives it to a `bun_test` call.
   A package where any `bun_test` call of those files gives a name that is no literal string, such as a list comprehension's or a macro's that passes its own name on, has no such target, since that call can name any target.
   A `bun_test` call is a call of `bun_test`, or of a name a `load` of the same file binds to it (`load("//bazel/bun:defs.bzl", service_bun = "bun_test")`).
   `.github/scripts/BUILD.bazel` calls `ci_run_targets()` from `families/ci_run.bzl`, which gives `bun_test_reports_test` to a `harness_test`, and neither file calls `bun_test`, so the reader leaves that target out.
@@ -145,7 +145,7 @@ The reader below still reads them.
   So is a target that `bep.json` names in a configuration, by the id of a `targetCompleted`, `testSummary` or `testResult` event or of one an event announces, with no result in that configuration, even where it has a result in another.
   A run that holds no `bep.json` is unknown too, except for a run that took no target, whose targets file is empty.
   So is one whose `bep.json` does not parse or has no `started` event, whatever its targets file holds; an event id, or an id an event announces, that holds more than one key does not parse.
-  So is a result whose `test.xml` URI holds a percent escape or a `..` segment, since a reader that decodes or folds them names another file.
+  So is a result whose `test.xml` URI is no `file:///` URI or holds a percent escape, a `..` segment, a `?` or a `#`, since a reader that decodes, folds or cuts them, or takes what follows `file://` as a host, names another file.
   So is a `bep.json` with no `buildFinished` event (Bazel was stopped before its build ended) when the run holds no targets file to name the targets Bazel had not reached.
   An artifact that holds nothing at its root and no run directory is read as a root run with no `bep.json`, so it is unknown too, and so is a run directory or a `bep.json` that the reader cannot look up, and an artifact directory it cannot list, of which it cannot say whether it is an empty part's leg.
   Each gives an `unknown` line, which names the run's files from the artifact's root, and exit 1.
