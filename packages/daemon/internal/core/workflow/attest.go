@@ -768,17 +768,22 @@ func merges(t Task) bool {
 }
 
 // mergeAttested is the attestation gate of the move of the task at index ti into its retro and
-// merge: each task whose attestation is complete is done first (finishAttested) and the ancestry
-// read the task's attestation waits for is asked (queueAttestationRead, doc.go "To settle the
-// attestations": the read is asked wherever the gate is read, also where another task keeps it
-// shut); then every other task must be done, and the task's own pull request merged to main
-// (onMainByOwnPullRequest: the task stands as merged at its gate, also where the read of its own
+// merge: each task whose attestation is complete is done first (finishAttested) and, unless the
+// task's own pull request merged to main, the ancestry read the task's attestation waits for is
+// asked (queueAttestationRead, doc.go "To settle the attestations": the read is asked wherever the
+// gate is read, also where another task keeps it shut); then every other task must be done, and the
+// task's work on main (onMain: the task stands as merged at its gate, also where the read of its own
 // head lacks an input, so its merge moves the issue to verifying; LEGION's decision of 2026-12-17
-// 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
+// 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested. A merged
+// gate asks no read (main's #9982 rule 7b, workflow/attestation.go:863-871 at 22fa0ba1): its merge
+// is taken at the move, and a read asked first would run its carrier's starts before the merge's
+// take, so the take would find no move to claim and the settle would fail.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
-	st.queueAttestationRead(st.s, t)
+	if !onMainByOwnPullRequest(t) {
+		st.queueAttestationRead(st.s, t)
+	}
 	for _, u := range st.s.Tasks {
 		if u.ID != t.ID && !inputDone(u) {
 			return false

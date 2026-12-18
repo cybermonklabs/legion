@@ -72,14 +72,11 @@ func TestMergedGateTable(t *testing.T) {
 			start: mergedGateAt(mergedGateLacking, PullRequestMerged, true, mergedGatePull(PullRequestMerged, true)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
+		// Rule 7b (main's #9982): m's own pull request merged, so its gate asks no read of its head; its
+		// merge takes the merge already made.
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
-			kinds: []EffectKind{EffectReadInputs, EffectNotice, EffectTakeMerge, EffectEndStep},
-			also: func(t *testing.T, effects []Effect) {
-				if want := (ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}); effects[0].Inputs != want {
-					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
-				}
-			}},
+			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		// Faults/MergedGateUnloaded.lean unloaded_owes_merger: the loader's contract broken (no pull request
 		// loaded for m at its merge gate, which load.go's settleSubject now loads): the merger start is owed.
 		{name: "unloaded_owes_merger", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
