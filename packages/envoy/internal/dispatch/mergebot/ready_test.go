@@ -75,6 +75,15 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"a failed required check", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{"legion-verdict"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
+		{"a missing pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "private-names", "legion-verdict"}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "pr-title"}},
+		{"a failed pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.FailedChecks = []string{"pr-title"}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "pr-title"}},
+		{"a passed pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"}
+		}, mergebot.LeftOut{}},
 		{"the bot's own check failed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.FailedChecks = []string{mergewindow.BotCheckRunName}
 		}, mergebot.LeftOut{}},
