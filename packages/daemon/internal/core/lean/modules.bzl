@@ -502,6 +502,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
+        "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateUnloaded",
@@ -790,6 +791,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LackingWaits": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.LateReportTaken": [
+        "Cores.Workflow.AttestRules",
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
