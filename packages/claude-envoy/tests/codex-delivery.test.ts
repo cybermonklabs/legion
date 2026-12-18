@@ -12,6 +12,7 @@ import {
   inboxContext,
   inboxDeliveries,
   putInbox,
+  QUEUED_UNDER_REUSED_ID,
   recordFollowing,
   recordQueued,
   startContext,
@@ -155,6 +156,8 @@ describe("the Codex inbox", () => {
     const cut = Bun.randomUUIDv7()
     recordQueued(directory, cut, "cut start", { content: "the whole text", eventId: "ev" })
     expect(deliveries.queued("cut start", cut)).toEqual({ cut: true, eventId: "ev" })
+    // A program that queues its own words under an id the plugin gave a line reused the id.
+    expect(deliveries.queued("no", first)).toBe(QUEUED_UNDER_REUSED_ID)
   })
 
   // An earlier release kept each line it handed `codex queue` under the digest of its words and
@@ -297,6 +300,23 @@ describe("a SessionStart context", () => {
     expect(rest?.item.start).toBe(true)
     const shown = context.slice(0, context.lastIndexOf("\n\n"))
     expect(`${shown}\n${rest?.item.content}`).toBe(text)
+  })
+
+  // The context goes out cut with its rest waiting though its record is not kept: handing Codex
+  // the whole text as well would give the session the rest twice.
+  test("one past Codex's cap whose record cannot be kept still hands the start that fits, with the rest waiting", async () => {
+    const directory = inbox()
+    writeFileSync(join(directory, "contexts"), "not a directory")
+    const text = Array.from({ length: 2_000 }, (_, index) => `- ask ${index}`).join("\n")
+    expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
+    const context = await startContext(directory, text)
+    expect(Buffer.byteLength(context)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
+    const rest = await takeInbox(directory, "server")
+    expect(
+      [context.slice(0, context.lastIndexOf("\n\n")), ...rest.map(({ item }) => item.content)].join(
+        "\n",
+      ),
+    ).toBe(text)
   })
 
   // A rest longer than one hook's context goes in as lines that each fit one.
@@ -638,6 +658,27 @@ describe("createCodexDelivery", () => {
     expect(queued).toEqual(["late"])
     expect(failures).toBe(0)
     delivery.stop()
+  })
+
+  // A line that no write waits on, such as the rest of a SessionStart context, has no frame that
+  // brings it again.
+  test("a waiting line no write waits on whose queue fails waits again for the next sweep", async () => {
+    const directory = inbox()
+    const name = await putInbox(
+      directory,
+      { content: "the rest", start: true },
+      "0-rest.start.json",
+    )
+    const { delivery } = harness(directory, true)
+    try {
+      await delivery.turnEnded()
+      expect(await takenBy(directory, name)).toBeUndefined()
+      expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
+        "the rest",
+      ])
+    } finally {
+      await delivery.stop()
+    }
   })
 
   test("closed sessions refuse delivery before reading an unavailable transcript", async () => {

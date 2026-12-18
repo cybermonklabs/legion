@@ -1,7 +1,6 @@
-import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
-import { type CodexCommand, fitArgument, queueMessage } from "./codex-cli"
+import { type CodexCommand, codexSpillDirectory, fitArgument, queueMessage } from "./codex-cli"
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
@@ -31,7 +30,7 @@ export interface CodexTakes {
 export function codexTakes(stateDirectory: string, warn: (text: string) => void): CodexTakes {
   return {
     async queue(command, thread, item, transcriptPath) {
-      const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+      const argument = fitArgument(item.content, codexSpillDirectory(stateDirectory))
       const clientId = Bun.randomUUIDv7()
       recordQueued(codexInboxDirectory(stateDirectory, thread), clientId, argument, item)
       // The SessionStart hook excludes ephemeral threads, which have no rollout and take no

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -362,6 +363,7 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
         expect(run.records).toEqual([
           {
             name: `${run.clientId}.json`,
+            digest: createHash("sha256").update(run.argument).digest("hex"),
             ...(path === "idle" ? { cut: true } : {}),
             ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
             take,

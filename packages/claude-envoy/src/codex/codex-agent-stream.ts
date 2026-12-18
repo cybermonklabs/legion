@@ -1,10 +1,7 @@
 import { readFile } from "node:fs/promises"
 import {
-  AGENT_STREAM_LIMITS,
-  AGENT_STREAM_PROTOCOL,
   type AgentStreamControlMessage,
   type AgentStreamHistoryPage,
-  type AgentStreamImagePiece,
   agentStreamFramesSubject,
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -15,13 +12,18 @@ import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex
 import { CodexSubagents } from "./codex-subagents"
 import {
   type CodexCallFacts,
+  type CodexCallItem,
   type CodexCursor,
   type CodexResultFacts,
   codexCursorBody,
   codexItemFailed,
   codexItemTool,
+  codexPlan,
   codexToolDescriber,
+  codexToolKind,
+  isCodexCallItem,
   readCodexCursor,
+  readCodexImageLocator,
 } from "./codex-tool-kinds"
 import {
   attachmentNote,
@@ -48,10 +50,13 @@ import {
  * Each call carries its kind, title, status, times and view from the table of kinds
  * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
  * a code-mode script's nested call, which Codex records only as such a record, is a call row and
- * a result row of its own at the record's place, keyed by the record's id. The subagents the
- * session starts go out in the `subagents` state frame (`./codex-subagents`), each with a cursor
- * for a page of its own rows, read from its rollout by the same reader and projection; a picture
- * a row holds carries a cursor for its bytes.
+ * a result row of its own at the record's place, keyed by the record's id. A command whose output
+ * came before its record, in a rollout that records every command's end, runs on until that
+ * record. The session's to-do list goes out in the `plan` state frame, from its `update_plan`
+ * calls, and the subagents it starts in the `subagents` state frame (`./codex-subagents`), each
+ * with a cursor for a page of its own rows, read from its rollout by the same reader and
+ * projection. A picture a row holds is listed by its row and part, and its bytes are read again
+ * from the row's line when a viewer asks (`imageData`).
  */
 export interface CodexAgentStream {
   /** Takes the session's next event, in rollout order, with where the rollout's reader read it
@@ -94,9 +99,9 @@ export interface CodexAgentStreamOptions {
 /** Codex's models, as the page names a model: `provider/id`. */
 const CODEX_PROVIDER = "openai"
 
-/** The base64 characters of one piece of a picture: a multiple of four, leaving room in a history
- *  page's budget for the piece's other fields and the next piece's cursor. */
-const IMAGE_PIECE_CHARS = Math.floor((AGENT_STREAM_LIMITS.historyBytes - 1024) / 4) * 4
+/** The most commands this stream keeps redrawing once Codex completes their records: Codex keeps
+ *  that many processes open at once (core/src/unified_exec/mod.rs:77 at rust-v0.171.0). */
+const RUNNING_COMMANDS = 64
 
 /**
  * What the live view knew of the session when it drew a row, which a history page draws the row
@@ -121,13 +126,16 @@ export type CodexRowTranscriptEvent = Extract<
 /** A record Codex completed for a call (`item_completed`). */
 export type CodexToolItemEvent = Extract<CodexTranscriptEvent, { kind: "tool-item" }>
 
+/** A record Codex completed that is a call's own record (`isCodexCallItem`). */
+export type CodexCallItemEvent = CodexToolItemEvent & { readonly item: CodexCallItem }
+
 /** What a row shows: an event of the rollout; Codex's note for a local file that the
  *  UserMessage after it told apart (`attachmentNote`); or the call, or the result, of a
  *  code-mode script's nested call, which Codex records only as the record it completes for it. */
 export type CodexRowEvent =
   | CodexRowTranscriptEvent
   | { readonly kind: "note"; readonly note: CodexAttachmentNote }
-  | { readonly kind: "item-call" | "item-result"; readonly item: CodexToolItemEvent }
+  | { readonly kind: "item-call" | "item-result"; readonly item: CodexCallItemEvent }
 
 /** What the live view knew of a call when it drew one of its rows, beside the row's own record. */
 export interface CodexRowFacts {
@@ -138,6 +146,8 @@ export interface CodexRowFacts {
   readonly item?: CodexToolItem
   /** For a call, that its turn ended with no result. */
   readonly incomplete?: true
+  /** For a command's result drawn before Codex completed its record, whether it runs. */
+  readonly status?: CodexResultFacts["status"]
 }
 
 /** A row's message, as the shared publisher reads a host's message. */
@@ -156,7 +166,7 @@ export interface CodexRow {
 }
 
 /** The arguments a nested call's row shows, from the record Codex completed for it. */
-function nestedArguments(item: CodexToolItem): Record<string, unknown> {
+function nestedArguments(item: CodexCallItem): unknown {
   switch (item.type) {
     case "command":
       return { command: item.command, ...(item.cwd !== undefined && { cwd: item.cwd }) }
@@ -169,6 +179,18 @@ function nestedArguments(item: CodexToolItem): Record<string, unknown> {
         ...(item.prompt !== undefined && { message: item.prompt }),
         targets: item.agents.map((agent) => agent.thread),
       }
+    case "mcp":
+    case "dynamic":
+      return item.arguments ?? {}
+    case "web-search":
+      return {
+        ...(item.query !== undefined && { query: item.query }),
+        ...(item.url !== undefined && { url: item.url }),
+      }
+    case "image-generation":
+      return item.prompt === undefined ? {} : { prompt: item.prompt }
+    case "sleep":
+      return {}
   }
 }
 
@@ -266,7 +288,11 @@ export function codexRow(
       } catch {
         // Arguments that are not JSON are shown as the text they are.
       }
-      const tool: CodexCallFacts = { at: event.at, ...(facts.incomplete && { incomplete: true }) }
+      const tool: CodexCallFacts = {
+        at: event.at,
+        ...(event.namespace !== undefined && { namespace: event.namespace }),
+        ...(facts.incomplete && { incomplete: true }),
+      }
       return {
         dispatchMessageId: undefined,
         message: {
@@ -296,6 +322,7 @@ export function codexRow(
         at: event.at,
         ...(item !== undefined && { item }),
         ...(event.images !== undefined && { images: event.images }),
+        ...(facts.status !== undefined && { status: facts.status }),
       }
       return {
         dispatchMessageId: undefined,
@@ -332,7 +359,7 @@ export function codexRow(
       return {
         dispatchMessageId: undefined,
         message: {
-          content: [{ text: item.type === "command" ? item.output : "", type: "text" }],
+          content: [{ text: "output" in item ? item.output : "", type: "text" }],
           role: "toolResult",
           timestamp,
           tool,
@@ -345,7 +372,7 @@ export function codexRow(
   }
 }
 
-/** `event` without its pictures: a picture's cursor names a row of the session's own. */
+/** `event` without its pictures, which a page of a subagent's rows lists no bytes of. */
 function withoutImages<T extends { readonly images?: unknown }>(event: T): Omit<T, "images"> {
   const { images: _images, ...rest } = event
   return rest
@@ -354,8 +381,8 @@ function withoutImages<T extends { readonly images?: unknown }>(event: T): Omit<
 /**
  * The rows of a subagent's rollout `raw`, oldest first, read by the session's reader and drawn by
  * its projection, each at its own time or a millisecond after the row before it. A call's record
- * reaches its result as it does live; a nested call is a call and a result of its own. Its
- * pictures carry no cursor (`withoutImages`).
+ * reaches its result as it does live, and a command whose record has yet to come runs; a nested
+ * call is a call and a result of its own. Its pictures are left out (`withoutImages`).
  */
 export function codexChildRows(raw: string): CodexRowMessage[] {
   const read = transcriptReader()
@@ -386,11 +413,15 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
     )
     if (added.length > 0) context = { ...context, paths: [...context.paths, ...new Set(added)] }
   }
+  let paginated = false
   const rows: CodexRowMessage[] = []
   for (const event of events) {
     switch (event.kind) {
       case "paths":
         learn(event.values)
+        break
+      case "history":
+        paginated = event.paginated
         break
       case "settings":
         context = { ...context, model: event.model }
@@ -413,15 +444,21 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
         const facts: CodexRowFacts = {
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
+          ...(toolName === "exec_command" &&
+            item === undefined &&
+            paginated && { status: "in_progress" as const }),
         }
         rows.push(codexRow(withoutImages(event), place(event.at), context, facts).message)
         break
       }
-      case "tool-item":
-        if (names.has(event.id)) break
-        rows.push(codexRow({ item: event, kind: "item-call" }, place(event.at), context).message)
-        rows.push(codexRow({ item: event, kind: "item-result" }, place(event.at), context).message)
+      case "tool-item": {
+        const { item } = event
+        if (names.has(event.id) || !isCodexCallItem(item)) break
+        const nested = { ...event, item }
+        rows.push(codexRow({ item: nested, kind: "item-call" }, place(event.at), context).message)
+        rows.push(codexRow({ item: nested, kind: "item-result" }, place(event.at), context).message)
         break
+      }
       default:
         break
     }
@@ -466,10 +503,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const mint = (body: string): string | undefined => publisher.mintCursor(body)
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: (sessionID, body) => answerCursor(sessionID, body),
-    describeTools: codexToolDescriber(mint),
+    describeTools: codexToolDescriber,
+    imageData: (_sessionID, locator) => imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
+  /** When this process began to follow the session: a record written before it is an earlier
+   *  process's, whose work that ends with no record of its end ended with that process. */
+  const since = now()
+  /** The rollout keeps the record of every call Codex completes (`history`). */
+  let paginated = false
   /** The rollout this stream draws, whose index answers "Load earlier turns", once one is
    *  attached. */
   let rollout: CodexRollout | undefined
@@ -494,9 +537,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   /** A command's result drawn before Codex completed its record, as a command still running at
    *  its output does, which that record draws again. Its output is the record's. */
   const running = new Map<string, Drawn<ToolResultEvent> & { readonly toolName: string }>()
-  /** Where the line of each row that holds a picture is, by the owner its cursor names. */
-  const pictures = new Map<string, RolloutRead>()
-  const subagents = new CodexSubagents()
+  const subagents = new CodexSubagents(since)
   /** A person's message with an item shaped as Codex's note for a local file, and every event
    *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
    *  place in the rollout. */
@@ -534,6 +575,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       readonly toolName?: string | undefined
       readonly item?: Taken<CodexToolItemEvent> | undefined
       readonly incomplete?: true
+      readonly status?: CodexRowFacts["status"]
     } = {},
   ): CodexRowSource | undefined => {
     if (rollout === undefined || read === undefined) return undefined
@@ -545,10 +587,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       ...(facts.toolName !== undefined && { toolName: facts.toolName }),
       ...(item?.read !== undefined && { item: { id: item.event.id, read: item.read } }),
       ...(facts.incomplete && { incomplete: true }),
+      ...(facts.status !== undefined && { status: facts.status }),
     }
   }
   const publishSubagents = (): void => {
-    publisher.setSubagents(framesSubject(), subagents.list(mint))
+    const { list, omitted } = subagents.list(mint)
+    publisher.setSubagents(framesSubject(), list, omitted)
   }
 
   const publishSettings = (): void => {
@@ -580,36 +624,19 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
-  /** A piece of the bytes of the picture `cursor` names, read again from its row's line. */
-  const picturePiece = async (
-    sessionID: string,
-    cursor: Extract<CodexCursor, { kind: "image" }>,
-  ): Promise<AgentStreamImagePiece | undefined> => {
-    const read = pictures.get(cursor.owner)
+  /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
+   *  line of its row. */
+  const imageData = async (locator: string): Promise<string | undefined> => {
+    const named = readCodexImageLocator(locator)
+    const read = named === undefined ? undefined : rollout?.rowRead(named.key)
     const line = read === undefined ? undefined : await rollout?.lineText(read)
-    const image = line === undefined ? undefined : lineImage(line, cursor.part)
-    if (image === undefined || cursor.offset >= image.data.length) return undefined
-    const following = cursor.offset + IMAGE_PIECE_CHARS
-    const next =
-      following < image.data.length
-        ? mint(codexCursorBody({ ...cursor, offset: following }))
-        : undefined
-    return {
-      frames: [],
-      image: {
-        data: image.data.slice(cursor.offset, following),
-        ...(next !== undefined && { next }),
-      },
-      kind: "history",
-      session_id: sessionID,
-      v: AGENT_STREAM_PROTOCOL,
-    }
+    return line === undefined || named === undefined ? undefined : lineImage(line, named.part)?.data
   }
 
   /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now. */
   const childPage = async (
     sessionID: string,
-    cursor: Extract<CodexCursor, { kind: "child" }>,
+    cursor: CodexCursor,
   ): Promise<AgentStreamHistoryPage | undefined> => {
     const path = subagents.path(cursor.thread)
     if (path === undefined) return undefined
@@ -623,23 +650,22 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return publisher.adapterPage(
       sessionID,
       cursor.end === undefined ? rows : rows.slice(0, cursor.end),
-      (start) => mint(codexCursorBody({ end: start, kind: "child", thread: cursor.thread })),
+      (start) => mint(codexCursorBody({ end: start, thread: cursor.thread })),
     )
   }
 
   function answerCursor(
     sessionID: string,
     body: string,
-  ): Promise<AgentStreamHistoryPage | AgentStreamImagePiece | undefined> {
+  ): Promise<AgentStreamHistoryPage | undefined> {
     const cursor = readCodexCursor(body)
-    if (cursor === undefined) return Promise.resolve(undefined)
-    return cursor.kind === "image" ? picturePiece(sessionID, cursor) : childPage(sessionID, cursor)
+    return cursor === undefined ? Promise.resolve(undefined) : childPage(sessionID, cursor)
   }
   control.start()
   publishSettings()
 
   /** Draws a code-mode script's nested call: a call row and a result row from its record. */
-  const nested = ({ event, read }: Taken<CodexToolItemEvent>): void => {
+  const nested = ({ event, read }: Taken<CodexCallItemEvent>): void => {
     for (const kind of ["item-call", "item-result"] as const) {
       draw(
         codexRow({ item: event, kind }, at(event.at), context),
@@ -649,56 +675,72 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   /** Takes the record Codex completed for a call: a nested call's rows, or the record of a call
-   *  of the model's own, which its result reads, or draws a command's result again with. */
+   *  of the model's own, which its result reads, or draws a command's result again with. A
+   *  subagent's activity is the record of the call it names, where that call has no result yet,
+   *  and draws nothing of its own. */
   const recorded = (taken: Taken<CodexToolItemEvent>): void => {
     const { event } = taken
-    const changed = subagents.item(event)
-    if (!toolNames.has(event.id)) {
-      nested(taken)
+    const { item } = event
+    const changed = subagents.item(event, open.get(event.id)?.taken.event)
+    if (isCodexCallItem(item) && !toolNames.has(event.id)) {
+      nested({ event: { ...event, item }, read: taken.read })
     } else {
       const late = running.get(event.id)
-      if (late !== undefined && event.item.type === "command") {
+      if (late !== undefined && item.type === "command") {
         running.delete(event.id)
         const facts = { item: taken, toolName: late.toolName }
         draw(
           codexRow(late.taken.event, late.place, late.context, {
-            item: event.item,
+            item,
             toolName: late.toolName,
           }),
           sourceOf(late.taken.read, late.context, { id: event.id, kind: "tool-result" }, facts),
         )
-      } else {
+      } else if (open.has(event.id)) {
         items.set(event.id, taken)
       }
     }
     if (changed) publishSubagents()
   }
 
-  /** Draws a call's result with the record Codex completed for the call, where it did. */
+  /** Draws a call's result with the record Codex completed for the call, where it did. A command
+   *  whose output came first, in a rollout that keeps every command's record, runs until that
+   *  record comes; one an earlier process ran never gets one, so it is incomplete. */
   const result = ({ event, read }: Taken<ToolResultEvent>): void => {
     const toolName = toolNames.get(event.callId)
     open.delete(event.callId)
     const item = items.get(event.callId)
     items.delete(event.callId)
     const place = at(event.at)
+    const status =
+      toolName === "exec_command" && item === undefined && paginated
+        ? event.at >= since
+          ? ("in_progress" as const)
+          : ("incomplete" as const)
+        : undefined
     draw(
       codexRow(event, place, context, {
         ...(toolName !== undefined && { toolName }),
         ...(item !== undefined && { item: item.event.item }),
+        ...(status !== undefined && { status }),
       }),
-      sourceOf(read, context, { id: event.callId, kind: "tool-result" }, { item, toolName }),
+      sourceOf(
+        read,
+        context,
+        { id: event.callId, kind: "tool-result" },
+        { item, status, toolName },
+      ),
     )
     if (toolName === undefined) return
-    if (event.images !== undefined && read !== undefined) {
-      pictures.set(`r:${event.callId}`, read)
-    }
-    if (toolName === "exec_command" && item === undefined) {
+    if (status !== undefined) {
       running.set(event.callId, {
         context,
         place,
         taken: { event: { ...event, output: "" }, read },
         toolName,
       })
+      const [oldest] = running.keys()
+      if (running.size > RUNNING_COMMANDS && oldest !== undefined) running.delete(oldest)
     }
     if (toolName === "wait_agent" && subagents.waited(event.output, event.at)) publishSubagents()
   }
@@ -717,6 +759,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       )
     }
     open.clear()
+    items.clear()
   }
 
   const apply = ({ event, read }: Taken): void => {
@@ -724,15 +767,18 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       case "paths":
         learn(event.values)
         return
+      case "history":
+        paginated = event.paginated
+        return
       case "settings":
         if (event.model !== context.model) {
           context = { ...context, model: event.model }
           publishSettings()
         }
         return
+      // A turn that starts while an earlier one has calls with no result ended with none: Codex
+      // wrote no end of that turn, as where its process stopped.
       case "turn-started":
-        open.clear()
-        return
       case "turn-ended":
         ended()
         return
@@ -744,6 +790,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           codexRow(event, place, context),
           sourceOf(read, context, { id: event.id, kind: "tool-call" }),
         )
+        if (codexToolKind(event.name, event.namespace) === "plan") {
+          let args: unknown
+          try {
+            args = JSON.parse(event.arguments)
+          } catch {
+            return
+          }
+          const plan = codexPlan(args)
+          if (plan !== undefined) publisher.setPlan(framesSubject(), plan, event.callId)
+        }
         return
       }
       case "tool-item":
@@ -764,9 +820,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           codexRow(event, at(event.at), context),
           sourceOf(read, context, { id: event.id, kind: event.kind }),
         )
-        if (event.kind === "user" && event.images !== undefined && read !== undefined) {
-          pictures.set(`u:${event.id}`, read)
-        }
         return
       default:
         return
@@ -839,8 +892,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     open.clear()
     items.clear()
     running.clear()
-    pictures.clear()
     allocated = 0
+    paginated = false
     context = { model: context.model, paths: [] }
     held = undefined
     opening = undefined

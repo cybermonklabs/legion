@@ -10,9 +10,11 @@ import {
 import { processStarted } from "../session-identity"
 import {
   type CodexAgentStream,
+  type CodexCallItemEvent,
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
+  type CodexRowFacts,
   type CodexRowMessage,
   type CodexToolItemEvent,
   codexRow,
@@ -20,6 +22,7 @@ import {
 import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
 import { CodexSubagents } from "./codex-subagents"
 import { threadIdShape } from "./codex-thread-id"
+import { isCodexCallItem } from "./codex-tool-kinds"
 import {
   attachmentNote,
   type CodexNoteCandidate,
@@ -77,6 +80,9 @@ export interface CodexRowSource {
   readonly item?: { readonly read: RolloutRead; readonly id: string }
   /** For a call, that its turn ended with no result (`CodexRowFacts.incomplete`). */
   readonly incomplete?: true
+  /** For a command's result drawn before Codex completed its record, whether it ran on
+   *  (`CodexRowFacts.status`). */
+  readonly status?: CodexRowFacts["status"]
 }
 
 /** A row as the live view drew it: where it is, the place its message took, and the Dispatch
@@ -112,6 +118,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   assistant: true,
   "attachment-notes": true,
   event: true,
+  history: false,
   paths: false,
   reasoning: true,
   settings: false,
@@ -164,8 +171,10 @@ function picked(
   pick: RowPick,
 ): Exclude<CodexRowEvent, { kind: "note" }> | CodexNoteCandidate | undefined {
   if (pick.kind === "item-call" || pick.kind === "item-result") {
-    const item = toolItem(events, pick.id)
-    return item === undefined ? undefined : { item, kind: pick.kind }
+    const found = toolItem(events, pick.id)
+    if (found === undefined || !isCodexCallItem(found.item)) return undefined
+    const item: CodexCallItemEvent = { ...found, item: found.item }
+    return { item, kind: pick.kind }
   }
   for (const event of events) {
     for (const item of event.kind === "attachment-notes" ? event.items : [event]) {
@@ -305,6 +314,14 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     return this.#withFile((file) => lineAt(file, read.line))
   }
 
+  /** Where the line of the row the live view drew under `key` (`agentStreamKey`) is, where the
+   *  index holds it: a picture a row holds is read again from that line. */
+  rowRead(key: string): RolloutRead | undefined {
+    if (this.#changed !== undefined) return undefined
+    const index = this.#latest.get(key)
+    return index === undefined ? undefined : this.#entries[index]?.drawn.read
+  }
+
   #change(reason: string): void {
     if (this.#changed !== undefined) return
     this.#changed = reason
@@ -390,6 +407,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
               ...(drawn.toolName !== undefined && { toolName: drawn.toolName }),
               ...(item !== undefined && { item: item.item }),
               ...(drawn.incomplete && { incomplete: true }),
+              ...(drawn.status !== undefined && { status: drawn.status }),
             })
       // The words are the line's, which its digest proves; the row, its sender and its Dispatch
       // message must be the ones the live view drew.

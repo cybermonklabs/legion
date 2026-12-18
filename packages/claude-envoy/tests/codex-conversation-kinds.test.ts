@@ -18,10 +18,11 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
+import { codexSpillDirectory, fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
+  codexInboxDirectory,
   inboxContext,
   inboxDeliveries,
   NO_DELIVERIES,
@@ -254,12 +255,15 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       text: "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
     },
   ],
+  // Its command's record, built from Codex's source shape, comes before it, as a paginated
+  // rollout keeps the record of every command (rollout/src/policy.rs:253-286 at rust-v0.171.0):
+  // the result shows the command's own output and exit code.
   "fco_01a1d759-f34a-7ab1-94de-505b207ec1e4": [
     {
       tool: "exec_command",
       call: "call_20",
-      output:
-        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      output: "step\n",
+      result: { status: "completed", view: { kind: "execute", exitCode: 0 } },
     },
   ],
   custom: [
@@ -453,7 +457,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       role: "assistant",
       tool: "wait_agent",
       call: "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
-      fields: { kind: "subagent", status: "in_progress" },
+      fields: { kind: "subagent", status: "in_progress", title: "wait_agent" },
     },
   ],
   "fco_01a28853-c7b5-79f0-99f3-81dab5648455": [
@@ -469,7 +473,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       role: "assistant",
       tool: "close_agent",
       call: "call_wOOUdPCjcrHhG19jX5dhrGCA",
-      fields: { kind: "subagent", status: "in_progress" },
+      fields: { kind: "subagent", status: "in_progress", title: CHILD_THREAD },
     },
   ],
   "fco_01a28852-225e-7090-bff6-4a32757378ba": [
@@ -485,7 +489,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       role: "assistant",
       tool: "exec",
       call: "call_9a620f207cae455ca01459dc29b0215c",
-      fields: { kind: "other", status: "in_progress" },
+      fields: { kind: "other", status: "in_progress", title: "exec" },
     },
   ],
   // The command a code-mode script ran, which Codex records only as its record.
@@ -648,6 +652,24 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a2895a-9abd-7800-a8ec-fc9769d5a506": [
     { origin: "A person's Codex goal", text: "User cleared the goal." },
   ],
+  // Built from Codex 0.171.0's source, as no recorded session holds them: a user
+  // `compaction.summary` fragment (core/src/context/compaction_summary.rs:21-41), a divider that
+  // opens to the summary's words; and one developer message whose items take each 0.171.0 kind
+  // the generic developer branch reads (multi_agent.model_catalog, tools.incremental_update,
+  // tools.removed_definition, exec.command_sessions, generic.content_filter_guidance,
+  // side_conversation.policy), each Codex's instructions, whole.
+  "compaction-summary": [
+    {
+      origin: "Codex compaction",
+      eventKind: "compaction",
+      text: "Summary of the work so far: a.txt was read and its letters counted; the report is next.",
+    },
+  ],
+  "world-state-0171": [0, 1, 2, 3, 4, 5].map((item) => ({
+    id: `world-state-0171:${item}`,
+    origin: "Codex instructions",
+    item,
+  })),
 }
 
 const cases = rollout.map((line, index) => {
@@ -700,12 +722,14 @@ async function viewer(now = 1_794_614_360_000) {
 }
 
 /** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time,
- *  read with what the session's inbox kept of its deliveries (`deliveries`). */
+ *  read with what the session's inbox kept of its deliveries (`deliveries`), by a host that began
+ *  to follow the session at `now`. */
 async function rowsFor(
   input: readonly object[],
   deliveries: CodexDeliveries = NO_DELIVERIES,
+  now?: number,
 ): Promise<RowFrame[]> {
-  const host = await viewer()
+  const host = await viewer(now)
   try {
     await host.watch()
     const read = transcriptReader(deliveries)
@@ -1271,45 +1295,63 @@ test("draws a call whose turn ended with no result again, in its place, as incom
   expect(drawn[1]?.at).toBe(drawn[0]?.at)
 })
 
-// A command still running when Codex hands the model its first output completes its record when
-// it exits, after that output.
-test("draws a command's result again with the record Codex completed after its output: the command's own output, its exit code and its failure", async () => {
-  const frames = await rowsFor([
-    functionCall("late", "exec_command", { cmd: "make test" }),
-    {
-      type: "response_item",
-      payload: {
-        call_id: "call_late",
-        id: "fco_late",
-        output: "Process running with session ID 7\n",
-        type: "function_call_output",
-      },
+/** The first line of a rollout that keeps the record of every call Codex completes. */
+const paginatedRollout = {
+  type: "session_meta",
+  payload: { cwd: "/work/new-project", history_mode: "paginated" },
+}
+
+/** A command `make test` whose output says it still runs, and, with `record`, the record Codex
+ *  completed for it once it exited, after that output. */
+const runningCommand = (record: boolean): object[] => [
+  functionCall("late", "exec_command", { cmd: "make test" }),
+  {
+    type: "response_item",
+    payload: {
+      call_id: "call_late",
+      id: "fco_late",
+      output: "Process running with session ID 7\n",
+      type: "function_call_output",
     },
-    {
-      type: "event_msg",
-      payload: {
-        completed_at_ms: 1_794_614_405_000,
-        item: {
-          aggregated_output: "1 failed\n",
-          command: ["/bin/bash", "-lc", "make test"],
-          cwd: "file:///work/new-project",
-          exit_code: 2,
-          id: "call_late",
-          status: "failed",
-          type: "CommandExecution",
+  },
+  ...(record
+    ? [
+        {
+          type: "event_msg",
+          payload: {
+            completed_at_ms: 1_794_614_405_000,
+            item: {
+              aggregated_output: "1 failed\n",
+              command: ["/bin/bash", "-lc", "make test"],
+              cwd: "file:///work/new-project",
+              exit_code: 2,
+              id: "call_late",
+              status: "failed",
+              type: "CommandExecution",
+            },
+            started_at_ms: 1_794_614_400_000,
+            type: "item_completed",
+          },
         },
-        started_at_ms: 1_794_614_400_000,
-        type: "item_completed",
-      },
-    },
-  ])
-  const results = frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
+      ]
+    : []),
+]
+
+const resultsOf = (frames: readonly RowFrame[]) =>
+  frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
+
+// A command still running when Codex hands the model its first output completes its record when
+// it exits, after that output; a rollout that keeps every command's record says it runs until
+// then.
+test("draws a command's result as running until the record Codex completed after its output, then again with the command's own output, its exit code and its failure", async () => {
+  const results = resultsOf(await rowsFor([paginatedRollout, ...runningCommand(true)]))
   expect(results).toHaveLength(2)
   expect(results[0]).toMatchObject({
     isError: false,
     output: "Process running with session ID 7\n",
-    status: "completed",
+    status: "in_progress",
   })
+  expect(results[0]?.endedAt).toBeUndefined()
   expect(results[1]).toMatchObject({
     at: results[0]?.at,
     endedAt: 1_794_614_405_000,
@@ -1318,6 +1360,53 @@ test("draws a command's result again with the record Codex completed after its o
     status: "failed",
     view: { exitCode: 2, kind: "execute" },
   })
+})
+
+/** The status of each tool-call part of the message `id`, as each frame drew it. */
+const callStatuses = (frames: readonly RowFrame[], id: string) =>
+  frames.flatMap((frame) =>
+    frame.kind === "message" && frame.message.id === id
+      ? frame.message.parts.flatMap((part) => (part.type === "tool-call" ? [part.status] : []))
+      : [],
+  )
+
+// A turn's end does not end a command that runs on: it has its output, so it is no call with no
+// result, and it runs until its record comes.
+test("keeps a command that runs on past its turn's end running, and draws no call of it incomplete", async () => {
+  const frames = await rowsFor([
+    paginatedRollout,
+    turnStarted("turn-running"),
+    ...runningCommand(false),
+    { type: "event_msg", payload: { turn_id: "turn-running", type: "task_complete" } },
+  ])
+  expect(resultsOf(frames).map((result) => result.status)).toEqual(["in_progress"])
+  expect(callStatuses(frames, "fc_late")).toEqual(["in_progress"])
+})
+
+// A legacy rollout keeps no command's record (rollout/src/policy.rs:238-252 at rust-v0.171.0), so
+// an output there is all the rollout says of the command.
+test("draws a command's output in a rollout that keeps no command's record as its final result", async () => {
+  const results = resultsOf(await rowsFor(runningCommand(false)))
+  expect(results.map((result) => result.status)).toEqual(["completed"])
+})
+
+// The process that ran a command ends it: one an earlier process ran, whose record never came,
+// never runs again.
+test("draws a command an earlier process ran, whose record never came, as incomplete", async () => {
+  const results = resultsOf(
+    await rowsFor([paginatedRollout, ...runningCommand(false)], NO_DELIVERIES, 1_800_000_000_000),
+  )
+  expect(results.map((result) => result.status)).toEqual(["incomplete"])
+})
+
+// Codex writes no end of a turn its process did not finish, so a later turn's start ends it.
+test("draws a call of an earlier turn that a new turn's start found with no result again, as incomplete", async () => {
+  const frames = await rowsFor([
+    turnStarted("turn-cut"),
+    functionCall("cut", "exec_command", { cmd: "sleep 60" }),
+    turnStarted("turn-next"),
+  ])
+  expect(callStatuses(frames, "fc_cut")).toEqual(["in_progress", "incomplete"])
 })
 
 test("shows an output whose call no row of the session names under Codex tool output, with its words", async () => {
@@ -2729,3 +2818,556 @@ test.each(permissionsKinds)(
     ])
   },
 )
+
+const fixtureLines = (...path: string[]): string[] =>
+  readFileSync(join(FIXTURES, ...path), "utf8")
+    .trimEnd()
+    .split("\n")
+
+/** The subagent lists each `subagents` frame of `frames` sent, in order. */
+const subagentLists = (frames: readonly AgentStreamFrame[]) =>
+  frames.flatMap((frame) => (frame.kind === "subagents" ? [frame.subagents] : []))
+
+/** The states of each list, the same one in a row counted once. */
+const stateRuns = (lists: readonly (readonly { state: string }[])[]): string[] =>
+  lists
+    .map((list) => list.map((entry) => entry.state).join())
+    .filter((state, index, states) => state !== states[index - 1])
+
+/** The tool-call part each call row of `frames` last drew, by its tool's name. */
+const lastCalls = (frames: readonly RowFrame[]) =>
+  new Map(
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[part.toolName, part] as const] : [],
+          )
+        : [],
+    ),
+  )
+
+/**
+ * A watched host that began to follow the session at `now`, fed the rollout lines `parent` in
+ * order, and the rollout lines `child` of the subagent `thread` as the rollout's follower hands
+ * them on (`followRollout`): from its first line once the parent's line at `linkedAt` names the
+ * child, then each before the parent's next line by its time.
+ */
+async function hostFor(
+  parent: readonly string[],
+  linkedAt: number,
+  child: readonly string[],
+  thread: string,
+  now?: number,
+) {
+  const host = await viewer(now)
+  await host.watch()
+  const read = transcriptReader(NO_DELIVERIES)
+  const childRead = transcriptReader(NO_DELIVERIES)
+  const time = (raw: string | undefined): number =>
+    raw === undefined ? Number.POSITIVE_INFINITY : Date.parse(JSON.parse(raw).timestamp)
+  let next = 0
+  for (const [index, raw] of parent.entries()) {
+    for (const event of read(raw)) host.stream.event(event)
+    if (index < linkedAt) continue
+    for (; next < child.length && time(child[next]) < time(parent[index + 1]); next += 1) {
+      for (const event of childRead(child[next] ?? "")) {
+        host.stream.childEvent?.(thread, `${thread}.jsonl`, event)
+      }
+    }
+  }
+  return host
+}
+
+/** A recorded Codex 0.171.0 terminal session with multi-agent V2 on (`multi_agent_version`
+ *  `v2`, its tools declared on its line 3). */
+const V2_SESSION = fixtureLines("smoke", "rollout-0.171.0-tui.jsonl")
+/** A multi-agent V2 subagent's turn after it, and the subagent's own rollout, both built from
+ *  Codex 0.171.0's source, as no recorded session holds one: each tool's call and output, the
+ *  `SubAgentActivity` record it leaves (core/src/tools/handlers/multi_agents_v2/spawn.rs:162-174,
+ *  message_tool.rs:86-98, interrupt_agent.rs:62-74), a V2 `wait_agent`'s record and output
+ *  (wait.rs:72-123), and the record that the subagent's turn completed
+ *  (core/src/agent/control/completion.rs:51-83). */
+const V2_SUBAGENT_TURN = fixtureLines("rollout-0.171.0-v2-source-shape.jsonl")
+const V2_CHILD = fixtureLines("rollout-0.171.0-v2-source-shape-child.jsonl")
+const V2_THREAD = "01a24e2d-1111-7222-8333-944455556666"
+const V2_TASK = "Count the lines of notes.txt and report only the number."
+/** A time of the V2 subagent's turn, `t` milliseconds after it starts. */
+const v2At = (t: number): number => 1_796_607_900_000 + t
+
+test("follows a multi-agent V2 subagent from its activity records: started links it to its spawn call, its own rollout runs and ends its turns, an interrupt ends it, and no record draws a row", async () => {
+  const parent = [...V2_SESSION, ...V2_SUBAGENT_TURN]
+  const linkedAt = V2_SESSION.length + 2
+  const host = await hostFor(parent, linkedAt, V2_CHILD, V2_THREAD)
+  try {
+    const frames = rowFrames(host.frames())
+    const calls = lastCalls(frames)
+    expect(calls.get("spawn_agent")).toMatchObject({
+      kind: "subagent",
+      title: V2_TASK,
+      view: { kind: "subagent", tasks: [{ title: V2_TASK }] },
+    })
+    expect(calls.get("followup_task")).toMatchObject({
+      kind: "subagent",
+      title: "Now count the words of notes.txt.",
+    })
+    expect(calls.get("interrupt_agent")).toMatchObject({
+      kind: "subagent",
+      title: "/root/count_lines",
+    })
+    expect(calls.get("wait_agent")).toMatchObject({ kind: "subagent" })
+    expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
+    expect(resultsOf(frames).find((result) => result.toolCallId === "call_v2_spawn")).toMatchObject(
+      { status: "completed", view: { kind: "subagent", children: [V2_THREAD] } },
+    )
+    const ids = frames.map((frame) =>
+      frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+    )
+    expect(ids.filter((id) => id.includes("subagent-completed"))).toEqual([])
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "running", "completed", "running", "incomplete"])
+    expect(minted(lists.at(-1))).toEqual([
+      {
+        activity: "2",
+        agent: "/root/count_lines",
+        endedAt: v2At(7_100),
+        id: V2_THREAD,
+        startedAt: v2At(1_500),
+        state: "incomplete",
+        title: V2_TASK,
+        toolCallId: "call_v2_spawn",
+        toolCount: 0,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// Line 4 of the recorded V2 session: the model's base prompt, which Codex 0.171.0 records as the
+// first developer item of a window with incremental tools.
+test("shows a recorded 0.171.0 model.base_instructions item as the instructions changing, with none of its words", async () => {
+  const frames = await rowsFor(V2_SESSION.slice(3, 4).map((raw) => JSON.parse(raw)))
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:msg_01a24e2c-9594-7013-a50a-6b199885f912",
+      parts: [
+        { text: `Codex instructions changed${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      ],
+    },
+  ])
+})
+
+/** A recorded Codex 0.171.0 terminal session's turn that started a task with `create_thread` and
+ *  waited for it with `wait_threads`, the task tools its terminal serves as the MCP server
+ *  `codex_tui`, and that task's own rollout, cut to the lines the case reads, with their local
+ *  paths replaced. */
+const TASK_TURN = fixtureLines("rollout-0.171.0-tasks.jsonl")
+const TASK_ROLLOUT = fixtureLines("rollout-0.171.0-tasks-child.jsonl")
+const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
+
+test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call", async () => {
+  const host = await hostFor(TASK_TURN, 3, TASK_ROLLOUT, TASK_THREAD)
+  try {
+    const frames = rowFrames(host.frames())
+    const calls = lastCalls(frames)
+    expect(calls.get("create_thread")).toMatchObject({
+      kind: "subagent",
+      title: "Count notes lines",
+      view: {
+        kind: "subagent",
+        tasks: [
+          {
+            title:
+              "Count the lines of notes.txt in the working directory and report only the number.",
+          },
+        ],
+      },
+    })
+    expect(calls.get("wait_threads")).toMatchObject({
+      kind: "subagent",
+      title: "codex_tui.wait_threads",
+    })
+    expect(
+      resultsOf(frames).find((result) => result.toolCallId === "call_esNz9FCBRj24ZQCPCtarxDJ6"),
+    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [TASK_THREAD] } })
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
+    expect(minted(lists.at(-1))).toEqual([
+      {
+        activity: "2",
+        endedAt: Date.parse(JSON.parse(TASK_ROLLOUT.at(-1) ?? "{}").timestamp),
+        id: TASK_THREAD,
+        recentCalls: [
+          {
+            kind: "execute",
+            status: "completed",
+            title: "wc -l < notes.txt",
+            toolName: "exec_command",
+          },
+        ],
+        startedAt: Date.parse(JSON.parse(TASK_ROLLOUT[1] ?? "{}").timestamp),
+        state: "completed",
+        title: "Count notes lines",
+        toolCallId: "call_esNz9FCBRj24ZQCPCtarxDJ6",
+        toolCount: 1,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// `update_plan` with its arguments as Codex 0.171.0 declares them (protocol/src/plan_tool.rs:6-29),
+// built from its source: no recorded session turned the tool on.
+test("draws an update_plan call, where a session turns the tool on, as the session's to-do list and its call as a plan update", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const plan = [
+      { status: "in_progress", step: "Read the notes" },
+      { status: "pending", step: "Run the checks" },
+      { status: "pending", step: "Write the summary" },
+    ]
+    const read = transcriptReader(NO_DELIVERIES)
+    const line = functionCall("plan", "update_plan", { explanation: "Start with the notes.", plan })
+    for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
+      host.stream.event(event)
+    }
+    const entries = plan.map(({ status, step }) => ({ content: step, status }))
+    expect(host.frames().filter((frame) => frame.kind === "plan")).toEqual([
+      expect.objectContaining({ plan: { entries }, toolCallId: "call_plan" }),
+    ])
+    expect(lastCalls(rowFrames(host.frames())).get("update_plan")).toMatchObject({
+      kind: "plan",
+      title: "Start with the notes.",
+      view: { kind: "plan", plan: { entries } },
+    })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+/** The record Codex completed for a code-mode script's nested call `item`, as an
+ *  `item_completed` line. */
+const nestedRecord = (item: object): object => ({
+  type: "event_msg",
+  payload: { type: "item_completed", item },
+})
+
+// Each record as Codex 0.171.0 writes it, built from its source as no recorded session holds
+// them: `McpToolCall` and `DynamicToolCall` (protocol/src/items.rs:315-345, :500-534), `WebSearch`
+// (:403-416), and the extensions' web search, sleep and picture (ext/items/src/lib.rs:35-45).
+test("shows a code-mode script's nested MCP, client tool, web search, sleep and picture calls, each with its kind and title", async () => {
+  const frames = await rowsFor([
+    nestedRecord({
+      arguments: { args: ["search", "notes"] },
+      id: "nested-mcp",
+      result: { content: [{ text: "No results.", type: "text" }], isError: false },
+      server: "envoy",
+      status: "completed",
+      tool: "dispatch",
+      type: "McpToolCall",
+    }),
+    nestedRecord({
+      arguments: { prompt: "Count the words of notes.txt.", title: "Count words" },
+      content_items: [
+        { text: '{"threadId":"01a28a90-0000-7000-8000-000000000001"}', type: "inputText" },
+      ],
+      id: "nested-dynamic",
+      namespace: "codex_tui",
+      status: "completed",
+      success: true,
+      tool: "create_thread",
+      type: "DynamicToolCall",
+    }),
+    nestedRecord({
+      action: { query: "codex rollout format", type: "search" },
+      id: "nested-search",
+      query: "codex rollout format",
+      type: "WebSearch",
+    }),
+    nestedRecord({
+      action: { type: "openPage", url: "https://example.com/docs" },
+      id: "nested-page",
+      kind: "web.search",
+      query: "codex docs",
+      type: "Extension",
+    }),
+    nestedRecord({ durationMs: 1_000, id: "nested-sleep", kind: "clock.sleep", type: "Extension" }),
+    nestedRecord({
+      id: "nested-picture",
+      kind: "image_gen.generation",
+      revisedPrompt: "A red circle.",
+      status: "completed",
+      type: "Extension",
+    }),
+  ])
+  const calls = new Map(
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[frame.message.id, part] as const] : [],
+          )
+        : [],
+    ),
+  )
+  expect(calls.get("nested-mcp")).toMatchObject({
+    kind: "other",
+    status: "completed",
+    title: "envoy.dispatch",
+    toolName: "dispatch",
+  })
+  expect(calls.get("nested-dynamic")).toMatchObject({
+    kind: "subagent",
+    title: "Count words",
+    toolName: "create_thread",
+  })
+  expect(calls.get("nested-search")).toMatchObject({
+    kind: "fetch",
+    title: "codex rollout format",
+    toolName: "web_search",
+  })
+  expect(calls.get("nested-page")).toMatchObject({
+    kind: "fetch",
+    title: "codex docs",
+    view: { kind: "fetch", url: "https://example.com/docs" },
+  })
+  expect(calls.get("nested-sleep")).toMatchObject({ kind: "other", toolName: "sleep" })
+  expect(calls.get("nested-picture")).toMatchObject({
+    kind: "other",
+    title: "A red circle.",
+    toolName: "image_generation",
+  })
+  expect(resultsOf(frames).find((result) => result.toolCallId === "nested-mcp")).toMatchObject({
+    output: "No results.",
+    status: "completed",
+  })
+})
+
+// Codex's terminal names an MCP call by its server and its tool (tui/src/history_cell/
+// mcp_preview.rs:30 at rust-v0.171.0); Codex names the server's tools `mcp__<server>`.
+test("titles an MCP server's tool call by its server and its tool, whatever its tool is called", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ cmd: "echo not a shell" }),
+        call_id: "call_mcp",
+        id: "fc_mcp",
+        name: "exec_command",
+        namespace: "mcp__envoy",
+        type: "function_call",
+      },
+    },
+  ])
+  expect(lastCalls(frames).get("exec_command")).toMatchObject({
+    kind: "other",
+    title: "envoy.exec_command",
+  })
+})
+
+// A client chooses the name of the context it adds as an output with no call, so the name says
+// nothing of who sent it: a key `hook` names none of the plugin's hooks.
+test("shows an output with no call under Codex tool output whatever name its client chose", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        id: "fco_hook",
+        name: "hook",
+        output: "Hook words.",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:fco_hook",
+      parts: [
+        { text: `Codex tool output${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+        { text: "Hook words.", type: "text" },
+      ],
+    },
+  ])
+})
+
+/** A V1 `spawn_agent` record that links `CHILD_THREAD` at `at`. */
+const spawnRecord = (at: number): object => ({
+  timestamp: new Date(at).toISOString(),
+  type: "event_msg",
+  payload: {
+    completed_at_ms: at,
+    item: {
+      id: "call_spawn",
+      prompt: "Print the date.",
+      receiver_thread_ids: [CHILD_THREAD],
+      status: "completed",
+      tool: "spawn_agent",
+      type: "CollabAgentToolCall",
+    },
+    type: "item_completed",
+  },
+})
+
+/** A line of `CHILD_THREAD`'s own rollout at `at`: its turn's start, or its end. */
+const childTurn = (at: number, type: "task_started" | "task_complete"): string =>
+  JSON.stringify({
+    timestamp: new Date(at).toISOString(),
+    type: "event_msg",
+    payload: { turn_id: "child-turn", type },
+  })
+
+// The session's rollout and the child's own are read apart, so a record of the session's can be
+// read after a newer one of the child's.
+test("keeps a subagent's state from a record newer than one read after it", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const T = 1_794_614_400_000
+    for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+    for (const raw of [childTurn(T + 100, "task_started"), childTurn(T + 300, "task_complete")]) {
+      for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    const olderWait = {
+      timestamp: new Date(T + 400).toISOString(),
+      type: "event_msg",
+      payload: {
+        completed_at_ms: T + 200,
+        item: {
+          agents_states: { [CHILD_THREAD]: "running" },
+          id: "call_wait",
+          receiver_thread_ids: [CHILD_THREAD],
+          status: "completed",
+          tool: "wait",
+          type: "CollabAgentToolCall",
+        },
+        type: "item_completed",
+      },
+    }
+    for (const event of read(JSON.stringify(olderWait))) host.stream.event(event)
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["completed"])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// A child's process is the session's: one that a process before this one ran, whose records
+// end with no end of it, ended with that process, and a record this process reads later runs it.
+test("reads a subagent no record of which was written since this process began to follow the session, and that no record ended, as incomplete", async () => {
+  const T = 1_794_614_400_000
+  const host = await viewer(T + 1_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+    for (const event of read(childTurn(T + 100, "task_started"))) {
+      host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["incomplete"])
+    for (const event of read(childTurn(T + 2_000, "task_started"))) {
+      host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["running"])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// Codex records a collaboration call interrupted where its wait or close stopped short
+// (protocol/src/items.rs:361-366 at rust-v0.171.0).
+test("draws a subagent call whose record says it was interrupted as incomplete", async () => {
+  const frames = await rowsFor([
+    functionCall("close", "close_agent", { target: CHILD_THREAD }),
+    nestedRecord({
+      id: "call_close",
+      receiver_thread_ids: [CHILD_THREAD],
+      status: "interrupted",
+      tool: "close_agent",
+      type: "CollabAgentToolCall",
+    }),
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_close",
+        id: "fco_close",
+        output: "{}",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(resultsOf(frames).map((result) => result.status)).toEqual(["incomplete"])
+})
+
+// A program in the session can queue its own line under a client id the plugin gave a line of
+// its own: Codex keeps the id as it is given.
+test("shows a line under a client id the plugin's record keeps for other words under the label, untagged", async () => {
+  const inbox = inboxes()
+  const clientId = queueClientId(QUEUED_AT + 40)
+  recordQueued(inbox, clientId, "The plugin's words", {
+    content: "The plugin's words",
+    dispatchMessageId: "send-reused",
+  })
+  recordFollowing(inbox, "this process", QUEUED_AT)
+  const frames = await rowsFor(
+    [userMessage("reused", "Other words", clientId)],
+    inboxDeliveries(inbox, () => true),
+  )
+  expect(
+    frames.map((frame) => frame.kind === "message" && frame.message.dispatchMessageId),
+  ).toEqual([undefined])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:reused",
+      parts: [
+        {
+          text: `sender not recorded: a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          type: "text",
+        },
+        { text: "Other words", type: "text" },
+      ],
+    },
+  ])
+})
+
+// A line an older plugin queued cut ends with the line naming its file under the plugin's state
+// (`fitArgument`), which no record of this plugin's names: the path is hidden once the file is
+// found to hold the text, never from the line's words alone.
+test("hides the file a queued line no record names says holds its text only where the plugin's spilled file holds it", async () => {
+  const state = inboxes()
+  const inbox = codexInboxDirectory(state, SESSION)
+  const words = `Please read:\n${"The deploy failed at step four.\n".repeat(4_000)}`
+  const queued = fitArgument(words, codexSpillDirectory(state))
+  const start = queued.slice(0, queued.lastIndexOf("\n\n"))
+  const line = userMessage("spilled", queued, queueClientId(QUEUED_AT + 30_001))
+  const hidden = await rowsFor([line], inboxDeliveries(inbox))
+  expect(JSON.stringify(hidden)).not.toContain(state)
+  expect(shownRows(hidden)[0]?.parts[1]).toEqual({
+    text: `${start}${spilledEnding(Buffer.byteLength(words), "[local path]")}`,
+    type: "text",
+  })
+  for (const name of readdirSync(codexSpillDirectory(state))) {
+    writeFileSync(join(codexSpillDirectory(state), name), "Other text.")
+  }
+  const shown = await rowsFor([line], inboxDeliveries(inbox))
+  expect(shownRows(shown)[0]?.parts[1]).toEqual({ text: queued, type: "text" })
+})

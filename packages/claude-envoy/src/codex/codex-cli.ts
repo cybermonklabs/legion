@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type AppServerConnection,
@@ -193,6 +193,38 @@ export function readSpilledText(ending: SpilledEndingAt, head: string): string |
     return undefined
   }
   return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
+}
+
+/** The directory under the plugin's state directory `stateDirectory` that the plugin's queue
+ *  spills a long text to (`fitArgument`). */
+export function codexSpillDirectory(stateDirectory: string): string {
+  return join(stateDirectory, "codex-long-messages")
+}
+
+/** The name `fitArgument` gives a file it spills to: when, in Unix milliseconds, and four random
+ *  bytes. */
+const SPILL_FILE_NAME = /^\d+-[0-9a-f]{8}\.txt$/
+
+/** The `spilledEnding` `text` ends with, where it names a regular file in `directory` of the name
+ *  `fitArgument` gives one, of the size the ending names, that holds a text opening with the
+ *  start `text` keeps. Any other path is one a writer of the text chose, so it is neither read
+ *  nor trusted. */
+export function readSpilledFile(text: string, directory: string): SpilledEndingAt | undefined {
+  const ending = readSpilledEnding(text)
+  if (
+    ending === undefined ||
+    dirname(ending.file) !== directory ||
+    !SPILL_FILE_NAME.test(basename(ending.file))
+  ) {
+    return undefined
+  }
+  try {
+    const stat = lstatSync(ending.file)
+    if (!stat.isFile() || stat.size !== ending.bytes) return undefined
+  } catch {
+    return undefined
+  }
+  return readSpilledText(ending, text.slice(0, ending.start)) === undefined ? undefined : ending
 }
 
 /**

@@ -1,0 +1,6 @@
+{"timestamp":"2026-12-07T01:45:01.300Z","ordinal":0,"type":"session_meta","payload":{"id":"01a24e2d-1111-7222-8333-944455556666","cwd":"/work","cli_version":"0.171.0","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01a24e2c-6d7f-7631-98e7-50e6e0aa475c","depth":1,"agent_path":"/root/count_lines"}}},"history_mode":"paginated"}}
+{"timestamp":"2026-12-07T01:45:01.500Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a24e2d-2222-7000-8000-000000000002"}}
+{"timestamp":"2026-12-07T01:45:04.800Z","ordinal":2,"type":"response_item","payload":{"type":"message","id":"msg_v2_child","role":"assistant","content":[{"type":"output_text","text":"2"}]}}
+{"timestamp":"2026-12-07T01:45:04.850Z","ordinal":3,"type":"event_msg","payload":{"type":"task_complete","turn_id":"01a24e2d-2222-7000-8000-000000000002","last_agent_message":"2"}}
+{"timestamp":"2026-12-07T01:45:06.300Z","ordinal":4,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a24e2d-3333-7000-8000-000000000003"}}
+{"timestamp":"2026-12-07T01:45:07.150Z","ordinal":5,"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"01a24e2d-3333-7000-8000-000000000003","reason":"interrupted"}}

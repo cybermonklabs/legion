@@ -16,6 +16,7 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  QUEUED_UNDER_REUSED_ID,
   uuidV7Time,
 } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
@@ -40,11 +41,12 @@ import { threadIdShape } from "./codex-thread-id"
  * apart. So that block is drawn whole as an event under `NO_RECORDED_SENDER`
  * (`isRealtimeDelegation`). Codex's own note for a local picture or sound it could not attach is
  * an item of the person's message, which that UserMessage tells apart (`attachmentNote`). A call
- * Codex ran is its tool call, the record Codex completes for it
- * (`item_completed`: a command, a file change, an image view, a subagent call) and its output; a
+ * Codex ran is its tool call, the record Codex completes for it (`item_completed`: a command, a
+ * file change, an image view, a subagent call, an MCP or a client's tool call, a web search, a
+ * picture's generation, a sleep, a multi-agent V2 tool's subagent activity) and its output; a
  * code-mode script's nested calls have only that record. An output Codex writes with no call,
- * such as the thread goal's objective, shows under the name its record gives. Turn boundaries and
- * settings update session state; bookkeeping and the system prompt never become rows.
+ * such as the thread goal's objective, shows as Codex's own. Turn boundaries and settings update
+ * session state; bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0 and 0.171.0.
  */
 export type CodexTranscriptEvent =
@@ -57,6 +59,13 @@ export type CodexTranscriptEvent =
       readonly aborted?: true
     }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
+  | {
+      /** The rollout keeps the record of every call Codex completes (`history_mode` `paginated`,
+       *  rollout/src/policy.rs:238-286 at rust-v0.171.0), so a command with no such record yet
+       *  still runs; a legacy rollout keeps no command's record. */
+      readonly kind: "history"
+      readonly paginated: boolean
+    }
   | {
       readonly kind: "settings"
       readonly model: string
@@ -115,6 +124,10 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly callId: string
       readonly name: string
+      /** The namespace Codex names the tool in, where it names one: `mcp__<server>` for an MCP
+       *  server's tool, a client's own for its tools (`codex_tui`), `multi_agent_v1` for the
+       *  multi-agent tools a `tool_search` brings in. */
+      readonly namespace?: string
       readonly arguments: string
       readonly at: number
     }
@@ -166,6 +179,35 @@ export type CodexToolItem = {
       readonly status?: string
       readonly prompt?: string
       readonly agents: readonly CodexAgentRecord[]
+    }
+  | {
+      /** A call of an MCP server's tool (`McpToolCall`), or of a tool a client of the app server
+       *  declared (`DynamicToolCall`), with the texts of its result joined. */
+      readonly type: "mcp" | "dynamic"
+      /** The MCP server, or the client's namespace where it names one. */
+      readonly server?: string
+      readonly tool: string
+      readonly arguments: unknown
+      readonly status?: string
+      readonly output: string
+      /** The result says the call failed (`isError`, `success: false` or an error). */
+      readonly failed?: true
+    }
+  | { readonly type: "web-search"; readonly query?: string; readonly url?: string }
+  | { readonly type: "image-generation"; readonly status?: string; readonly prompt?: string }
+  | { readonly type: "sleep" }
+  | {
+      /** What a multi-agent V2 tool did to the subagent `thread` (`SubAgentActivity`, at
+       *  rust-v0.171.0): `started` by `spawn_agent`, `interacted` by `followup_task` or
+       *  `send_message` and `interrupted` by `interrupt_agent`, each under its call's id
+       *  (core/src/tools/handlers/multi_agents_v2/spawn.rs:162-174, message_tool.rs:86-98,
+       *  interrupt_agent.rs:62-74); `completed` once the subagent's turn completed, under an id of
+       *  its own (core/src/agent/control/completion.rs:51-83). `path` is the subagent's place in
+       *  the session's tree of agents (`/root/<task>`). */
+      readonly type: "subagent"
+      readonly activity: "started" | "interacted" | "interrupted" | "completed"
+      readonly thread: string
+      readonly path?: string
     }
 )
 
@@ -456,16 +498,92 @@ function toolItem(item: Json, payload: Json, at: number): CodexToolItem | undefi
         ...(status !== undefined && { status }),
       }
     }
+    case "McpToolCall":
+    case "DynamicToolCall": {
+      const tool = text(item["tool"])
+      if (tool === undefined) return undefined
+      const mcp = item["type"] === "McpToolCall"
+      const server = text(mcp ? item["server"] : item["namespace"])
+      const result = record(item["result"])
+      const parts = mcp ? result?.["content"] : item["content_items"]
+      const error = mcp ? text(record(item["error"])?.["message"]) : text(item["error"])
+      const failed =
+        status === "failed" ||
+        error !== undefined ||
+        (mcp ? result?.["isError"] === true : item["success"] === false)
+      return {
+        ...times,
+        arguments: item["arguments"],
+        output: error ?? contentText(parts),
+        tool,
+        type: mcp ? "mcp" : "dynamic",
+        ...(server !== undefined && { server }),
+        ...(status !== undefined && { status }),
+        ...(failed && { failed: true as const }),
+      }
+    }
+    case "WebSearch":
+      return { ...times, ...webSearch(item), type: "web-search" }
+    case "ImageGeneration":
+      return imageGeneration(item, text(item["revised_prompt"]), times)
+    case "SubAgentActivity":
+      return subagentActivity(item, times)
+    case "Extension":
+      switch (item["kind"]) {
+        case "web.search":
+          return { ...times, ...webSearch(item), type: "web-search" }
+        case "image_gen.generation":
+          return imageGeneration(item, text(item["revisedPrompt"]), times)
+        case "clock.sleep":
+          return { ...times, type: "sleep" }
+        default:
+          return undefined
+      }
     default:
       return undefined
   }
 }
 
-/** The sender of an output Codex wrote with no call, by the name its record gives: the thread
- *  goal's objective that `create_goal` or `thread/goal/set` set (`goal_objective`). */
-function uncalledOrigin(name: string | undefined): string {
-  if (name === "goal_objective") return "Codex goal"
-  return name === undefined ? "Codex tool output" : `Codex ${name}`
+/** A web search's words and the page it opened, as Codex records them in its own record
+ *  (`WebSearch`, protocol/src/items.rs:403-416) or in the web search extension's
+ *  (ext/items/src/web_search.rs:13-46 at rust-v0.171.0). */
+function webSearch(item: Json): { readonly query?: string; readonly url?: string } {
+  const query = text(item["query"])
+  const url = text(record(item["action"])?.["url"])
+  return {
+    ...(query !== undefined && query.trim() !== "" && { query }),
+    ...(url !== undefined && url !== "" && { url }),
+  }
+}
+
+function imageGeneration(
+  item: Json,
+  prompt: string | undefined,
+  times: { readonly startedAt?: number; readonly endedAt?: number },
+): CodexToolItem {
+  const status = text(item["status"])
+  return {
+    ...times,
+    type: "image-generation",
+    ...(status !== undefined && { status }),
+    ...(prompt !== undefined && prompt.trim() !== "" && { prompt }),
+  }
+}
+
+const SUBAGENT_ACTIVITIES = ["started", "interacted", "interrupted", "completed"] as const
+
+/** A `SubAgentActivity` record, of a paginated rollout's `item_completed` or of a legacy
+ *  rollout's own event (protocol/src/legacy_events.rs:451-463 at rust-v0.171.0). */
+function subagentActivity(
+  fields: Json,
+  times: { readonly startedAt?: number; readonly endedAt?: number },
+): CodexToolItem | undefined {
+  const activity = SUBAGENT_ACTIVITIES.find((name) => name === fields["kind"])
+  const thread = text(fields["agent_thread_id"])
+  const path = text(fields["agent_path"])
+  return activity === undefined || thread === undefined
+    ? undefined
+    : { ...times, activity, thread, type: "subagent", ...(path !== undefined && { path }) }
 }
 
 /** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
@@ -638,9 +756,10 @@ function isRealtimeDelegation(words: string): boolean {
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
 /** The source heading of a UserMessage with a version-7 client id, a queued line, that no record
- *  names and that was written while this plugin did not follow the session: an older plugin, or
- *  one whose records are gone, may have queued it for a person, another session, Dispatch or a
- *  notice, or a person may have run `codex queue`. */
+ *  names: written while this plugin did not follow the session, an older plugin, or one whose
+ *  records are gone, may have queued it for a person, another session, Dispatch or a notice, or a
+ *  person may have run `codex queue`; under a client id this plugin's record names with other
+ *  words, a program in the session queued it under an id it reused. */
 const QUEUED_SENDER_NOT_RECORDED =
   "sender not recorded: a person, another session, Dispatch or a notice"
 
@@ -795,15 +914,18 @@ function deliveredRow(
  *  line naming the file that holds all of it, a local path of this plugin's, hidden. A card that
  *  delivers a Dispatch message is read from that file instead where the file still holds the
  *  whole card, so its body is the stored body: the inbox's record of this very line names the
- *  file, so the path is this plugin's own. */
+ *  file, so the path is this plugin's own. A line an earlier release queued, whose record says
+ *  nothing of a cut, shows its file hidden only where the plugin's spill confirms it
+ *  (`CodexDeliveries.spilled`). */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
   content: unknown,
   id: string,
   at: number,
+  deliveries: CodexDeliveries,
 ): CodexTranscriptEvent {
-  const cut = queued.cut === true ? readSpilledEnding(words) : undefined
+  const cut = queued.cut === true ? readSpilledEnding(words) : deliveries.spilled(words)
   const start = cut === undefined ? words : words.slice(0, cut.start)
   const whole =
     cut !== undefined &&
@@ -1244,11 +1366,25 @@ function lineEvents(
   const kind = text(payload["type"])
   switch (line["type"]) {
     case "session_meta":
-      return [{ kind: "paths", values: [payload["cwd"]] }]
+      return [
+        { kind: "paths", values: [payload["cwd"]] },
+        { kind: "history", paginated: payload["history_mode"] === "paginated" },
+      ]
     case "event_msg": {
       if (kind === "task_started") {
         const turnId = text(payload["turn_id"])
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
+      }
+      // A legacy rollout keeps a multi-agent V2 tool's activity as an event of its own
+      // (rollout/src/policy.rs:157-159 at rust-v0.171.0).
+      if (kind === "sub_agent_activity") {
+        const activityId = text(payload["event_id"])
+        const occurred = finite(payload["occurred_at_ms"])
+        const endedAt = occurred !== undefined && occurred > 0 ? occurred : at
+        const tool = subagentActivity(payload, endedAt === UNDATED_LINE_AT ? {} : { endedAt })
+        return activityId === undefined || tool === undefined
+          ? []
+          : [{ at, id: activityId, item: tool, kind: "tool-item" }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
         const turnId = text(payload["turn_id"])
@@ -1270,15 +1406,25 @@ function lineEvents(
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
         const queued = deliveries.queued(words, clientId, start)
-        if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
+        if (queued !== undefined && queued !== QUEUED_UNDER_REUSED_ID) {
+          return [queuedEvent(queued, words, item["content"], itemId, at, deliveries)]
+        }
         // A queued line carries a version-7 client id, which no delivery of this plugin's names
-        // here: written while the plugin followed the session, which queues only lines it
-        // records, a person ran `codex queue`; written at any other time, its sender is unknown.
+        // here: one whose id this plugin's record names with other words a client reused; else,
+        // written while the plugin followed the session, which queues only lines it records, a
+        // person ran `codex queue`; written at any other time, its sender is unknown. The file
+        // a line names as holding the whole of its text is hidden only where it is the plugin's.
         const made = clientId === undefined ? undefined : uuidV7Time(clientId)
-        if (made !== undefined && !deliveries.followed(made)) {
-          return [
-            { at, content: words, id: itemId, kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
-          ]
+        if (
+          queued === QUEUED_UNDER_REUSED_ID ||
+          (made !== undefined && !deliveries.followed(made))
+        ) {
+          const spill = deliveries.spilled(words)
+          const content =
+            spill === undefined
+              ? words
+              : `${words.slice(0, spill.start)}${spilledEnding(spill.bytes, "[local path]")}`
+          return [{ at, content, id: itemId, kind: "event", origin: QUEUED_SENDER_NOT_RECORDED }]
         }
         // A person's message typed at Codex's terminal carries a client id too. A whole realtime
         // delegation block with none has no recorded sender (`NO_RECORDED_SENDER`), in any
@@ -1354,6 +1500,7 @@ function lineEvents(
         const callId = text(payload["call_id"])
         if (callId === undefined) return []
         const args = payload["arguments"] ?? payload["input"]
+        const namespace = text(payload["namespace"])
         return [
           {
             arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
@@ -1362,6 +1509,7 @@ function lineEvents(
             id: id(),
             kind: "tool-call",
             name: text(payload["name"]) ?? "tool",
+            ...(namespace !== undefined && { namespace }),
           },
         ]
       }
@@ -1405,9 +1553,13 @@ function lineEvents(
       ) {
         const callId = text(payload["call_id"])
         if (callId === undefined) {
-          return kind === "function_call_output"
-            ? event(uncalledOrigin(text(payload["name"])), outputText(payload["output"]))
-            : []
+          // An output with no call: the thread goal's objective (`goal_objective`), else Codex's
+          // own. Every other name is a key a client chose for its added context
+          // (context-fragments/src/additional_context.rs:34-45 at rust-v0.171.0), and names no
+          // sender.
+          if (kind !== "function_call_output") return []
+          const origin = payload["name"] === "goal_objective" ? "Codex goal" : "Codex tool output"
+          return event(origin, outputText(payload["output"]))
         }
         const output =
           kind === "tool_search_output"

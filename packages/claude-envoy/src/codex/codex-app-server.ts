@@ -121,6 +121,12 @@ const CLOSE = 0x8
 const PING = 0x9
 const PONG = 0xa
 
+/** The longest message this client reads from an app server: Codex's own bound on one WebSocket
+ *  message (`MAX_DECOMPRESSED_MESSAGE_SIZE`, app-server-transport/src/transport/websocket.rs:58 at
+ *  rust-v0.171.0). A frame or a message that says it is longer ends the connection, rather than
+ *  have it wait for bytes that never come. */
+const MESSAGE_MAX_BYTES = 64 << 20
+
 /** One frame from this client: final, masked, as RFC 6455 section 5.3 requires of a client. */
 function clientFrame(opcode: number, payload: Buffer): Buffer {
   const length = payload.length
@@ -160,6 +166,13 @@ export function connectAppServerDaemon(socket: string): Promise<AppServerConnect
   let upgraded = false
   let buffered = Buffer.alloc(0)
   let message: Buffer[] | undefined
+  let messageBytes = 0
+  const refuse = (): void => {
+    peer.fail(
+      new Error(`the app-server daemon sent a message longer than ${MESSAGE_MAX_BYTES} bytes`),
+    )
+    stream.destroy()
+  }
   const readFrames = (): void => {
     for (;;) {
       if (buffered.length < 2) return
@@ -173,8 +186,17 @@ export function connectAppServerDaemon(socket: string): Promise<AppServerConnect
         offset = 4
       } else if (length === 127) {
         if (buffered.length < 10) return
-        length = Number(buffered.readBigUInt64BE(2))
+        const declared = buffered.readBigUInt64BE(2)
+        if (declared > BigInt(MESSAGE_MAX_BYTES)) {
+          refuse()
+          return
+        }
+        length = Number(declared)
         offset = 10
+      }
+      if ((message === undefined ? 0 : messageBytes) + length > MESSAGE_MAX_BYTES) {
+        refuse()
+        return
       }
       const mask = (second & 0x80) === 0 ? undefined : buffered.subarray(offset, offset + 4)
       const start = offset + (mask === undefined ? 0 : 4)
@@ -188,6 +210,7 @@ export function connectAppServerDaemon(socket: string): Promise<AppServerConnect
       buffered = buffered.subarray(start + length)
       const opcode = first & 0x0f
       if (opcode === TEXT || (opcode === CONTINUATION && message !== undefined)) {
+        messageBytes = (opcode === TEXT ? 0 : messageBytes) + payload.length
         message = [...(opcode === TEXT ? [] : (message ?? [])), payload]
         if ((first & 0x80) !== 0) {
           peer.receive(Buffer.concat(message).toString("utf8"))
@@ -274,6 +297,13 @@ export function startAppServer(
       const line = buffer.slice(0, newline)
       buffer = buffer.slice(newline + 1)
       peer.receive(line)
+    }
+    if (buffer.length > MESSAGE_MAX_BYTES) {
+      buffer = ""
+      peer.fail(
+        new Error(`${executable} app-server sent a line longer than ${MESSAGE_MAX_BYTES} bytes`),
+      )
+      child.kill("SIGTERM")
     }
   })
   child.stderr.on("data", (chunk: Buffer) => {

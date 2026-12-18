@@ -61,6 +61,7 @@ describe("transcriptReader", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
       "paths",
+      "history",
       "turn-started",
       "event",
       "event",
@@ -1111,7 +1112,12 @@ describe("the sender of a row this plugin delivered", () => {
         userMessageLine("next-turn", delegation),
       ].flatMap((line) => read(line))
       expect(events).toEqual([
-        ...(source === undefined ? [] : [{ kind: "paths" as const, values: ["/w"] }]),
+        ...(source === undefined
+          ? []
+          : [
+              { kind: "paths" as const, values: ["/w"] },
+              { kind: "history" as const, paginated: false },
+            ]),
         { at, kind: "turn-started", turnId: "turn-1" },
         unrecordedRow("first"),
         {

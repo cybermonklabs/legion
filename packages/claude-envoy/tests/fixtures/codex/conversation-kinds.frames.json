@@ -1306,6 +1306,7 @@
           "toolName": "get_context_remaining",
           "type": "tool-call",
           "kind": "other",
+          "title": "get_context_remaining",
           "status": "in_progress",
           "startedAt": 1794614356057
         }
@@ -1491,11 +1492,15 @@
     "result": {
       "at": 1794614358858,
       "isError": false,
-      "output": "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      "output": "step\n",
       "toolCallId": "call_20",
       "toolName": "exec_command",
       "status": "completed",
-      "endedAt": 1794614358858
+      "endedAt": 1794614358800,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
     },
     "seq": 1794614360000071,
     "v": 1,
@@ -1513,6 +1518,7 @@
           "toolName": "apply_patch",
           "type": "tool-call",
           "kind": "edit",
+          "title": "apply_patch",
           "status": "in_progress",
           "startedAt": 1794614358859
         }
@@ -1684,6 +1690,7 @@
           "toolName": "image_generation",
           "type": "tool-call",
           "kind": "other",
+          "title": "image_generation",
           "status": "in_progress",
           "startedAt": 1794614358866
         }
@@ -2416,6 +2423,7 @@
           "toolName": "wait_agent",
           "type": "tool-call",
           "kind": "subagent",
+          "title": "wait_agent",
           "status": "in_progress",
           "startedAt": 1794614364900
         }
@@ -2482,6 +2490,7 @@
           "toolName": "close_agent",
           "type": "tool-call",
           "kind": "subagent",
+          "title": "01a28853-bd72-7e81-abef-00f93d2243c0",
           "status": "in_progress",
           "startedAt": 1794614365000
         }
@@ -2520,6 +2529,7 @@
           "toolName": "exec",
           "type": "tool-call",
           "kind": "other",
+          "title": "exec",
           "status": "in_progress",
           "startedAt": 1794614365100
         }
@@ -2907,6 +2917,161 @@
       "streaming": false
     },
     "seq": 1794614360000136,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366200,
+      "id": "e:compaction-summary",
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        },
+        {
+          "text": "Summary of the work so far: a.txt was read and its letters counted; the report is next.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "eventKind": "compaction",
+      "streaming": false
+    },
+    "seq": 1794614360000137,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366300,
+      "id": "e:world-state-0171:0",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<model_catalog>gpt-6.2-astra: the default model.</model_catalog>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000138,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366301,
+      "id": "e:world-state-0171:1",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<tool_updates>Added tools: wait_agent.</tool_updates>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000139,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366302,
+      "id": "e:world-state-0171:2",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<removed_tools>Removed tools: list_agents.</removed_tools>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000140,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366303,
+      "id": "e:world-state-0171:3",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<command_sessions>No command sessions are open.</command_sessions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000141,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366304,
+      "id": "e:world-state-0171:4",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Keep answers within the content policy.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000142,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366305,
+      "id": "e:world-state-0171:5",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<side_conversation>Answer side questions briefly.</side_conversation>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000143,
     "v": 1,
     "publishedAt": 1794614360000
   }

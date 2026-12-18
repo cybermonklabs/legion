@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
+import { createServer } from "node:net"
 import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -626,7 +628,7 @@ describe("the Codex live view", () => {
     await Bun.sleep(1_500)
     expect(takes(renewed)).toBe(1)
     expect(nats.liveSubscriptions(renewed)).toBe(0)
-  }, 15_000)
+  })
 })
 
 /** The Dispatch message every frame of these rows delivers. */
@@ -1108,6 +1110,40 @@ process.stdin.on("data", (chunk) => {
     await expect(queueMessage(command, "thread-1", "words", Bun.randomUUIDv7())).rejects.toThrow(
       "thread/queue/add: thread not found: thread-1",
     )
+  })
+
+  // A frame that says it is longer than any message Codex sends would leave the queue waiting
+  // for bytes that never come until its deadline.
+  test("is refused at once, naming why, when the daemon sends a frame longer than any Codex message", async () => {
+    const home = homes()
+    const { command } = standIn(home)
+    mkdirSync(join(home, "app-server-control"))
+    const daemon = createServer((socket) => {
+      socket.once("data", (request) => {
+        const key = /Sec-WebSocket-Key: (\S+)/i.exec(request.toString("latin1"))?.[1] ?? ""
+        const accept = createHash("sha1")
+          .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+          .digest("base64")
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        )
+        const header = Buffer.alloc(10)
+        header[0] = 0x81
+        header[1] = 127
+        header.writeBigUInt64BE(1n << 40n, 2)
+        socket.write(header)
+      })
+    })
+    const listening = Promise.withResolvers<void>()
+    daemon.listen(controlSocket(home), listening.resolve)
+    await listening.promise
+    try {
+      await expect(queueMessage(command, "thread-1", "words", Bun.randomUUIDv7())).rejects.toThrow(
+        "the app-server daemon sent a message longer than 67108864 bytes",
+      )
+    } finally {
+      daemon.close()
+    }
   })
 })
 

@@ -3,6 +3,7 @@ import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnToWaiting,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -93,9 +94,22 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
-          if (waiter === undefined) {
-            options.warn(`a waiting message could not be queued: ${failure.message}`)
-          } else waiter.reject(failure)
+          if (waiter !== undefined) {
+            waiter.reject(failure)
+            continue
+          }
+          // No write waits on this line, so no frame brings it again, as with the rest of a
+          // SessionStart context: it waits again for the next hook or sweep.
+          try {
+            await returnToWaiting(directory, name)
+            options.warn(
+              `a waiting message could not be queued, and waits again: ${failure.message}`,
+            )
+          } catch (putBack) {
+            options.warn(
+              `a waiting message could not be queued, nor put back to wait: ${failure.message}; ${messageFor(putBack)}`,
+            )
+          }
         }
       }
     }

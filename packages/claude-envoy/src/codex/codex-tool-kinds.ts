@@ -1,20 +1,25 @@
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiff,
-  type AgentStreamDiffFile,
   type AgentStreamDiffHunk,
   type AgentStreamDiffLine,
-  type AgentStreamImage,
+  type AgentStreamPlan,
+  type AgentStreamPlanStatus,
+  type AgentStreamQuestion,
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
+  capAgentStreamDiff,
+  capAgentStreamList,
   capAgentStreamText,
 } from "@legion/contracts"
-import type {
-  AgentStreamToolCallFields,
-  AgentStreamToolDescriber,
-  AgentStreamToolResultFields,
+import {
+  type AgentStreamHostImage,
+  type AgentStreamToolCallFields,
+  type AgentStreamToolDescriber,
+  type AgentStreamToolResultFields,
+  agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import {
   type CodexFileChange,
@@ -24,33 +29,78 @@ import {
 } from "./codex-transcript"
 
 /**
- * Codex's tools to the contract's kinds. Codex 0.171.0's default tools, and the multi-agent tools
- * a `tool_search` brings in (namespace `multi_agent_v1`); every other tool, an MCP tool among
- * them, and `create_goal`, `get_goal` and `update_goal`, are `other`.
+ * Codex's tools to the contract's kinds. Codex 0.171.0's default tools; the multi-agent tools, as
+ * a `tool_search` brings them in (namespace `multi_agent_v1`) and as multi-agent V2 declares them
+ * (core/src/tools/spec_plan.rs:782-818 at rust-v0.171.0); and `update_plan`, which Codex declares
+ * only where `[tools.update_plan] enabled = true` (core/src/config/mod.rs:2879-2885). Every other
+ * tool, and `create_goal`, `get_goal` and `update_goal`, are `other`.
  */
 const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   apply_patch: "edit",
   close_agent: "subagent",
   exec_command: "execute",
+  followup_task: "subagent",
+  interrupt_agent: "subagent",
+  list_agents: "subagent",
   local_shell: "execute",
   request_user_input: "question",
   resume_agent: "subagent",
   send_input: "subagent",
+  send_message: "subagent",
   spawn_agent: "subagent",
   tool_search: "search",
+  update_plan: "plan",
   view_image: "read",
   wait_agent: "subagent",
   web_search: "fetch",
   write_stdin: "execute",
 }
 
-export function codexToolKind(name: string): AgentStreamToolKind {
-  return (Object.hasOwn(KINDS, name) && KINDS[name]) || "other"
+/** The namespace of the task tools a Codex terminal serves to its own sessions, as a client's
+ *  tools or as the MCP server of that name (tui/src/dynamic_tools.rs:77-79, dynamic_tools_mcp.rs
+ *  at rust-v0.171.0). */
+export const CODEX_TASKS_NAMESPACE = "codex_tui"
+
+/** The namespace Codex 0.171.0 names an MCP server's tools in: `mcp__<server>`
+ *  (codex-mcp/src/tools.rs:268-274). */
+const MCP_NAMESPACE = "mcp__"
+
+/** The task tools that start another Codex task, give it more work, or wait for it. */
+const TASK_KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
+  create_thread: "subagent",
+  send_message_to_thread: "subagent",
+  wait_threads: "subagent",
+}
+
+/** Whether `namespace` is the task tools' own, as a client's tools or as an MCP server's. */
+export function codexTasksNamespace(namespace: string | undefined): boolean {
+  return (
+    namespace === CODEX_TASKS_NAMESPACE || namespace === `${MCP_NAMESPACE}${CODEX_TASKS_NAMESPACE}`
+  )
+}
+
+/** The kind of the tool `name` in `namespace`: a task tool's by its own table, an MCP server's
+ *  other tool `other`, whatever it is called, and every other by Codex's tools. */
+export function codexToolKind(name: string, namespace?: string): AgentStreamToolKind {
+  const table = codexTasksNamespace(namespace)
+    ? TASK_KINDS
+    : namespace?.startsWith(MCP_NAMESPACE)
+      ? {}
+      : KINDS
+  return (Object.hasOwn(table, name) && table[name]) || "other"
+}
+
+/** A record Codex completed for a call: every record but a subagent's activity, which a
+ *  multi-agent V2 tool's call leaves beside its own output and which names no tool. */
+export type CodexCallItem = Exclude<CodexToolItem, { readonly type: "subagent" }>
+
+export function isCodexCallItem(item: CodexToolItem): item is CodexCallItem {
+  return item.type !== "subagent"
 }
 
 /** The tool a record Codex completed is the call of, as its model names that tool: a code-mode
  *  script's nested call has no call of its own to name it. */
-export function codexItemTool(item: CodexToolItem): string {
+export function codexItemTool(item: CodexCallItem): string {
   switch (item.type) {
     case "command":
       return "exec_command"
@@ -60,45 +110,50 @@ export function codexItemTool(item: CodexToolItem): string {
       return "view_image"
     case "collab":
       return item.tool === "wait" ? "wait_agent" : item.tool
+    case "mcp":
+    case "dynamic":
+      return item.tool
+    case "web-search":
+      return "web_search"
+    case "image-generation":
+      return "image_generation"
+    case "sleep":
+      return "sleep"
   }
 }
 
 /** What a call row's message carries beside its tool-call part for the table of kinds: when the
- *  call's record was written, the record Codex completed for it where the row is drawn from that
- *  record alone (a code-mode script's nested call), and whether its turn ended with no result. */
+ *  call's record was written, the namespace Codex names its tool in, the record Codex completed
+ *  for it where the row is drawn from that record alone (a code-mode script's nested call), and
+ *  whether its turn ended with no result. */
 export interface CodexCallFacts {
   readonly at: number
+  readonly namespace?: string
   readonly item?: CodexToolItem
   readonly incomplete?: true
 }
 
 /** What a result row's message carries for the table of kinds: when its record was written, the
- *  record Codex completed for its call, and the pictures it holds inline. */
+ *  record Codex completed for its call, the pictures it holds inline, and, for a command whose
+ *  record Codex has not completed yet, its status meanwhile: running, or, where the process that
+ *  ran it ended before it wrote one, incomplete. */
 export interface CodexResultFacts {
   readonly at: number
   readonly item?: CodexToolItem
   readonly images?: readonly CodexImage[]
+  readonly status?: "in_progress" | "incomplete"
 }
 
-/** A cursor this session mints for a page it answers itself: a piece of a picture's bytes, from
- *  `offset` in its base64, of the row `owner` names (`r:<call>` for a result, `u:<row>` for a
- *  person's message); or a page of a subagent's own rows, the newest before the `end`th. */
-export type CodexCursor =
-  | {
-      readonly kind: "image"
-      readonly owner: string
-      readonly part: number
-      readonly offset: number
-    }
-  | { readonly kind: "child"; readonly thread: string; readonly end?: number }
+/** A cursor this session mints for a page it answers itself: a page of a subagent's own rows, the
+ *  newest before the `end`th. */
+export interface CodexCursor {
+  readonly thread: string
+  readonly end?: number
+}
 
 export function codexCursorBody(cursor: CodexCursor): string {
   return JSON.stringify(
-    cursor.kind === "image"
-      ? ["i", cursor.owner, cursor.part, cursor.offset]
-      : cursor.end === undefined
-        ? ["c", cursor.thread]
-        : ["c", cursor.thread, cursor.end],
+    cursor.end === undefined ? ["c", cursor.thread] : ["c", cursor.thread, cursor.end],
   )
 }
 
@@ -115,14 +170,31 @@ export function readCodexCursor(body: string): CodexCursor | undefined {
     return undefined
   }
   if (!Array.isArray(parsed)) return undefined
-  const [kind, name, first, second] = parsed as unknown[]
-  if (typeof name !== "string") return undefined
-  if (kind === "i" && isCount(first) && isCount(second)) {
-    return { kind: "image", offset: second, owner: name, part: first }
+  const [kind, thread, end, more] = parsed as unknown[]
+  if (kind !== "c" || typeof thread !== "string" || more !== undefined) return undefined
+  if (end === undefined) return { thread }
+  return isCount(end) ? { end, thread } : undefined
+}
+
+/** The name a picture of a row is listed under (`AgentStreamHostImage.locator`): the row's key in
+ *  the rollout's index (`agentStreamKey`) and the place of its part in the row's line. */
+export function codexImageLocator(key: string, part: number): string {
+  return JSON.stringify([key, part])
+}
+
+/** The row's key and the part `locator` names, or undefined for one this session did not list. */
+export function readCodexImageLocator(
+  locator: string,
+): { readonly key: string; readonly part: number } | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(locator)
+  } catch {
+    return undefined
   }
-  if (kind !== "c" || second !== undefined) return undefined
-  if (first === undefined) return { kind: "child", thread: name }
-  return isCount(first) ? { end: first, kind: "child", thread: name } : undefined
+  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined
+  const [key, part] = parsed as unknown[]
+  return typeof key === "string" && isCount(part) ? { key, part } : undefined
 }
 
 type Json = Record<string, unknown>
@@ -164,9 +236,13 @@ function execute(command: string, cwd: string | undefined): Described {
   }
 }
 
-function subagentTask(task: string): Described {
-  const title = capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
-  return { title, view: { kind: "subagent", tasks: [{ title }] } }
+/** A call that hands a subagent the task `task`, titled by `title` where the call names one. */
+function subagentTask(task: string, title?: string): Described {
+  const entry = capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
+  return {
+    title: title === undefined ? entry : firstLine(title),
+    view: { kind: "subagent", tasks: [{ title: entry }] },
+  }
 }
 
 /** One file of an `apply_patch` patch, as Codex's patch grammar writes it: `*** Add File:`,
@@ -197,36 +273,6 @@ function patchFiles(patch: string): PatchFile[] {
     if (file?.change === "add" && line.startsWith("+")) file.added.push(line.slice(1))
   }
   return files
-}
-
-/** The diff `files` make, each file's hunks while their lines fit `diffLines` and `diffChars`
- *  across every file, the lines past either counted as left out. Undefined where no file has a
- *  line. */
-function cappedDiff(files: readonly AgentStreamDiffFile[]): AgentStreamDiff | undefined {
-  const { diffChars, diffLines } = AGENT_STREAM_TOOL_LIMITS
-  let lines = 0
-  let chars = 0
-  let omitted = 0
-  const kept: AgentStreamDiffFile[] = []
-  for (const file of files) {
-    const hunks: AgentStreamDiffHunk[] = []
-    for (const hunk of file.hunks) {
-      const fitting: AgentStreamDiffLine[] = []
-      for (const line of hunk.lines) {
-        if (lines < diffLines && chars + line.text.length <= diffChars) {
-          fitting.push(line)
-          lines += 1
-          chars += line.text.length
-        } else {
-          omitted += 1
-        }
-      }
-      if (fitting.length > 0) hunks.push({ ...hunk, lines: fitting })
-    }
-    if (hunks.length > 0) kept.push({ hunks, path: capLine(file.path) })
-  }
-  if (kept.length === 0) return undefined
-  return { files: kept, ...(omitted > 0 && { omitted }) }
 }
 
 /** A file's whole content as one hunk of lines `kind`: an added file's from new line 1, a deleted
@@ -273,7 +319,7 @@ function unifiedHunks(diff: string): AgentStreamDiffHunk[] {
 /** The diff a file-change record holds: each added or deleted file whole, each updated one by
  *  the hunks of its unified diff. */
 function changeDiff(changes: readonly CodexFileChange[]): AgentStreamDiff | undefined {
-  return cappedDiff(
+  return capAgentStreamDiff(
     changes.map((change) =>
       change.change === "update"
         ? { hunks: unifiedHunks(change.text), path: change.path }
@@ -294,7 +340,7 @@ function patchDescribed(patch: string): Described {
   const first = files[0]
   if (first === undefined) return {}
   const diff = files.every((file) => file.change === "add")
-    ? cappedDiff(files.map((file) => wholeFile(file.path, file.added, "added")))
+    ? capAgentStreamDiff(files.map((file) => wholeFile(file.path, file.added, "added")))
     : undefined
   return {
     title: files.map((file) => file.path).join(", "),
@@ -302,13 +348,96 @@ function patchDescribed(patch: string): Described {
   }
 }
 
-/** A call's title and view from its arguments, as Codex holds them for the tool `name`. */
-function fromArguments(name: string, raw: unknown): Described {
+/** One question of a `request_user_input` form, with its first `questionChoices` choices and the
+ *  count of the rest. */
+function question(asked: Json | undefined): AgentStreamQuestion | undefined {
+  const said = words(asked?.["question"])
+  if (asked === undefined || said === undefined) return undefined
+  const { entryChars, questionChoices } = AGENT_STREAM_TOOL_LIMITS
+  const labels = (Array.isArray(asked["options"]) ? asked["options"] : []).flatMap((option) => {
+    const label = words(fields(option)?.["label"])
+    return label === undefined ? [] : [capAgentStreamText(label, entryChars)]
+  })
+  const choices = capAgentStreamList(labels, questionChoices)
+  return {
+    choices: choices.items,
+    question: capAgentStreamText(said, entryChars),
+    ...(choices.omitted !== undefined && { omitted: choices.omitted }),
+  }
+}
+
+/** A `request_user_input` form's questions (protocol/src/request_user_input.rs:15-42 at
+ *  rust-v0.171.0): its first `questions`, the first titling the call, and the count of the
+ *  rest. */
+function questionForm(asked: unknown): Described {
+  const questions = (Array.isArray(asked) ? asked : []).flatMap((entry) => {
+    const read = question(fields(entry))
+    return read === undefined ? [] : [read]
+  })
+  const kept = capAgentStreamList(questions, AGENT_STREAM_TOOL_LIMITS.questions)
+  const [first, ...more] = kept.items
+  if (first === undefined) return {}
+  return {
+    title: firstLine(first.question),
+    view: {
+      kind: "question",
+      question: first,
+      ...(more.length > 0 && { more }),
+      ...(kept.omitted !== undefined && { omitted: kept.omitted }),
+    },
+  }
+}
+
+const PLAN_STATUSES: readonly AgentStreamPlanStatus[] = ["pending", "in_progress", "completed"]
+
+/** `update_plan`'s whole list, from its `plan`, each `{step, status}`
+ *  (protocol/src/plan_tool.rs:6-29 at rust-v0.171.0), or undefined where it holds none. */
+export function codexPlan(args: unknown): AgentStreamPlan | undefined {
+  const steps = fields(args)?.["plan"]
+  if (!Array.isArray(steps)) return undefined
+  const entries = steps.flatMap((raw) => {
+    const step = fields(raw)
+    const content = words(step?.["step"])
+    const status = PLAN_STATUSES.find((name) => name === step?.["status"])
+    return content === undefined || status === undefined
+      ? []
+      : [{ content: capAgentStreamText(content, AGENT_STREAM_TOOL_LIMITS.planEntryChars), status }]
+  })
+  const capped = capAgentStreamList(entries, AGENT_STREAM_TOOL_LIMITS.planEntries)
+  return {
+    entries: capped.items,
+    ...(capped.omitted !== undefined && { omitted: capped.omitted }),
+  }
+}
+
+/** A task tool's call from its arguments (tui/src/dynamic_tools.rs:110-131 at rust-v0.171.0):
+ *  a new task's or a follow-up's prompt as its task, titled by the new task's own title. */
+function taskDescribed(name: string, args: Json): Described {
+  const prompt = words(args["prompt"])
+  if (prompt === undefined || (name !== "create_thread" && name !== "send_message_to_thread")) {
+    return {}
+  }
+  return subagentTask(prompt, words(args["title"]))
+}
+
+/** A call's title and view from its arguments, as Codex holds them for the tool `name` in
+ *  `namespace`. */
+function fromArguments(name: string, namespace: string | undefined, raw: unknown): Described {
+  const args = fields(raw)
+  if (codexTasksNamespace(namespace) && args !== undefined) {
+    const task = taskDescribed(name, args)
+    if (task.title !== undefined) return task
+  }
+  // An MCP server's tool is named as Codex's terminal names it (tui/src/history_cell/
+  // mcp_preview.rs:30 at rust-v0.171.0): its server, then the tool.
+  if (namespace?.startsWith(MCP_NAMESPACE)) {
+    return { title: `${namespace.slice(MCP_NAMESPACE.length)}.${name}` }
+  }
+  if (codexTasksNamespace(namespace)) return {}
   if (name === "apply_patch") {
-    const patch = typeof raw === "string" ? raw : words(fields(raw)?.["input"])
+    const patch = typeof raw === "string" ? raw : words(args?.["input"])
     return patch === undefined ? {} : patchDescribed(patch)
   }
-  const args = fields(raw)
   if (args === undefined) return {}
   switch (name) {
     case "exec_command": {
@@ -337,30 +466,33 @@ function fromArguments(name: string, raw: unknown): Described {
         ? {}
         : { title: firstLine(query), view: { kind: "search", query: capLine(query) } }
     }
-    case "spawn_agent": {
+    // A task a subagent is handed: a new one's (`spawn_agent`, either version) or a later one's
+    // (`followup_task`), each in its `message` (core/src/tools/handlers/multi_agents_spec.rs at
+    // rust-v0.171.0).
+    case "spawn_agent":
+    case "followup_task": {
       const message = words(args["message"])
       return message === undefined ? {} : subagentTask(message)
     }
-    case "request_user_input": {
-      const asked = fields(Array.isArray(args["questions"]) ? args["questions"][0] : undefined)
-      const question = words(asked?.["question"])
-      if (asked === undefined || question === undefined) return {}
-      const { entryChars, questionChoices } = AGENT_STREAM_TOOL_LIMITS
-      const choices = (Array.isArray(asked["options"]) ? asked["options"] : []).flatMap(
-        (option) => {
-          const label = words(fields(option)?.["label"])
-          return label === undefined ? [] : [capAgentStreamText(label, entryChars)]
-        },
-      )
+    case "send_message":
+    case "send_input": {
+      const message = words(args["message"])
+      return message === undefined ? {} : { title: firstLine(message) }
+    }
+    case "interrupt_agent":
+    case "close_agent":
+    case "resume_agent": {
+      const target = words(args["target"]) ?? words(args["id"])
+      return target === undefined ? {} : { title: firstLine(target) }
+    }
+    case "request_user_input":
+      return questionForm(args["questions"])
+    case "update_plan": {
+      const plan = codexPlan(args)
+      const explanation = words(args["explanation"])
       return {
-        title: firstLine(question),
-        view: {
-          kind: "question",
-          question: {
-            choices: choices.slice(0, questionChoices),
-            question: capAgentStreamText(question, entryChars),
-          },
-        },
+        ...(explanation !== undefined && { title: firstLine(explanation) }),
+        view: { kind: "plan", ...(plan !== undefined && { plan }) },
       }
     }
     case "create_goal":
@@ -393,12 +525,48 @@ function fromItem(item: CodexToolItem): Described {
       return item.tool === "spawn_agent" && item.prompt !== undefined
         ? subagentTask(item.prompt)
         : {}
+    case "mcp":
+    case "dynamic": {
+      const args = fields(item.arguments)
+      if (codexTasksNamespace(item.server) && args !== undefined) {
+        const task = taskDescribed(item.tool, args)
+        if (task.title !== undefined) return task
+      }
+      return item.type === "mcp" && item.server !== undefined
+        ? { title: `${item.server}.${item.tool}` }
+        : {}
+    }
+    case "web-search": {
+      const title = item.query ?? item.url
+      return {
+        ...(title !== undefined && { title: firstLine(title) }),
+        ...(item.url !== undefined && { view: { kind: "fetch", url: capLine(item.url) } }),
+      }
+    }
+    case "image-generation":
+      return item.prompt === undefined ? {} : { title: firstLine(item.prompt) }
+    case "sleep":
+    case "subagent":
+      return {}
   }
 }
 
-/** A record's status as the contract names it: `declined` and `errored` are failures. */
+/** A record's status as the contract names it: `declined` and `errored` are failures, and an
+ *  interrupted call never finished. */
 function itemStatus(item: CodexToolItem): AgentStreamToolStatus | undefined {
-  if (item.type === "image-view") return "completed"
+  switch (item.type) {
+    case "image-view":
+    case "web-search":
+    case "sleep":
+    case "subagent":
+      return "completed"
+    case "mcp":
+    case "dynamic":
+      if (item.failed) return "failed"
+      break
+    default:
+      break
+  }
   switch (item.status) {
     case "completed":
       return "completed"
@@ -407,7 +575,10 @@ function itemStatus(item: CodexToolItem): AgentStreamToolStatus | undefined {
     case "errored":
       return "failed"
     case "in_progress":
+    case "inProgress":
       return "in_progress"
+    case "interrupted":
+      return "incomplete"
     default:
       return undefined
   }
@@ -416,6 +587,37 @@ function itemStatus(item: CodexToolItem): AgentStreamToolStatus | undefined {
 /** Whether the record Codex completed for a call says the call failed. */
 export function codexItemFailed(item: CodexToolItem): boolean {
   return itemStatus(item) === "failed"
+}
+
+/** The task a task tool's record says it created (`{"threadId": …}`,
+ *  tui/src/dynamic_tools.rs:515-656 at rust-v0.171.0), where it is one that did. */
+export function codexCreatedTask(item: CodexToolItem): string | undefined {
+  if (
+    (item.type !== "mcp" && item.type !== "dynamic") ||
+    item.tool !== "create_thread" ||
+    !codexTasksNamespace(item.server) ||
+    item.failed
+  ) {
+    return undefined
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(item.output)
+  } catch {
+    return undefined
+  }
+  return words(fields(parsed)?.["threadId"])
+}
+
+/** A subagent call's result: the children it started, the first `subagentTasks` of them with the
+ *  count of the rest. */
+function childrenView(threads: readonly string[]): AgentStreamToolResultView {
+  const kept = capAgentStreamList(threads, AGENT_STREAM_TOOL_LIMITS.subagentTasks)
+  return {
+    children: kept.items.map(capLine),
+    kind: "subagent",
+    ...(kept.omitted !== undefined && { omitted: kept.omitted }),
+  }
 }
 
 /** What only a call's result says, from the record Codex completed for the call. */
@@ -429,14 +631,16 @@ function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined 
     }
     case "collab":
       return item.tool === "spawn_agent"
-        ? {
-            children: item.agents
-              .slice(0, AGENT_STREAM_TOOL_LIMITS.subagentTasks)
-              .map((agent) => capLine(agent.thread)),
-            kind: "subagent",
-          }
+        ? childrenView(item.agents.map((agent) => agent.thread))
         : undefined
-    case "image-view":
+    case "subagent":
+      return item.activity === "started" ? childrenView([item.thread]) : undefined
+    case "mcp":
+    case "dynamic": {
+      const created = codexCreatedTask(item)
+      return created === undefined ? undefined : childrenView([created])
+    }
+    default:
       return undefined
   }
 }
@@ -446,16 +650,23 @@ function dated(at: number | undefined): number | undefined {
   return at === undefined || at <= 0 ? undefined : at
 }
 
-/** A call's fields: its kind by its name, its title and view from the record Codex completed for
- *  it where its row is drawn from that record, else from its arguments, its status, and when it
- *  started. */
+/** A call's fields: its kind by its name and namespace, its title and view from the record Codex
+ *  completed for it where its row is drawn from that record, else from its arguments, its status,
+ *  and when it started. A call this describes no title of goes out titled by its tool's name
+ *  (`AgentStreamPublisher`). */
 export function codexCallFields(
   name: string,
   args: unknown,
   facts: CodexCallFacts | undefined,
 ): AgentStreamToolCallFields {
   const item = facts?.item
-  const { title, view } = item === undefined ? fromArguments(name, args) : fromItem(item)
+  const namespace =
+    item?.type === "mcp"
+      ? `${MCP_NAMESPACE}${item.server ?? ""}`
+      : item?.type === "dynamic"
+        ? item.server
+        : facts?.namespace
+  const { title, view } = item === undefined ? fromArguments(name, namespace, args) : fromItem(item)
   const status: AgentStreamToolStatus = facts?.incomplete
     ? "incomplete"
     : item === undefined
@@ -463,7 +674,7 @@ export function codexCallFields(
       : (itemStatus(item) ?? "completed")
   const startedAt = item?.startedAt ?? dated(facts?.at)
   return {
-    kind: codexToolKind(name),
+    kind: codexToolKind(name, namespace),
     status,
     ...(title && { title }),
     ...(startedAt !== undefined && { startedAt }),
@@ -471,13 +682,15 @@ export function codexCallFields(
   }
 }
 
-/** A result's fields: its final status and end, and the view only its call's record gives. */
+/** A result's fields: its status and end, and the view only its call's record gives. A result
+ *  with no record of its call is final, but for a command whose record has yet to come. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
 ): Omit<AgentStreamToolResultFields, "images"> {
   const item = facts?.item
-  const status = (item === undefined ? undefined : itemStatus(item)) ?? "completed"
-  const endedAt = item?.endedAt ?? dated(facts?.at)
+  const status =
+    item === undefined ? (facts?.status ?? "completed") : (itemStatus(item) ?? "completed")
+  const endedAt = item?.endedAt ?? (facts?.status === undefined ? dated(facts?.at) : undefined)
   const view = item === undefined ? undefined : resultView(item)
   return {
     status,
@@ -486,58 +699,32 @@ export function codexResultFields(
   }
 }
 
-/** `images` of the row `owner` names, each with a cursor for its bytes. */
-function mintedImages(
-  images: unknown,
-  owner: string,
-  mint: (body: string) => string | undefined,
-): AgentStreamImage[] | undefined {
-  if (!Array.isArray(images)) return undefined
-  const minted: AgentStreamImage[] = []
-  for (const image of (images as readonly CodexImage[]).slice(0, AGENT_STREAM_TOOL_LIMITS.images)) {
-    const cursor = mint(codexCursorBody({ kind: "image", offset: 0, owner, part: image.part }))
-    if (cursor !== undefined) {
-      minted.push({ bytes: image.bytes, cursor, mimeType: capLine(image.mimeType) })
-    }
-  }
-  return minted.length === 0 ? undefined : minted
-}
-
-/** The owner a picture's cursor names its row by: a result by its call, a person's message by
- *  its row's id. */
-export function codexImageOwner(message: unknown): string | undefined {
-  const row = fields(message)
-  if (row?.["role"] === "toolResult" && typeof row["toolCallId"] === "string") {
-    return `r:${row["toolCallId"]}`
-  }
-  return row?.["role"] === "user" && typeof row["streamId"] === "string"
-    ? `u:${row["streamId"]}`
-    : undefined
+/** The pictures `images` of the row `message`, each listed by the row's key and its part. */
+function listedImages(images: unknown, message: unknown): AgentStreamHostImage[] | undefined {
+  const key = agentStreamKey(message)
+  if (!Array.isArray(images) || key === null) return undefined
+  return (images as readonly CodexImage[]).map((image) => ({
+    bytes: image.bytes,
+    locator: codexImageLocator(key, image.part),
+    mimeType: capLine(image.mimeType),
+  }))
 }
 
 /**
  * The table of kinds the session's publisher reads each row with (`describeTools`): each row
  * `codexRow` draws carries the facts it needs (`CodexCallFacts`, `CodexResultFacts`, a person's
- * message's `images`), so a row drawn again for a page reads as it read live. `mint` is the
- * publisher's `mintCursor`.
+ * message's `images`), so a row drawn again for a page reads as it read live.
  */
-export function codexToolDescriber(
-  mint: (body: string) => string | undefined,
-): AgentStreamToolDescriber {
-  return {
-    call: (call, message) =>
-      codexCallFields(call.name, call.arguments, fields(message)?.["tool"] as CodexCallFacts),
-    images: (message) => {
-      const owner = codexImageOwner(message)
-      return owner === undefined
-        ? undefined
-        : mintedImages(fields(message)?.["images"], owner, mint)
-    },
-    result: (message) => {
-      const facts = fields(message)?.["tool"] as CodexResultFacts | undefined
-      const owner = codexImageOwner(message)
-      const images = owner === undefined ? undefined : mintedImages(facts?.images, owner, mint)
-      return { ...codexResultFields(facts), ...(images && { images }) }
-    },
-  }
+export const codexToolDescriber: AgentStreamToolDescriber = {
+  call: (call, message) =>
+    codexCallFields(call.name, call.arguments, fields(message)?.["tool"] as CodexCallFacts),
+  images: (message) =>
+    fields(message)?.["role"] === "user"
+      ? listedImages(fields(message)?.["images"], message)
+      : undefined,
+  result: (message) => {
+    const facts = fields(message)?.["tool"] as CodexResultFacts | undefined
+    const images = listedImages(facts?.images, message)
+    return { ...codexResultFields(facts), ...(images && { images }) }
+  },
 }
