@@ -391,21 +391,29 @@ function tableControls(page: Page) {
   };
 }
 
-/** The issues table's rows' state: the refused move, one issue more and the fillers that run the
- *  table's box past the window. */
-const tableSeed: BlockSeed<{ readonly refused: string; readonly other: string }> = {
-  name: "foot-sweep issues table",
+/** The state of the rows that read a long list: the issues table's, the Board's, the
+ *  Conversation's and the moment's. The refused move, one issue more, the fillers that run the
+ *  table's box and the Board's Triage column past the window, and an issue whose Conversation the
+ *  forty messages run past it (`seedLongConversation`). Each row reads only its part; the four
+ *  seeds this one replaced made the same forty-odd issues three times over, which was most of the
+ *  file's seed time (INFRA-8839 B0's timing of each seed). */
+const listsSeed: BlockSeed<{
+  readonly conversation: string;
+  readonly other: string;
+  readonly refused: string;
+}> = {
+  name: "foot-sweep long lists",
   params: {},
   run: async () => {
     const refused = await seedRefusedMove();
     const other = await createIssue({ project: "CORE", title: "Ship the parser" });
     await seedFillers();
-    return { other: other.key, refused: refused.key };
+    return { conversation: await seedLongConversation(), other: other.key, refused: refused.key };
   },
 };
 
 /**
- * Opens the issues table `table` seeded (`tableSeed`) on a page of `browser` with the update
+ * Opens the issues table `table` seeded (`listsSeed`) on a page of `browser` with the update
  * banner shown, as the table's own foot row shows it: the page asks for the builds at its load.
  * Runs `read` on that page with the refused issue and the other one, and closes the page after.
  */
@@ -435,7 +443,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(tableSeed), async (page, refused) => {
+  await withTable(browser, await blockState(listsSeed), async (page, refused) => {
     const { select, toolbar, toStart } = tableControls(page);
     await readEverySize(page, "issues-table", ["banner"]);
     await toStart();
@@ -462,7 +470,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(tableSeed), async (page, refused, other) => {
+  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
     const { select, toolbar, toStart } = tableControls(page);
     await select(refused).check();
     await readEverySize(page, "issues-table", ["banner", "bar"]);
@@ -483,7 +491,7 @@ test("the floats leave the foot of the issues table clear with the selection bar
   blockState,
   browser,
 }) => {
-  await withTable(browser, await blockState(tableSeed), async (page, refused, other) => {
+  await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
     const { select, toolbar } = tableControls(page);
     await dismissBanner(page);
     await select(refused).check();
@@ -506,15 +514,7 @@ test("the floats leave the foot of the Board clear in every combination at seven
   blockState,
   browser,
 }) => {
-  const { refused } = await blockState({
-    name: "foot-sweep board",
-    params: {},
-    run: async () => {
-      const move = await seedRefusedMove();
-      await seedFillers();
-      return { refused: move.key };
-    },
-  });
+  const { refused } = await blockState(listsSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -797,20 +797,13 @@ async function seedLongConversation(): Promise<string> {
 // listed, and the document takes end room for it then. So with neither Pending changes nor the
 // banner shown, the page is read back at the start of its scroll (`expectNoEndRoom`), where
 // `Jump to latest` hides: at 360x640, read at the end, `main` held 317px of room for the button.
-// SLOW(>=2s): forty messages written one at a time, and four combinations of the floats at seven
-// sizes, each a settled reading at the end of every scroller.
+// SLOW(>=2s): four combinations of the floats at seven sizes, each a settled reading at the end of
+// every scroller.
 test("the floats leave the foot of an issue's Conversation clear in every combination at seven sizes @foot", async ({
   blockState,
   browser,
 }) => {
-  const { conversation, refused } = await blockState({
-    name: "foot-sweep conversation",
-    params: {},
-    run: async () => {
-      const move = await seedRefusedMove();
-      return { conversation: await seedLongConversation(), refused: move.key };
-    },
-  });
+  const { conversation, refused } = await blockState(listsSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1353,22 +1346,13 @@ async function expectStillWhenItGoes(
 // float has gone, and in two readings of the row's own, while the float shows and the moment it
 // has gone (`expectStillWhenItGoes` says why), and must not move. The builds are not routed, so the
 // update banner never shows and each reading brings the one float it reads.
-// SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
-// scroll to the real end until 500 ms after its float has gone, two of them through the chord's
-// one-second timeout.
+// SLOW(>=2s): at two sizes five readings, each from a scroll to the real end until 500 ms after
+// its float has gone, two of them through the chord's one-second timeout.
 test("a float that shows for a moment moves no content when it goes @foot", async ({
   blockState,
   browser,
 }) => {
-  const { conversation, refused } = await blockState({
-    name: "foot-sweep moment",
-    params: {},
-    run: async () => {
-      const move = await seedRefusedMove();
-      await seedFillers();
-      return { conversation: await seedLongConversation(), refused: move.key };
-    },
-  });
+  const { conversation, refused } = await blockState(listsSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
