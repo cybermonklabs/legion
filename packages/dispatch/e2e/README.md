@@ -943,7 +943,13 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
-The witness reads only the routes, test hooks and tables the server already has and adds no hook of its own, so it measures a build's server and web unchanged.
+The witness asks each process for nothing its own ticker does not do, so it measures a build's server and web unchanged: it calls the schema-recheck test hook on each process to run the pass that process's ticker runs, waits for a writer's replacement connection after a `4412`, `1006` or code-less close, and waits out the ticker's window instead only for a process of another build that lacks the hook.
+After the run settles it reads the room's verdict, has each process run one pass of its schema-admission re-check through `POST /api/v1/artifacts/_test/schema-recheck`, the pass the process's ticker runs every live window of the registry (15 s), and reads the verdict again.
+Before that second verdict it settles again, counting the quiet window only from after the last hook answered: a zero count can mean the ticker already revoked a socket, not that none is closing.
+Each writer whose pre-hook connection a re-check ended (the server's admission-revoked close `4412`, or the `1006` or code-less end a page too slow for that close frame reads) must have its replacement admitted and sent the initial state, or refused, before that settle can finish; after any other close, the page's own or another code of the server's, the settle waits for no replacement, and its quiet window alone covers what follows.
+A process of another build may lack that hook: Dispatch B running `DISPATCH_E2E_BINARY_B`, or every process of a run that lays this harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming another commit than the source).
+Such a process answers 404 (or 405 on a router without the dashboard's catch-all) and gets a whole live window and 2 s for its ticker; the record says that it waited that window, not that it observed a ticker pass (`recheckEachProcess`, `e2e/witness/settle.ts`).
+A process of this run's own build has the hook, so a 404 or 405 from it fails the run: its hook is missing or its test hooks are off.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
