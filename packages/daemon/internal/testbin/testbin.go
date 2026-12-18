@@ -1,4 +1,4 @@
-// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV). It
+// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV, GH). It
 // readies the fresh HOME a test runs Oh My Pi under (OMPHome) in a directory whose path Oh My Pi
 // can load from (OMPDir), with the profile and environment it runs with (WriteOMPProfile,
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
