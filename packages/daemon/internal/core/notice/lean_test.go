@@ -39,13 +39,14 @@ func runs() []run {
 	return out
 }
 
-// sequence draws a run from seed: a keep and a lag each of 0, a few ms or an hour, and 300 events
-// over four ids, three roles and the controller, whose times mostly rise and sometimes fall back,
-// Envoy's dead letters and take receipts among them.
+// sequence draws a run from seed: a keep and a lag each of 0, a few ms or an hour, a grain of 0, 1,
+// 2 or a minute, and 300 events over four ids, three roles and the controller, whose times mostly
+// rise and sometimes fall back, Envoy's dead letters and take receipts among them.
 func sequence(seed uint64) run {
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	keeps := []core.Time{0, 1, 5, 10, 3_600_000}
-	l := notice.Limits{Keep: keeps[rng.IntN(len(keeps))], Lag: keeps[rng.IntN(len(keeps))]}
+	grains := []core.Time{0, 1, 2, 60_000}
+	l := notice.Limits{Keep: keeps[rng.IntN(len(keeps))], Lag: keeps[rng.IntN(len(keeps))], Grain: grains[rng.IntN(len(grains))]}
 	ids := []string{"outbox/1", "outbox/2", "workflow/A/3", "table/4"}
 	targets := []notice.Target{notice.RoleTarget("legion-a-architect"), notice.RoleTarget("legion-b-architect"),
 		notice.RoleTarget("legion-a-tester"), notice.ControllerTarget}
@@ -146,6 +147,7 @@ func TestComparisonNamesTheField(t *testing.T) {
 		{"a raise is sent 1 ms late", `^State\.Notices\[\d+\]\.Sent$`},
 		{"a delivery names the next attempt", `^effects\[\d+\]\.Attempt$`},
 		{"a publish leaves no wait for its answer", `^State\.Notices\[\d+\]\.Awaiting$`},
+		{"the keep asked is not floored to the grain", `^effects\[\d+\]\.KeepFor$`},
 	} {
 		t.Run(c.fault, func(t *testing.T) {
 			i := slices.IndexFunc(plantedFaults(), func(f plantedFault) bool { return f.name == c.fault })
@@ -328,10 +330,28 @@ func plantedFaults() []plantedFault {
 			return next, effects
 		}},
 		{"the keep ends a millisecond late", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
-			return notice.Step(notice.Limits{Keep: l.Keep + 1, Lag: l.Lag}, s, e)
+			return notice.Step(notice.Limits{Keep: l.Keep + 1, Lag: l.Lag, Grain: l.Grain}, s, e)
 		}},
 		{"the bound is the keep alone", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
-			return notice.Step(notice.Limits{Keep: l.Keep}, s, e)
+			return notice.Step(notice.Limits{Keep: l.Keep, Grain: l.Grain}, s, e)
+		}},
+		{"the keep asked is not floored to the grain", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			next, effects := notice.Step(l, s, e)
+			effects = slices.Clone(effects)
+			for i, f := range effects {
+				if f.Kind != notice.Deliver && f.Kind != notice.Escalate {
+					continue
+				}
+				for _, x := range next.Notices {
+					if x.ID == f.ID {
+						effects[i].KeepFor = max(0, x.Sent+l.Keep-next.Now)
+					}
+				}
+			}
+			return next, effects
+		}},
+		{"a failure publishes again with under one grain left", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
+			return notice.Step(notice.Limits{Keep: l.Keep, Lag: l.Lag, Grain: min(l.Grain, 1)}, s, e)
 		}},
 		{"a publish leaves no wait for its answer", func(l notice.Limits, s notice.State, e notice.Event) (notice.State, []notice.Effect) {
 			next, effects := notice.Step(l, s, e)
