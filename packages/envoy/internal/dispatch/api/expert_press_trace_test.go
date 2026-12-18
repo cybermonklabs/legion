@@ -78,7 +78,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
 	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
-	// takes the count's generic plan (attachAskReadFields).
+	// takes the count's generic plan (attachAskReadFields). It counts those backlinks for the
+	// projects its caller reads, which it reads once, on the caller its route resolved
+	// (readerViewing): that read is required once and counted apart (withoutViewerResolve).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
@@ -184,6 +186,17 @@ func (c *statementCounter) sentAs(sql string) []sentStatement {
 	return sent
 }
 
+// sentSQL is the text of every statement c recorded, in the order each was sent.
+func (c *statementCounter) sentSQL() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sent := make([]string, len(c.sent))
+	for index, statement := range c.sent {
+		sent[index] = statement.sql
+	}
+	return sent
+}
+
 const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
@@ -202,6 +215,10 @@ type expertPressCase struct {
 	status             int
 	bearer             bool
 	treePath           string
+	// countsForViewer is a read that counts backlinks for the projects its caller reads, which it
+	// reads once (readerViewing): TestExpertPressStatementCounts requires that read once and
+	// counts it apart from the statements and the round trips it holds (withoutViewerResolve).
+	countsForViewer bool
 }
 
 func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
@@ -212,8 +229,8 @@ func expertPressCases(issueKey, askID, option string) (reads, writes []expertPre
 		answer["selected"] = []string{option}
 	}
 	reads = []expertPressCase{
-		{name: "cookie-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, treePath: "ask.question_tree"},
-		{name: "bearer-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, bearer: true, treePath: "ask.question_tree"},
+		{name: "cookie-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, treePath: "ask.question_tree", countsForViewer: true},
+		{name: "bearer-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, bearer: true, treePath: "ask.question_tree", countsForViewer: true},
 		{name: "cookie-get-comments", method: http.MethodGet, path: commentsPath, status: http.StatusOK, treePath: expertPressCommentsTree},
 	}
 	writes = []expertPressCase{
@@ -473,6 +490,12 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
+	}
+	// The one read of the caller's projects is required once, a statement of its own round trip,
+	// and counted apart (withoutViewerResolve).
+	if tc.countsForViewer && (rig.wantStatements != nil || rig.wantRoundTrips != nil) {
+		withoutViewerResolve(t, trace.statementCounter.sentSQL())
+		statements, roundTrips = statements-1, roundTrips-1
 	}
 	if rig.wantStatements != nil {
 		want, ok := rig.wantStatements[tc.name]

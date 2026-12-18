@@ -1459,6 +1459,7 @@ go_test(
         "lens_read_kinds_test.go",
         "lens_read_test.go",
         "lens_removed_item_block_test.go",
+        "lenses_private_project_test.go",
         "lenses_v2_test.go",
         "limits_test.go",
         "line_endings_test.go",

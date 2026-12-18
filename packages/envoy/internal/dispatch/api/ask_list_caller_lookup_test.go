@@ -13,9 +13,11 @@ import (
 // Each read of asks - the three lists, GET /api/v2/asks, GET /api/v2/issues/{key}/asks and GET
 // /api/v2/artifacts/{id}/asks, and the read of one ask, GET /api/v2/asks/{id} - looks its caller up
 // once a request: the route resolves the caller at its gate and reads the rows as that caller
-// (completeAsksV2), rather than resolve it a second time for the rows. The caller signs in with a
-// session cookie, as a person at the dashboard does, and its identity reads the session on the
-// pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
+// (completeAsksV2), rather than resolve it a second time for the rows or for the projects their
+// backlinks are counted for (readerViewing). Those projects are read once a request, a known
+// statement each read requires once and counts apart (withoutViewerResolve). The caller signs in
+// with a session cookie, as a person at the dashboard does, and its identity reads the session on
+// the pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
 // the round-trip tests of the issue read resolve their caller on the untraced pool instead
 // (tracedIssueReadOptions). A lookup is the statement that holds actorReadText. The document and
 // the ask are named by their whole ids, which the prefix layer resolves no caller for
@@ -70,6 +72,7 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", read.route, response.Code, response.Body.String())
 			}
+			trips = withoutViewerResolve(t, trips)
 			answer := decodeBody[struct {
 				Total int    `json:"total"`
 				ID    string `json:"id"`
