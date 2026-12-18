@@ -255,9 +255,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				continue
 			}
 			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
-			if snapshot != nil && result != nil {
-				result.ID, answer.Result = ciSnapshotResultID, ciSnapshotResultID
-			}
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
@@ -503,11 +500,6 @@ type ciSnapshotEvidence struct {
 	checks mergebot.SnapshotChecks
 }
 
-// ciSnapshotResultID is the id of a result derived from the snapshot, which names no check run.
-// It keeps ciResultIDPrefix, so the result reads as a derived one (derivedAtAnotherHead), and the
-// gate's read, whose body no route serves, carries it nowhere.
-const ciSnapshotResultID = ciResultIDPrefix + "snapshot"
-
 // ciSnapshotReads answers each of heads, in order, from evidence, for the runs names holds, and
 // reads no GitHub. A head at another commit than at is skipped: the gate reads the pass of a check
 // at the named commit alone (namedCommitStands). The head at at in evidence's repository, where
@@ -541,7 +533,9 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 // run that concluded failure, a running one a run that has not concluded, and a strictly
 // successful one a run that concluded success. A name the view holds in none of its lists, as a
 // neutral or skipped run, or no run at all, is unread: the view holds no conclusion that decides
-// it, so the gate fails it, as it fails a run that proves nothing.
+// it, so the gate fails it, as it fails a run that proves nothing. Its runs have no id, so the
+// result derived from one has the id ci-run:0 (ciAnswerOf), and only the equality check with its
+// answer's Result reads that id (derivedAtAnotherHead).
 func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
 	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
 	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
