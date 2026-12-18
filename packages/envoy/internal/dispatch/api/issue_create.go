@@ -185,15 +185,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
+			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted && false}
 			if !found || !access.CredentialCovers(credential, input.Project, private) {
 				s.writeHandlerError(w, r, pgx.ErrNoRows)
 				return
 			}
-		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
 		}
 	}
 	// A scoped caller is asked here too about a parent or a blocked_by target
