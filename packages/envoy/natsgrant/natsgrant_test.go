@@ -850,8 +850,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
-		// ClickHouse's NATS engine takes no inbox prefix (ClickHouse's comment), so it subscribes
-		// nats.go's default root, as the listener does.
+		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
+		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine

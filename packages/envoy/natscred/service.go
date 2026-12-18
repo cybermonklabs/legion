@@ -26,11 +26,11 @@ const ServiceUser = "service"
 // names which: StepDownUser the stepdown entry, ServiceUser the other.
 const StepDownUser = "stepdown"
 
-// ClickHouseUser is the CONNECT user ClickHouse's NATS reader presents beside its NATS user JWT as
-// the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER admits, a bearer as every
-// service's platform token is: a hub in config mode drops a user JWT a client sends in its CONNECT's
-// own field (nats-server server/client.go, processConnect), and the password reaches the auth
-// service.
+// ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
+// its NATS user JWT as the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER
+// admits, a bearer as every service's platform token is: a hub in config mode drops a user JWT a
+// client sends in its CONNECT's own field (nats-server server/client.go, processConnect), and the
+// password reaches the auth service.
 const ClickHouseUser = "clickhouse"
 
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection

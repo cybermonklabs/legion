@@ -9,9 +9,9 @@ import (
 )
 
 // ClickHouse's grant is exactly the info, pull and acknowledgements of its two durables, which are
-// the subjects its NATS table engine sends (the identity rig reads them from the servers' trace
-// logs), and the reply inboxes its client subscribes. An entry beyond this list, or one missing
-// from it, fails here.
+// the subjects its reader, Redpanda Connect, sends (the identity rig reads them from the servers'
+// trace logs), and the reply inboxes its client subscribes. An entry beyond this list, or one
+// missing from it, fails here.
 func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
@@ -25,6 +25,30 @@ func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 		},
 		Subscribe: []string{"_INBOX.>"},
 	}, natsgrant.ClickHouse())
+}
+
+// The listener that creates ClickHouse's notification durable at its start, under either grant a
+// stream owner holds (Listener, or WebhookListener beside the GitHub webhook), may send that
+// durable's info and its create, the two requests bus.Client.EnsureClickHouseDurable sends, and the
+// listener beside envoy-dispatch (Dispatch) may send neither, which is why its start asks nothing.
+func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.T) {
+	t.Parallel()
+	requests := []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":        natsgrant.Listener("example-hub"),
+		"WebhookListener": natsgrant.WebhookListener("example-webhook"),
+	} {
+		for _, request := range requests {
+			require.True(t, admits(grant.Publish, request) && !admits(grant.PublishDeny, request), "%s may not send %s", name, request)
+		}
+	}
+	dispatch := natsgrant.Dispatch("example-dispatch")
+	for _, request := range requests {
+		require.False(t, admits(dispatch.Publish, request) && !admits(dispatch.PublishDeny, request), "Dispatch may send %s", request)
+	}
 }
 
 // The consumer-age job's grant is exactly the info of ClickHouse's durable of each stream and that

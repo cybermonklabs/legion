@@ -2286,7 +2286,7 @@ func main() {
 	// consumers' calls, as its consumer-grant answer reads (ensureClickHouseDurable): not by the
 	// listener beside envoy-dispatch, an edge listener or a host's.
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	ensureClickHouseDurable(durableCtx, edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, delivery.grantRefused, client)
 	durableCancel()
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its

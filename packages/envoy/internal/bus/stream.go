@@ -302,9 +302,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// ClickHouseDurable is the stream's durable pull consumer ClickHouse's NATS table engine reads
-// (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
-// (ClickHouseDurableConfig). The engine reads only a durable that exists, and its grant creates
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
 // none, so the listener whose user holds the session consumers' calls creates it at its start when
 // it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"

@@ -842,29 +842,32 @@ a hub that never drops the killed broker's connection fails line 6.
 
 ## clickhouse-identity-rig.sh
 
-Runs check `c-broker-identity`: ClickHouse's NATS table engine reading its own
+Runs check `c-broker-identity`: the event store's reader, Redpanda Connect, reading ClickHouse's two
 durables through the identity the NATS auth service admits it by, the CONNECT user `clickhouse`
 and an issuer-signed NATS user JWT as its password, on a throwaway three-server cluster that keeps
 every client in the global account behind the auth callout (`calloutd`, the broker's decision
-code). The notification stream comes from `testnatsstream.Provision` and ClickHouse's durable from
-the listener's own create (`bus.Client.EnsureClickHouseDurable`). It checks that the readers read
-through a restart of each server before the reload, then counts in the store, once each and only
-once the durable's 60 s acknowledgement wait has passed since the last id, every message published
-across the restarts and a credential rotation (the named collection rewritten, `SYSTEM RELOAD
-CONFIG`, the NATS tables detached and attached), with two controls that must fail: a reload that
-recreates the durable, and a JWT left to expire. It shows that a pull from another identity's
-durable draws nothing, runs the negative control Verification writes (calloutd answering
-ClickHouse with the other identity's grant, `-clickhouse-grant`), and judges the subjects the
-engine sent, from the servers' trace logs, against `natsgrant.ClickHouse`. With
-`RIG_INBOX_INQUIRY=1` it also runs the inbox inquiry, no step of the check: the engine and
-Redpanda Connect take no inbox prefix, so their grant subscribes `_INBOX.>`.
+code), and writing into `events.bus` on a ClickHouse server. The notification stream comes from
+`testnatsstream.Provision` and ClickHouse's durable from the listener's own create
+(`bus.Client.EnsureClickHouseDurable`). It checks that the reader reads through each round of
+server restarts (`RIG_RESTART_ROUNDS`, `RIG_RESTART_SIGNAL`, `RIG_REFUSE_RECONNECT`), then counts
+in the store every message published across the restarts and a credential rotation (a restart of
+the reader with a new JWT, as a rotation restarts its Deployment), once the durable's 60 s
+acknowledgement wait has passed since the last id or disruption: none missing and none unread,
+with the raw table's second deliveries reported, and failed only with `RIG_COUNT_RAW=1` (R23 keeps
+one row per owner's id in the typed views). Two controls must fail: the durable recreated with
+deliver policy new while messages are published, which leaves some unread, and a JWT left to
+expire. It shows that a pull from another identity's durable draws nothing, runs the negative
+control Verification writes (calloutd answering ClickHouse with the other identity's grant,
+`-clickhouse-grant`), and judges the subjects the reader sent, from the servers' trace logs,
+against `natsgrant.ClickHouse`. With `RIG_INBOX_INQUIRY=1` it also runs the inbox inquiry, no step
+of the check: Redpanda Connect takes no inbox prefix, so its grant subscribes `_INBOX.>`.
 
 It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
-`config.d` once `$RIG_DIR/clickhouse/ready` exists) and stops at `$RIG_DIR/done`, so it runs as a
-build Job with ClickHouse beside it; `calloutd`, `clickhouserig` (`internal/testnats/cmd/`),
-`nats-server` and, for the inquiry's part B, `redpanda-connect` come from `RIG_*` variables. Each
-line is PASS, FAIL or UNKNOWN, and the last counts them. `clickhouse-identity-rig.test.sh` holds
-the store judge and the arguments to recorded files.
+`config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
+stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
+`clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+`clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
 

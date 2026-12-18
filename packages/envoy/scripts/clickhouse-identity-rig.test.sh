@@ -2,11 +2,12 @@
 # packages/envoy/scripts/clickhouse-identity-rig.test.sh
 #
 # Drives clickhouse-identity-rig.sh's judge over recorded publisher and store files, so it starts no
-# NATS server and no ClickHouse: a store that holds every message ClickHouse reads once, and none of
-# the messages it does not read, is a pass; one that lacks a message, holds one twice, or holds an
-# unread one is not, an empty store included; and a publisher that published no message ClickHouse
-# reads is UNKNOWN, since nothing was enumerated. Also checks that the rig refuses arguments it does
-# not take, and a run with no work directory before it starts anything.
+# NATS server and no ClickHouse: a store that holds every message the reader reads, and none of the
+# messages it does not read, is a pass, also when it holds one twice (R23: the typed views keep one
+# row per owner's id); one that lacks a message or holds an unread one is not, an empty store
+# included; with RIG_COUNT_RAW=1 a message held twice fails too; and a publisher that published no
+# message the reader reads is UNKNOWN, since nothing was enumerated. Also checks that the rig
+# refuses arguments it does not take, and a run with no work directory before it starts anything.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,17 +47,19 @@ printf 'c-000000\t1\nc-000001\t1\nc-000002\t1\n' >"$WORK/unread.tsv"
 : >"$WORK/empty.tsv"
 printf 'c-000002\tnotifications.agent.rig.ses_rig\tfalse\tENVOY_NOTIFICATIONS\t2\t2026-12-17T00:00:02Z\n' >"$WORK/unread-only.tsv"
 
-check_row "a store holding each read message once" 0 "PASS stored 2 of 2 once, missing 0, duplicated 0, unread stored 0" \
+check_row "a store holding each read message once" 0 "PASS stored 2 of 2, missing 0, unread stored 0, stored more than once 0" \
   "$RIG" judge "$WORK/published.tsv" "$WORK/once.tsv"
-check_row "a store lacking a message" 0 "FAIL stored 1 of 2 once, missing 1" \
+check_row "a store lacking a message" 0 "FAIL stored 1 of 2, missing 1" \
   "$RIG" judge "$WORK/published.tsv" "$WORK/missing.tsv"
-check_row "a store holding a message twice" 0 "FAIL stored 1 of 2 once, missing 0, duplicated 1" \
+check_row "a store holding a message twice, one row per id in the typed view" 0 "PASS stored 2 of 2, missing 0, unread stored 0, stored more than once 1" \
   "$RIG" judge "$WORK/published.tsv" "$WORK/twice.tsv"
-check_row "a store holding a message ClickHouse does not read" 0 "FAIL stored 2 of 2 once, missing 0, duplicated 0, unread stored 1" \
+check_row "a store holding a message twice, counted on raw rows" 0 "FAIL stored 2 of 2, missing 0, unread stored 0, stored more than once 1 [raw]" \
+  env RIG_COUNT_RAW=1 "$RIG" judge "$WORK/published.tsv" "$WORK/twice.tsv"
+check_row "a store holding a message the reader does not read" 0 "FAIL stored 2 of 2, missing 0, unread stored 1" \
   "$RIG" judge "$WORK/published.tsv" "$WORK/unread.tsv"
-check_row "an empty store" 0 "FAIL stored 0 of 2 once, missing 2" \
+check_row "an empty store" 0 "FAIL stored 0 of 2, missing 2" \
   "$RIG" judge "$WORK/published.tsv" "$WORK/empty.tsv"
-check_row "a publisher of no message ClickHouse reads" 0 "UNKNOWN published no message ClickHouse reads" \
+check_row "a publisher of no message the reader reads" 0 "UNKNOWN published no message the reader reads" \
   "$RIG" judge "$WORK/unread-only.tsv" "$WORK/once.tsv"
 check_row "judge with one file" 2 "usage: clickhouse-identity-rig.sh judge <published> <stored>" \
   "$RIG" judge "$WORK/published.tsv"

@@ -13,10 +13,10 @@
 // it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
 // for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. ClickHouse's NATS reader sends user "clickhouse" (natscred.ClickHouseUser) and, as the
-// password, a NATS user JWT that the issuer BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as
-// a service's platform token is; it is answered with natsgrant.ClickHouse (decideClickHouse). Every
-// other connection is refused.
+// connection. ClickHouse's NATS reader, Redpanda Connect, sends user "clickhouse"
+// (natscred.ClickHouseUser) and, as the password, a NATS user JWT that the issuer
+// BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform token is; it is
+// answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is refused.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.

@@ -1125,29 +1125,29 @@ func clickHouseDurables() []clickHouseDurable {
 	return []clickHouseDurable{{bus.Stream, bus.ClickHouseDurable}, {CIEventsStream, ClickHouseCIDurable}}
 }
 
-// ClickHouse is the grant of ClickHouse's NATS reader, admitted by its own credential
-// (BROKER_NATS_CLICKHOUSE_ISSUER) into the hub account every other client sits in
-// (BROKER_NATS_ACCOUNT): ClickHouse's NATS table engine binds an existing durable pull consumer by
-// its name and reads it. Publish, for each of its two durables (clickHouseDurables), in order: the
-// durable's info (CONSUMER.INFO), which the engine's client reads when it binds, its pull
-// (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>). It names each
-// durable whole, so it reads no other consumer of either stream, and holds no consumer create: a
-// create carries any filter subject in its body, so a holder could read every message of the
-// stream. The listener whose user holds the session consumers' calls creates the notification
+// ClickHouse is the grant of the event store's NATS reader, Redpanda Connect, admitted by
+// ClickHouse's own credential (BROKER_NATS_CLICKHOUSE_ISSUER) into the hub account every other
+// client sits in (BROKER_NATS_ACCOUNT): each of its nats_jetstream inputs binds an existing durable
+// pull consumer by its name (bind: true) and reads it. Publish, for each of its two durables
+// (clickHouseDurables), in order: the durable's info (CONSUMER.INFO), which the input reads when it
+// binds, its pull (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>). It
+// names each durable whole, so it reads no other consumer of either stream, and holds no consumer
+// create: a create carries any filter subject in its body, so a holder could read every message of
+// the stream. The listener whose user holds the session consumers' calls creates the notification
 // stream's durable at its start (bus.Client.EnsureClickHouseDurable); nothing creates the CI
 // stream's yet (CIEventsStream). It holds no stream info, no stored-message get (STREAM.MSG.GET),
 // no direct get (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API.
 //
-// Subscribe: every reply inbox (_INBOX.>), since the engine's client takes no inbox prefix of its
-// own (ClickHouse sets none on libnats). In an account other clients share, that subscription
-// receives every reply any client gets on nats.go's default prefix, as the listener's, Dispatch's
-// and the daemon's already do (ReplyRoot's comment): each message the stream keeps, the bucket
-// values those clients read, and an agent's transcript Dispatch replays; none of them carries a
-// credential, and the reader stores most of the notifications anyway. A client that may publish
-// under _INBOX. (a session's host user, SessionPattern) can put a message on the reader's reply
-// subject, which the reader would store as one its durable delivered. As every grant that holds a
-// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing; operatorReleased's comment says what that reaches. It has no deny list.
+// Subscribe: every reply inbox (_INBOX.>), since the reader takes no inbox prefix of its own
+// (Redpanda Connect's nats_jetstream input sets none on nats.go). In an account other clients
+// share, that subscription receives every reply any client gets on nats.go's default prefix, as the
+// listener's, Dispatch's and the daemon's already do (ReplyRoot's comment): each message the stream
+// keeps, the bucket values those clients read, and an agent's transcript Dispatch replays; none of
+// them carries a credential, and the reader stores most of the notifications anyway. A client that
+// may publish under _INBOX. (a session's host user, SessionPattern) can put a message on the
+// reader's reply subject, which the reader would store as one its durable delivered. As every grant
+// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. It has no deny list.
 func ClickHouse() Permissions {
 	var publish []string
 	for _, d := range clickHouseDurables() {

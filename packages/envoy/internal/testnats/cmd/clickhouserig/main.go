@@ -1,8 +1,8 @@
 // Command clickhouserig is the Go half of scripts/clickhouse-identity-rig.sh, which shows on a
-// throwaway NATS cluster and a ClickHouse server that ClickHouse's NATS table engine reads its own
-// durables through the identity the NATS auth service admits it by (natscallout's
-// decideClickHouse), across restarts and a credential rotation. Each subcommand does one step the
-// script names, and prints what it saw on stdout, one line per fact:
+// throwaway NATS cluster and a ClickHouse server that the event store's reader, Redpanda Connect,
+// reads ClickHouse's durables through the identity the NATS auth service admits it by
+// (natscallout's decideClickHouse), across restarts and a credential rotation. Each subcommand does
+// one step the script names, and prints what it saw on stdout, one line per fact:
 //
 //	keys     makes every key of the rig: the auth callout's three, ClickHouse's issuer and two user
 //	         keys, and the static users' seeds, and writes their public keys to keys.env
@@ -14,13 +14,13 @@
 //	setup    makes the notification stream (testnatsstream.Provision), ClickHouse's durable as the
 //	         listener makes it (bus.Client.EnsureClickHouseDurable), then the lane of the listener's
 //	         record of a refused message's end, and the CI stream with the durables no code here makes
-//	recreate deletes a durable and creates it again from the stream's first message
+//	recreate deletes a durable and creates it again, from the stream's first message or its next
 //	publish  publishes numbered messages until it is stopped, and writes the id of each one a
 //	         stream acknowledged
 //	nonce    a nonce published on a reply subject by the subscriber's peer, one published on the
 //	         same subject by another identity, and which of them the subscriber received
 //	pull     a pull from one durable as one identity, and the messages it drew
-//	subjects the subjects ClickHouse's own connections published and subscribed, read from the
+//	subjects the subjects the reader's own connections published and subscribed, read from the
 //	         servers' trace logs, judged against natsgrant.ClickHouse
 //
 // It is a test fixture, not a product, and lives under internal/testnats so nothing outside this
@@ -35,6 +35,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
@@ -509,17 +510,25 @@ func carries(subjects []string, filter string) bool {
 }
 
 // recreate deletes -durable of -stream and creates it again with ClickHouse's filters
-// (bus.ClickHouseFilters), from the stream's first message: what a reload that recreated the reader's
-// durable would do, which hands the reader every message the stream holds again.
+// (bus.ClickHouseFilters) and the deliver policy -deliver names: all, from the stream's first
+// message, which hands the reader every message the stream holds again; or new, from the next
+// message stored, which leaves every message the stream held unread: the count control that must
+// find messages missing.
 func recreate(args []string) error {
 	flags := flag.NewFlagSet("recreate", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
 	stream := flags.String("stream", bus.Stream, "the stream")
 	durable := flags.String("durable", bus.ClickHouseDurable, "the durable")
+	deliver := flags.String("deliver", "all", "the deliver policy of the new durable: all or new")
 	var auth authFlags
 	auth.register(flags, "")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	policies := map[string]nats.DeliverPolicy{"all": nats.DeliverAllPolicy, "new": nats.DeliverNewPolicy}
+	policy, ok := policies[*deliver]
+	if !ok {
+		return fmt.Errorf("-deliver %q: want all or new", *deliver)
 	}
 	nc, err := auth.connect(*urls, "rig-recreate", nil)
 	if err != nil {
@@ -533,11 +542,13 @@ func recreate(args []string) error {
 	if err := js.DeleteConsumer(*stream, *durable); err != nil {
 		return fmt.Errorf("delete %s: %w", *durable, err)
 	}
-	info, err := js.AddConsumer(*stream, durableConfig(*durable, bus.ClickHouseFilters()))
+	cfg := durableConfig(*durable, bus.ClickHouseFilters())
+	cfg.DeliverPolicy = policy
+	info, err := js.AddConsumer(*stream, cfg)
 	if err != nil {
 		return fmt.Errorf("create %s again: %w", *durable, err)
 	}
-	fmt.Printf("recreate: durable %s on %s created again, %d messages pending\n", info.Name, *stream, info.NumPending)
+	fmt.Printf("recreate: durable %s on %s created again, deliver %s, %d messages pending\n", info.Name, *stream, *deliver, info.NumPending)
 	return nil
 }
 
@@ -769,35 +780,54 @@ func normalized(subject string) string {
 	return subject
 }
 
-// subjects reads the servers' trace logs and prints every subject ClickHouse's own connections
-// published or subscribed, each once, normalized, and then its verdict against natsgrant.ClickHouse:
-// each subject as sent, published or subscribed, must be held by an entry of the grant's list for
-// its direction (bus.SubjectContains). A connection is ClickHouse's when its CONNECT names the C
-// client (libnats, "lang":"C") and the user clickhouse. A connection's id is the server's own and
-// starts again with each start of the server, which appends to the same log, so each log is read
-// apart, a start forgets every id, and a CONNECT of anyone else takes its id from ClickHouse. No
-// ClickHouse connection found is UNKNOWN.
+// subjects reads the servers' trace logs named as its arguments and prints judgeSubjects' lines for
+// the reader's connections: those whose CONNECT names the client language -lang, the user
+// clickhouse and, when -name-prefix is set, a connection name that starts with it.
 func subjects(args []string) error {
 	flags := flag.NewFlagSet("subjects", flag.ContinueOnError)
+	lang := flags.String("lang", "go", "the client language the reader's CONNECT names")
+	namePrefix := flags.String("name-prefix", "rp_clickhouse_", "the start of the reader's CONNECT name; empty takes any name")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	grant := natsgrant.ClickHouse()
-	published, subscribed := map[string]bool{}, map[string]bool{}
-	outside := map[string]bool{}
-	connects := 0
+	var logs []io.Reader
 	for _, path := range flags.Args() {
 		file, err := os.Open(path)
 		if err != nil {
 			return err
 		}
-		clickHouse := map[string]bool{}
-		scanner := bufio.NewScanner(file)
+		defer file.Close()
+		logs = append(logs, file)
+	}
+	lines, err := judgeSubjects(logs, *lang, *namePrefix)
+	for _, line := range lines {
+		fmt.Println(line)
+	}
+	return err
+}
+
+// judgeSubjects reads servers' trace logs and returns, as lines, every subject the reader's own
+// connections published or subscribed, each once, normalized, and then its verdict against
+// natsgrant.ClickHouse: each subject as sent, published or subscribed, must be held by an entry of
+// the grant's list for its direction (bus.SubjectContains). A connection is the reader's when its
+// CONNECT names the client language lang, the user clickhouse and, when namePrefix is not empty, a
+// name that starts with namePrefix, so the rig's own connections as clickhouse (its pulls) are not
+// the reader's. A connection's id is the server's own and starts again with each start of the
+// server, which appends to the same log, so each log is read apart, a start forgets every id, and
+// a CONNECT of anyone else takes its id from the reader. No reader connection found is UNKNOWN.
+func judgeSubjects(logs []io.Reader, lang, namePrefix string) ([]string, error) {
+	grant := natsgrant.ClickHouse()
+	published, subscribed := map[string]bool{}, map[string]bool{}
+	outside := map[string]bool{}
+	connects := 0
+	for _, log := range logs {
+		reader := map[string]bool{}
+		scanner := bufio.NewScanner(log)
 		scanner.Buffer(make([]byte, 1<<20), 1<<24)
 		for scanner.Scan() {
 			text := scanner.Text()
 			if strings.Contains(text, "Starting nats-server") {
-				clear(clickHouse)
+				clear(reader)
 				continue
 			}
 			match := traceLine.FindStringSubmatch(text)
@@ -806,14 +836,15 @@ func subjects(args []string) error {
 			}
 			cid, verb, rest := match[1], match[2], match[3]
 			if verb == "CONNECT" {
-				clickHouse[cid] = strings.Contains(rest, `"lang":"C"`) && strings.Contains(rest, `"user":"clickhouse"`)
-				if clickHouse[cid] {
+				reader[cid] = strings.Contains(rest, `"lang":"`+lang+`"`) && strings.Contains(rest, `"user":"clickhouse"`) &&
+					(namePrefix == "" || strings.Contains(rest, `"name":"`+namePrefix))
+				if reader[cid] {
 					connects++
 				}
 				continue
 			}
 			fields := strings.Fields(rest)
-			if !clickHouse[cid] || len(fields) == 0 {
+			if !reader[cid] || len(fields) == 0 {
 				continue
 			}
 			subject, allowed, seen := fields[0], grant.Publish, published
@@ -825,26 +856,22 @@ func subjects(args []string) error {
 				outside[verb+" "+subject] = true
 			}
 		}
-		file.Close()
 		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return nil, err
 		}
 	}
 	if connects == 0 {
-		fmt.Println("subjects: UNKNOWN: no ClickHouse connection found in the trace logs")
-		return nil
+		return []string{"subjects: UNKNOWN: no connection of the reader found in the trace logs"}, nil
 	}
-	fmt.Printf("subjects: %d CONNECTs of ClickHouse's reader\n", connects)
+	lines := []string{fmt.Sprintf("subjects: %d CONNECTs of the reader", connects)}
 	for _, subject := range slices.Sorted(maps.Keys(published)) {
-		fmt.Printf("subjects: PUB %s\n", subject)
+		lines = append(lines, "subjects: PUB "+subject)
 	}
 	for _, subject := range slices.Sorted(maps.Keys(subscribed)) {
-		fmt.Printf("subjects: SUB %s\n", subject)
+		lines = append(lines, "subjects: SUB "+subject)
 	}
 	if len(outside) > 0 {
-		fmt.Printf("subjects: FAIL outside natsgrant.ClickHouse: %s\n", strings.Join(slices.Sorted(maps.Keys(outside)), ", "))
-		return nil
+		return append(lines, "subjects: FAIL outside natsgrant.ClickHouse: "+strings.Join(slices.Sorted(maps.Keys(outside)), ", ")), nil
 	}
-	fmt.Println("subjects: PASS every subject ClickHouse published and subscribed is in natsgrant.ClickHouse")
-	return nil
+	return append(lines, "subjects: PASS every subject the reader published and subscribed is in natsgrant.ClickHouse"), nil
 }

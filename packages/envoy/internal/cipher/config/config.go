@@ -1092,11 +1092,12 @@ type Config struct {
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
 	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
-	// already admitted; to revoke, change it, then detach and attach ClickHouse's NATS tables, whose
-	// new connections the old key's JWT no longer admits. Any value but an account public key, or
-	// the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, refuses the start, naming the setting
-	// and never the value (ParseNATSClickHouseIssuer, natscallout Start); unset, no JWT is admitted.
-	// All unset, or
+	// already admitted: a connection, a leaked JWT's included, lasts until that JWT expires or until
+	// it connects again, as when the hub's servers restart in turn. To revoke, change the setting,
+	// then restart the reader's Deployment, whose new connections the old key's JWT no longer
+	// admits. Any value but an account public key, or the public key of
+	// BROKER_NATS_ISSUER_SEED_FILE's seed, refuses the start, naming the setting and never the value
+	// (ParseNATSClickHouseIssuer, natscallout Start); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
 	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the

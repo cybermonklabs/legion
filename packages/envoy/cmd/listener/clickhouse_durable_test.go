@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -23,30 +25,41 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 
 // Only a listener whose NATS user holds the session consumers' calls asks for ClickHouse's
 // durable: an edge listener, a host's and the listener beside envoy-dispatch, whose user holds
-// none of those calls (natsgrant.Dispatch, its consumer-grant answer no), make no create call; the
-// shared listener whose answer is yes makes one.
+// none of those calls (natsgrant.Dispatch, its consumer-grant answer a refusal), make no create
+// call and log nothing; the shared listener whose answer is yes makes one. A no that is no refusal,
+// a grant read that got no answer, makes no create call either, and is logged at WARN, since
+// nothing asks again until the next start.
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	granted := func(context.Context) bool { return true }
-	refused := func(context.Context) bool { return false }
+	no := func(context.Context) bool { return false }
+	isRefused := func() bool { return true }
+	notRefused := func() bool { return false }
 	for _, row := range []struct {
-		name  string
-		edge  *edgeGrant
-		host  bool
-		holds func(context.Context) bool
-		asked int
+		name    string
+		edge    *edgeGrant
+		host    bool
+		holds   func(context.Context) bool
+		refused func() bool
+		asked   int
+		warned  bool
 	}{
-		{"an edge listener", &edgeGrant{}, false, granted, 0},
-		{"a host's listener", nil, true, granted, 0},
-		{"the listener beside envoy-dispatch, whose user holds no consumer call", nil, false, refused, 0},
-		{"a shared listener whose user holds the consumer calls", nil, false, granted, 1},
+		{"an edge listener", &edgeGrant{}, false, granted, notRefused, 0, false},
+		{"a host's listener", nil, true, granted, notRefused, 0, false},
+		{"the listener beside envoy-dispatch, whose user holds no consumer call", nil, false, no, isRefused, 0, false},
+		{"a listener whose grant read got no answer", nil, false, no, notRefused, 0, true},
+		{"a shared listener whose user holds the consumer calls", nil, false, granted, notRefused, 1, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			var logs bytes.Buffer
 			creates := &countedCreates{}
-			asked := ensureClickHouseDurable(t.Context(), row.edge, row.host, row.holds, creates)
+			asked := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), row.edge, row.host, row.holds, row.refused, creates)
 			if creates.asked != row.asked || asked != (row.asked == 1) {
 				t.Fatalf("the start asked for the durable %d times (reported %t), want %d", creates.asked, asked, row.asked)
+			}
+			if warned := strings.Contains(logs.String(), "level=WARN"); warned != row.warned {
+				t.Fatalf("the start logged %q; want a WARN: %t", logs.String(), row.warned)
 			}
 		})
 	}
@@ -78,17 +91,21 @@ func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing
 	listener, listenerDelivery := start(listenerURL)
 	dispatch, dispatchDelivery := start(dispatchURL)
 
-	if ensureClickHouseDurable(ctx, nil, false, dispatchDelivery.holdsConsumerGrant, dispatch) {
+	var dispatchLogs bytes.Buffer
+	if ensureClickHouseDurable(ctx, slog.New(slog.NewTextHandler(&dispatchLogs, nil)), nil, false, dispatchDelivery.holdsConsumerGrant, dispatchDelivery.grantRefused, dispatch) {
 		t.Fatal("the listener beside envoy-dispatch asked for ClickHouse's durable")
 	}
 	if log := server.Log(); strings.Contains(log, bus.ClickHouseDurable) {
 		t.Fatalf("the server saw a request naming %s from the listener beside envoy-dispatch:\n%s", bus.ClickHouseDurable, log)
 	}
+	if strings.Contains(dispatchLogs.String(), "level=WARN") {
+		t.Fatalf("the listener beside envoy-dispatch warned of a grant it was refused, not one it could not read: %s", dispatchLogs.String())
+	}
 	if _, err := listener.JS().ConsumerInfo(bus.Stream, bus.ClickHouseDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the durable after the dispatch listener's start: %v, want none", err)
 	}
 
-	if !ensureClickHouseDurable(ctx, nil, false, listenerDelivery.holdsConsumerGrant, listener) {
+	if !ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, listenerDelivery.holdsConsumerGrant, listenerDelivery.grantRefused, listener) {
 		t.Fatal("the listener whose user holds the consumer calls did not ask for ClickHouse's durable")
 	}
 	info, err := listener.JS().ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
