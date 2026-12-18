@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -76,5 +77,30 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 				t.Errorf("the pull requests left out = %+v; want %+v", got.LeftOut, test.leftOut)
 			}
 		})
+	}
+}
+
+func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
+	t.Parallel()
+	group := mergebot.Group{LeftOut: []mergebot.LeftOut{
+		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "private-names", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
+		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
+	}}
+	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
+	data, err := json.Marshal(mergeBotGroupV2Of(group, viewer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		LeftOut []struct {
+			Head  string `json:"head"`
+			Check string `json:"check"`
+		} `json:"left_out"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.LeftOut) != 2 || decoded.LeftOut[0].Head != "head-10" || decoded.LeftOut[1].Head != "head-11" || decoded.LeftOut[0].Check != "" {
+		t.Fatalf("left_out = %+v, want both heads and redacted private check", decoded.LeftOut)
 	}
 }

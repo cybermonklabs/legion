@@ -135,6 +135,7 @@ var refusalClasses = []pmdoc.Refusal{
 	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
 	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
 	pmdoc.TypeRefusal[*ErrInvalidCICheck]("the write leaves a check block whose ci_check breaks a rule"),
+	pmdoc.TypeRefusal[*pageUpdateRefusal]("a page's document update inserts what the Proof schema never admits"),
 	pmdoc.SentinelRefusal(ErrDocSchema),
 	pmdoc.SentinelRefusal(ErrInvalidMarkdown),
 	pmdoc.SentinelRefusal(ErrDocNewerContent),
@@ -190,9 +191,12 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // rather than front matter, except that a closed front-matter block is front matter where the
 // text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
 // this build reads but cannot create yet where live holds one already, as an upload of the whole
-// document may, and is refused one live holds none of. A block id the text repeats is refused, as
-// parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
-// markdown shares.
+// document may, and is refused one live holds none of; it may set or change a `minutes` value, such
+// as a `size`, as every write may: before the raise that creates it, in the grammar of the
+// version-16 build that stored the `m` form or as the plain count of minutes (90), its first value
+// in a document included, and after it, only to a count within the bound. A block id the text
+// repeats is refused, as parseInput refuses it. Its tables' short rows are padded on budget, which
+// the write's other markdown shares.
 func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
@@ -368,6 +372,12 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 // (LEGION-479). It returns the tree as the transaction left it; whether the transaction changed the
 // document is the update ygo emits for it, or its absence.
 func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+}
+
+// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed the
+// transaction, doc's fragment and the tree edit changed.
+func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -378,12 +388,22 @@ func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*
 		if !edit(live) {
 			return nil
 		}
-		return pmdoc.Update(transaction, fragment, live)
+		return write(transaction, fragment, live)
 	}, origin)
 	if err != nil {
 		return nil, err
 	}
 	return live, nil
+}
+
+// writeJudged writes tree into fragment judged against tree itself (pmdoc.UpdateHolding), so it
+// refuses no element and no `minutes` value tree holds. Its caller holds tree to this: each element
+// and `minutes` value in it is one the document the write replaces holds already, or one judged
+// against that document (refuseUncreatable), and since then only block ids and marks changed.
+// Judged against the document as it stands instead, a sized block given a fresh id would read as
+// a block whose size the write sets, and be refused.
+func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
 }
 
 func renderTree(tree *pmdoc.Node) (string, error) {

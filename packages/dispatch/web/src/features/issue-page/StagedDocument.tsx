@@ -13,6 +13,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
+import { HOST_WRITES_ATTRIBUTE } from "../conversation/textarea-edit";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -167,6 +168,11 @@ export function StagedDocument({
  * says how a low row and a tall body are held). A scroll that reaches either end of the box stops
  * there, rather than going on to move the page.
  *
+ * A box an ask draws in the editor takes its host's write, not a native edit
+ * (`HOST_WRITES_ATTRIBUTE`): the row answers a move of the page's selection by putting the
+ * editor's caret back in its block (`node-caret.ts`'s `selectionIntoBlock`), and WebKit reports
+ * such a box's own native edit as one, which took the focus from the box.
+ *
  * The window's scroll anchoring passes over the box and everything in it: the box stands in an
  * element that takes no part in it (`overflow-anchor: none`, as the sidebar's in `app.tsx`). The
  * editor draws the names of the issues a document cites after the caret is in, so the words above
@@ -239,7 +245,7 @@ export function EditorBox({
         className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={box}
         {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
-        {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
+        {...{ [EDITOR_BOX_ATTRIBUTE]: "", [HOST_WRITES_ATTRIBUTE]: "" }}
       >
         {children}
       </div>

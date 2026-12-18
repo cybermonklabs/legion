@@ -1,0 +1,17 @@
+"""The tag each loader of //bazel/images loads its image under, the one place it is written.
+
+The loader's repo_tags and the env of each requires-docker test that starts the image both read
+IMAGE_TAGS, and with_tools_test refuses an env value that is a loader's tag when the test's images
+do not name that loader (bazel/sh/defs.bzl, docker_refusal): every requires-docker test of a job
+shares one Docker and its image store, so a test that started another target's image by its tag
+could pass on bytes that are in no input of its own. A tag is the one .github/ci-images.yaml gives
+the row whose digest MODULE.bazel's oci.pull of the same name fetches, which
+.github/scripts/check-ci-images.sh holds; it carries the first eight hex of the digest, so a move
+of the digest is a new tag and a new key.
+"""
+
+IMAGE_TAGS = {
+    "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
+    "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
+    "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-6f31c588",
+}
