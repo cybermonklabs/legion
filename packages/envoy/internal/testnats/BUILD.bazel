@@ -324,6 +324,18 @@ go_tagged_test(
     ],
 )
 
+# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # keep
 go_test_part(
     name = "testnats_plain_test",

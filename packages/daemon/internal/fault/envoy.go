@@ -24,6 +24,7 @@ const (
 	EnvoyRoleLookup         Op = "envoy_role_lookup"
 	EnvoyControllerProbe    Op = "envoy_controller_probe"
 	EnvoyBootRoleLookup     Op = "envoy_boot_role_lookup"
+	EnvoyMessageSend        Op = "envoy_message_send"
 )
 
 // EnvoyAnswer distinguishes successful answers that require different body
@@ -272,6 +273,16 @@ var envoyStatusRows = [...]ruleRow[int]{
 		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
 			return status >= 300 && status < 400
 		}, codeFrom: strconv.Itoa},
+	}},
+	// A direct message (notify's HTTPPublisher.Send). An outage (listenerwire.Outage, a 408 and a
+	// 429 among them) may clear for a later send; any other 4xx, such as the listener's 404, refuses
+	// that send again. An answer of neither kind is read as one a later send may outlast.
+	{EnvoyMessageSend, Architect, []rule[int]{
+		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
+		{input: "other 4xx refusal", class: Permanent, matches: func(status int) bool {
+			return status >= 400 && status < 500
+		}, codeFrom: strconv.Itoa},
+		{input: "other answer", class: Transient, codeFrom: strconv.Itoa},
 	}},
 }
 

@@ -68,9 +68,16 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		{"controller refusal body", fault.EnvoyControllerProbe, 404, holder, fault.EnvoyRoleRefusal, fault.Transient, "404"},
 		{"controller redirect", fault.EnvoyControllerProbe, 307, `{}`, fault.EnvoyRedirect, fault.Transient, "307"},
 		{"controller other refusal", fault.EnvoyControllerProbe, 500, `{}`, 0, fault.Transient, "unknown"},
+		{"message sent", fault.EnvoyMessageSend, 200, `{}`, fault.EnvoyWithBody, 0, ""},
+		{"message to no session", fault.EnvoyMessageSend, 404, `{"error":"no such session"}`, 0, fault.Permanent, "404"},
+		{"message forbidden", fault.EnvoyMessageSend, 403, `{}`, 0, fault.Permanent, "403"},
+		{"message listener fault", fault.EnvoyMessageSend, 500, `{}`, 0, fault.Transient, "500"},
 	}
 	for _, status := range []int{408, 429, 501, 502, 503, 504, 505} {
 		cases = append(cases, envoyCase{"lookup outage " + strconv.Itoa(status), fault.EnvoyRoleLookup, status, `{}`, 0, fault.Transient, strconv.Itoa(status)})
+	}
+	for _, status := range []int{408, 429, 502, 503, 504} {
+		cases = append(cases, envoyCase{"message outage " + strconv.Itoa(status), fault.EnvoyMessageSend, status, `{}`, 0, fault.Transient, strconv.Itoa(status)})
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
