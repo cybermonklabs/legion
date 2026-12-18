@@ -22,7 +22,7 @@ import (
 )
 
 // The case group merged-head-ci: Dispatch keeps the CI runs of each merged pull request's final
-// head in its table ci_merged_head_runs (INFRA-3663, W2-R1), from the listener's CI record of that
+// head in its table ci_merged_head_runs, from the listener's CI record of that
 // head, through the real listener's GitHub webhook route and the real envoy-dispatch's delivery
 // intake. Every GitHub delivery is posted to the listener, signed; every row of the table is read
 // with psql from Dispatch's own database. The group files no issue: its pull requests name none.
@@ -50,16 +50,15 @@ import (
 //     passes, and its terminal delivery is posted as GitHub sends a check run of a merged pull
 //     request's head: GitHub lists only open pull requests on a check run ("Pull requests that are
 //     open with a head_sha or head_branch that matches the check", GitHub's REST description of
-//     check-run.pull_requests; on cybermonklabs/legion the check runs of merged #10019's head list
-//     none, those of open #10024's head list #10024), so pull_requests is empty and the check
-//     suite's head_branch is #a's branch. The listener writes such a delivery onto every record it
-//     holds of that commit (INFRA-3663 W2-L, cistore's RecordHeld), which re-arms #a's record and
-//     settles it, and the settlement moves acme-lint's row to the rerun's success
+//     check-run.pull_requests), so pull_requests is empty and the check suite's head_branch is #a's
+//     branch. The listener writes such a delivery onto every record it holds of that commit
+//     (cistore's RecordHeld), which re-arms #a's record and settles it, and the settlement, which
+//     names H, moves acme-lint's row to the rerun's success, written by that settlement
 //     (row-moves-to-rerun).
 //   - unheld-commit: the same delivery at H3, a commit no pull request of the run heads, with the
 //     branch merged-head/c: the listener makes no record there (no-record-at-the-commit), since a
-//     record keyed by no pull request could never settle on a pull request's subject, and it
-//     settles nothing (no-settlement).
+//     record keyed by no pull request could never settle on a pull request's subject, and no
+//     settlement names H3 (no-settlement).
 //   - restart: Dispatch is stopped and started again on its database: every row reads as before
 //     (rows-survive-restart).
 //   - record-expired: the record of #a at H leaves the bucket at its age limit

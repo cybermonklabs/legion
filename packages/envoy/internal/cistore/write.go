@@ -103,12 +103,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
-			if fromLeader {
-				return kv.GetFromLeader(ctx, key)
-			}
-			return kv.Get(key)
-		})
+		// The read runs on kvCall's goroutine, which a rewatch abandons unanswered, so it takes
+		// this attempt's choice of reader by value rather than reading fromLeader as a later
+		// attempt moves it.
+		read := kv.Get
+		if fromLeader {
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
+		}
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
 		var rev uint64
 		switch {
 		case err == nil:
