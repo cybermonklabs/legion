@@ -210,6 +210,7 @@ func coverageResumeCases() []coverageResumeCase {
 		{"fork briefing newest off the chain", []string{"Q", "A", "SEND"}},
 		{"fork briefing last in the file", []string{"Q", "A", "SEND"}},
 		{"fork briefing after an explicit checkpoint", []string{"Q", "A", "SEND"}},
+		{"uuid written again", []string{"Q", "A", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -380,6 +381,14 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		// Q, A, LOST, REPAIRED.
 		checkpoint["leafUuid"], checkpoint["explicit"] = ids["A"], true
 		rows = []map[string]any{q, a, lost, repaired, checkpoint, fork("REPAIRED", 9000)}
+	case "uuid written again":
+		// A is written twice, at 9 s and then at 100 ms as the file's last line, with LOST, at 5 s,
+		// below it between them. Claude Code's loader ranks each line it reads, so A's first line is
+		// the newest row, A is the last row too, and the resume goes from A. A loader that ranked only
+		// the last line of each uuid would find LOST the newest row, take it in the pass below A, and
+		// resume Q, A, LOST.
+		a["timestamp"] = stamp(9000)
+		rows = []map[string]any{q, a, lost, row("A", "Q", "assistant", 100)}
 	case "unreadable time off the chain":
 		tie := row("TIE", "A", "assistant", 0)
 		tie["timestamp"] = "not-a-time"

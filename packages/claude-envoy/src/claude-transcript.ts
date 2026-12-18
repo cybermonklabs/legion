@@ -132,11 +132,11 @@ interface JsonlIndex<Row> extends FileVersion {
 }
 
 /**
- * Where Claude Code 2.1.310 and 2.1.311 resume, as far as a transcript's `last-prompt` rows say,
- * read in file order as their loaders read it (`processEntry` inside `GMt` in 2.1.310 and `RAt`
- * in 2.1.311): Claude Code writes such a row with the session's metadata, and the Legion bridge's
- * repair writes one, labelled as Legion's, where Claude Code's own would resume before the rows it
- * restored; the loader reads both alike.
+ * What Claude Code 2.1.310 and 2.1.311 keep of a transcript as their loaders read it in file order
+ * (`processEntry` inside `GMt` in 2.1.310 and `RAt` in 2.1.311) to choose where a resume starts:
+ * its last and newest rows, and what its `last-prompt` rows say. Claude Code writes such a row with
+ * the session's metadata, and the Legion bridge's repair writes one, labelled as Legion's, where
+ * Claude Code's own would resume before the rows it restored; the loader reads both alike.
  */
 interface Checkpoint {
   /** A `last-prompt` row with a `leafUuid` field, a null one included, has been read. */
@@ -150,6 +150,24 @@ interface Checkpoint {
   /** The last `last-prompt` row that names a row or is explicit is an explicit one naming none,
    *  and no row of the timeline came after it. */
   readonly withdrawn: boolean
+  /** The last row of the timeline read, other than a `fork_briefing` attachment (`po` in
+   *  2.1.311). */
+  readonly last: string | undefined
+  /** Of those rows, each as read, so each line a uuid was written on, the first whose `timestamp`,
+   *  a string other than "", ranks highest as text (`go`); `newestStamp` is that timestamp. */
+  readonly newest: string | undefined
+  readonly newestStamp: string
+}
+
+/** What Claude Code's loader keeps of a transcript before it reads a line. */
+const UNREAD: Checkpoint = {
+  explicit: false,
+  last: undefined,
+  leaf: undefined,
+  newest: undefined,
+  newestStamp: "",
+  read: false,
+  withdrawn: false,
 }
 
 /** A fold of each line `describe` reads into what the index keeps beside its rows (`refreshIndex`):
@@ -492,7 +510,7 @@ interface NativeRow extends RowRange {
   /** The row's own time, absent where it has none (`claudeTimelineRow`). */
   readonly time: number | undefined
   /** The row's `timestamp` where its line holds a string there, which Claude Code's passes for the
-   *  newest row rank as text (`resumedLeaf`). */
+   *  newest row rank as text (`readCheckpoint`, `newestDescendant`). */
   readonly stamp?: string
   /** The row is a `fork_briefing` attachment, which Claude Code's loader takes for neither the last
    *  nor the newest row, nor for a row that ends an explicit `last-prompt` row's hold. */
@@ -803,43 +821,43 @@ function describeNativeRow(
 }
 
 /** Reads one line into the checkpoint (`Checkpoint`) as Claude Code's loader does: a row of the
- *  timeline other than a `fork_briefing` attachment ends an explicit row's hold, and a
- *  compaction's boundary drops the checkpoint; a `last-prompt` row naming a row makes it the
- *  checkpoint, and an explicit one naming none drops it and holds until such a row comes. */
+ *  timeline other than a `fork_briefing` attachment is the last row, the newest where its timestamp
+ *  ranks above every one before it, and ends an explicit row's hold, and a compaction's boundary
+ *  drops the checkpoint; a `last-prompt` row naming a row makes it the checkpoint, and an explicit
+ *  one naming none drops it and holds until such a row comes. */
 function readCheckpoint(
   checkpoint: Checkpoint | undefined,
   data: JsonObject,
   row: NativeRow | undefined,
 ): Checkpoint | undefined {
+  const kept = checkpoint ?? UNREAD
   if (row !== undefined) {
-    if (row.compact === true) {
-      return { explicit: false, leaf: undefined, read: checkpoint?.read === true, withdrawn: false }
-    }
     if (row.forkBriefing === true) return checkpoint
-    return checkpoint?.explicit === true || checkpoint?.withdrawn === true
-      ? { ...checkpoint, explicit: false, withdrawn: false }
-      : checkpoint
+    return {
+      ...kept,
+      explicit: false,
+      last: row.uuid,
+      ...(row.compact === true && { leaf: undefined }),
+      ...(row.stamp !== undefined &&
+        row.stamp > kept.newestStamp && { newest: row.uuid, newestStamp: row.stamp }),
+      withdrawn: false,
+    }
   }
   if (data["type"] !== "last-prompt" || !Object.hasOwn(data, "leafUuid")) return checkpoint
   const { explicit, leafUuid } = data
   if (typeof leafUuid === "string" && leafUuid !== "") {
     return {
-      explicit:
-        explicit === true || (checkpoint?.explicit === true && checkpoint.leaf === leafUuid),
+      ...kept,
+      explicit: explicit === true || (kept.explicit && kept.leaf === leafUuid),
       leaf: leafUuid,
       read: true,
       withdrawn: false,
     }
   }
   if (leafUuid === null && explicit === true) {
-    return { explicit: false, leaf: undefined, read: true, withdrawn: true }
+    return { ...kept, explicit: false, leaf: undefined, read: true, withdrawn: true }
   }
-  return {
-    explicit: checkpoint?.explicit === true,
-    leaf: checkpoint?.leaf,
-    read: true,
-    withdrawn: checkpoint?.withdrawn === true,
-  }
+  return { ...kept, read: true }
 }
 
 /** Whether parent links from `from` reach the row `to`. */
@@ -889,24 +907,6 @@ function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): 
   return newest
 }
 
-/** The rows Claude Code's loader keeps as the file's last and newest (`po` and `go` in 2.1.311's
- *  `processEntry`), each other than a `fork_briefing` attachment: the last in the file, and the one
- *  whose `timestamp`, a string other than "", ranks highest as text, the earlier in the file of two
- *  that rank alike. */
-function lastAndNewest(rows: ReadonlyMap<string, NativeRow>): {
-  readonly last: NativeRow | undefined
-  readonly newest: NativeRow | undefined
-} {
-  let last: NativeRow | undefined
-  let newest: NativeRow | undefined
-  for (const row of rows.values()) {
-    if (row.forkBriefing === true) continue
-    if (last === undefined || row.start > last.start) last = row
-    if (row.stamp !== undefined && row.stamp > (newest?.stamp ?? "")) newest = row
-  }
-  return { last, newest }
-}
-
 /** `from`, or the nearest row above it by parent links, that is a user or assistant row. */
 function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): NativeRow | undefined {
   const seen = new Set<string>()
@@ -929,7 +929,8 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
  * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
  *   row is another, the newest row whose parent links reach the last row (`newestDescendant`);
- *   neither the last nor the newest row is a `fork_briefing` attachment (`lastAndNewest`);
+ *   neither the last nor the newest row is a `fork_briefing` attachment, and the newest is ranked
+ *   over each line read, a uuid written again among them (`Checkpoint`'s `last` and `newest`);
  * - from there, the nearest user or assistant row (`nearestTurn`), or none where that row has no
  *   time that parses: Claude Code then finds no conversation to resume, and exits.
  * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
@@ -947,7 +948,7 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  */
 function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
   const { checkpoint, rows } = native
-  const { last, newest } = lastAndNewest(rows)
+  const last = checkpoint?.last === undefined ? undefined : rows.get(checkpoint.last)
   if (last === undefined || checkpoint?.withdrawn === true) return undefined
   const named = checkpoint?.leaf === undefined ? undefined : rows.get(checkpoint.leaf)
   let from: NativeRow
@@ -958,7 +959,9 @@ function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
         : named
   } else {
     from =
-      checkpoint?.read !== true && newest !== undefined && newest.uuid !== last.uuid
+      checkpoint?.read !== true &&
+      checkpoint?.newest !== undefined &&
+      checkpoint.newest !== last.uuid
         ? newestDescendant(rows, last)
         : last
   }

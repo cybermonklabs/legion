@@ -519,12 +519,13 @@ const (
 // last-prompt row's leafUuid is moved on to the file's last main row where that row's parents
 // reach it, unless the last-prompt row is explicit and no main row follows it. With no last-prompt
 // row, the file's last main row is moved on to the row newestReaching finds, where the newest main
-// row is another one: the main row whose timestamp, a string other than "", ranks highest, the
-// first in the file of two that rank alike. Then the leaf is the nearest user or assistant row at
-// or above that. Where the last last-prompt row is explicit and names no row, and no main row
-// follows it, Claude Code resumes no earlier row (resumesEmpty); where the row it would resume from
-// has no time that parses, it exits (resumeExits). The leaf is "" in both, and where the climb
-// finds no user or assistant row, which leaves a repair to name the leaf itself.
+// row is another one: of the main rows, each as read, so each line a uuid was written on, the one
+// whose timestamp, a string other than "", ranks highest, the first in the file of two that rank
+// alike. Then the leaf is the nearest user or assistant row at or above that. Where the last
+// last-prompt row is explicit and names no row, and no main row follows it, Claude Code resumes no
+// earlier row (resumesEmpty); where the row it would resume from has no time that parses, it exits
+// (resumeExits). The leaf is "" in both, and where the climb finds no user or assistant row, which
+// leaves a repair to name the leaf itself.
 //
 // Both passes for the newest row rank timestamps as Claude Code does, as strings, and not as times:
 // a row takes part only where its timestamp is a JSON string, and string order ranks it, so "…05Z"

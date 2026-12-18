@@ -870,6 +870,77 @@
       "chain": ["question", "answer"]
     },
     {
+      "name": "no last-prompt row and a fork_briefing attachment last in the file: it is not the last row, so from the row before it",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "attachment",
+          "uuid": "fork",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:09.000Z",
+          "attachment": { "type": "fork_briefing", "text": "the fork's briefing" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "an explicit last-prompt row and a fork_briefing attachment after it: the attachment does not end its hold, so from its row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "answer", "explicit": true },
+        {
+          "type": "attachment",
+          "uuid": "fork",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.000Z",
+          "attachment": { "type": "fork_briefing", "text": "the fork's briefing" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
       "name": "a parent with no time on the chain: the walk takes it, with no step past it",
       "measured_on": ["2.1.310", "2.1.311"],
       "rows": [
