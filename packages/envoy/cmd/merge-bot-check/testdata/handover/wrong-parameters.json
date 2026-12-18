@@ -78,41 +78,42 @@
       }
     ]
   },
+  "setup_wrote_ci_yaml": true,
   "pull_requests": [
     {
       "number": 1,
       "part": "setup",
       "head": "commit-2",
       "node_id": "PR_1",
-      "merged_at": "2026-12-18T08:33:42.909400311Z"
+      "merged_at": "2026-12-18T09:01:53.39621848Z"
     },
     {
       "number": 2,
       "part": "queued",
       "head": "commit-6",
       "node_id": "PR_2",
-      "merged_at": "2026-12-18T08:33:42.920987659Z"
+      "merged_at": "2026-12-18T09:01:53.430724346Z"
     },
     {
       "number": 3,
       "part": "plain",
       "head": "commit-8",
       "node_id": "PR_3",
-      "merged_at": "2026-12-18T08:33:42.922183152Z"
+      "merged_at": "2026-12-18T09:01:53.440325328Z"
     },
     {
       "number": 4,
       "part": "queued",
       "head": "commit-10",
       "node_id": "PR_4",
-      "merged_at": "2026-12-18T08:33:42.920987659Z"
+      "merged_at": "2026-12-18T09:01:53.430724346Z"
     },
     {
       "number": 5,
       "part": "plain",
       "head": "commit-12",
       "node_id": "PR_5",
-      "merged_at": "2026-12-18T08:33:42.922489914Z"
+      "merged_at": "2026-12-18T09:01:53.441140934Z"
     },
     {
       "number": 6,
@@ -126,26 +127,26 @@
       "part": "layer",
       "head": "commit-16",
       "node_id": "PR_7",
-      "merged_at": "2026-12-18T08:33:42.92432414Z"
+      "merged_at": "2026-12-18T09:01:53.443530183Z"
     },
     {
       "number": 8,
       "part": "layer",
       "head": "commit-18",
       "node_id": "PR_8",
-      "merged_at": "2026-12-18T08:33:42.924328165Z"
+      "merged_at": "2026-12-18T09:01:53.443536686Z"
     },
     {
       "number": 9,
       "part": "after",
       "head": "commit-20",
       "node_id": "PR_9",
-      "merged_at": "2026-12-18T08:33:42.954097722Z"
+      "merged_at": "2026-12-18T09:01:53.457188319Z"
     }
   ],
   "steps": [
     {
-      "at": "2026-12-18T08:33:42.898014699Z",
+      "at": "2026-12-18T09:01:53.379656597Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -153,7 +154,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.898234806Z",
+      "at": "2026-12-18T09:01:53.379981365Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -161,7 +162,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.898418572Z",
+      "at": "2026-12-18T09:01:53.380335796Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -169,7 +170,15 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.898591329Z",
+      "at": "2026-12-18T09:01:53.380574136Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/contents/.github/workflows/ci.yaml?ref=main",
+      "status": 404
+    },
+    {
+      "at": "2026-12-18T09:01:53.380739283Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -177,7 +186,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.898890977Z",
+      "at": "2026-12-18T09:01:53.381200102Z",
       "kind": "call",
       "token": "ruleset",
       "method": "PUT",
@@ -235,7 +244,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.898987931Z",
+      "at": "2026-12-18T09:01:53.381525818Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -243,7 +252,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.899022849Z",
+      "at": "2026-12-18T09:01:53.381673502Z",
       "kind": "ruleset",
       "rules": [
         {
@@ -295,7 +304,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.899097774Z",
+      "at": "2026-12-18T09:01:53.381956234Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -303,7 +312,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.899183449Z",
+      "at": "2026-12-18T09:01:53.382203913Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -311,31 +320,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.899274623Z",
-      "kind": "call",
-      "token": "app",
-      "method": "GET",
-      "path": "/repos/acme/spike/git/trees/tree-0?recursive=1",
-      "status": 200
-    },
-    {
-      "at": "2026-12-18T08:33:42.89937356Z",
-      "kind": "call",
-      "token": "app",
-      "method": "GET",
-      "path": "/repos/acme/spike/git/ref/heads/main",
-      "status": 200
-    },
-    {
-      "at": "2026-12-18T08:33:42.899451497Z",
-      "kind": "call",
-      "token": "app",
-      "method": "GET",
-      "path": "/repos/acme/spike/git/commits/main-0",
-      "status": 200
-    },
-    {
-      "at": "2026-12-18T08:33:42.899615329Z",
+      "at": "2026-12-18T09:01:53.382493192Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -343,7 +328,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.899877045Z",
+      "at": "2026-12-18T09:01:53.382841021Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -351,7 +336,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.901232335Z",
+      "at": "2026-12-18T09:01:53.383056239Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -359,7 +344,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.90143765Z",
+      "at": "2026-12-18T09:01:53.383205473Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -367,13 +352,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/setup",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/setup",
         "title": "test: handover setup"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.901519546Z",
+      "at": "2026-12-18T09:01:53.383477684Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -381,7 +366,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.901639702Z",
+      "at": "2026-12-18T09:01:53.383743492Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -389,7 +374,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.901751236Z",
+      "at": "2026-12-18T09:01:53.384226839Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -398,13 +383,13 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.90175821Z",
+      "at": "2026-12-18T09:01:53.384270901Z",
       "kind": "enter",
       "number": 1,
       "by": "app"
     },
     {
-      "at": "2026-12-18T08:33:42.901829762Z",
+      "at": "2026-12-18T09:01:53.384502084Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -413,7 +398,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.90184643Z",
+      "at": "2026-12-18T09:01:53.384531275Z",
       "kind": "queue",
       "queue": [
         {
@@ -422,7 +407,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.901896439Z",
+      "at": "2026-12-18T09:01:53.384655782Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -430,7 +415,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.903725533Z",
+      "at": "2026-12-18T09:01:53.38592405Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -439,7 +424,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.903761271Z",
+      "at": "2026-12-18T09:01:53.385963097Z",
       "kind": "queue",
       "queue": [
         {
@@ -449,7 +434,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.903853341Z",
+      "at": "2026-12-18T09:01:53.38602806Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -457,7 +442,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.9052181Z",
+      "at": "2026-12-18T09:01:53.387630918Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -466,7 +451,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.905261846Z",
+      "at": "2026-12-18T09:01:53.387669286Z",
       "kind": "queue",
       "queue": [
         {
@@ -476,7 +461,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.905383834Z",
+      "at": "2026-12-18T09:01:53.387847293Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -484,7 +469,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.906734242Z",
+      "at": "2026-12-18T09:01:53.389306932Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -493,7 +478,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.906761484Z",
+      "at": "2026-12-18T09:01:53.389344958Z",
       "kind": "queue",
       "queue": [
         {
@@ -503,7 +488,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.906850181Z",
+      "at": "2026-12-18T09:01:53.38962898Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -511,7 +496,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.908077936Z",
+      "at": "2026-12-18T09:01:53.393357046Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -520,7 +505,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.908093688Z",
+      "at": "2026-12-18T09:01:53.393398843Z",
       "kind": "queue",
       "queue": [
         {
@@ -530,7 +515,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.908170909Z",
+      "at": "2026-12-18T09:01:53.393526227Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -538,7 +523,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909437408Z",
+      "at": "2026-12-18T09:01:53.396371099Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -547,11 +532,11 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909452556Z",
+      "at": "2026-12-18T09:01:53.396405708Z",
       "kind": "queue"
     },
     {
-      "at": "2026-12-18T08:33:42.909518749Z",
+      "at": "2026-12-18T09:01:53.396648246Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -559,11 +544,19 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909527822Z",
+      "at": "2026-12-18T09:01:53.396985899Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/contents/.github/workflows/ci.yaml?ref=main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:53.39701928Z",
       "kind": "measure"
     },
     {
-      "at": "2026-12-18T08:33:42.909599153Z",
+      "at": "2026-12-18T09:01:53.39713487Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -571,7 +564,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909651225Z",
+      "at": "2026-12-18T09:01:53.397197427Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -579,7 +572,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.90971676Z",
+      "at": "2026-12-18T09:01:53.397293078Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -587,7 +580,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909730496Z",
+      "at": "2026-12-18T09:01:53.397309499Z",
       "kind": "workflows",
       "files": {
         ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
@@ -596,7 +589,7 @@
       "sha": "group-4"
     },
     {
-      "at": "2026-12-18T08:33:42.909792999Z",
+      "at": "2026-12-18T09:01:53.397382599Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -604,7 +597,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909840961Z",
+      "at": "2026-12-18T09:01:53.397439697Z",
       "kind": "capture",
       "rules": [
         {
@@ -656,7 +649,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.909888945Z",
+      "at": "2026-12-18T09:01:53.397494856Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -664,7 +657,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.909945648Z",
+      "at": "2026-12-18T09:01:53.397590715Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -672,7 +665,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.91001264Z",
+      "at": "2026-12-18T09:01:53.397699843Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -680,7 +673,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910077376Z",
+      "at": "2026-12-18T09:01:53.397806143Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -688,7 +681,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910137532Z",
+      "at": "2026-12-18T09:01:53.397901226Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -696,7 +689,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910202305Z",
+      "at": "2026-12-18T09:01:53.397999598Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -704,13 +697,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/queued-1",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/queued-1",
         "title": "test: handover queued-1"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910256151Z",
+      "at": "2026-12-18T09:01:53.398084626Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -718,7 +711,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910314785Z",
+      "at": "2026-12-18T09:01:53.398172863Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -726,7 +719,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910366789Z",
+      "at": "2026-12-18T09:01:53.403653928Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -734,7 +727,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910430621Z",
+      "at": "2026-12-18T09:01:53.40565404Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -742,7 +735,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910491216Z",
+      "at": "2026-12-18T09:01:53.406357821Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -750,7 +743,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910583982Z",
+      "at": "2026-12-18T09:01:53.406525717Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -758,7 +751,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910645722Z",
+      "at": "2026-12-18T09:01:53.406751253Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -766,13 +759,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/plain-2",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/plain-2",
         "title": "test: handover plain-2"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910700491Z",
+      "at": "2026-12-18T09:01:53.406936519Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -780,7 +773,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910754236Z",
+      "at": "2026-12-18T09:01:53.407036844Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -788,7 +781,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910801846Z",
+      "at": "2026-12-18T09:01:53.407402484Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -796,7 +789,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.910882586Z",
+      "at": "2026-12-18T09:01:53.407565442Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -804,7 +797,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910939486Z",
+      "at": "2026-12-18T09:01:53.407667225Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -812,7 +805,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.910998761Z",
+      "at": "2026-12-18T09:01:53.407756399Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -820,7 +813,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911056109Z",
+      "at": "2026-12-18T09:01:53.407971749Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -828,13 +821,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/queued-3",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/queued-3",
         "title": "test: handover queued-3"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.91111014Z",
+      "at": "2026-12-18T09:01:53.408039466Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -842,7 +835,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911157176Z",
+      "at": "2026-12-18T09:01:53.408108578Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -850,7 +843,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911205963Z",
+      "at": "2026-12-18T09:01:53.408189999Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -858,7 +851,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911260229Z",
+      "at": "2026-12-18T09:01:53.408295287Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -866,7 +859,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911314453Z",
+      "at": "2026-12-18T09:01:53.408355111Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -874,7 +867,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911380226Z",
+      "at": "2026-12-18T09:01:53.40840947Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -882,7 +875,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911435534Z",
+      "at": "2026-12-18T09:01:53.408487347Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -890,13 +883,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/plain-4",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/plain-4",
         "title": "test: handover plain-4"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.91148464Z",
+      "at": "2026-12-18T09:01:53.408559079Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -904,7 +897,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.91156826Z",
+      "at": "2026-12-18T09:01:53.408636083Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -912,7 +905,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911623955Z",
+      "at": "2026-12-18T09:01:53.408687691Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -920,7 +913,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911688196Z",
+      "at": "2026-12-18T09:01:53.408754727Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -928,7 +921,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.91174282Z",
+      "at": "2026-12-18T09:01:53.408813814Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -936,7 +929,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.91179692Z",
+      "at": "2026-12-18T09:01:53.408870398Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -944,7 +937,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911854889Z",
+      "at": "2026-12-18T09:01:53.408925538Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -952,13 +945,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/stopped-5",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/stopped-5",
         "title": "test: handover stopped-5"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.911903988Z",
+      "at": "2026-12-18T09:01:53.40897928Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -966,7 +959,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.911950111Z",
+      "at": "2026-12-18T09:01:53.409031591Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -974,7 +967,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912003632Z",
+      "at": "2026-12-18T09:01:53.409109134Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -982,7 +975,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912074581Z",
+      "at": "2026-12-18T09:01:53.409221017Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -990,7 +983,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912129669Z",
+      "at": "2026-12-18T09:01:53.409330907Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -998,7 +991,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912182606Z",
+      "at": "2026-12-18T09:01:53.409428888Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1006,7 +999,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912235743Z",
+      "at": "2026-12-18T09:01:53.409538538Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1014,13 +1007,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/layer-6",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/layer-6",
         "title": "test: handover layer-6"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912291415Z",
+      "at": "2026-12-18T09:01:53.409669971Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1028,7 +1021,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912339569Z",
+      "at": "2026-12-18T09:01:53.409779769Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1036,7 +1029,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.91239496Z",
+      "at": "2026-12-18T09:01:53.409902014Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1044,7 +1037,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912445548Z",
+      "at": "2026-12-18T09:01:53.410072209Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1052,7 +1045,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912533265Z",
+      "at": "2026-12-18T09:01:53.410178391Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1060,21 +1053,21 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912613653Z",
+      "at": "2026-12-18T09:01:53.41033043Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/pulls",
       "body": {
-        "base": "merge-bot-handover-e44ae251f5f4defc/layer-6",
+        "base": "merge-bot-handover-e0cfc9f6eb2cf538/layer-6",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/layer-7",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/layer-7",
         "title": "test: handover layer-7"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912665075Z",
+      "at": "2026-12-18T09:01:53.410475763Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1082,7 +1075,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912725712Z",
+      "at": "2026-12-18T09:01:53.410788764Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1093,7 +1086,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912772806Z",
+      "at": "2026-12-18T09:01:53.410933032Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1101,7 +1094,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912818964Z",
+      "at": "2026-12-18T09:01:53.411055366Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1109,7 +1102,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.912877271Z",
+      "at": "2026-12-18T09:01:53.411324084Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1117,7 +1110,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.912945254Z",
+      "at": "2026-12-18T09:01:53.411493238Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1125,7 +1118,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.913004891Z",
+      "at": "2026-12-18T09:01:53.411634697Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1133,7 +1126,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.913063313Z",
+      "at": "2026-12-18T09:01:53.411775651Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1141,13 +1134,13 @@
       "body": {
         "base": "main",
         "body": "A pull request of the merge bot's handover run.",
-        "head": "merge-bot-handover-e44ae251f5f4defc/after-8",
+        "head": "merge-bot-handover-e0cfc9f6eb2cf538/after-8",
         "title": "test: handover after-8"
       },
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.913113082Z",
+      "at": "2026-12-18T09:01:53.411885421Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1155,7 +1148,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913189009Z",
+      "at": "2026-12-18T09:01:53.412036222Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1163,7 +1156,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913357315Z",
+      "at": "2026-12-18T09:01:53.412346141Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1171,7 +1164,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.91342812Z",
+      "at": "2026-12-18T09:01:53.412586939Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1179,7 +1172,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913487702Z",
+      "at": "2026-12-18T09:01:53.414267457Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1187,7 +1180,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913568129Z",
+      "at": "2026-12-18T09:01:53.41444723Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1195,7 +1188,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.91363595Z",
+      "at": "2026-12-18T09:01:53.414536468Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1203,7 +1196,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913693984Z",
+      "at": "2026-12-18T09:01:53.414648329Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1211,7 +1204,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913753214Z",
+      "at": "2026-12-18T09:01:53.414720305Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1219,7 +1212,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913825851Z",
+      "at": "2026-12-18T09:01:53.414812423Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1228,13 +1221,13 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913831059Z",
+      "at": "2026-12-18T09:01:53.414819455Z",
       "kind": "enter",
       "number": 2,
       "by": "app"
     },
     {
-      "at": "2026-12-18T08:33:42.913895291Z",
+      "at": "2026-12-18T09:01:53.414881099Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1243,17 +1236,17 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913899776Z",
+      "at": "2026-12-18T09:01:53.414887044Z",
       "kind": "enter",
       "number": 4,
       "by": "app"
     },
     {
-      "at": "2026-12-18T08:33:42.913900295Z",
+      "at": "2026-12-18T09:01:53.4148874Z",
       "kind": "pause"
     },
     {
-      "at": "2026-12-18T08:33:42.913973699Z",
+      "at": "2026-12-18T09:01:53.415025384Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1262,7 +1255,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.913987559Z",
+      "at": "2026-12-18T09:01:53.415041355Z",
       "kind": "queue",
       "queue": [
         {
@@ -1274,7 +1267,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.915813947Z",
+      "at": "2026-12-18T09:01:53.417722258Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1283,7 +1276,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.915846856Z",
+      "at": "2026-12-18T09:01:53.417798011Z",
       "kind": "queue",
       "queue": [
         {
@@ -1297,7 +1290,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.91713949Z",
+      "at": "2026-12-18T09:01:53.419224637Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1306,7 +1299,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.917161288Z",
+      "at": "2026-12-18T09:01:53.419252297Z",
       "kind": "queue",
       "queue": [
         {
@@ -1320,7 +1313,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.918504523Z",
+      "at": "2026-12-18T09:01:53.425948013Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1329,7 +1322,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.918527243Z",
+      "at": "2026-12-18T09:01:53.425975992Z",
       "kind": "queue",
       "queue": [
         {
@@ -1343,7 +1336,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.919792825Z",
+      "at": "2026-12-18T09:01:53.429175163Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1352,7 +1345,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.919810878Z",
+      "at": "2026-12-18T09:01:53.429204077Z",
       "kind": "queue",
       "queue": [
         {
@@ -1366,7 +1359,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.921048891Z",
+      "at": "2026-12-18T09:01:53.430791029Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1375,11 +1368,11 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921060294Z",
+      "at": "2026-12-18T09:01:53.430869815Z",
       "kind": "queue"
     },
     {
-      "at": "2026-12-18T08:33:42.921126714Z",
+      "at": "2026-12-18T09:01:53.431152876Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1387,7 +1380,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921210218Z",
+      "at": "2026-12-18T09:01:53.431284061Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1395,7 +1388,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921344888Z",
+      "at": "2026-12-18T09:01:53.431401922Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1403,12 +1396,12 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921365245Z",
+      "at": "2026-12-18T09:01:53.431423361Z",
       "kind": "open",
       "open": [3, 5, 6, 7, 8, 9]
     },
     {
-      "at": "2026-12-18T08:33:42.921420483Z",
+      "at": "2026-12-18T09:01:53.431506001Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1416,7 +1409,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921477348Z",
+      "at": "2026-12-18T09:01:53.431618931Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1424,7 +1417,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921568794Z",
+      "at": "2026-12-18T09:01:53.431728726Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1432,7 +1425,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921591115Z",
+      "at": "2026-12-18T09:01:53.431756089Z",
       "kind": "workflows",
       "files": {
         ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
@@ -1441,7 +1434,7 @@
       "sha": "group-24"
     },
     {
-      "at": "2026-12-18T08:33:42.921660845Z",
+      "at": "2026-12-18T09:01:53.431852317Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -1450,11 +1443,11 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921667996Z",
+      "at": "2026-12-18T09:01:53.431871626Z",
       "kind": "queue"
     },
     {
-      "at": "2026-12-18T08:33:42.921809997Z",
+      "at": "2026-12-18T09:01:53.432075402Z",
       "kind": "call",
       "token": "ruleset",
       "method": "PUT",
@@ -1504,7 +1497,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921871117Z",
+      "at": "2026-12-18T09:01:53.432167068Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -1512,7 +1505,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.921905462Z",
+      "at": "2026-12-18T09:01:53.432206316Z",
       "kind": "ruleset",
       "rules": [
         {
@@ -1556,7 +1549,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.921973187Z",
+      "at": "2026-12-18T09:01:53.432275469Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1564,7 +1557,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922030541Z",
+      "at": "2026-12-18T09:01:53.432340302Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1572,18 +1565,18 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922034608Z",
+      "at": "2026-12-18T09:01:53.432345315Z",
       "kind": "main",
       "sha": "group-24"
     },
     {
-      "at": "2026-12-18T08:33:42.922125998Z",
+      "at": "2026-12-18T09:01:53.440138725Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.922034842Z",
+        "completed_at": "2026-12-18T09:01:53.432345722Z",
         "conclusion": "success",
         "head_sha": "commit-8",
         "name": "merge-bot",
@@ -1596,7 +1589,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.92221088Z",
+      "at": "2026-12-18T09:01:53.440406053Z",
       "kind": "call",
       "token": "app",
       "method": "PUT",
@@ -1608,7 +1601,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922277388Z",
+      "at": "2026-12-18T09:01:53.440591542Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1616,7 +1609,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922330773Z",
+      "at": "2026-12-18T09:01:53.440750634Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1624,18 +1617,18 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922335412Z",
+      "at": "2026-12-18T09:01:53.440813388Z",
       "kind": "main",
       "sha": "squash-27"
     },
     {
-      "at": "2026-12-18T08:33:42.922424345Z",
+      "at": "2026-12-18T09:01:53.440990076Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.922335505Z",
+        "completed_at": "2026-12-18T09:01:53.440813785Z",
         "conclusion": "success",
         "head_sha": "commit-12",
         "name": "merge-bot",
@@ -1648,7 +1641,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.92251202Z",
+      "at": "2026-12-18T09:01:53.441174127Z",
       "kind": "call",
       "token": "app",
       "method": "PUT",
@@ -1660,7 +1653,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922605522Z",
+      "at": "2026-12-18T09:01:53.441283638Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1668,7 +1661,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922662217Z",
+      "at": "2026-12-18T09:01:53.441379655Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1676,18 +1669,18 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922667452Z",
+      "at": "2026-12-18T09:01:53.441429912Z",
       "kind": "main",
       "sha": "squash-30"
     },
     {
-      "at": "2026-12-18T08:33:42.922763094Z",
+      "at": "2026-12-18T09:01:53.441536589Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.922667599Z",
+        "completed_at": "2026-12-18T09:01:53.441430209Z",
         "conclusion": "success",
         "head_sha": "commit-14",
         "name": "merge-bot",
@@ -1700,7 +1693,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.922823759Z",
+      "at": "2026-12-18T09:01:53.441686371Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1708,7 +1701,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.9228744Z",
+      "at": "2026-12-18T09:01:53.441788328Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1716,18 +1709,18 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.922878427Z",
+      "at": "2026-12-18T09:01:53.441831922Z",
       "kind": "main",
       "sha": "squash-30"
     },
     {
-      "at": "2026-12-18T08:33:42.922940299Z",
+      "at": "2026-12-18T09:01:53.441915966Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.922878948Z",
+        "completed_at": "2026-12-18T09:01:53.441832448Z",
         "conclusion": "success",
         "head_sha": "commit-16",
         "name": "merge-bot",
@@ -1740,13 +1733,13 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.923006968Z",
+      "at": "2026-12-18T09:01:53.442036517Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.922945959Z",
+        "completed_at": "2026-12-18T09:01:53.441958123Z",
         "conclusion": "success",
         "head_sha": "commit-18",
         "name": "merge-bot",
@@ -1759,7 +1752,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.923127391Z",
+      "at": "2026-12-18T09:01:53.442146328Z",
       "kind": "call",
       "token": "app",
       "method": "PUT",
@@ -1771,7 +1764,7 @@
       "status": 202
     },
     {
-      "at": "2026-12-18T08:33:42.92313529Z",
+      "at": "2026-12-18T09:01:53.442215726Z",
       "kind": "merge-async",
       "number": 8,
       "uuid": "request-34",
@@ -1779,7 +1772,7 @@
       "layers": [7, 8]
     },
     {
-      "at": "2026-12-18T08:33:42.923180994Z",
+      "at": "2026-12-18T09:01:53.442306246Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1787,7 +1780,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.92318505Z",
+      "at": "2026-12-18T09:01:53.442314312Z",
       "kind": "merge-async",
       "number": 8,
       "uuid": "request-34",
@@ -1795,7 +1788,7 @@
       "layers": [7, 8]
     },
     {
-      "at": "2026-12-18T08:33:42.924354471Z",
+      "at": "2026-12-18T09:01:53.443595265Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1803,7 +1796,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.924361307Z",
+      "at": "2026-12-18T09:01:53.44360793Z",
       "kind": "merge-async",
       "number": 8,
       "uuid": "request-34",
@@ -1811,7 +1804,7 @@
       "layers": [7, 8]
     },
     {
-      "at": "2026-12-18T08:33:42.924434831Z",
+      "at": "2026-12-18T09:01:53.443672832Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1819,7 +1812,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.930860407Z",
+      "at": "2026-12-18T09:01:53.445614065Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1827,7 +1820,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.931180419Z",
+      "at": "2026-12-18T09:01:53.445962583Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1835,13 +1828,13 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.931449837Z",
+      "at": "2026-12-18T09:01:53.446213791Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
       "path": "/repos/acme/spike/check-runs",
       "body": {
-        "completed_at": "2026-12-18T08:33:42.931195887Z",
+        "completed_at": "2026-12-18T09:01:53.445980453Z",
         "conclusion": "failure",
         "head_sha": "commit-14",
         "name": "merge-bot",
@@ -1854,7 +1847,7 @@
       "status": 201
     },
     {
-      "at": "2026-12-18T08:33:42.931610551Z",
+      "at": "2026-12-18T09:01:53.446366722Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1862,7 +1855,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.931737813Z",
+      "at": "2026-12-18T09:01:53.446534712Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1870,7 +1863,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.931887726Z",
+      "at": "2026-12-18T09:01:53.446812537Z",
       "kind": "call",
       "token": "agent",
       "method": "PUT",
@@ -1882,7 +1875,7 @@
       "status": 405
     },
     {
-      "at": "2026-12-18T08:33:42.932033271Z",
+      "at": "2026-12-18T09:01:53.446989908Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1890,12 +1883,12 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.932053215Z",
+      "at": "2026-12-18T09:01:53.447013939Z",
       "kind": "open",
       "open": [6, 9]
     },
     {
-      "at": "2026-12-18T08:33:42.932148925Z",
+      "at": "2026-12-18T09:01:53.447141536Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1903,7 +1896,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.932253947Z",
+      "at": "2026-12-18T09:01:53.447367608Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1911,7 +1904,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.932431055Z",
+      "at": "2026-12-18T09:01:53.447526362Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -1919,7 +1912,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.932474678Z",
+      "at": "2026-12-18T09:01:53.447590613Z",
       "kind": "workflows",
       "files": {
         ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
@@ -1928,7 +1921,7 @@
       "sha": "squash-38"
     },
     {
-      "at": "2026-12-18T08:33:42.93281994Z",
+      "at": "2026-12-18T09:01:53.447916243Z",
       "kind": "call",
       "token": "ruleset",
       "method": "PUT",
@@ -1986,7 +1979,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.932945326Z",
+      "at": "2026-12-18T09:01:53.448039128Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -1994,7 +1987,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.933008851Z",
+      "at": "2026-12-18T09:01:53.448103689Z",
       "kind": "ruleset",
       "rules": [
         {
@@ -2046,7 +2039,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.933136423Z",
+      "at": "2026-12-18T09:01:53.448203558Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2055,13 +2048,13 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.933144972Z",
+      "at": "2026-12-18T09:01:53.448250348Z",
       "kind": "enter",
       "number": 9,
       "by": "app"
     },
     {
-      "at": "2026-12-18T08:33:42.933296279Z",
+      "at": "2026-12-18T09:01:53.448373174Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2070,7 +2063,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.93332176Z",
+      "at": "2026-12-18T09:01:53.448423081Z",
       "kind": "queue",
       "queue": [
         {
@@ -2079,7 +2072,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.933424991Z",
+      "at": "2026-12-18T09:01:53.448499891Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2087,7 +2080,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.935160963Z",
+      "at": "2026-12-18T09:01:53.44979539Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2096,7 +2089,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.935193353Z",
+      "at": "2026-12-18T09:01:53.449821955Z",
       "kind": "queue",
       "queue": [
         {
@@ -2106,7 +2099,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.935307819Z",
+      "at": "2026-12-18T09:01:53.449898526Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2114,7 +2107,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.93963708Z",
+      "at": "2026-12-18T09:01:53.451317242Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2123,7 +2116,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.939681957Z",
+      "at": "2026-12-18T09:01:53.451471443Z",
       "kind": "queue",
       "queue": [
         {
@@ -2133,7 +2126,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.939836727Z",
+      "at": "2026-12-18T09:01:53.451613643Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2141,7 +2134,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.946950734Z",
+      "at": "2026-12-18T09:01:53.453213Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2150,7 +2143,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.947004232Z",
+      "at": "2026-12-18T09:01:53.453269361Z",
       "kind": "queue",
       "queue": [
         {
@@ -2160,7 +2153,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.947183439Z",
+      "at": "2026-12-18T09:01:53.453374334Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2168,7 +2161,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.948656577Z",
+      "at": "2026-12-18T09:01:53.45580422Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2177,7 +2170,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.948687545Z",
+      "at": "2026-12-18T09:01:53.455830594Z",
       "kind": "queue",
       "queue": [
         {
@@ -2187,7 +2180,7 @@
       ]
     },
     {
-      "at": "2026-12-18T08:33:42.948799562Z",
+      "at": "2026-12-18T09:01:53.455932062Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2195,7 +2188,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.954208139Z",
+      "at": "2026-12-18T09:01:53.457229614Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2204,11 +2197,11 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.95453861Z",
+      "at": "2026-12-18T09:01:53.458630777Z",
       "kind": "queue"
     },
     {
-      "at": "2026-12-18T08:33:42.955042462Z",
+      "at": "2026-12-18T09:01:53.458853955Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2216,7 +2209,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.95530986Z",
+      "at": "2026-12-18T09:01:53.458988653Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2224,7 +2217,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.955529174Z",
+      "at": "2026-12-18T09:01:53.459084227Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2232,7 +2225,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.955828479Z",
+      "at": "2026-12-18T09:01:53.470345748Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2240,7 +2233,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.955915959Z",
+      "at": "2026-12-18T09:01:53.470428399Z",
       "kind": "workflows",
       "files": {
         ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
@@ -2249,7 +2242,7 @@
       "sha": "group-41"
     },
     {
-      "at": "2026-12-18T08:33:42.956154731Z",
+      "at": "2026-12-18T09:01:53.471089886Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2257,7 +2250,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.956452898Z",
+      "at": "2026-12-18T09:01:53.471303942Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2265,7 +2258,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.956708727Z",
+      "at": "2026-12-18T09:01:53.471472728Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2273,7 +2266,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.956940704Z",
+      "at": "2026-12-18T09:01:53.471654202Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2281,7 +2274,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.957163767Z",
+      "at": "2026-12-18T09:01:53.472141245Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2289,7 +2282,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.957384746Z",
+      "at": "2026-12-18T09:01:53.472294583Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2297,7 +2290,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.957579403Z",
+      "at": "2026-12-18T09:01:53.472628462Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2305,7 +2298,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.957799235Z",
+      "at": "2026-12-18T09:01:53.472712872Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2313,7 +2306,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.957969075Z",
+      "at": "2026-12-18T09:01:53.472800036Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2321,7 +2314,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.958193242Z",
+      "at": "2026-12-18T09:01:53.472907847Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2329,7 +2322,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.958706804Z",
+      "at": "2026-12-18T09:01:53.473023203Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2337,7 +2330,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959008224Z",
+      "at": "2026-12-18T09:01:53.473117283Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2345,7 +2338,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959234171Z",
+      "at": "2026-12-18T09:01:53.473210593Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2353,7 +2346,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959346437Z",
+      "at": "2026-12-18T09:01:53.473297229Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2361,7 +2354,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959453339Z",
+      "at": "2026-12-18T09:01:53.473390018Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2369,7 +2362,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959577621Z",
+      "at": "2026-12-18T09:01:53.473466996Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2377,7 +2370,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959684444Z",
+      "at": "2026-12-18T09:01:53.473584471Z",
       "kind": "call",
       "token": "app",
       "method": "GET",
@@ -2385,11 +2378,11 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959695955Z",
+      "at": "2026-12-18T09:01:53.473596652Z",
       "kind": "end"
     },
     {
-      "at": "2026-12-18T08:33:42.959797542Z",
+      "at": "2026-12-18T09:01:53.473702394Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -2397,7 +2390,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.959982379Z",
+      "at": "2026-12-18T09:01:53.473874064Z",
       "kind": "call",
       "token": "app",
       "method": "POST",
@@ -2406,7 +2399,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.960315662Z",
+      "at": "2026-12-18T09:01:53.474104873Z",
       "kind": "call",
       "token": "ruleset",
       "method": "PUT",
@@ -2464,7 +2457,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.960400997Z",
+      "at": "2026-12-18T09:01:53.474185779Z",
       "kind": "call",
       "token": "ruleset",
       "method": "GET",
@@ -2472,7 +2465,7 @@
       "status": 200
     },
     {
-      "at": "2026-12-18T08:33:42.960443096Z",
+      "at": "2026-12-18T09:01:53.474224799Z",
       "kind": "ruleset",
       "rules": [
         {

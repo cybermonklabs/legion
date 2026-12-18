@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -80,6 +81,11 @@ type handoverStandIn struct {
 	redirected    int
 	// broken, when set, answers each read of a path it holds with an error.
 	broken func(path string) bool
+	// workflowWrites counts the trees written that change a workflow file.
+	workflowWrites int
+	// ciAnswer, when set, changes the answer of the nth read of main's ci.yaml; ciReads counts them.
+	ciAnswer func(read int, file map[string]any)
+	ciReads  int
 }
 
 type standInPull struct {
@@ -380,6 +386,17 @@ func (s *handoverStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, map[string]any{"object": map[string]any{"sha": s.main}})
 		case strings.HasPrefix(path, "/git/commits/"):
 			answer(http.StatusOK, map[string]any{"tree": map[string]any{"sha": s.commits[strings.TrimPrefix(path, "/git/commits/")]}})
+		case path == "/contents/"+handoverCIPath:
+			content, ok := s.trees[s.commits[s.main]][handoverCIPath]
+			if r.URL.Query().Get("ref") != "main" || !ok {
+				answer(http.StatusNotFound, map[string]any{"message": "Not Found"})
+				return
+			}
+			file := map[string]any{"type": "file", "path": handoverCIPath, "sha": gitBlobSHA(content), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))}
+			if s.ciReads++; s.ciAnswer != nil {
+				s.ciAnswer(s.ciReads, file)
+			}
+			answer(http.StatusOK, file)
 		case strings.HasPrefix(path, "/git/trees/"):
 			entries := []any{}
 			for p, content := range s.trees[strings.TrimPrefix(path, "/git/trees/")] {
@@ -388,6 +405,11 @@ func (s *handoverStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, map[string]any{"truncated": false, "tree": entries})
 		case path == "/git/trees":
 			files, changed := maps.Clone(s.trees[body["base_tree"].(string)]), map[string]*string{}
+			if slices.ContainsFunc(body["tree"].([]any), func(entry any) bool {
+				return strings.HasPrefix(entry.(map[string]any)["path"].(string), ".github/workflows/")
+			}) {
+				s.workflowWrites++
+			}
 			for _, entry := range body["tree"].([]any) {
 				entry := entry.(map[string]any)
 				p := entry["path"].(string)
@@ -808,6 +830,62 @@ func TestHandoverUnreadableIsUnknown(t *testing.T) {
 			}
 			if checks, _ := requiredChecks(s.rulesNow(t)); !sameChecks(checks, requiredBeforeCutover) || !hasRule(s.rulesNow(t), ruleMergeQueue) {
 				t.Errorf("the run left the rules %+v", s.rulesNow(t))
+			}
+		})
+	}
+}
+
+// Setup confirms main's ci.yaml before any write: with none, it writes the mirror and reads it back;
+// with the mirror, it writes no workflow; another text, or a file it cannot read, is UNKNOWN, and
+// nothing is written.
+// Not parallel: runHandoverAgainst sets the tokens.
+func TestHandoverSetupConfirmsTheMirror(t *testing.T) {
+	for _, tc := range []struct {
+		name, ci     string
+		broken       bool
+		code, writes int
+		wrote        bool
+		message      string
+		answer       func(read int, file map[string]any)
+	}{
+		{name: "no ci.yaml on main", code: 0, writes: 1, wrote: true, message: "PASS: handover"},
+		{name: "the mirror on main", ci: handoverCI, code: 0, writes: 0, message: "PASS: handover"},
+		{name: "another ci.yaml on main", ci: strings.Replace(handoverCI, "sleep 120", "sleep 60", 1), code: 3, writes: 0, message: `main's .github/workflows/ci.yaml differs from the mirror at line 16: it holds "        run: sleep 60", the mirror "        run: sleep 120"`},
+		{name: "an unreadable ci.yaml", broken: true, code: 3, writes: 0, message: "UNKNOWN: GitHub GET /repos/acme/spike/contents/.github/workflows/ci.yaml"},
+		{name: "a ci.yaml with a line missing", ci: "name: ci", code: 3, writes: 0, message: `line 2: it holds nothing, the mirror "on:"`},
+		{name: "a ci.yaml whose sha is not its text's", ci: handoverCI, code: 3, writes: 0, message: "whose git blob hash is", answer: func(_ int, file map[string]any) { file["sha"] = "abc123" }},
+		{name: "contents GitHub did not send", ci: handoverCI, code: 3, writes: 0, message: `GitHub sent no content for .github/workflows/ci.yaml on main (encoding "none")`, answer: func(_ int, file map[string]any) { file["encoding"] = "none" }},
+		{name: "contents that are not base64", ci: handoverCI, code: 3, writes: 0, message: "is not valid base64", answer: func(_ int, file map[string]any) { file["content"] = "%%%" }},
+		{name: "a written ci.yaml that reads back as another text", code: 3, writes: 1, wrote: true, message: "does not read back as the mirror after setup wrote it", answer: func(_ int, file map[string]any) {
+			file["content"], file["sha"] = base64.StdEncoding.EncodeToString([]byte("name: other\n")), gitBlobSHA("name: other\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newHandoverStandIn(t)
+			if tc.ci != "" {
+				s.trees["tree-0"][handoverCIPath] = tc.ci
+			}
+			if tc.broken {
+				s.broken = func(path string) bool { return path == "/contents/"+handoverCIPath }
+			}
+			s.ciAnswer = tc.answer
+			code, live, _, _, path := runHandoverAgainst(t, s)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r handoverRecord
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.code || s.workflowWrites != tc.writes || r.SetupWroteCI != tc.wrote || !strings.Contains(live, tc.message) {
+				t.Fatalf("exit %d, %d workflow writes, setup wrote ci.yaml %v; want %d, %d, %v, naming %q: %s", code, s.workflowWrites, r.SetupWroteCI, tc.code, tc.writes, tc.wrote, tc.message, live)
+			}
+			if tc.code != 0 && tc.writes == 0 && (s.rulesetWrites != 0 || len(s.pulls) != 0) {
+				t.Errorf("an UNKNOWN setup wrote the ruleset %d times and opened %d pull requests, want none", s.rulesetWrites, len(s.pulls))
+			}
+			if tc.ci != "" && s.trees[s.commits[s.main]][handoverCIPath] != tc.ci {
+				t.Errorf("the run changed main's ci.yaml")
 			}
 		})
 	}

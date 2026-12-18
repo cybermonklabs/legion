@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -205,12 +206,21 @@ func (h *handoverRunner) write(ctx context.Context, rules []rulesetRule) error {
 	return nil
 }
 
-// setup makes the scratch ruleset require ci-ok and pr-title from App 15368, as legion's does
-// before the cutover, leaving its merge_queue rule as found, and makes main's ci.yaml the mirror
-// through a pull request the queue lands. It keeps every other workflow, since other drills of the
-// repository run them; the check reads the mirror's own merge_group run, which a second producer
-// cannot stand for. Its steps come before the measure step.
+// setup confirms main's ci.yaml before any write: another text, or a file it cannot read, ends the
+// run UNKNOWN with nothing written. It then makes the scratch ruleset require ci-ok and pr-title from
+// App 15368, as legion's does before the cutover, leaving its merge_queue rule as found. Where main
+// holds no ci.yaml it writes the mirror through a pull request the queue lands, reads it back, and
+// notes the write in the record. It keeps every other workflow, since other drills of the repository
+// run them; the check reads the mirror's own merge_group run, which a second producer cannot stand
+// for. Its steps come before the measure step, and no workflow is written after it.
 func (h *handoverRunner) setup(ctx context.Context) error {
+	text, found, err := h.mainCI(ctx)
+	if err != nil {
+		return err
+	}
+	if found && text != handoverCI {
+		return fmt.Errorf("main's %s differs from the mirror at %s; the run writes no workflow over it", handoverCIPath, firstDifference(text, handoverCI))
+	}
 	rules, err := h.readRules(ctx)
 	if err != nil {
 		return err
@@ -229,24 +239,75 @@ func (h *handoverRunner) setup(ctx context.Context) error {
 			return err
 		}
 	}
-	_, files, err := h.mainWorkflows(ctx)
-	if err != nil {
-		return err
-	}
-	if files[handoverCIPath] == gitBlobSHA(handoverCI) {
+	if found {
 		return nil
 	}
 	pr, err := h.openPull(ctx, "setup", "setup", nil, map[string]*string{handoverCIPath: new(handoverCI)})
 	if err != nil {
 		return err
 	}
+	h.r.SetupWroteCI = true
 	if err := h.c.awaitRequiredChecks(ctx, h.repo, h.required, []pullRequest{{Number: pr.Number, Head: pr.Head}}); err != nil {
 		return err
 	}
 	if err := h.enter(ctx, h.c, "app", pr); err != nil {
 		return err
 	}
-	return h.until(ctx, "the setup pull request's merge", func(q []queuedEntry) (bool, error) { return h.merged(ctx, pr) })
+	if err := h.until(ctx, "the setup pull request's merge", func(q []queuedEntry) (bool, error) { return h.merged(ctx, pr) }); err != nil {
+		return err
+	}
+	if text, found, err = h.mainCI(ctx); err != nil {
+		return err
+	}
+	if !found || text != handoverCI {
+		return fmt.Errorf("main's %s does not read back as the mirror after setup wrote it", handoverCIPath)
+	}
+	return nil
+}
+
+// mainCI reads main's ci.yaml whole, and whether main holds one: GitHub's 404 is none.
+func (h *handoverRunner) mainCI(ctx context.Context) (string, bool, error) {
+	var file struct {
+		SHA      string `json:"sha"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	err := h.c.get(ctx, "/repos/"+h.repo+"/contents/"+handoverCIPath+"?ref=main", &file)
+	var answer *statusError
+	if errors.As(err, &answer) && answer.status == http.StatusNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if file.Encoding != "base64" {
+		return "", false, fmt.Errorf("GitHub sent no content for %s on main (encoding %q)", handoverCIPath, file.Encoding)
+	}
+	text, err := base64.StdEncoding.DecodeString(file.Content)
+	if err != nil {
+		return "", false, fmt.Errorf("%s on main is not valid base64", handoverCIPath)
+	}
+	if blob := gitBlobSHA(string(text)); blob != file.SHA {
+		return "", false, fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", handoverCIPath, blob, file.SHA)
+	}
+	return string(text), true, nil
+}
+
+// firstDifference names the first line where got differs from want.
+func firstDifference(got, want string) string {
+	g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
+	line := func(lines []string, i int) string {
+		if i < len(lines) {
+			return fmt.Sprintf("%q", lines[i])
+		}
+		return "nothing"
+	}
+	for i := range max(len(g), len(w)) {
+		if i >= len(g) || i >= len(w) || g[i] != w[i] {
+			return fmt.Sprintf("line %d: it holds %s, the mirror %s", i+1, line(g, i), line(w, i))
+		}
+	}
+	return "no line"
 }
 
 // measure is the measured run: the queue lands pull requests and empties, the cutover's one write,

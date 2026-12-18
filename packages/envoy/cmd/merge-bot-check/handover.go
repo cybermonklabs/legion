@@ -65,7 +65,10 @@ type handoverRecord struct {
 	// Order is the control order the run played, empty for the handover itself.
 	Order string `json:"order,omitempty"`
 	// Ruleset is the scratch merge-queue ruleset as the guard found it.
-	Ruleset      ruleset         `json:"ruleset"`
+	Ruleset ruleset `json:"ruleset"`
+	// SetupWroteCI is whether setup wrote the mirror to main's ci.yaml, which held none; setup never
+	// writes over another ci.yaml, and nothing writes a workflow from the capture to the cleanup.
+	SetupWroteCI bool            `json:"setup_wrote_ci_yaml"`
 	PullRequests []handoverPull  `json:"pull_requests"`
 	Steps        []handoverStep  `json:"steps"`
 	Groups       []handoverGroup `json:"groups"`
