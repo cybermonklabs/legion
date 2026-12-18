@@ -56,8 +56,14 @@ type SearchResult struct {
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
 	// (pmdoc.DisplaySnippetJSON): present only for a caller that sent `Dispatch-Trees: 1`.
 	SnippetTree DisplayTree `json:"snippet_tree,omitempty"`
-	Rank        float64     `json:"rank"`
-	Href        string      `json:"href"`
+	// SnippetTreeTaskComments is the sorted zero-based ordinals among only snippet_tree's
+	// html nodes whose whole value is "<!-- -->". Each listed occurrence was the sole
+	// content of a boolean task's first paragraph in its full authored source. Present only
+	// with Dispatch-Trees: 1 and a nonempty list; absence means cut context with no eligible
+	// occurrences, never permission to infer ancestry from the cut tree.
+	SnippetTreeTaskComments []int   `json:"snippet_tree_task_comments,omitempty"`
+	Rank                    float64 `json:"rank"`
+	Href                    string  `json:"href"`
 	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
 	// another kind and on a post never edited.
 	EditedAt *time.Time `json:"edited_at,omitempty"`
@@ -92,9 +98,12 @@ type SearchResponse struct {
 	Limit       int   `json:"limit"`
 	Offset      int   `json:"offset"`
 	TookMS      int64 `json:"took_ms"`
-	// Degraded names why search returned keyword-only results: "embedder_unavailable" when
-	// no query embedding came back or no meaning slot came free, or "meaning_timeout" when
-	// the meaning statement timed out. Empty for a normal or explicitly keyword-only answer.
+	// Degraded names why search returned less than its full answer: "embedder_unavailable" when
+	// no query embedding came back or no meaning slot came free, or "meaning_timeout" when the
+	// meaning statement timed out, each a keyword-only answer; or "indexes_building" when a
+	// search of the present ran while a search index it reads was still being built after a
+	// deploy, so its keywords may miss items, unless one of the other two already marks it.
+	// Empty for a normal or explicitly keyword-only answer.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the

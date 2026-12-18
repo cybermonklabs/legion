@@ -5,6 +5,9 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
+import type { DocumentShape } from "./engine-reading";
+
+export type { DocumentShape };
 
 /** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, and
  *  the server's text of that document read back with `options`. */
@@ -24,23 +27,47 @@ export async function goReadBack(markdown: string): Promise<string> {
 /** engine-reading.ts, which runs the headless engine under bun. */
 const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
 
-/** engine-reading.ts's answer for stored markdown, given `args` on its command line. */
-function runEngine(markdown: string, ...args: string[]): unknown {
+/** engine-reading.ts's answer for `input`, its standard input, given `args` on its command line.
+ *  With `timeout`, the runner kills the run once that many milliseconds pass and throws: the run
+ *  is synchronous, so a timer of this process could not end it. */
+function runEngine(input: string, args: readonly string[], timeout?: number): unknown {
   return JSON.parse(
-    execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input: markdown })
+    execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input, timeout })
   );
 }
 
 /** The headless engine's reading of stored markdown, from engine-reading.ts. */
 function engineReading(markdown: string): DocumentReading {
-  return runEngine(markdown) as DocumentReading;
+  return runEngine(markdown, []) as DocumentReading;
 }
 
 /** The headless engine's parse of stored markdown, from engine-reading.ts, as
  *  `ProseMirrorNode.toJSON()` writes it: the form of a pmdoc fixture's `pm_json`, with block ids
  *  of its own. */
 export function engineDocument(markdown: string): DocumentJSON {
-  return runEngine(markdown, "document") as DocumentJSON;
+  return runEngine(markdown, ["document"]) as DocumentJSON;
+}
+
+/** The shape of each of `trees` (`DocumentShape`), each rebuilt against the headless engine's
+ *  schema, from engine-reading.ts's `shapes`. With `timeout`, a run past that many milliseconds
+ *  is killed and throws. */
+export function engineShapes(trees: readonly DocumentJSON[], timeout?: number): DocumentShape[] {
+  return runEngine(JSON.stringify(trees), ["shapes"], timeout) as DocumentShape[];
+}
+
+/** The shape of `tree` and the shape of the headless engine's parse of `markdown`, in one run of
+ *  engine-reading.ts's `read-back`: the shapes `engineShapes` answers for `tree` and for
+ *  `engineDocument(markdown)`, since the parse goes through JSON text before it is shaped. With
+ *  `timeout`, a run past that many milliseconds is killed and throws. */
+export function engineReadBack(
+  tree: DocumentJSON,
+  markdown: string,
+  timeout?: number
+): [DocumentShape, DocumentShape] {
+  return runEngine(JSON.stringify([tree, markdown]), ["read-back"], timeout) as [
+    DocumentShape,
+    DocumentShape,
+  ];
 }
 
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */

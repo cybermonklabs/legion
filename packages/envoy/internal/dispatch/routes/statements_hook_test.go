@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,8 +59,8 @@ type statementsRig struct {
 func newStatementsRig(t *testing.T, configure func(*AppContextOptions)) statementsRig {
 	t.Helper()
 	database := storetest.Open(t)
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	sessions := store.NewPgSessionStore(database.Pool)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	options := AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
@@ -488,8 +489,18 @@ func TestTheRecorderKeepsADetachedFollowUp(t *testing.T) {
 	rig := newStatementsRig(t, nil)
 	// A text this process has read for display before would be in its display cache, and read
 	// from there with nothing to store; this one no reader has seen.
-	rig.created(t, "/api/v1/priorities", map[string]string{
-		"title": "A follow-up's priority", "description": "A description no reader has seen: **" + rand.Text() + "**",
+	description := "A description no reader has seen: **" + rand.Text() + "**"
+	rig.created(t, "/api/v1/priorities", map[string]string{"title": "A follow-up's priority", "description": description})
+	// The write hands the store of its description's tree to the server's background work
+	// (storeTreesDetached), which can land after the write has answered: the rows are cleared
+	// once that store has landed, or it would put back the tree the replayed read must miss.
+	sum := pmdoc.TextSum(description)
+	testwait.Eventually(t, "the priority's write to store its description's display tree", func() bool {
+		var stored bool
+		if err := rig.database.Pool.QueryRow(context.Background(), `select exists (select from text_trees where sum = $1)`, sum[:]).Scan(&stored); err != nil {
+			t.Fatalf("read whether the description's tree is stored: %v", err)
+		}
+		return stored
 	})
 	if _, err := rig.database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("clear the stored display trees: %v", err)

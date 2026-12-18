@@ -1,53 +1,36 @@
 package main
 
 import (
+	"maps"
+	"path/filepath"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_ISSUE_CREATE_SCOPE": func(t *testing.T) {
-		boot := resolveWith(t, map[string]string{"DISPATCH_ISSUE_CREATE_SCOPE": "on"})
-		if !boot.IssueCreateScope {
-			t.Error("DISPATCH_ISSUE_CREATE_SCOPE=on: IssueCreateScope false")
+	"DISPATCH_LEGION_STATE_TOKEN_DIR": func(t *testing.T) {
+		// The directory of the read-only bearers the Legion state intake's whole reads present,
+		// a file per project key (legion.stateToken, daemon API contract entry 20261130025255),
+		// taken trimmed and never read at boot: each read reads its project's file, so a
+		// directory that does not exist yet boots.
+		missing := filepath.Join(t.TempDir(), "legion-state-tokens")
+		if boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATE_TOKEN_DIR": " " + missing + " "}); boot.LegionStateTokenDir != missing {
+			t.Errorf("LegionStateTokenDir = %q, want %q", boot.LegionStateTokenDir, missing)
 		}
-		for name, overrides := range map[string]map[string]string{
-			"unset": {},
-			"off":   {"DISPATCH_ISSUE_CREATE_SCOPE": "off"},
-		} {
-			boot := resolveWith(t, overrides)
-			if boot.IssueCreateScope {
-				t.Errorf("DISPATCH_ISSUE_CREATE_SCOPE %s: IssueCreateScope true", name)
-			}
+		if boot := resolveWith(t, map[string]string{}); boot.LegionStateTokenDir != "" {
+			t.Errorf("unset: LegionStateTokenDir = %q, want none", boot.LegionStateTokenDir)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_ISSUE_CREATE_SCOPE": "yes"}, `DISPATCH_ISSUE_CREATE_SCOPE="yes"`)
 	},
-	"DISPATCH_LEGION_STATUS_SCOPE": func(t *testing.T) {
-		// on turns the refusal on and is handed to the router, which passes it to the API's
-		// dependencies (routes.BuildAppContext). The router shows no dependencies, so the case
-		// checks the hand-off to it, as the DISPATCH_NATS_DISABLED case does. Unset and off
-		// leave it off. Any other value refuses the boot and names the value, so a misspelt on
-		// never leaves the refusal off in silence.
-		boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": "on"})
-		if !boot.LegionStatusScope {
-			t.Error("DISPATCH_LEGION_STATUS_SCOPE=on: LegionStatusScope false")
+	"DISPATCH_LEGION_STATE_TOKEN_URLS": func(t *testing.T) {
+		// The daemon URL each project's read-only bearer is bound to (statetoken.Parse),
+		// read at boot in a Legion setting's state_url form: a whole read presents a project's
+		// bearer only to that URL. A malformed entry refuses the start, naming the setting.
+		want := map[string]string{"LEGION": "http://legion.legion.svc:13370"}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATE_TOKEN_URLS": " LEGION=http://legion.legion.svc:13370/ "}); !maps.Equal(boot.LegionStateTokenURLs, want) {
+			t.Errorf("LegionStateTokenURLs = %v, want %v", boot.LegionStateTokenURLs, want)
 		}
-		if options := appContextOptions(boot, routes.AppContextOptions{}); !options.LegionStatusScope {
-			t.Error("DISPATCH_LEGION_STATUS_SCOPE=on: the router is handed LegionStatusScope = false, want true")
+		if boot := resolveWith(t, map[string]string{}); boot.LegionStateTokenURLs != nil {
+			t.Errorf("unset: LegionStateTokenURLs = %v, want none", boot.LegionStateTokenURLs)
 		}
-		for name, overrides := range map[string]map[string]string{
-			"unset": {},
-			"off":   {"DISPATCH_LEGION_STATUS_SCOPE": "off"},
-		} {
-			boot := resolveWith(t, overrides)
-			if boot.LegionStatusScope {
-				t.Errorf("DISPATCH_LEGION_STATUS_SCOPE %s: LegionStatusScope true", name)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.LegionStatusScope {
-				t.Errorf("DISPATCH_LEGION_STATUS_SCOPE %s: the router is handed LegionStatusScope = true, want false", name)
-			}
-		}
-		refusedWith(t, map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": "yes"}, `DISPATCH_LEGION_STATUS_SCOPE="yes"`)
+		refusedWith(t, map[string]string{"DISPATCH_LEGION_STATE_TOKEN_URLS": "LEGION=http://legion.legion.svc:13370/v1"}, "DISPATCH_LEGION_STATE_TOKEN_URLS entry 1 of 1 binds LEGION")
 	},
 })

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "testnats",
@@ -6,6 +6,7 @@ go_library(
         "buckets.go",
         "callout.go",
         "callout_image.go",
+        "campaign.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
@@ -30,7 +31,9 @@ go_library(
         "proxy.go",
         "relay.go",
         "replicating_write.go",
+        "reply_hold.go",
         "responsetimer.go",
+        "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
         "socketqueues.go",
@@ -38,6 +41,7 @@ go_library(
         "statistics.go",
         "stream_delete_cleanup.go",
         "streams.go",
+        "timing.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [
@@ -159,7 +163,6 @@ go_test(
         "connections_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
-        "gate_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",
@@ -173,21 +176,20 @@ go_test(
         "relay_test.go",
         "reply_test.go",
         "responsetimer_test.go",
+        "routes_settled_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",
         "statistics_test.go",
+        "statistics_window_test.go",
         "stream_create_test.go",
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 1800,  # keep
     embed = [":testnats"],
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
@@ -308,14 +310,37 @@ go_test(
     }),
 )
 
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
+# The tests of testnats_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "testnats_natslive_test",
+    of = "testnats_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
         "nats.go",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
+)
+
+# keep
+go_test_part(
+    name = "testnats_plain_test",
+    of = "testnats_test",
+    args = [],
+    race = "off",
+    tags = [],
 )

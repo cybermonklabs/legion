@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -121,6 +122,7 @@ func pairValue(variables []string, name string) (string, bool) {
 // word is read from the command the Oh My Pi launcher gives the shim (ompLauncher.Launch,
 // innerCommand). Nothing here starts tmux, so the capture runs on a host that has no tmux binary.
 func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
+	t.Parallel()
 	launcher := NewOmpLauncher(nil, baselineInvocation)
 	baseline := map[string]launchBaseline{}
 	for _, role := range baselineRoles() {
@@ -151,7 +153,7 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the %s's system prompt: %v", role, err)
 		}
-		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt)
+		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 		if err != nil {
 			t.Fatal(err)
 		}
