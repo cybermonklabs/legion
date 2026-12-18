@@ -190,8 +190,10 @@ func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 // with the conflicts and the unmerged branch want names and, in a run that takes task attestations,
 // the head the join left, which want names (JoinedHead, else the head of its pass, PassedHead), and
 // the passed heads of its needs the join read (record.StoredPlan.JoinInputs), which want may name
-// only as they are. Such a run's join ends only once each need has passed, as the daemon's join end
-// waits for (workflow's taskJoined, which joins again where a need has not).
+// only as they are, or, where GitHub refused a merge or a branch did not merge, as the ones the
+// join's head contains (the outbox's join drops each input the head does not hold). Such a run's
+// join ends only once each need has passed, as the daemon's join end waits for (workflow's
+// taskJoined, which joins again where a need has not).
 func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) error {
 	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
 	if err != nil {
@@ -200,20 +202,34 @@ func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.P
 	end := record.JoinEnd{Conflicts: want.JoinConflicts, Unmerged: want.JoinUnmerged}
 	if stored.TaskAttestations {
 		inputs, ready := stored.JoinInputs(want.Task)
+		partial := len(want.JoinConflicts) > 0 || want.JoinUnmerged
 		switch {
 		case !ready:
 			return fmt.Errorf("the daemon's join ends only once each need of the task has passed, with its passed head (JoinedInputs)")
 		case want.JoinedHead == "" && want.PassedHead == "":
 			return fmt.Errorf("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
-		case len(want.JoinedInputs) != 0 && !maps.Equal(want.JoinedInputs, inputs):
+		case len(want.JoinedInputs) != 0 && !maps.Equal(want.JoinedInputs, inputs) && !(partial && within(want.JoinedInputs, inputs)):
 			return fmt.Errorf("the daemon's join end reads its needs' passed heads %v, not %v (JoinedInputs)", inputs, want.JoinedInputs)
 		}
 		end.Head, end.Inputs = want.JoinedHead, inputs
+		if partial && len(want.JoinedInputs) != 0 {
+			end.Inputs = want.JoinedInputs
+		}
 		if end.Head == "" {
 			end.Head = want.PassedHead
 		}
 	}
 	return records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, end)
+}
+
+// within says whether each input of part stands in whole with the same head.
+func within(part, whole map[string]string) bool {
+	for id, head := range part {
+		if whole[id] != head {
+			return false
+		}
+	}
+	return true
 }
 
 // storedTask is the task want names as records reads it in tx.
