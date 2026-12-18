@@ -848,13 +848,6 @@ jobs:
       # (ci-leg.sh restores writes go-envoy-test=true for each such test-x86_64 leg).
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, for host_pulumilive_test's build of the provider, which compiles the infra
-      # module's Pulumi SDKs with the host go; ci-caches.yaml's envoy-infra fill builds the module's
-      # test binaries on x86_64. Without the entry a host-go build of the same provider
-      # (plugin_schema's, which Bazel builds now) compiled the SDKs from nothing and passed its
-      # 900 s timeout in run 49317923722. The key is the fill's and release-envoy-infra.yaml's, and
-      # the same chmod comes first. Only a leg whose part holds that test restores it (ci-leg.sh
-      # restores).
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'

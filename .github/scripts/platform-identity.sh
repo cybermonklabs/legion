@@ -260,6 +260,48 @@ if gcc=$(PATH=$SYSTEM_PATH type -P gcc 2> /dev/null) && [ -n "$gcc" ]; then
   sed -n 's/^ignoring nonexistent directory "\(.*\)"$/\1/p; /^#include .* search starts here:$/,/^End of search list\.$/s/^ \(\/.*\)$/\1/p' <<< "$verbose" |
     xargs -d '\n' -r realpath -m | sort -u > "$work/search-dirs"
 fi
+# gcc's library search directories, the `libraries:` line of `gcc -print-search-dirs`, missing ones
+# among them: a library or startup file the linker finds in one changes what cgo links. The linker
+# reads each directory itself, not below it. Each is a line `library-dir  <dir>`, or
+# `missing-library-dir  <dir>` where it does not exist, and each file or link directly in one that
+# no package owns (dpkg-query -S) is hashed by its path; a package's library there is its
+# package's file, which the digest's packages hash as they hash every program's libraries.
+: > "$work/library-dirs"
+if [ -n "$gcc" ]; then
+  status=0
+  listed=$("$gcc" -print-search-dirs 2>&1) || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "platform-identity: $gcc -print-search-dirs exited $status, so its library directories are unknown: $listed" >&2
+    exit 1
+  fi
+  sed -n 's/^libraries: =//p' <<< "$listed" | tr ':' '\n' | sed '/^$/d' |
+    xargs -d '\n' -r realpath -m | sort -u > "$work/library-dirs"
+fi
+: > "$work/library-found"
+while read -r dir; do
+  if [ -d "$dir" ]; then
+    echo "library-dir  $dir" >> "$work/files"
+    find "$dir" -maxdepth 1 \( -type f -o -type l \) -print >> "$work/library-found"
+  else
+    echo "missing-library-dir  $dir" >> "$work/files"
+  fi
+done < "$work/library-dirs"
+sort -u "$work/library-found" -o "$work/library-found"
+# Each under both spellings /usr-merge gives it, as the candidates above are asked.
+while read -r file; do
+  printf '%s\n' "$file"
+  case $file in /usr/*) printf '%s\n' "${file#/usr}" ;; *) printf '/usr%s\n' "$file" ;; esac
+done < "$work/library-found" > "$work/library-asked"
+# shellcheck disable=SC2016 # the script's $@ and $status are its own, expanded by its sh.
+if ! xargs -d '\n' -r sh -c 'dpkg-query -S "$@"; status=$?; [ "$status" -le 1 ] || exit 255' sh \
+  < "$work/library-asked" > "$work/library-owners" 2> "$work/dpkg-error"; then
+  dpkg_failed "-S" "exited 2 or more"
+fi
+sed -n 's/^.*: \(\/.*\)$/\1/p' "$work/library-owners" | while read -r path; do
+  printf '%s\n' "$path"
+  case $path in /usr/*) printf '%s\n' "${path#/usr}" ;; *) printf '/usr%s\n' "$path" ;; esac
+done | sort -u > "$work/library-owned"
+comm -23 "$work/library-found" "$work/library-owned" > "$work/library-unowned"
 awk '{ at = index($0, "  "); print substr($0, at + 2) }' "$work/files" | sort -u > "$work/hashed"
 : > "$work/search-regular"
 : > "$work/search-links"
@@ -278,6 +320,14 @@ done < "$work/search-dirs"
     xargs -d '\n' -r -P "$(nproc)" -n 256 sha256sum
   awk 'NR == FNR { hashed[$0] = 1; next } { at = index($0, "  "); if (!(substr($0, at + 2) in hashed)) print }' \
     "$work/hashed" "$work/search-links"
+  # The unowned files of the library directories, but one a line above already hashes.
+  comm -23 "$work/library-unowned" "$work/hashed" | while read -r file; do
+    if [ -L "$file" ]; then
+      printf 'link:%s  %s\n' "$(readlink "$file")" "$file"
+    else
+      sha256sum "$file"
+    fi
+  done
   grep '^absent ' "$work/programs" || true
   [ -e "$work/absent" ] && sort -u "$work/absent" || true
 } >> "$work/files"

@@ -4,13 +4,14 @@
 # sha256 of the files.txt it writes, which holds no file of /etc, packages.txt names libc6 with its
 # files, and programs.txt resolves bash and names libpq.so.5, the library python3 loads through
 # ctypes, resolved or absent; a program the search path finds that no package owns is hashed by
-# its own bytes, so a changed byte of it changes the digest (the control); a search directory of
-# gcc's that no package owns is a line whether it is missing or empty, and a header placed there,
-# and a changed byte of it, change the digest; a package this machine does not have is a line of
-# its own, not the end of the script, which is what the browser image's legs need; a dpkg database
-# it cannot read gives no digest, exit 1 and dpkg's own words, whether the status file cannot be
-# read, an installed package's files list is lost, or a query of the gcc closure fails; and an
-# unknown argument is a usage error.
+# its own bytes, so a changed byte of it changes the digest (the control); an include and a library
+# search directory of gcc's that no package owns are lines whether missing or empty, a header or a
+# library placed there, and a changed byte of the header, change the digest, and a file below the
+# library directory, which the linker does not read, does not; a package this machine does not
+# have is a line of its own, not the end of the script, which is what the browser image's legs
+# need; a dpkg database it cannot read gives no digest, exit 1 and dpkg's own words, whether the
+# status file cannot be read, an installed package's files list is lost, or a query of the gcc
+# closure fails; and an unknown argument is a usage error.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
@@ -41,13 +42,20 @@ printf '#!/bin/sh\necho two\n' > "$work/bin/jq"
 after=$(LEGION_PLATFORM_PATH=$path identity)
 check "a changed byte of it changes the digest again" "$(is "$([ "$after" != "$before" ] && echo changed)" changed)"
 
-echo "case: a header in a search directory of gcc's that no package owns changes the digest"
-# A gcc first on the search path that answers -E -v as gcc does, with one more directory searched
-# ahead of /usr/include, $work/include: listed when it exists, and `ignoring nonexistent directory`
-# when it does not. Every run below uses this gcc, so only that directory tells their digests apart.
+echo "case: a file in a search directory of gcc's that no package owns changes the digest"
+# A gcc first on the search path that answers as gcc does with one more directory of each kind:
+# -E -v searches $work/include ahead of /usr/include, listed when it exists and `ignoring
+# nonexistent directory` when it does not; -print-search-dirs names $work/lib among its libraries.
+# Every run below uses this gcc, so only those directories tell their digests apart.
 mkdir -p "$work/gccbin"
 cat > "$work/gccbin/gcc" << PLANTED
 #!/bin/sh
+if [ "\$1" = -print-search-dirs ]; then
+  echo 'install: /usr/lib/gcc/legion-test/13/'
+  echo 'programs: =/usr/libexec/gcc/legion-test/13/'
+  echo 'libraries: =$work/lib/:'
+  exit 0
+fi
 if [ -d "$work/include" ]; then
   listed=" $work/include"
 else
@@ -62,10 +70,12 @@ PLANTED
 chmod +x "$work/gccbin/gcc"
 gccpath="$work/gccbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 missing=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-missing")
-check "a missing search directory is a line of files.txt" "$(contains "$(cat "$work/gcc-missing/files.txt")" "^missing-dir  $work/include\$")"
-mkdir "$work/include"
+check "a missing include directory is a line of files.txt" "$(contains "$(cat "$work/gcc-missing/files.txt")" "^missing-dir  $work/include\$")"
+check "and so is a missing library directory" "$(contains "$(cat "$work/gcc-missing/files.txt")" "^missing-library-dir  $work/lib\$")"
+mkdir "$work/include" "$work/lib"
 empty=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-empty")
-check "an empty one is another line" "$(contains "$(cat "$work/gcc-empty/files.txt")" "^search-dir  $work/include\$")"
+check "an empty include directory is another line" "$(contains "$(cat "$work/gcc-empty/files.txt")" "^search-dir  $work/include\$")"
+check "and an empty library directory" "$(contains "$(cat "$work/gcc-empty/files.txt")" "^library-dir  $work/lib\$")"
 check "and another digest" "$(is "$([ "$empty" != "$missing" ] && echo changed)" changed)"
 printf '#define LEGION_PLANTED 1\n' > "$work/include/stdio.h"
 planted=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-planted")
@@ -74,6 +84,14 @@ check "and is hashed by its path" "$(contains "$(cat "$work/gcc-planted/files.tx
 printf '#define LEGION_PLANTED 2\n' > "$work/include/stdio.h"
 changed=$(LEGION_PLATFORM_PATH=$gccpath identity)
 check "a changed byte of it changes the digest again" "$(is "$([ "$changed" != "$planted" ] && echo changed)" changed)"
+printf 'no package owns this library\n' > "$work/lib/libplanted.so"
+library=$(LEGION_PLATFORM_PATH=$gccpath identity --manifest "$work/gcc-library")
+check "a library placed in the library directory changes the digest" "$(is "$([ "$library" != "$changed" ] && echo changed)" changed)"
+check "and is hashed by its path" "$(contains "$(cat "$work/gcc-library/files.txt")" "^[0-9a-f]\{64\}  $work/lib/libplanted.so\$")"
+mkdir "$work/lib/below"
+printf 'the linker reads no deeper than the directory\n' > "$work/lib/below/libbelow.so"
+below=$(LEGION_PLATFORM_PATH=$gccpath identity)
+check "a file below the library directory, which the linker does not read, changes nothing" "$(is "$below" "$library")"
 
 echo "case: a package this machine does not have is a line of its own"
 # The browser image holds fewer packages than a host runner: before this case the script ended

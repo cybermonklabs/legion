@@ -266,7 +266,8 @@ def ci_run_targets():
 
     # Job test-arm64: the platform identity setup-bazel exports into every test's key
     # (platform-identity.sh), over the runner's own Debian package database, whose programs that
-    # identity keys.
+    # identity keys. It runs the script about thirteen times, each over the runner's packages and
+    # gcc's search directories: 135.6 s for about seven runs (run 50343972360), so the long timeout.
     harness_test(
         name = "platform_identity_test",
         src = "platform-identity.test.sh",
@@ -274,6 +275,7 @@ def ci_run_targets():
             "platform-identity.sh",
             "test-lib.sh",
         ],
+        timeout = "long",
     )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
