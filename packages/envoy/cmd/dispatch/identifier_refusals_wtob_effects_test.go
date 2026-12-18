@@ -3195,7 +3195,7 @@ func wtobWB15DeliveryRetry(c *identifierWToBCase, w, b *identifierRequestEffectD
 	if len(wakes) != 1 {
 		return fmt.Errorf("W's window holds %d wake reports where B's holds none, want the delivery target's one", len(wakes))
 	}
-	if report := wtobFxWakeReport(identifierPublishEnvelope(w.Calls["nats"][wakes[0]])); report["kind"] != "agent" || report["session"] != session {
+	if report := wtobFxWakeReport(identifierPublishEnvelope(w.Calls["nats"][wakes[0]])); report["kind"] != identifierAgentWakeKind || report["session"] != session {
 		return fmt.Errorf("W's wake report is not the agent wake of the delivery's target")
 	}
 	var copies []identifierStoredWake
@@ -3267,6 +3267,11 @@ type identifierStoredWake struct {
 	Subject  string `json:"subject"`
 	MsgID    string `json:"msg_id"`
 }
+
+// identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
+// report of a message sent to a session that has no record (wakeKindAgent,
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B b8d58194).
+const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
 // the subject, the Nats-Msg-Id, the report's kind and session, and the stream's reply, which

@@ -1625,9 +1625,9 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 	receipt := wtobFxOutboxNote(1, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
 	// B's window opens at stream head 40, so its one notification is sequence 41.
 	bReceipt := wtobFxOutboxNote(41, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
-	wWake := func(seq int64, event, target string) map[string]any {
+	wWake := func(seq int64, event, kind, target string) map[string]any {
 		return wtobFxNote(seq, bus.LegionWakeTopic, map[string]any{"event_id": event, "source": "listener", "source_event_id": event, "topic": bus.LegionWakeTopic,
-			"dedupe_key": "legion.wake." + event, "trace_id": "trace-1", "payload": fmt.Sprintf(`{"kind":"agent","session":%q,"at":1765972800000}`, target)}, nil)
+			"dedupe_key": "legion.wake." + event, "trace_id": "trace-1", "payload": fmt.Sprintf(`{"kind":%q,"session":%q,"at":1765972800000}`, kind, target)}, nil)
 	}
 	messages := map[string][]r4TableRow{"message_deliveries": {wtobFxRow("message_id=msg-1,attempt=2", "added", nil,
 		map[string]any{"message_id": "msg-1", "attempt": wtobFxNum(2), "delivery": "steer", "session_id": session, "state": "queued"})}}
@@ -1647,7 +1647,7 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 		return identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(w, nil), B: wtobFxNeutral(b, nil), RightAfter: mentions,
 			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: pattern, Path: strings.Replace(pattern, "{id}", "x-1", 1)}}
 	}
-	one := []map[string]any{wWake(2, wEvent, session)}
+	one := []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, session)}
 	message := build("/api/v2/messages/{id}/deliveries", messages, one, stored(37, messageKey))
 	wtobFxExpect(t, "a message delivery's Retry whose wake B's stream stored before the window", true, wtobFxEffects(compareWToB, message, wtobWB15Answer))
 	wtobFxExpect(t, "a comment delivery's Retry keyed by the mode the comment recorded on its mention", true,
@@ -1661,9 +1661,13 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 	wtobFxExpect(t, "a copy keyed by the attempt's mode rather than the mention's", false,
 		wtobFxEffects(compareWToB, build("/api/v2/comments/{id}/deliveries", comments, one, stored(37, "legion.wake.agent.sess-a.agent.sess-a.cmt-1:session:sess-a:steer")), wtobWB15Answer))
 	wtobFxExpect(t, "a W wake for another session", false, wtobFxEffects(compareWToB,
-		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "sess-b")}, stored(37, messageKey)), wtobWB15Answer))
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, "sess-b")}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "a W wake of another kind for the target, a followed topic's", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "followed_topic", session)}, stored(37, messageKey)), wtobWB15Answer))
+	wtobFxExpect(t, "a W wake of the kind agent, which no build publishes", false, wtobFxEffects(compareWToB,
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, "agent", session)}, stored(37, messageKey)), wtobWB15Answer))
 	wtobFxExpect(t, "two W wakes", false, wtobFxEffects(compareWToB,
-		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, session), wWake(3, wEvent2, session)}, stored(37, messageKey)), wtobWB15Answer))
+		build("/api/v2/messages/{id}/deliveries", messages, []map[string]any{wWake(2, wEvent, identifierAgentWakeKind, session), wWake(3, wEvent2, identifierAgentWakeKind, session)}, stored(37, messageKey)), wtobWB15Answer))
 	wtobFxExpect(t, "the rule on a v1 deliveries route", false, wtobFxEffects(compareWToB, build("/api/v1/messages/{id}/deliveries", messages, one, stored(37, messageKey)), wtobWB15Answer))
 }
 
