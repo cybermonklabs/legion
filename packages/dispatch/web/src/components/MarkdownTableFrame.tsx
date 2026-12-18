@@ -552,7 +552,8 @@ function LiveFrame({
     const resting = restingLineIn(host.bar);
     if (resting === null) return;
     const focused = resting.ownerDocument.activeElement;
-    const at = [...resting.querySelectorAll("button")].findIndex((button) => button === focused);
+    const buttons: Element[] = [...resting.querySelectorAll("button")];
+    const at = focused === null ? -1 : buttons.indexOf(focused);
     resting.remove();
     if (at !== -1) frameLineButtons(host.bar)[at]?.focus();
   }, [host.bar]);
