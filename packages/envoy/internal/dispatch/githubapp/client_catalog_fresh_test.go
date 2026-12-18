@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestReadInstallationRepositoriesByIDBypassesAndPreservesCache(t *testing.T) {
-	key, pem := testKeyPEM(t)
+	key, pem := githubtest.Key(t)
 	fake := &fakeGitHub{t: t, publicKey: &key.PublicKey, clientID: "Iv1.catalog", installationID: 7}
 	fallback := fake.handler()
 	repositories := []string{"acme/site_io"}

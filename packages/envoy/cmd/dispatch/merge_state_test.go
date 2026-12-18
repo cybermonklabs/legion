@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
@@ -63,7 +62,7 @@ func TestMergeStateQueryReadsValidatedNumbersOfOneRepository(t *testing.T) {
 			}
 		},
 	})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +153,7 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 			}
 		},
 	})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
