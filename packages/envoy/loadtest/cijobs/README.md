@@ -124,7 +124,7 @@ A later invocation with another window end exits 2.
 The installation's state is `ci-collection-state-<installation>.json`.
 This command only saves local parts and progress; it never calls Dispatch.
 `-max-calls <n>` is an optional additional batch bound for a smoke run; zero leaves admission to the pacer.
-`-actions-state <dir>` answers some Actions reads from a directory instead of GitHub; see the next section.
+`-actions-state <dir>` and `-actions-records <dir>` answer some Actions reads from directories instead of GitHub; see the next section.
 `-batch-seconds` is an admission cutoff, not a deadline that cancels an admitted read.
 The default is 110 seconds, and the existing range of 1 through 170 seconds remains accepted.
 The actual cutoff is the earlier of the requested cutoff and 110 seconds from batch start, including setup.
@@ -180,20 +180,36 @@ The final line includes installation, start/end, calls, `actions_state_answers`,
 ## Answers from an Actions-history directory
 
 `collect -actions-state <dir>` names a directory in the Actions-history cache format: runs.tsv and jobs/DAY.tsv.
-For the repositories of the directory's owner, the collector takes three kinds of read from the directory and sends them to GitHub no more:
+`-actions-records <dir>`, which needs `-actions-state`, names beside it the records directory of the same owner: the whole job records the cache's lines come from.
+Both come from the loader, theorem-labs/agent-infra's `spend/github-actions/load.sh`, which `.github/workflows/spend-github-actions.yaml` runs every hour.
+The cache directory is that workflow's artifact `spend-github-actions-state` for theorem-labs and `spend-github-actions-cybermonklabs-state` for cybermonklabs; the records directory is a copy of the loader's records bucket, `gs://theorem-app-spend-actions-records/<owner>/`.
+agent-infra's `superfans/scanners/actions_state.py download --owner <owner> --dir <dir>` fetches the newest artifact the workflow uploaded on `main`, and `actions_state.py records --repo <owner>/<name> --from <day> --to <day> --dir <dir>` copies a repository's days of the bucket into the records directory's layout.
+For the repositories of the directory's owner, the collector takes these reads from the two directories and sends them to GitHub no more:
 
 - a run list (`actions/runs?created=<from>..<to>`) whose range lies inside the repository's span and holds no run of it;
 
-- a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave and whose conclusion in runs.tsv is not `action_required`, when the directory holds every one of those attempts as having no job;
+- a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave and whose conclusion in runs.tsv is not `action_required`, when every one of those attempts is held: as having no job, or, with the records, by its job records, each of which names that attempt;
 
-- an attempt's jobs read (`actions/runs/<run>/attempts/<n>/jobs`) of an attempt the directory holds as having no job.
+- an attempt's jobs read (`actions/runs/<run>/attempts/<n>/jobs`) of an attempt held as having no job, or, with the records, by its job records.
 
-Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run or attempt the directory does not hold, the current attempt of a run still going, the jobs read of a run held for approval, a page after the first, and every other purpose.
+Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run list that holds a run, an earlier attempt's read (`actions/runs/<run>/attempts/<n>`), a job or attempt the directories do not hold, the current attempt of a run still going, the jobs read of a run held for approval, and every other purpose.
+GitHub fills an attempt's record, like a run's, with the pull requests open for its head and the repository's current description when it answers the read, so the record the loader kept differs from GitHub's answer once one of them changes: an earlier attempt's read goes to GitHub.
+A completed run can be re-run as its next attempt, and the loader reads a completed run again only while it lies inside its listing's overlap, so runs.tsv can hold a run at an attempt GitHub has since passed.
+So a run list that holds a run goes to GitHub, and the attempt count it gives decides which attempts a jobs read needs.
+A jobs read whose run GitHub lists at another attempt than runs.tsv goes to GitHub too, even when the records hold each of its attempts: runs.tsv's conclusion is that of runs.tsv's attempt, so only for a run listed at that attempt does it say whether the run is held for approval.
+The loader writes an attempt's records before its lines, so a loader run whose cache was not saved can leave records of an attempt runs.tsv does not reach.
 GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion `action_required` and no job, and approval gives the same run its next attempt.
 So the held attempt's marker still answers that attempt's jobs read, but the run's jobs read goes to GitHub.
-A read whose answer holds a run or job record goes to GitHub even when the directory holds that run or job.
-The counting rules read fields the directory lacks: a run's `run_started_at` and `repository` object, a job's `created_at` and `steps`, and the whole compact bytes of each record, from which the inventory takes its sizes and the projection its encoder input.
-So the inventory, its verification and the projection of a collection read through the directory are those of the same collection read from GitHub alone.
+Without the records, a read whose answer holds a job record goes to GitHub even when the directory holds that job.
+The counting rules read fields the cache lacks: a job's `created_at` and `steps`, and the whole compact bytes of each job record, from which the inventory takes its sizes and the projection its encoder input.
+The records hold them, and the collector builds each answer as GitHub sends it: `total_count`, then the page's records, `per_page` of them on each page, a run's jobs attempt after attempt.
+The rest goes to GitHub because the records cannot say what GitHub would send:
+
+- how `filter=all` lists an attempt whose job names another attempt is not known;
+
+- an attempt whose job records are fewer or more than its lines in the job file is held by neither.
+
+So the inventory, its verification and the projection of a collection read through the directories are those of the same collection read from GitHub alone.
 
 The directory holds these files, each line tab-separated:
 
@@ -219,16 +235,31 @@ The first run list the directory could answer reads the job files of that run of
 The command reads `owner`, listed.tsv and runs.tsv when it starts, and a job file when the collection first needs it.
 A line outside the format, or an empty job file, stops it: exit 2 at the start, exit 1 for a job file.
 
-An answer from the directory is saved with the other answers, with `"source": "actions-state"`, status 200, no headers and the empty list GitHub sends.
+The records directory holds three kinds of file under each repository's bare name, as runs.tsv writes it, and the UTC day of the run's `created_at`, as the bucket holds them under `<owner>/`:
+
+- `<repository>/<day>/runs/<run>/<updated_at>.json`: the run's record, one file for each `updated_at` it was read at; the collector does not read it.
+
+- `<repository>/<day>/jobs/<run>/<n>.jsonl`: the job records of the run's finished attempt `n`, one a line, in the order of that attempt's job pages; an attempt with no job has an empty file.
+
+- `<repository>/<day>/attempts/<run>/<n>.json`: the record of attempt `n`, an attempt before the run's latest, as its own read gave it; the collector does not read it.
+
+Each record is the bytes GitHub sent, or those bytes with space added outside strings.
+A record the directory does not hold sends its read to GitHub.
+A record file larger than 64 MiB, a record that is not JSON, and a job record whose `run_url` names another repository or run stop the collection with exit 1.
+A job record that names another attempt is no refusal: a jobs read of its run goes to GitHub, and the attempt's own jobs read answers it as GitHub sent it.
+A list read of many pages builds its list once, at its first page, and takes each later page from it.
+
+An answer from the directories is saved with the other answers, with `"source": "actions-state"`, status 200, no headers and the body GitHub sends.
 The collector neither admits, charges nor paces it: it adds nothing to `calls`, `own_calls`, the request-charge ledger or the rate-limit reading.
 The pacer's checks before each read still run, so a pause or the batch cutoff also defers a read the directory would answer.
 The batch line counts these answers in `actions_state_answers`, the state by purpose in `actions_state_counts` beside `request_counts`, and the inventory in each installation's `actions_state_answers` beside its `request_counts`.
 Replay applies such an answer through the same cursor without the pacer, and refuses an answer that names another source.
 
 `testdata/actions-state/` is a small directory in this format over the synthetic world.
-`go test ./loadtest/cijobs/ -run '^TestActionsStateRequestCountsOnARecordedDirectory$' -v` prints the collection's GitHub requests by purpose without and with it.
-With `CI_JOBS_ACTIONS_STATE=<dir>` and `CI_JOBS_ACTIONS_STATE_DAY=<YYYY-MM-DD>`, the test does so for the runs that directory records as created on that day.
-Each answer is synced to disk in the test's directory under `GOTMPDIR`, so for a day of some 25,000 runs point `GOTMPDIR` at a memory file system; it then takes about a minute and a half.
+`go test ./loadtest/cijobs/ -run '^TestActionsStateRequestCountsOnARecordedDirectory$' -v` prints the collection's GitHub requests by purpose without it, with it, and with it and records written from that world.
+With `CI_JOBS_ACTIONS_STATE=<dir>`, `CI_JOBS_ACTIONS_STATE_DAY=<YYYY-MM-DD>` and `CI_JOBS_ACTIONS_RECORDS=<dir>`, the test does so for the runs that directory records as created on that day, with those runs' records.
+The fake GitHub it collects from sends a record's bytes where the records hold that record, and builds the rest from runs.tsv and the job files.
+Each answer is synced to disk in the test's directory under `GOTMPDIR`, so for a day of some 25,000 runs point `GOTMPDIR` at a memory file system.
 
 ## Parts, uploads and recovery
 

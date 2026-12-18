@@ -1,6 +1,7 @@
 package cijobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,7 +58,8 @@ func actionsStateRunsByID(ids ...int64) []synthRun {
 }
 
 // actionsStateRig collects world for one owner's installation, through store when it is set, to
-// its end, and summarizes it. Its calls are the collection's GitHub reads alone.
+// its end, from a GitHub that orders and pages its lists as GitHub does, and summarizes it. Its
+// calls are the collection's GitHub reads alone.
 type actionsStateRig struct {
 	*engineRig
 	summary      *Summary
@@ -68,6 +70,7 @@ type actionsStateRig struct {
 func actionsStateCollection(t *testing.T, world []synthRepo, owner string, store *ActionsState) *actionsStateRig {
 	t.Helper()
 	r := &actionsStateRig{engineRig: newSynthRig(t, world)}
+	r.reply = pagedReply(world)
 	if _, err := r.engine.Population(t.Context(), r.dir, synthInstallation, synthSnapshot(synthInstallation, owner), "0000000001", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -88,17 +91,27 @@ func actionsStateCollection(t *testing.T, world []synthRepo, owner string, store
 func (r *actionsStateRig) served(t *testing.T) []string {
 	t.Helper()
 	var calls []string
+	for call, a := range r.answers(t) {
+		if a.Source == ActionsStateSource {
+			calls = append(calls, call)
+		}
+	}
+	return slices.Sorted(slices.Values(calls))
+}
+
+// answers is the saved answer of each call the collection made.
+func (r *actionsStateRig) answers(t *testing.T) map[string]Answer {
+	t.Helper()
+	answers := map[string]Answer{}
 	for _, p := range r.state().Parts {
 		if err := walkRawPart(filepath.Join(r.dir, p.Name), func(a Answer) error {
-			if a.Source == ActionsStateSource {
-				calls = append(calls, a.Call)
-			}
+			answers[a.Call] = a
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return slices.Sorted(slices.Values(calls))
+	return answers
 }
 
 // syntheticCall is the exact call the collector makes in the synthetic window.
@@ -111,8 +124,9 @@ func syntheticCall(repo string, q Request) string {
 	return requestCall(repo, q, start, end)
 }
 
-// assertServed holds a collection through the store to the reads it must answer, want, and to
-// the same GitHub reads as the collection without it for every other read.
+// assertServed holds a collection through the store to the reads it must answer, want, each with
+// the bytes the collection without it got for the same call, and to the same GitHub reads as that
+// collection for every other read.
 func assertServed(t *testing.T, github, stored *actionsStateRig, want []string) {
 	t.Helper()
 	got := stored.served(t)
@@ -122,6 +136,12 @@ func assertServed(t *testing.T, github, stored *actionsStateRig, want []string) 
 	}
 	if len(github.served(t)) != 0 {
 		t.Fatal("a collection without the store saved a store answer")
+	}
+	fromGitHub, fromStore := github.answers(t), stored.answers(t)
+	for _, call := range got {
+		if !bytes.Equal(fromStore[call].Body, fromGitHub[call].Body) {
+			t.Fatalf("the store answered %s with\n  %s\nand GitHub with\n  %s", call, fromStore[call].Body, fromGitHub[call].Body)
+		}
 	}
 	reached := slices.Sorted(slices.Values(slices.Concat(stored.engineRig.calls, got)))
 	all := slices.Sorted(slices.Values(github.engineRig.calls))
