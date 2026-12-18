@@ -340,8 +340,8 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 			handle, received := recordingHandler()
 			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
-			rig.lease.Start(context.Background())
-			rig.receiver.Start()
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
 			subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 			if status := rig.lease.Status(); status.How != row.how || !status.Settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a record %s, settling", status, row.how)
@@ -406,8 +406,8 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 			// The record is written once the rig is ready, as a standby takes a hand-back.
 			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
-			rig.lease.Start(context.Background())
-			rig.receiver.Start()
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
 			waitFor(t, "pod-b to take the released lease", rig.lease.Holding)
 			if status := rig.lease.Status(); status.How != leaseTakenReleased || status.Settle != row.settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a released record, settle %v", status, row.settle)
@@ -578,7 +578,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	// pod-a has stopped, so every redelivery during pod-a's stop reaches pod-a alone.
 	handle, received := recordingHandler()
 	next := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-	next.lease.Start(context.Background())
+	next.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-b to read pod-a's lease", func() bool {
 		return next.lease.Status().ActiveInstance == "pod-a"
 	})
@@ -597,7 +597,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 		t.Fatalf("pod-a's hand-back ended %v, want the message it got back handed back again rather than dropped", end)
 	}
 
-	next.receiver.Start()
+	next.receiver.Start(nil)
 	message := awaitReceived(t, received, 15*time.Second, "pod-b's message")
 	if after := message.at.Sub(stopped); message.data != "first" || after >= consumerAckWait {
 		t.Fatalf("pod-b delivered %q %s after pod-a's stop, want the message handed back again, before an ack wait", message.data, after.Round(time.Millisecond))

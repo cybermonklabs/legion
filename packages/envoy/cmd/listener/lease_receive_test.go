@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// receiveSignal is a receiver's signal the test moves by hand (lease.SetReceiveSignal): the lease
+// receiveSignal is a receiver's signal the test moves by hand (setReceiveSignal): the lease
 // reads it once a round, from its loop, so an atomic is all it needs.
 type receiveSignal struct {
 	up atomic.Bool
@@ -39,7 +39,7 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	clock := newFakeLeaseClock()
 	signal := newReceiveSignal()
 	a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
-	a.SetReceiveSignal(signal.get)
+	setReceiveSignal(a, signal.get)
 	a.step()
 	if !a.Holding() {
 		t.Fatal("pod-a did not take the lease")
@@ -135,7 +135,7 @@ func receiveLostHolder(t *testing.T, gate *releaseGateKV) (*lease, *fakeLeaseClo
 	clock := newFakeLeaseClock()
 	signal := newReceiveSignal()
 	a := testLease(bus.NewKeyValue(gate, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
-	a.SetReceiveSignal(signal.get)
+	setReceiveSignal(a, signal.get)
 	a.step()
 	drainChanges(a)
 	signal.down()
@@ -260,7 +260,7 @@ func TestLeaseHolderKeepsTheLeaseWhenItsReceiveConnectionComesBackInsideTheBound
 	clock := newFakeLeaseClock()
 	signal := newReceiveSignal()
 	a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
-	a.SetReceiveSignal(signal.get)
+	setReceiveSignal(a, signal.get)
 	a.step()
 	term := a.Status().Term
 
@@ -297,7 +297,7 @@ func TestLeaseStandbyTakesNoRecordWhileItsReceiveConnectionIsDown(t *testing.T) 
 	clock := newFakeLeaseClock()
 	signal := newReceiveSignal()
 	b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
-	b.SetReceiveSignal(signal.get)
+	setReceiveSignal(b, signal.get)
 
 	signal.down()
 	if wait := b.step(); wait != leaseStandbyPoll || b.Holding() {

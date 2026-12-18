@@ -12,7 +12,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The receive loop's timing.
@@ -41,13 +43,13 @@ import (
 // released holder has already unsubscribed, and an absent record this pod need not settle means no
 // holder of this build, or one whose record went with the bucket's stream as this pod started,
 // which this wait keeps it from receiving beside (lease.absentLost). It polls the durable every
-// durableBindPoll, renewing its lease meanwhile, and subscribes once the binding is gone. Waiting
+// durablePoll, renewing its lease meanwhile, and subscribes once the binding is gone. Waiting
 // past durableTakeoverAlarmAfter, it logs durableTakeoverAlarmLine at ERROR, which the deployed
 // alarm matches, and again every durableTakeoverAlarmEvery; it never exits for this, since a
 // restart would wait the same.
 //
 // A holder that cannot read, create, correct or subscribe to the durable retries every
-// durableBindPoll and times its failures from the start of the first since the term began or an
+// durablePoll and times its failures from the start of the first since the term began or an
 // attempt last succeeded (durableReceiver.failed). Once they have lasted durableTakeoverAlarmAfter
 // it logs durableTakeoverAlarmLine at ERROR with the failure as its reason and gives the lease up
 // (lease.GiveUp), so a standby takes it at its next poll and tries in its place; this pod goes back
@@ -58,8 +60,8 @@ import (
 // A read, create or correction of the durable that the listener's NATS grant refuses
 // (bus.ErrPublishDenied, answered as the server's refusal arrives) is retried the same way and
 // never ends the process: each retry logs durableGrantRefusedLine at ERROR, naming the refused
-// subject and the server's own text, and the retries back off from durableBindPoll, doubling, to
-// durableRefusedRetryCap. The holder keeps the lease through it and its alarm line goes on every
+// subject and the server's own text, and the retries back off from durablePoll (refusedBackoff).
+// The holder keeps the lease through it and its alarm line goes on every
 // durableTakeoverAlarmEvery, since every pod of the machine connects as the same NATS user and
 // would be refused the same way, and /healthz answers 503 for as long as the refusal lasts
 // (receiveReport.Refused). An exit would send each pod in turn to the lease, to the refusal and to
@@ -78,39 +80,34 @@ import (
 // The holder sends InProgress every inProgressEvery for every message it has received and not
 // settled, queued or in hand, so none waits out the ack wait while this pod is alive. On a
 // shutdown the message in hand gets inflightGrace to finish before its handling context is
-// cancelled, which aborts a delivery in flight; inflightCancelWait bounds the wait for the
-// handler to return after that.
+// cancelled. The cancel stops no delivery call: each runs to its own time limit. It changes what
+// the handler decides next (message.cancelled): a retry is NAKed with no delay, and an agent
+// delivery skips its wait. inflightCancelWait bounds the wait for the handler to return after
+// the cancel, and a handler still in a delivery call is left running past it.
 //
 // A holder's graceful stop hands its messages back (durableReceiver.handBack). It NAKs what it
 // holds with handBackDelay, so the durable redelivers it once the next holder has subscribed,
 // releases the lease unsettled, so the next holder settles, and then drains its subscription,
 // waiting handBackDrainWait at most for the server's word that it sends no more.
-// handBackReleaseWait bounds the wait for the lease's loop to stop before the release. The 3 s
-// grace, its cancel's 1 s, the flush (1 s), the release (2 s) and the 2 s drain come to 9 s at
-// most besides a lease call that hangs. The receive stop does not wait for this pod's session
-// relays: the term's end only cancels them (sessionRelays.setOwned). The 10 s the shutdown gives
-// the receive stop, the relays and the HTTP stop together bounds none of that: it is how long the
-// shutdown waits for the receive stop. Past it the shutdown goes on to the relays and the HTTP
+// handBackReleaseWait bounds the wait for the lease's loop to stop before the release. The grace,
+// its cancel's wait, the flush, the release and the drain come to handBackMax besides a lease call
+// that hangs. The receive stop does not wait for this pod's session relays: the term's end only
+// cancels them (sessionRelays.setOwned). The share of the stop the shutdown gives the receive
+// stop, the relays and the HTTP stop together (stopHTTPGrace) bounds none of that: it is how long
+// the shutdown waits for the receive stop. Past it the shutdown goes on to the relays and the HTTP
 // stop with no time left, then to the NATS drains and os.Exit(1), while the hand-back may still be
 // running; client.Drain ends the subscription of a hand-back still draining.
 const (
 	durableTakeoverAlarmLine  = "lease holder cannot deliver from the durable"
 	durableTakeoverAlarmAfter = 135 * time.Second
 	durableTakeoverAlarmEvery = 5 * time.Minute
-	durableBindPoll           = time.Second
+	durablePoll               = time.Second
 	inProgressEvery           = 2 * time.Second
 	inflightGrace             = 3 * time.Second
 	inflightCancelWait        = time.Second
 	// durableGrantRefusedLine is the ERROR a term logs at each retry of a durable request the
 	// NATS grant refused (durableReceiver.prepare), with the refused subject and the server's text.
 	durableGrantRefusedLine = "durable consumer refused by the NATS grant; retrying"
-	// durableRefusedRetryCap is the longest wait between two tries of a request the NATS grant
-	// refused, a durable's or a start step's (waitOutGrantRefusal), of a start's request the
-	// server answered from its cluster's state (waitOutClusterState), and of a start's connection
-	// the server refused (openStartConnection): the waits start at bindPoll and double up to it
-	// (nextRefusedWait). 30 s writes at most two of those ERROR lines a minute once the cap is
-	// reached, and a grant fixed or a member back meanwhile is used within 30 s.
-	durableRefusedRetryCap = 30 * time.Second
 	// holderLoopsStopWait bounds how long the end of a term waits for a pass of the holder-only
 	// loops in flight, measured from when they were told to stop.
 	holderLoopsStopWait = 5 * time.Second
@@ -137,18 +134,16 @@ const (
 	// handBackReleaseWait bounds its wait for the lease's loop to stop before the release.
 	handBackDrainWait   = 2 * time.Second
 	handBackReleaseWait = 2 * time.Second
+	// receiveFlushWait bounds each flush a term's end makes of what it sent the server: its
+	// unsubscribe, or the NAKs it handed back.
+	receiveFlushWait = time.Second
+	// handBackMax is the longest a holder's graceful stop takes, besides a lease call that hangs.
+	handBackMax = inflightGrace + inflightCancelWait + receiveFlushWait + handBackReleaseWait + handBackDrainWait
 	// receiveQueueCapacity is the local queue's: the durable sends no more than MaxAckPending
 	// messages the holder has not settled, so the queue never fills; twice that leaves room for a
 	// redelivery that lands as a NAK is being processed.
 	receiveQueueCapacity = 2 * consumerMaxAckPending
 )
-
-// listenerLeaseUnavailable is what /healthz says about a listener whose NATS user may not use the
-// listener state bucket. It then delivers without a lease, as the machine's one deliverer,
-// receiving only while no other subscriber holds the durable, and says this for as long as it
-// runs: a listener whose grant refuses the bucket opens no lease and tries none again until it
-// restarts, and an edge listener's grant never holds the bucket (natsgrant.Edge).
-const listenerLeaseUnavailable = "unavailable: missing NATS grant for KV bucket " + bus.ListenerStateBucket
 
 // receiveConfig carries the receive loop's timing, so a test of this package shortens it;
 // productionReceiveConfig is the only value the listener runs with.
@@ -157,7 +152,7 @@ type receiveConfig struct {
 	// lasts.
 	settlePoll      time.Duration
 	settleCap       time.Duration
-	bindPoll        time.Duration
+	durablePoll     time.Duration
 	alarmAfter      time.Duration
 	alarmEvery      time.Duration
 	inProgressEvery time.Duration
@@ -170,7 +165,7 @@ func productionReceiveConfig() receiveConfig {
 	return receiveConfig{
 		settlePoll:      settlePoll,
 		settleCap:       consumerAckWait + settleMargin,
-		bindPoll:        durableBindPoll,
+		durablePoll:     durablePoll,
 		alarmAfter:      durableTakeoverAlarmAfter,
 		alarmEvery:      durableTakeoverAlarmEvery,
 		inProgressEvery: inProgressEvery,
@@ -196,9 +191,9 @@ const (
 func (s receiveState) String() string {
 	switch s {
 	case receivePreparing:
-		return "preparing the durable"
+		return listenerwire.ReceivePreparing
 	case receiveAwaitingBinding:
-		return "waiting for another subscriber's push binding to end"
+		return listenerwire.ReceiveAwaitingBinding
 	case receiveActive:
 		return "receiving"
 	default:
@@ -214,8 +209,8 @@ type receiveReport struct {
 	// is receiveActive.
 	Subject           string
 	SubscriptionValid bool
-	// NoLease is set when the listener runs without a lease (listenerLeaseUnavailable), and Lease
-	// is the lease's status otherwise.
+	// NoLease is set when the listener runs without a lease (listenerwire.LeaseUnavailable), and
+	// Lease is the lease's status otherwise.
 	NoLease bool
 	Lease   leaseStatus
 	// Deliverer is whether this pod is the machine's deliverer as far as it knows, from the one
@@ -242,13 +237,10 @@ type durableReceiverOptions struct {
 	client   *bus.Client
 	consumer string
 	// lease is this pod's delivery lease when its start opened the listener state bucket; nil runs
-	// without one (listenerLeaseUnavailable).
+	// without one (listenerwire.LeaseUnavailable).
 	lease *lease
 	// handle delivers one message and settles it.
 	handle durableHandler
-	// loops starts the loops only the deliverer runs, under ctx, and returns a channel per loop
-	// that closes once it has returned; nil starts none.
-	loops func(ctx context.Context) []<-chan struct{}
 	// relays are this listener's session-consumer relays, which the term elects: a term that
 	// begins has this pod relay its machine's sessions, and its end has it stop
 	// (sessionRelays.setOwned). Among the pods of one machine id only the one receiving relays,
@@ -298,6 +290,10 @@ type durableReceiver struct {
 	// does not settle. Any other acquisition is another pod's record, dead or handed back, and
 	// settles as that record says.
 	awaitedBinding bool
+	// loops starts the loops only the deliverer runs, under ctx, and returns a channel per loop
+	// that closes once it has returned (holderLoops.start); nil starts none. Start sets it before
+	// the receive loop runs, and nothing writes it after.
+	loops func(ctx context.Context) []<-chan struct{}
 
 	mu    sync.Mutex
 	state receiveState
@@ -323,11 +319,12 @@ func newDurableReceiver(options durableReceiverOptions) *durableReceiver {
 	return r
 }
 
-// Start runs the receive loop until Stop. Start is called once; the lease, when there is one, is
-// started by the caller.
-func (r *durableReceiver) Start() {
+// Start runs the receive loop until Stop, each term of it running loops (receive). Start is called
+// once; the lease, when there is one, is started by the caller.
+func (r *durableReceiver) Start(loops func(ctx context.Context) []<-chan struct{}) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	r.loops = loops
 	r.mu.Lock()
 	r.stop, r.done = stop, done
 	r.mu.Unlock()
@@ -342,17 +339,17 @@ func (r *durableReceiver) Start() {
 // cancelled, and a holder hands every message it has not handled back to the next one, releases
 // the lease, so a standby takes it at its next poll (durableReceiver.handBack). It returns once
 // that is done or ctx ends; a lease left unreleased at ctx's end is taken as an expired one. A
-// loop that has already returned is read again at ctx's end (awaitDone, closedWithin), which a
-// hand-back that ran to its bounds can have ended first, so a stop that did everything it owed
-// does not report itself unfinished. The release here is the one that writes the record when the
-// hand-back's own release outlasted its bound.
+// loop that has already returned is read again at ctx's end (closedWithin), which a hand-back that
+// ran to its bounds can have ended first, so a stop that did everything it owed does not report
+// itself unfinished. The release here is the one that writes the record when the hand-back's own
+// release outlasted its bound.
 func (r *durableReceiver) Stop(ctx context.Context) {
 	r.mu.Lock()
 	stop, done := r.stop, r.done
 	r.mu.Unlock()
 	if stop != nil {
 		stop()
-		if awaitDone(ctx, done) != nil {
+		if !closedWithin(ctx, done) {
 			r.logger.Warn("durable receive loop still settling at shutdown")
 		}
 	}
@@ -394,7 +391,7 @@ type termSubscription struct {
 }
 
 // receiveUp is the signal the delivery lease judges this pod's receiving by
-// (lease.SetReceiveSignal): the lease holder releases the record once it has been down for
+// (lease.Start): the lease holder releases the record once it has been down for
 // leaseReceiveLost, and no pod takes the record while it is down. It is the state /healthz
 // reports as an inactive subscription on the active pod, read here rather than there: the
 // client has no connected connection, or the term is receiving and its subscription is not on
@@ -450,7 +447,7 @@ func (r *durableReceiver) report() receiveReport {
 	report := receiveReport{State: r.state, NoLease: l == nil}
 	if t := r.term; t != nil {
 		report.Subject = t.subject
-		report.SubscriptionValid = t.sub != nil && t.sub.IsValid() && t.conn == r.clientConn.Load()
+		report.SubscriptionValid = t.liveOn(r.clientConn.Load())
 	}
 	if !r.failingSince.IsZero() {
 		report.Failing = time.Since(r.failingSince)
@@ -560,7 +557,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 	// again rather than settling beside it.
 	settle := status.Settle && !r.awaitedBinding
 	r.setState(receivePreparing)
-	info, err := r.prepare(termCtx, false)
+	info, err := r.prepare(termCtx, durableRead)
 	if err != nil {
 		return r.abandon(err, status)
 	}
@@ -584,7 +581,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 	beside := false
 	for {
 		attempt := time.Now()
-		if info, err = r.prepare(termCtx, true); err != nil {
+		if info, err = r.prepare(termCtx, durableReceivable); err != nil {
 			return r.abandon(err, status)
 		}
 		switch {
@@ -608,7 +605,7 @@ func (r *durableReceiver) serve(ctx, termCtx context.Context, status leaseStatus
 		if r.failed(attempt, fmt.Errorf("subscribe to the durable's deliver subject: %w", err)) {
 			return r.abandon(errDurableStuck, status)
 		}
-		if waitUnlessDone(termCtx, r.timing.bindPoll) != nil {
+		if clock.Real().Sleep(termCtx, r.timing.durablePoll) != nil {
 			return false
 		}
 	}
@@ -654,23 +651,23 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // subscribe (serve).
 const settleHoldLine = "listener lease term must settle; receiving at once and holding what arrives until the durable's outstanding messages are in hand"
 
-// prepare reads the durable, creating it when it is missing and, when correct is set, correcting
-// its policy when it has drifted (correctListenerDurable) and asking the client's marker gate
-// (bus.Client.MarkerUnread), since the term subscribes to what that call returns, retrying every
-// bindPoll until it answers, and records its deliver subject in the lease. A gate that stays shut
-// fails each attempt with bus.ErrMarkerUnread. Each failure counts toward the term's alarm bound
-// (failed). A failure that is the NATS grant's refusal (bus.ErrPublishDenied) is logged at ERROR at
-// every retry, durableGrantRefusedLine with the refused subject and the server's text, and its
-// retries wait bindPoll, then twice as long each time, up to durableRefusedRetryCap; any other
-// failure is logged once, at WARN, and retried every bindPoll.
+// prepare makes attempts on the durable as far as reach goes (attemptListenerDurable), retrying
+// every durablePoll until one answers, and records its deliver subject in the lease. A term reads
+// the durable, creating it when it is missing, and makes it receivable (durableReceivable) before
+// it subscribes to what that attempt returns. A marker gate that stays shut fails each receivable
+// attempt with bus.ErrMarkerUnread. Each failure counts toward the term's alarm bound (failed). A
+// failure that is the NATS grant's refusal (bus.ErrPublishDenied) is logged at ERROR at every
+// retry, durableGrantRefusedLine with the refused subject and the server's text, and its retries
+// back off from durablePoll (refusedBackoff); any other failure is logged once, at WARN, and
+// retried every durablePoll.
 // A failure the selection bucket's sentinel causes in the fresh naming mode (sentinelRefusal:
 // absent, another family, malformed) is logged at ERROR once more each time its reason changes,
 // naming the bucket, the key and the reason, and its end once the sentinel stops refusing. It
 // returns a refusal (errListenerDurableRefused), errDurableStuck once a holder's failures other
 // than the grant's refusal have lasted that bound, or ctx's error.
-func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.ConsumerInfo, error) {
+func (r *durableReceiver) prepare(ctx context.Context, reach durableReach) (*nats.ConsumerInfo, error) {
 	failing := false
-	refusedWait := r.timing.bindPoll
+	refused := newRefusedBackoff(r.timing.durablePoll)
 	var sentinel string
 	sentinelChanged := func(err error) {
 		reason, _ := sentinelRefusal(err)
@@ -689,19 +686,7 @@ func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.Cons
 	}
 	for {
 		attempt := time.Now()
-		step := "read"
-		info, err := listenerDurable(ctx, r.client, r.consumer)
-		if err == nil && (correct || info == nil) {
-			step = "correct the policy of"
-			if info == nil {
-				step = "create"
-			}
-			info, err = correctListenerDurable(ctx, r.client, r.consumer, info)
-		}
-		if err == nil && correct {
-			step = "subscribe to"
-			err = r.client.MarkerUnread()
-		}
+		info, step, err := attemptListenerDurable(ctx, r.client, r.consumer, reach)
 		sentinelChanged(err)
 		if err == nil {
 			if failing {
@@ -719,10 +704,10 @@ func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.Cons
 			return nil, ctx.Err()
 		}
 		err = fmt.Errorf("%s the durable consumer: %w", step, err)
-		wait := r.timing.bindPoll
+		wait := r.timing.durablePoll
 		switch {
 		case errors.Is(err, bus.ErrPublishDenied):
-			wait, refusedWait = refusedWait, nextRefusedWait(refusedWait)
+			wait = refused.take()
 			r.logger.Error(durableGrantRefusedLine,
 				slog.String("consumer", r.consumer),
 				slog.String("subject", refusedSubject(err)),
@@ -735,32 +720,13 @@ func (r *durableReceiver) prepare(ctx context.Context, correct bool) (*nats.Cons
 		if r.failed(attempt, err) {
 			return nil, errDurableStuck
 		}
-		if err := waitUnlessDone(ctx, wait); err != nil {
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
 			return nil, err
 		}
 	}
 }
 
-// refusedSubject is the subject err, a request or a subscription the NATS grant refused
-// (bus.ErrPublishDenied, nats.ErrPermissionViolation), was refused on, read from the server's
-// violation it carries (grantViolation), and empty when it carries none.
-func refusedSubject(err error) string {
-	if match := grantViolation.FindStringSubmatch(err.Error()); match != nil {
-		return match[1]
-	}
-	return ""
-}
-
-// nextRefusedWait is the wait before the next try of a request the NATS grant refused, or a start
-// request the server answered from its cluster's state or refused, after a wait of previous: twice
-// it, up to durableRefusedRetryCap. The durable's requests (prepare, from bindPoll) and the start's
-// steps (waitOutGrantRefusal, waitOutClusterState and openStartConnection, from durableBindPoll)
-// back off by it.
-func nextRefusedWait(previous time.Duration) time.Duration {
-	return min(2*previous, durableRefusedRetryCap)
-}
-
-// awaitUnbound waits, polling the durable every bindPoll without writing it, until no subscriber
+// awaitUnbound waits, polling the durable every durablePoll without writing it, until no subscriber
 // holds its push binding. Its wait is alarmed on by the same throttle as a term's failures
 // (alarmThrottle, durableReceiver.failed), and it never gives up for the binding: only ctx's
 // end, a refusal or reads that fail for alarmAfter (prepare) end it.
@@ -772,10 +738,10 @@ func (r *durableReceiver) awaitUnbound(ctx context.Context) error {
 	start := time.Now()
 	var alarm alarmThrottle
 	for {
-		if err := waitUnlessDone(ctx, r.timing.bindPoll); err != nil {
+		if err := clock.Real().Sleep(ctx, r.timing.durablePoll); err != nil {
 			return err
 		}
-		info, err := r.prepare(ctx, false)
+		info, err := r.prepare(ctx, durableRead)
 		if err != nil {
 			return err
 		}
@@ -816,16 +782,12 @@ func (r *durableReceiver) begin(subject string, hold time.Duration, term uint64)
 	handling, cancel := context.WithCancel(context.Background())
 	t.handling, t.cancel = handling, cancel
 	r.mu.Lock()
-	conn := r.clientConn.Load()
-	sub, err := conn.Subscribe(subject, t.intake)
-	if err != nil {
+	if err := r.subscribeLocked(t, subject); err != nil {
 		r.mu.Unlock()
 		t.cancel()
 		return err
 	}
-	t.sub, t.conn = sub, conn
 	r.term, r.state = t, receiveActive
-	r.subscribed.Store(&termSubscription{conn: conn})
 	r.mu.Unlock()
 	r.relays.setOwned(true)
 	go t.handle(r)
@@ -838,7 +800,7 @@ func (r *durableReceiver) begin(subject string, hold time.Duration, term uint64)
 func (r *durableReceiver) repair(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term
-	stale := t != nil && (t.sub == nil || !t.sub.IsValid() || t.conn != r.clientConn.Load())
+	stale := t != nil && !t.liveOn(r.clientConn.Load())
 	r.mu.Unlock()
 	if !stale {
 		return
@@ -872,22 +834,44 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if t.sub != nil {
 		_ = t.sub.Unsubscribe()
 	}
-	conn := r.clientConn.Load()
-	sub, err := conn.Subscribe(subject, t.intake)
-	if err != nil {
+	if err := r.subscribeLocked(t, subject); err != nil {
 		t.sub = nil
 		r.subscribed.Store(&termSubscription{})
 		r.mu.Unlock()
 		return fmt.Errorf("subscribe to the durable's deliver subject: %w", err)
 	}
-	t.sub, t.conn, t.subject = sub, conn, subject
-	r.subscribed.Store(&termSubscription{conn: conn})
 	r.mu.Unlock()
 	if r.lease != nil {
 		r.lease.SetDeliverSubject(subject)
 	}
 	r.logger.Info("durable resubscribed", slog.String("consumer", r.consumer), slog.String("deliver_subject", subject))
 	return nil
+}
+
+// subscribeLocked subscribes t to subject, the durable's deliver subject, on the client's
+// connection as the receive loop last heard of it, and records the subscription as the term's
+// and as the one the lease's signal reads (subscribed). Callers hold r.mu.
+func (r *durableReceiver) subscribeLocked(t *receiveTerm, subject string) error {
+	conn := r.clientConn.Load()
+	sub, err := conn.Subscribe(subject, t.intake)
+	if err != nil {
+		return err
+	}
+	t.sub, t.conn, t.subject = sub, conn, subject
+	r.subscribed.Store(&termSubscription{conn: conn})
+	return nil
+}
+
+// liveOn reports whether t's subscription is valid on conn, the client's connection: false once
+// the client replaced its connection or the subscription ended.
+func (t *receiveTerm) liveOn(conn *nats.Conn) bool {
+	return t.sub != nil && t.sub.IsValid() && t.conn == conn
+}
+
+// deliversHere reports whether info, the durable as the server holds it, delivers to the deliver
+// subject of the subscription report names.
+func (report receiveReport) deliversHere(info *nats.ConsumerInfo) bool {
+	return info.Config.DeliverSubject == report.Subject
 }
 
 // probe is the self-health monitor's durable check, which only the receiving pod makes: a standby
@@ -905,7 +889,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 // the receive loop's own resubscribe.
 func (r *durableReceiver) probe(ctx context.Context) error {
 	for read := range 2 {
-		if read > 0 && waitUnlessDone(ctx, durableProbeConfirm) != nil {
+		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
 		if report := r.report(); report.State != receiveActive {
@@ -924,7 +908,7 @@ func (r *durableReceiver) probe(ctx context.Context) error {
 		if report.State != receiveActive {
 			return nil
 		}
-		if report.SubscriptionValid && info.Config.DeliverSubject == report.Subject {
+		if report.SubscriptionValid && report.deliversHere(info) {
 			if _, err := correctListenerDurable(ctx, r.client, r.consumer, info); err != nil {
 				return fmt.Errorf("correct the durable consumer's policy: %w", err)
 			}
@@ -935,13 +919,13 @@ func (r *durableReceiver) probe(ctx context.Context) error {
 }
 
 // waitLoops waits for each loop to return, until deadline. A loop is read again once the deadline
-// has passed (awaitDone, through closedWithin), so a pass that ended just as it ran out is not
-// reported as still running.
+// has passed (closedWithin), so a pass that ended just as it ran out is not reported as still
+// running.
 func waitLoops(logger *logging.Logger, loops []<-chan struct{}, deadline time.Time) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	for _, done := range loops {
-		if awaitDone(ctx, done) != nil {
+		if !closedWithin(ctx, done) {
 			logger.Warn("a holder-only loop was still running when receiving ended")
 			return
 		}

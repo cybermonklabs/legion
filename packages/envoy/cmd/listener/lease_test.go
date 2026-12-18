@@ -57,7 +57,15 @@ func leaseBucket(t *testing.T) bus.KeyValue {
 }
 
 func testLease(kv bus.KeyValue, instance string, cfg leaseConfig, now func() time.Time) *lease {
-	return newLease(kv, leaseTestMachine, instance, cfg, now, logging.NewWithWriter(leaseTestMachine, io.Discard))
+	return newLease(kv, leaseTestMachine, instance, cfg, now, logging.NewWithWriter(leaseTestMachine, io.Discard), nil)
+}
+
+// setReceiveSignal gives l the receiver's signal (up) that Start gives a running lease, for a row
+// that drives the lease's rounds itself (lease.step).
+func setReceiveSignal(l *lease, up func() bool) {
+	l.mu.Lock()
+	l.receiveUp = up
+	l.mu.Unlock()
 }
 
 // readLease reads the lease record as the bucket holds it.
@@ -74,10 +82,16 @@ func readLease(t *testing.T, kv bus.KeyValue) (leaseRecord, natsgo.KeyValueEntry
 	return record, entry
 }
 
-// putLease writes a lease record as another pod would have.
+// putLease writes leaseTestMachine's lease record as another pod would have.
 func putLease(t *testing.T, kv bus.KeyValue, record string) {
 	t.Helper()
-	if _, err := kv.Put(leaseTestKey, []byte(record)); err != nil {
+	putMachineLease(t, kv, leaseTestMachine, record)
+}
+
+// putMachineLease writes machineID's lease record into kv as another pod would have left it.
+func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) {
+	t.Helper()
+	if _, err := kv.Put(bus.ListenerLeaseKey(machineID), []byte(record)); err != nil {
 		t.Fatalf("write the lease record: %v", err)
 	}
 }
@@ -402,7 +416,7 @@ func TestALeaseReleaseSignalsTheChangeBeforeItsWrite(t *testing.T) {
 			} else {
 				// The round that first reads the connection down renews; the next, at the bound,
 				// releases, and that release's write is the one held.
-				a.SetReceiveSignal(func() bool { return false })
+				setReceiveSignal(a, func() bool { return false })
 				a.step()
 				clock.advance(leaseReceiveLost)
 				held.armed.Store(true)
@@ -601,7 +615,7 @@ func TestLeaseReleasedRecordIsTakenAtTheNextPollKeepingServiceSince(t *testing.T
 // stop can have overrun (durableReceiver.Stop, after the hand-back's own release timed out at
 // handBackReleaseWait), and a record left unreleased is taken only once its TTL runs out, with
 // the ack wait's cap - a graceful stop delivering like a hard one. The rule: a loop that has
-// already stopped is read again once ctx has ended (awaitDone's closedWithin selects over done
+// already stopped is read again once ctx has ended (closedWithin selects over done
 // and ctx, then reads done again), so a stop that did everything it owed writes the release
 // whatever its context says, where the select alone would leave it to Go's pick between two ready
 // channels.
@@ -614,7 +628,7 @@ func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T)
 	for run := range 50 {
 		l := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
 		ctx, stop := context.WithCancel(context.Background())
-		l.Start(ctx)
+		l.Start(ctx, nil)
 		awaitLease(t, "pod-a to hold the lease", 5*time.Second, l.Holding)
 		stop()
 		<-l.done

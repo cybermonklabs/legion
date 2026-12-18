@@ -93,13 +93,12 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig) {
 }
 
 // consumerFilterAll is the durable's filter: every subject, which is every message the stream
-// stores. It is a filter rather than none because nats-server 2.10 (2.10.29 measured, the version
-// this module built its test server from until v2.15.1) accepts an update that clears a push
-// durable's filter and then delivers nothing published after it, and every durable an earlier
-// listener created carries a filter (its build's stream subjects); an update to the full wildcard
-// delivers everything. The durable keeps a filter whatever the server runs: the full wildcard
-// costs nothing on a server that takes an empty one, and one durable is shared by pods of
-// different builds.
+// stores. It is a filter rather than none because nats-server 2.10 (2.10.29 measured) accepts an
+// update that clears a push durable's filter and then delivers nothing published after it, and
+// every durable an earlier listener created carries a filter (its build's stream subjects); an
+// update to the full wildcard delivers everything. The durable keeps a filter whatever the server
+// runs: the full wildcard costs nothing on a server that takes an empty one, and one durable is
+// shared by pods of different builds.
 const consumerFilterAll = ">"
 
 // errListenerDurableRefused marks a durable the listener will not receive from however often it is
@@ -167,28 +166,56 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	return info, nil
 }
 
-// ensureListenerDurable preserves the durable consumer so restarts resume from the last ACKed
-// message instead of skipping pending work, and returns it as the server holds it, for a subscribe
-// to its deliver subject: it reads the durable (listenerDurable), writes it to the consumer policy
-// (correctListenerDurable), in either naming mode, and asks the client's marker gate
-// (bus.Client.MarkerUnread), so a client whose gate is shut subscribes to no durable the cutover may
-// have replaced. Every request runs under ctx. Only a receiving term calls it, on a resubscribe:
-// the lease holder's, or the term of a listener that runs without the lease bucket's grant. A
-// standby neither creates nor updates the durable. Its requests go through the client's JetStream
-// context and wait for no connection, so one made while nats.go reconnects fails at once as
-// bus.ErrReconnecting (bus.Client.JS), and the resubscribe that called it tries again.
-func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+// durableReach is how far one attempt on the listener's durable goes (attemptListenerDurable).
+type durableReach int
+
+const (
+	// durableRead reads the durable, creating it when it is missing.
+	durableRead durableReach = iota
+	// durableReceivable also writes the durable to the consumer policy and asks the client's
+	// marker gate (bus.Client.MarkerUnread), so a client whose gate is shut subscribes to no
+	// durable the cutover may have replaced: what a term subscribes to.
+	durableReceivable
+)
+
+// attemptListenerDurable makes one attempt on the durable as far as reach goes, in the one order
+// every caller takes: the read (listenerDurable), the create or the policy correction
+// (correctListenerDurable), in either naming mode, then the marker gate. It returns the durable as
+// the server then holds it, or the step that failed beside its error. Every request runs under
+// ctx and goes through the client's JetStream context, which waits for no connection, so one made
+// while nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the caller
+// tries again. Only a receiving term makes an attempt: the lease holder's, or the term of a
+// listener that runs without the lease bucket's grant. A standby neither creates nor updates the
+// durable.
+func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach) (*nats.ConsumerInfo, string, error) {
 	info, err := listenerDurable(ctx, client, consumer)
 	if err != nil {
-		return nil, err
+		return nil, "read", err
 	}
-	if info, err = correctListenerDurable(ctx, client, consumer, info); err != nil {
-		return nil, err
+	if reach == durableReceivable || info == nil {
+		step := "correct the policy of"
+		if info == nil {
+			step = "create"
+		}
+		if info, err = correctListenerDurable(ctx, client, consumer, info); err != nil {
+			return nil, step, err
+		}
 	}
-	if err := client.MarkerUnread(); err != nil {
-		return nil, err
+	if reach == durableReceivable {
+		if err := client.MarkerUnread(); err != nil {
+			return nil, "subscribe to", err
+		}
 	}
-	return info, nil
+	return info, "", nil
+}
+
+// ensureListenerDurable preserves the durable consumer so restarts resume from the last ACKed
+// message instead of skipping pending work, and returns it as the server holds it, for a subscribe
+// to its deliver subject (attemptListenerDurable's durableReceivable): a term's resubscribe makes
+// it, and tries again when it fails.
+func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable)
+	return info, err
 }
 
 // correctListenerDurable writes the durable listenerDurable read as info to the consumer policy and
@@ -269,31 +296,6 @@ var errDurableUnbound = errors.New("not bound to this listener's subscription")
 
 // durableProbeConfirm is how long the holder's durable probe waits before its confirming read.
 const durableProbeConfirm = 250 * time.Millisecond
-
-// waitUnlessDone waits d out and reports nil, or returns ctx.Err() when ctx ended first. Every
-// wait of the receive loop sleeps this way, so none holds a shutdown or a lost lease waiting for a
-// timer the cancellation cannot cut.
-func waitUnlessDone(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-// awaitDone waits for done and reports nil, or returns ctx.Err() when ctx ends first. A wait whose
-// work finished just as ctx ran out reports it finished (closedWithin reads done again once ctx
-// has ended). Every wait of the shutdown on a loop that is stopping reads it this way
-// (lease.Release, durableReceiver.Stop, waitLoops, shutdownListener).
-func awaitDone(ctx context.Context, done <-chan struct{}) error {
-	if closedWithin(ctx, done) {
-		return nil
-	}
-	return ctx.Err()
-}
 
 // durableVerdict is what the durable's handler does with a stored message before it decodes it
 // (durableNeedsDelivery).

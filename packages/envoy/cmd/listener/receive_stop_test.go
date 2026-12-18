@@ -15,6 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A holder's graceful stop runs inside the share of the stop the shutdown gives the receive stop,
+// the relays and the HTTP stop together (stopHTTPGrace): the grace, its cancel's wait, the flush,
+// the release and the drain add up to handBackMax, which leaves the HTTP stop a part of it.
+func TestTheHandBackFitsInsideTheReceiveStopsShareOfTheStop(t *testing.T) {
+	t.Parallel()
+	if handBackMax >= stopHTTPGrace {
+		t.Fatalf("a graceful stop's hand-back takes up to %s, want less than the %s the shutdown gives the receive stop, the relays and the HTTP stop together", handBackMax, stopHTTPGrace)
+	}
+}
+
 // A graceful stop gives the message in hand its grace and then cancels its handling, NAKs every
 // message it has not handled with the hand-back delay, in stream order, marks the lease released
 // and unsettled, and drains its subscription: the standby takes the lease at its next poll,

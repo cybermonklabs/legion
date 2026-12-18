@@ -31,38 +31,32 @@ import (
 )
 
 // connectListenerBus opens the listener's main client as instance, one try of the start that
-// connectListener makes by the start rule. Its connect, every listener's, an edge one's included,
-// waits out a refusal of its credential for up to start's wait (natsStart.options,
-// bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
-// it lasts and which forgets it once the connect has got in (natsStart.admitted). Every listener
-// but an edge one (edge nil) owns the stream (bus.ConnectOwningStream, listenerStreamOptions): it
-// creates it when the server has none and keeps its configuration; a reconcile the grant refuses
-// (bus.ErrPublishDenied) ends the try at once, since the connect got in, and connectListener tries
-// again, naming the grant. An edge listener's grant holds no create or update of the stream, so
-// its client owns none (bus.Connect), names its inboxes under its machine's prefix, and its start
-// reads the stream in place of the reconcile (edgeStreamPresent), on each try's client, inside the
-// same wait (bus.WithStartCheck), each error of the read marked as the read's
-// (edgeStreamReadFailed). A refusal of the connect, and a refusal of that read, an authorization
-// one or the grant's (bus.ErrPublishDenied), are waited out until start's bound; any other error
-// of the read ends the try at once. connectListener then judges the try's error: a credential
-// still refused at the bound ends the start, and a stream the server does not hold, a read the
-// grant refuses past the bound and a read that did not answer (edgeStreamRead, on the start's
-// clock) are tried again by the start rule. A try that failed closed its client, which stops
-// everything it ran. Its grant creates and raises no bucket's stream either, and no listener
+// connectListener makes and judges by the start rule (start_rule.go). Its connect, every
+// listener's, an edge one's included, waits out a refusal of its credential for up to start's
+// wait (natsStart.options, bus.WithCredentialWait). Every listener but an edge one (edge nil) owns
+// the stream (bus.ConnectOwningStream, listenerStreamOptions): it creates it when the server has
+// none and keeps its configuration; a reconcile the grant refuses (bus.ErrPublishDenied) ends the
+// try at once, since the connect got in. An edge listener's grant holds no create or update of
+// the stream, so its client owns none (bus.Connect), names its inboxes under its machine's
+// prefix, and its start reads the stream in place of the reconcile (edgeStreamPresent), on each
+// try's client, inside the same wait (bus.WithStartCheck), each error of the read marked as the
+// read's (edgeStreamReadFailed). A refusal of the connect, and a refusal of that read, an
+// authorization one or the grant's (bus.ErrPublishDenied), are waited out until start's bound;
+// any other error of the read ends the try at once. A try that failed closed its client, which
+// stops everything it ran. Its grant creates and raises no bucket's stream either, and no listener
 // creates a bucket it copies. A copied bucket the server lacks holds the start
 // (awaitCopiedBuckets), except the known-session bucket (optionalCopiedBucket). A bucket held at
 // fewer copies than ENVOY_NATS_REPLICAS, or a missing bucket the listener does not copy, draws a
-// refusal naming the raise or create (bus.EnsureKeyValue), which the start retries by the start
-// rule; no keeper raises a bucket later. Either client runs the consumer naming mode cfg read
-// (bus.WithConsumerNames), which the session consumers' connection takes from it
-// (connectSessionDelivery). The client is named envoy-listener and this listener's instance. In a
-// test build that set publishAckWaitBuild, the client, on either branch, waits that build's wait
-// for each stored publish's acknowledgement (publishAckWaitOptions); in every other build it waits
-// the bus's own bound. Through natsStart.options it takes storeRequestWaitBuild's wait as its
-// request wait, its start's hang guard and its bucket reads' bound, except that in a build whose
-// route budget is above production, listenerRequestWaitOptions' scaled request wait comes later in
-// start.extra and wins for the request wait; every deployed build keeps the bus's 10 s, 36 s and
-// 10 s.
+// refusal naming the raise or create (bus.EnsureKeyValue); no keeper raises a bucket later.
+// Either client runs the consumer naming mode cfg read (bus.WithConsumerNames), which the session
+// consumers' connection takes from it (connectSessionDelivery). The client is named
+// envoy-listener and this listener's instance. In a test build that set publishAckWaitBuild, the
+// client, on either branch, waits that build's wait for each stored publish's acknowledgement
+// (publishAckWaitOptions); in every other build it waits the bus's own bound. Through
+// natsStart.options it takes storeRequestWaitBuild's wait as its request wait, its start's hang
+// guard and its bucket reads' bound, except that in a build whose route budget is above
+// production, listenerRequestWaitOptions' scaled request wait comes later in start.extra and wins
+// for the request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {

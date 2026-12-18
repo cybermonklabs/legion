@@ -46,7 +46,11 @@ body: |-
     failed; retrying`), a credential the server refuses at its connection is waited out for up to
     180 s and then ends the start (`listener state bucket connection failed`), and a setting that
     refuses its connection before it dials ends the start at once (`listener state bucket open
-    failed`).
+    failed`). A failure that fits more than one of these is judged in one order at every step of
+    the start: a credential still refused at the connect's last try, an answer from the cluster's
+    state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the
+    server's state. Each kind of refusal backs off on a wait of its own, so a refusal of one kind
+    that follows another's waits from 1 s again.
 time: 2026-11-18T22:01:04.000000000Z
 custom:
     Issue: pr2404

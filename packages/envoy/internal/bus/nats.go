@@ -913,7 +913,7 @@ type Client struct {
 	// reconnect dial and the connect init after it, which a route that drops the process's
 	// packets leaves hanging for the connect timeout, and nats.Conn.Status waits for that lock.
 	// cmd/listener's delivery lease reads this, through ConnectedConn, from the loop that renews
-	// the machine's lease record (lease.SetReceiveSignal), so a read that waits stalls the
+	// the machine's lease record (lease.Start's receive signal), so a read that waits stalls the
 	// renewals with it.
 	//
 	// The connection's own events are its only source: nothing asks a connection whether it is

@@ -144,7 +144,7 @@ func clusteredHubListenerName(release string) string {
 // is readyProbe, curl -fsS of /healthz, which reads the HTTP status and never the body, and is the
 // pod's gate into its Service: the listener answers /healthz 503 "starting" until its /v1 gate is
 // open, its receive loop has started and its interest copy has completed its first read
-// (listenerHealth and interestCopyRead, packages/envoy/cmd/listener/main.go). So a new pod stays
+// (listenerHealth and interestCopyRead, packages/envoy/cmd/listener/healthz.go). So a new pod stays
 // out of its Service until its /v1 serves its interest list, and the rolling update
 // newClusteredHubListener sets while replaceUnderHold is unset or false (maxSurge 1,
 // maxUnavailable 0) keeps the old pod serving until the new one is Ready, which the Deployment

@@ -25,7 +25,7 @@ func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuf
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}
 	t.Cleanup(func() { l.bucket().Streams().Conn().Close() })
-	l.Start(t.Context())
+	l.Start(t.Context(), nil)
 	awaitLeaseLogged(t, instance+" to hold the lease", 10*time.Second, logs, l.Holding)
 	return l
 }
@@ -172,13 +172,12 @@ func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAga
 	electing := &electingKV{KeyValue: kv.Legacy()}
 	electing.electing.Store(true)
 	var logs lockedBuffer
-	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs))
 	var reopens atomic.Int32
-	l.SetReopen(func(context.Context) (bus.KeyValue, error) {
+	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs), func(context.Context) (bus.KeyValue, error) {
 		reopens.Add(1)
 		return kv, nil
 	})
-	l.Start(t.Context())
+	l.Start(t.Context(), nil)
 	t.Cleanup(func() { _ = l.Release(context.Background()) })
 
 	awaitLeaseLogged(t, "pod-electing to note its failed read", 5*time.Second, &logs, func() bool {
@@ -195,7 +194,7 @@ func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAga
 	})
 }
 
-// A reopen dials the lease's closed connection again under the lease's run (lease.SetReopen,
+// A reopen dials the lease's closed connection again under the lease's run (newLease's reopen,
 // dialLease), so a Release ends a redial that is still trying, and the reopen logs no failed try
 // for it. Here the server is down, so each try of the redial is refused. Before, the redial ran with
 // no context: bus.Dial's ten tries, a second apart and up to five seconds each, ran on for as long

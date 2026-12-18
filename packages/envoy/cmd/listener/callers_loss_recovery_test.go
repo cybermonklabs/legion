@@ -112,7 +112,7 @@ func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, l
 		timing:   testReceiveTiming(),
 	})
 	client.AddReconnectHook(receiver.reconnected)
-	receiver.Start()
+	receiver.Start(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

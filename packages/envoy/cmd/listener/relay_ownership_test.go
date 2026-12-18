@@ -36,8 +36,8 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 	rig := newReceiverRig(t, uri, machineID, instance, handle, testReceiveTiming(), leaseTiming)
 	relays := &sessionRelays{logger: logging.New("relay-ownership " + instance)}
 	rig.receiver.relays = relays
-	rig.lease.Start(context.Background())
-	rig.receiver.Start()
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
 	return rig, relays
 }
 

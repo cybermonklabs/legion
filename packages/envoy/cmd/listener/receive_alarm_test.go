@@ -164,7 +164,7 @@ func TestAStopEndsTheWaitForAHeldDurableAtOnce(t *testing.T) {
 	old, binding := durableHeldElsewhere(t, uri, consumer)
 
 	timing := testReceiveTiming()
-	timing.bindPoll = 2 * time.Second
+	timing.durablePoll = 2 * time.Second
 	rig := startReceiverRig(t, uri, machineID, "pod-new", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, timing, testLeaseTiming())
 	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
@@ -211,10 +211,10 @@ func refusedDurableHolder(t *testing.T, machineID, step string, deny ...string) 
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	rig := newReceiverRigAs(t, uri, uri, seed, machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
-	rig.lease.Start(context.Background())
+	rig.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-a to take the lease", rig.lease.Holding)
 	started := time.Now()
-	rig.receiver.Start()
+	rig.receiver.Start(nil)
 	refusals := func() []map[string]any {
 		return linesIn(rig.logs.String(), durableGrantRefusedLine, map[string]any{"level": "ERROR"})
 	}
@@ -280,11 +280,11 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 	timing.alarmAfter = 15 * time.Second
 	stuckHandle, stuckReceived := recordingHandler()
 	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, testLeaseTiming())
-	stuck.lease.Start(context.Background())
-	stuck.receiver.Start()
+	stuck.lease.Start(context.Background(), nil)
+	stuck.receiver.Start(nil)
 	stuck.awaitState(t, receivePreparing, 10*time.Second)
-	standby.lease.Start(context.Background())
-	standby.receiver.Start()
+	standby.lease.Start(context.Background(), nil)
+	standby.receiver.Start(nil)
 	waitFor(t, "pod-b to read pod-stuck's lease", func() bool {
 		return standby.lease.Status().ActiveInstance == "pod-stuck"
 	})
@@ -361,8 +361,8 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 	timing.alarmAfter = 2 * time.Second
 	handle, received := recordingHandler()
 	x := newReceiverRigAs(t, xLink.relayed, granted.URL(), seed, machineID, "pod-x", handle, timing, testLeaseTiming())
-	x.lease.Start(context.Background())
-	x.receiver.Start()
+	x.lease.Start(context.Background(), nil)
+	x.receiver.Start(nil)
 	x.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
 	// pod-y's connections both go through relays, which the test severs for its hard death.
@@ -376,8 +376,8 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 		<-release
 	}, testReceiveTiming(), testLeaseTiming())
 	t.Cleanup(func() { close(release) })
-	y.lease.Start(context.Background())
-	y.receiver.Start()
+	y.lease.Start(context.Background(), nil)
+	y.receiver.Start(nil)
 	waitFor(t, "pod-y to read pod-x's lease", func() bool { return y.lease.Status().ActiveInstance == "pod-x" })
 
 	thaw := xLink.freeze()
@@ -455,8 +455,8 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	xLeaseLink := startListenerRelay(t, granted.URL())
 	handle, received := recordingHandler()
 	x := newReceiverRigAs(t, granted.URL(), xLeaseLink.relayed, seed, machineID, "pod-x", handle, testReceiveTiming(), testLeaseTiming())
-	x.lease.Start(context.Background())
-	x.receiver.Start()
+	x.lease.Start(context.Background(), nil)
+	x.receiver.Start(nil)
 	x.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
 	// pod-y's connections both go through relays, which the test severs for its hard death.
@@ -470,8 +470,8 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 		<-release
 	}, testReceiveTiming(), testLeaseTiming())
 	t.Cleanup(func() { close(release) })
-	y.lease.Start(context.Background())
-	y.receiver.Start()
+	y.lease.Start(context.Background(), nil)
+	y.receiver.Start(nil)
 	waitFor(t, "pod-y to read pod-x's lease", func() bool { return y.lease.Status().ActiveInstance == "pod-x" })
 
 	thaw := xLeaseLink.freeze()
@@ -551,8 +551,8 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			stuck := newReceiverRigVia(t, denied, granted, row.machineID, "pod-a", stuckHandle, timing, stuckLease)
 			// The record is written last, as a standby reads a graceful hand-back's.
 			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
-			stuck.lease.Start(context.Background())
-			stuck.receiver.Start()
+			stuck.lease.Start(context.Background(), nil)
+			stuck.receiver.Start(nil)
 			waitFor(t, "pod-a to take the hand-back", func() bool {
 				status := stuck.lease.Status()
 				return status.Holding && status.Settle
@@ -575,14 +575,14 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 
 			handle, received := recordingHandler()
 			next := newReceiverRig(t, granted, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-			next.lease.Start(context.Background())
+			next.lease.Start(context.Background(), nil)
 			waitFor(t, "pod-b to take the released record", next.lease.Holding)
 			if status := next.lease.Status(); !status.Settle {
 				t.Fatalf("pod-b's lease = %+v, want settling: pod-a's term never ended its settle hold", status)
 			}
 			// The lost node's binding takes the older message alone, before pod-b subscribes.
 			publishToTheDeadHolder(t, client, row.machineID, "older")
-			next.receiver.Start()
+			next.receiver.Start(nil)
 			must := next.logRecord(t, settleHoldLine, 10*time.Second)
 			if must["cap"] != (consumerAckWait + settleMargin).String() {
 				t.Fatalf("pod-b's settle hold = %v, want the %s cap", must, consumerAckWait+settleMargin)

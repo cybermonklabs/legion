@@ -1062,8 +1062,8 @@ func LegionHandoffSubject(project, session string) string {
 const (
 	// HealthStarting (503): the pod does not serve yet.
 	HealthStarting = "starting"
-	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
-	// every call.
+	// HealthNotReady (503): the pod is still starting, and its session consumers' selection state
+	// refuses every call, so it would serve no registration.
 	HealthNotReady = "not_ready"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
@@ -1084,6 +1084,19 @@ const (
 	// RoleStandby is every other pod, the lease's holder while it does not receive yet among them.
 	RoleStandby = "standby"
 )
+
+// The values of Health.Receive: what a pod that holds the lease, or runs without one, waits for
+// before it receives.
+const (
+	// ReceivePreparing: it is reading, creating or correcting the durable.
+	ReceivePreparing = "preparing the durable"
+	// ReceiveAwaitingBinding: the durable is push-bound by a subscriber without the lease.
+	ReceiveAwaitingBinding = "waiting for another subscriber's push binding to end"
+)
+
+// LeaseUnavailable is Health.Lease's one value: the listener's NATS user may not use the listener
+// state bucket, so it delivers without a lease.
+const LeaseUnavailable = "unavailable: missing NATS grant for KV bucket envoy_listener"
 
 // Health is the body of every GET /healthz answer, the readiness answer of each listener pod of a
 // machine id. Every answer carries Google and OIDC, which report and never decide its status. A
@@ -1127,8 +1140,8 @@ type Health struct {
 	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
 	// cutover marker read.
 	Key string `json:"key,omitempty"`
-	// Lease says that the listener's NATS user may not use the listener state bucket, so it
-	// delivers without a lease.
+	// Lease is LeaseUnavailable when the listener's NATS user may not use the listener state
+	// bucket, so it delivers without a lease.
 	Lease string `json:"lease,omitempty"`
 	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
 	// holds a start; a running listener reports missing buckets while it continues to serve.
@@ -1140,7 +1153,8 @@ type Health struct {
 	OIDC *bool `json:"oidc"`
 	// Reason names why a fresh start's selection state is not_ready.
 	Reason string `json:"reason,omitempty"`
-	// Receive is what a pod that holds the lease and does not receive yet waits for.
+	// Receive is ReceivePreparing or ReceiveAwaitingBinding: what a pod that holds the lease and
+	// does not receive yet waits for.
 	Receive string `json:"receive,omitempty"`
 	// ReceiveFailingMS is how long a pod that holds the lease, or runs without one, has failed to
 	// read, create, correct or subscribe to the durable.

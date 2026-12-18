@@ -918,7 +918,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 // (edgeStreamPresent) inside its credential wait (bus.WithStartCheck), so a grant that refuses the
 // read, as a server that has yet to reload the edge's grant refuses it, is waited out under the same
 // bound as a refusal of the connect, and past that bound the start rule tries it again for as long
-// as it lasts (connectListener, waitOutGrantRefusal), since only the grant lifts it. The server
+// as it lasts (connectListener, startStep.classify), since only the grant lifts it. The server
 // admits the edge's nkey throughout and refuses its publish to the stream's info request until it
 // reloads a grant that holds it. The first case reloads that grant 20 s after the start's first
 // try, on the start's clock (heldStart): meanwhile /healthz answers 503 naming the read's refusal,

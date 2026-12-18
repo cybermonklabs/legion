@@ -23,9 +23,9 @@ import (
 // (JetStream code 10027). The limit is the account's state, which no setting of the listener
 // changes, so the start rule keeps the pod up and not ready, /livez 204 and /healthz 503, logging
 // listenerStateAccountStateLine at ERROR with the bucket, the code and the server's text at each
-// try, 1 s and then 2 s apart (bus.AccountStateAnswer, openDeliveryLease), as the stream's and the
-// other buckets' opens do. Once slots are freed the pod serves. Before, the refusal was logged as a
-// connection that failed, a WARN every 2 s with no backoff.
+// try, 1 s and then 2 s apart (bus.BucketAccountStateAnswer, openDeliveryLease), as the stream's
+// and the other buckets' opens do. Once slots are freed the pod serves. Before, the refusal was
+// logged as a connection that failed, a WARN every 2 s with no backoff.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheListenerStateBucketThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-2)

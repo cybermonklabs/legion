@@ -109,7 +109,7 @@ func TestALeaseTakeOverADeletedRecordThatLosesToAReplicatingWriteIsALostRace(t *
 	cluster.AwaitReplicated(t, "KV_"+bus.ListenerStateBucket)
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
 	var logs lockedBuffer
-	a := newLease(bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now, logging.NewWithWriter(leaseTestMachine, &logs))
+	a := newLease(bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now, logging.NewWithWriter(leaseTestMachine, &logs), nil)
 
 	if wait := a.step(); wait != 0 {
 		t.Fatalf("step after a take that lost the race waits %s, want 0: read the record again at once; the log is:\n%s", wait, logs.String())

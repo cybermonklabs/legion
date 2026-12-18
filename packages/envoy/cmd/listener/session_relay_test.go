@@ -2668,7 +2668,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 // fifth. The server refuses each of its dials, a refusal of the server's and not of the
 // listener's settings, so the listener stays up and not ready, /livez 204 and /healthz 503
 // "starting", and logs the failure at ERROR at each try, after a wait of 1 s and then 2 s
-// (nextRefusedWait). Once the test closes its two connections, a later try connects, the role
+// (refusedBackoff). Once the test closes its two connections, a later try connects, the role
 // lane after it, and the listener is ready. It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()

@@ -428,7 +428,7 @@ func TestLeaseTimesAnAbsentRecordOnlyAcrossPollsThatEachFindItAbsent(t *testing.
 			clock := newFakeLeaseClock()
 			signal := newReceiveSignal()
 			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
-			b.SetReceiveSignal(signal.get)
+			setReceiveSignal(b, signal.get)
 			putLease(t, kv, `{"holder":"pod-gone","boot":"0011223344556677"}`)
 			b.step()
 			deleteLease(t, kv)

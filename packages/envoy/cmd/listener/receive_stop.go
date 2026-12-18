@@ -53,7 +53,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	r.mu.Unlock()
 	if sub != nil {
 		_ = sub.Unsubscribe()
-		_ = conn.FlushTimeout(time.Second)
+		_ = conn.FlushTimeout(receiveFlushWait)
 	}
 	t.close()
 	if ctx.Err() == nil {
@@ -90,7 +90,7 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 		_ = m.Nak()
 	}
 	if conn != nil {
-		_ = conn.FlushTimeout(time.Second)
+		_ = conn.FlushTimeout(receiveFlushWait)
 	}
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
@@ -108,7 +108,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.mu.Lock()
 	conn := t.conn
 	r.mu.Unlock()
-	_ = conn.FlushTimeout(time.Second)
+	_ = conn.FlushTimeout(receiveFlushWait)
 	releaseCtx, cancel := context.WithTimeout(context.Background(), handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()
@@ -153,9 +153,10 @@ func (r *durableReceiver) drain(t *receiveTerm) *nats.Conn {
 	return conn
 }
 
-// settleInHand gives the message in hand inflightGrace to settle, then cancels its handling, which
-// aborts a delivery in flight and NAKs the message, and waits inflightCancelWait more for the
-// handler to return.
+// settleInHand gives the message in hand inflightGrace to settle, then cancels its handling and
+// waits inflightCancelWait more for the handler to return. The cancel stops no delivery call under
+// way, which runs to its own time limit: it makes a retry the handler asks for next a NAK with no
+// delay, and has an agent delivery skip its wait (deliveryMessage.cancelled).
 func (r *durableReceiver) settleInHand(t *receiveTerm) {
 	grace := time.NewTimer(r.timing.inflightGrace)
 	defer grace.Stop()

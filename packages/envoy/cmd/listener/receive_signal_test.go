@@ -25,7 +25,7 @@ const signalAnswerWithin = 100 * time.Millisecond
 const receiverLockHeldFor = 2 * time.Second
 
 // The delivery lease reads this pod's receiving through durableReceiver.receiveUp from its own
-// loop (lease.SetReceiveSignal, lease.receiveDown), the loop that renews the record and releases
+// loop (lease.Start, lease.receiveDown), the loop that renews the record and releases
 // it once the receive connection has been down for receiveLost. Neither the signal nor that loop
 // may wait on the receive connection: nats.go holds its connection's lock across every reconnect
 // dial and the connect init after it, which a route that drops the pod's packets leaves hanging
@@ -44,7 +44,7 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	// listener's two connections stand in production: the one can be lost while the other renews.
 	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	// The lease judges this pod's receiving by that one signal, as main wires it.
-	rig.lease.SetReceiveSignal(rig.receiver.receiveUp)
+	setReceiveSignal(rig.lease, rig.receiver.receiveUp)
 	info, err := ensureListenerDurable(context.Background(), rig.client, rig.consumer)
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
@@ -196,9 +196,8 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 	leaseTiming.receiveLost = leaseReceiveLost
 	rig := newReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 	// The lease judges this pod's receiving by that one signal, as main wires it.
-	rig.lease.SetReceiveSignal(rig.receiver.receiveUp)
-	rig.lease.Start(context.Background())
-	rig.receiver.Start()
+	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
+	rig.receiver.Start(nil)
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	if !rig.lease.Holding() {
 		t.Fatal("pod-a does not hold the lease it subscribed under")

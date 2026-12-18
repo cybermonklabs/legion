@@ -9,25 +9,26 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// AccountStateAnswer reads the server's answer by its JetStream code and its HTTP status, through
-// either package's APIError and through any wrapping, and never by its text. An account at one of
-// its JetStream limits, and a server that fails a request it took (a 5xx), is the account's or the
-// server's state, which an operator or the server lifts with no change to the asker, so the
-// listener's start tries it again. An account that requires a byte limit is that state only where
-// the byte limit is the asker's code, a bucket's; at the notification stream ENVOY_STREAM_MAX_BYTES
-// answers it. An account limit a setting answers (10120, the copies' tier; 10122, the stream's byte
-// limit), the server's refusal of the configuration asked for (10052, a 500 that
-// ENVOY_SESSION_MAX_AGE can make), a bad request, an answer ClusterStateAnswer reads, and an error
-// that only reads like an account's limit are not that state: a start that retried them would wait
-// on a configuration that never succeeds.
+// AccountStateAnswer and BucketAccountStateAnswer read the server's answer by its JetStream code
+// and its HTTP status, through either package's APIError and through any wrapping, and never by
+// its text. An account at one of its JetStream limits, and a server that fails a request it took
+// (a 5xx), is the account's or the server's state, which an operator or the server lifts with no
+// change to the asker, so the listener's start tries it again. An account that requires a byte
+// limit is that state only where the byte limit is the asker's code, a bucket's
+// (BucketAccountStateAnswer); at the notification stream ENVOY_STREAM_MAX_BYTES answers it. An
+// account limit a setting answers (10120, the copies' tier; 10122, the stream's byte limit), the
+// server's refusal of the configuration asked for (10052, a 500 that ENVOY_SESSION_MAX_AGE can
+// make), a bad request, an answer ClusterStateAnswer reads, and an error that only reads like an
+// account's limit are not that state: a start that retried them would wait on a configuration that
+// never succeeds.
 func TestAccountStateAnswerReadsTheAccountsLimitsAndTheServersFailures(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name            string
-		err             error
-		byteLimitIsCode bool
-		code            int
-		ok              bool
+		name   string
+		err    error
+		bucket bool
+		code   int
+		ok     bool
 	}{
 		{"legacy account resources exceeded", &nats.APIError{Code: 400, ErrorCode: 10002, Description: "resource limits exceeded for account"}, false, 10002, true},
 		{"legacy maximum consumers, wrapped", fmt.Errorf("max_consumers 24000: %w", &nats.APIError{Code: 400, ErrorCode: 10026, Description: "maximum consumers limit reached"}), false, 10026, true},
@@ -53,9 +54,13 @@ func TestAccountStateAnswerReadsTheAccountsLimitsAndTheServersFailures(t *testin
 		{"nil", nil, true, 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code, ok := AccountStateAnswer(row.err, row.byteLimitIsCode)
+			read, name := AccountStateAnswer, "AccountStateAnswer"
+			if row.bucket {
+				read, name = BucketAccountStateAnswer, "BucketAccountStateAnswer"
+			}
+			code, ok := read(row.err)
 			if code != row.code || ok != row.ok {
-				t.Fatalf("AccountStateAnswer(%v, %t) = (%d, %t), want (%d, %t)", row.err, row.byteLimitIsCode, code, ok, row.code, row.ok)
+				t.Fatalf("%s(%v) = (%d, %t), want (%d, %t)", name, row.err, code, ok, row.code, row.ok)
 			}
 		})
 	}
