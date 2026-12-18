@@ -59,7 +59,7 @@
 -- change nothing on a database this one has run on.
 --
 -- Measured with an earlier predicate that held the tuple arm's tests before the store's class of
--- tuples, on a copy of Dispatch at production's size
+-- tuples, on plant 2, a restored copy that holds about a fifth of production's tuples
 -- (dispatch://INFRA-7284/comment/f5045d40-0c22-4773-ba4b-e3d7b550b3de), the index took the cold
 -- p95 of the edge read into a document from 242-320 ms to 85.5 ms and of the one into an issue
 -- from 77-79 ms to 49.3 ms, and a batch of 10,000 new block mentions wrote 7.2 WAL records a tuple

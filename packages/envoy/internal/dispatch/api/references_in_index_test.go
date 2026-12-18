@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,8 +57,9 @@ const currentInIndex = "graph_tuples_current_in"
 // Over the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
 // (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them). The document is
 // one of the issue's, into which each of its blocks states its tuples, among the tuples of every
-// other document and block of the seed, and the test fails where the index holds no tuple into
-// it, since a read of an empty range says nothing of the index a read of the document's tuples
+// other document and block of the seed, and the test fails where a read of the document reads no
+// tuple through the index in the view's tuple arms (the rows EXPLAIN ANALYZE counts for those
+// scans), since a read of an empty range says nothing of the index a read of the document's tuples
 // takes; the block is one of that document's, which blocks of other documents mention, and the
 // issue is the seed's. The seed holds no node of the other kinds, whose read is planned for an
 // address nothing holds: the planner picks its index from the statement and the table's
@@ -107,46 +106,32 @@ const currentInIndex = "graph_tuples_current_in"
 // index, so the test fails naming that kind alone. With the index built again with asserted left
 // out of its INCLUDE list, every read's tuple arms read graph_tuples_current_in by an Index Scan
 // under each mode, since each arm reads asserted from the table, so the test fails naming each
-// statement, each mode and that node type.
+// statement, each mode and that node type. With the tuples into the seed's document deleted after
+// the reads and before their plans are read, the document's three reads read no tuple through the
+// index under each mode, so the test fails naming each of those statements and each mode.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	seed := seedLinkedIntoIssue(t, 40, 500)
 	var document, slug, block string
-	var into int
 	if err := seed.served.Pool.QueryRow(ctx, `
 		select a.ref_key, a.slug,
 		       (select min(d.node_id) from document_blocks d
-		        where d.artifact_id = a.id and exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = d.node_id)),
-		       (select count(*) from graph_tuples g
-		        where g.to_kind = 'artifact' and g.to_id = a.ref_key
-		          and ((not (g.from_kind = 'block' and g.from_id like 'lens/%')
-		                and (g.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
-		                     or (g.kind in ('part_of', 'authored_by')
-		                         and g.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
-		               or (g.from_kind = 'block' and g.kind = 'in_document')
-		               or (g.from_kind = 'block' and g.kind <> 'part_of')
-		               or (g.from_kind = 'comment' and g.kind in ('anchored_to', 'owned_by'))
-		               or (g.from_kind = 'ask' and g.kind in ('anchored_to', 'owned_by'))
-		               or (g.from_kind = 'ask' and g.kind = 'followed_by')
-		               or (g.from_kind = 'ask' and g.kind = 'shaped')
-		               or (g.from_kind = 'block' and g.from_id like 'lens/%'
-		                   and g.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by'))))
+		        where d.artifact_id = a.id and exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = d.node_id))
 		from artifacts a
 		where a.issue_key = $1 and exists (
 			select 1 from document_blocks d join block_refs r on r.to_kind = 'block' and r.to_id = d.node_id
 			where d.artifact_id = a.id)
-		order by a.ref_key limit 1`, seed.key).Scan(&document, &slug, &block, &into); err != nil {
+		order by a.ref_key limit 1`, seed.key).Scan(&document, &slug, &block); err != nil {
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
-	if into == 0 {
-		t.Fatalf("no tuple of %s's predicate ends at %s, so its in read reads an empty range of it", currentInIndex, document)
-	}
-	t.Logf("%d tuples of %s's predicate end at %s", into, currentInIndex, document)
 
+	// filled marks a read of the seed's document, whose tuple arms read a range of the index that
+	// holds its tuples.
 	type edgeRead struct {
 		name      string
 		statement explaintest.Statement
+		filled    bool
 	}
 	// held is the node of each kind the seed holds, and absent the address of no node: a uuid, as
 	// an ask, a comment and a message are addressed, so the read of one is the read of an item
@@ -168,7 +153,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 			}
 			var statements []explaintest.Statement
 			for _, statement := range recorded.Sent[sent:] {
-				if strings.HasPrefix(statement.SQL, refs.EdgesTag) {
+				if strings.HasPrefix(statement.SQL, "select "+refs.EdgesTag) {
 					statements = append(statements, statement)
 				}
 			}
@@ -177,9 +162,9 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 				unresolved = append(unresolved, kind)
 			case 1:
 				resolved = append(resolved, kind)
-				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0]})
+				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0], kind == "artifact"})
 			default:
-				t.Fatalf("refs.Edges sent %d statements starting with refs.EdgesTag for the in read of %s, want one", len(statements), node)
+				t.Fatalf("refs.Edges sent %d statements opening with select and then refs.EdgesTag for the in read of %s, want one", len(statements), node)
 			}
 		}
 	})
@@ -201,9 +186,14 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 			t.Fatalf("read the edges into %s: %v", document, err)
 		}
 	})
+	referencedBy := recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
+		if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
+			t.Fatalf("read what references %s: %v", document, err)
+		}
+	})
 	reads = append(reads,
-		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, refs.EdgesTag)},
-		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, recordedReferencesReads(t, ctx, seed, document).Holding(t, refs.EdgesTag)})
+		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
+		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), true})
 
 	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
 	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
@@ -224,6 +214,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 			plan := explaintest.ExplainBuffered(t, ctx, seed.served.Pool, read.statement, mode, "json")
 			nodes := explaintest.Nodes(t, plan)
 			var keyed int
+			var walked float64
 			var scans, unjudged, unkeyed, fetching, sorted []string
 			for at, node := range nodes {
 				if node.Relation != "graph_tuples" {
@@ -233,11 +224,12 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 					unjudged = append(unjudged, node.Alias+": "+indexRead(node))
 					continue
 				}
-				scans = append(scans, fmt.Sprintf("%s, %g heap fetches", node, node.HeapFetches))
+				scans = append(scans, fmt.Sprintf("%s, %g rows in %g loops, %g heap fetches", node, node.Rows, node.Loops, node.HeapFetches))
 				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == currentInIndex &&
 					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, currentInIndex)) &&
 					explaintest.CondNamesFirstKey(node.IndexCond, "to_id") {
 					keyed++
+					walked += node.Rows * node.Loops
 					if node.Type != "Index Only Scan" || node.HeapFetches != 0 {
 						fetching = append(fetching, fmt.Sprintf("  %s: %s, %g heap fetches", node.Alias, node, node.HeapFetches))
 					}
@@ -262,6 +254,10 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
 			if len(scans) == 0 {
 				t.Errorf("under %s, %s holds no scan of graph_tuples in the view's tuple arms (alias tuple)", mode, read.name)
+			}
+			if read.filled && walked == 0 {
+				t.Errorf("under %s, %s reads no tuple through %s in the view's tuple arms, so it reads an empty range of it, which says nothing of the index a read of the document's tuples takes",
+					mode, read.name, currentInIndex)
 			}
 			if len(unkeyed) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples in the view's tuple arms otherwise than through %s by to_kind and to_id:\n%s",
@@ -294,49 +290,3 @@ func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked
 	}
 	return sorts, false
 }
-
-// recordedReferencesReads runs the references reads of seed as the server builds and binds them,
-// for the acting reader recordedReads resolves: refs.Closure of seed's issue and, where document
-// is a ref_key, refs.ReferencedBy of that document. It answers the recorder, which holds every
-// statement they sent.
-func recordedReferencesReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, document string) *explaintest.RecordedTx {
-	t.Helper()
-	return recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
-		if _, err := refs.Closure(ctx, recorded, who, seed.key, text.Origins{}); err != nil {
-			t.Fatalf("read the references of %s: %v", seed.key, err)
-		}
-		if document != "" {
-			if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
-				t.Fatalf("read what references %s: %v", document, err)
-			}
-		}
-	})
-}
-
-// recordedReads runs read, a read of refs as the server builds and binds it, for the acting
-// reader of the route's test request (issueReferencesQueryRequest's X-Dispatch-User: alice) as
-// the server's actingReader resolves it, which GET /api/v1/references and
-// GET /api/v1/artifacts/{id}/references resolve too, on seed's store through
-// explaintest.RecordedTx, in a transaction it rolls back. It answers the recorder, which holds
-// every statement read sent.
-func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read func(recorded *explaintest.RecordedTx, who model.Actor)) *explaintest.RecordedTx {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	refused := httptest.NewRecorder()
-	who, ok := seed.server.actingReader(refused, request)
-	if !ok {
-		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
-	}
-	tx, err := seed.served.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the references read: %v", err)
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	recorded := &explaintest.RecordedTx{Tx: tx}
-	read(recorded, who)
-	return recorded
-}
-
-// referencesInStatement is the in statement of the references read of seed's issue as the server
-// builds and binds it (recordedReferencesReads): the one statement refs.Closure sent that holds

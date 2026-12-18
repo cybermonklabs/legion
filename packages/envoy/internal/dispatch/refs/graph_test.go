@@ -736,14 +736,16 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 	return recorder.statements[0]
 }
 
-// TestEveryEdgeReadStatementStartsWithItsTag holds readEdgeRows to EdgesTag: the statement it
-// sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
-// and for a document's in read with WholeDocuments true, starts with the tag, so the query text
-// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
-// node loads that follow it. The node read is addressed by a uuid, as an ask, a comment and a
-// message are, so that the arms over an item's blocks are in the statements too. The database is
-// empty: only the text the read sends is judged, and Postgres still runs every statement.
-func TestEveryEdgeReadStatementStartsWithItsTag(t *testing.T) {
+// TestEveryEdgeReadStatementOpensWithSelectAndItsTag holds readEdgeRows to EdgesTag: the statement
+// it sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
+// and for a document's in read with WholeDocuments true, opens with `select` and then the tag, so
+// the query text pg_stat_statements and pg_stat_activity show for the graph's edge read names it
+// apart from the node loads that follow it; pg_stat_statements drops a comment before the first
+// token, so the tag follows the select. The node read is addressed by a uuid, as an ask, a comment
+// and a message are, so that the arms over an item's blocks are in the statements too. The
+// database is empty: only the text the read sends is judged, and Postgres still runs every
+// statement.
+func TestEveryEdgeReadStatementOpensWithSelectAndItsTag(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	const id = "00000000-0000-4000-8000-000000000001"
@@ -763,8 +765,8 @@ func TestEveryEdgeReadStatementStartsWithItsTag(t *testing.T) {
 			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
 		}
 		for _, statement := range recorder.statements {
-			if !strings.HasPrefix(statement.sql, EdgesTag) {
-				t.Errorf("readEdgeRows' statement for %+v does not start with EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
+			if !strings.HasPrefix(statement.sql, "select "+EdgesTag+" ") {
+				t.Errorf("readEdgeRows' statement for %+v does not open with select and then EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
 			}
 		}
 	}
