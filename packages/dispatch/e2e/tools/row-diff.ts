@@ -27,15 +27,17 @@
  *  lost the space after an empty case matches its row; a key that is no identity exits 2. A key
  *  the change adds (one that `e2e/row-moves.ts` at `--base-commit`, by default this checkout's
  *  merge base with origin/main, lacks) must name a row of the base report, or the tool exits 2:
- *  such a key moved nothing. A key that neither report holds is named on stderr. A move to a DOM
- *  or a Go test counts as moved without this tool looking for that test.
+ *  such a key moved nothing; `--base-row-moves <file>` names the base's file instead, for a run
+ *  with no git history, and with no key at the head no base is read. A key that neither report
+ *  holds is named on stderr. A move to a DOM or a Go test counts as moved without this tool
+ *  looking for that test.
  *
  *  Exit 0 when neither holds; 1 when one does, naming each row; 2 when a report or the row map
  *  could not be read, or read as empty, which prints UNKNOWN and what could not be read: a diff
  *  over nothing would otherwise pass. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { stubProjectNames } from "../configurations";
@@ -49,11 +51,12 @@ import {
 } from "./row-identity";
 
 const usage =
-  "usage: bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>] [--base-commit <sha>]\n" +
+  "usage: bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>] [--base-commit <sha> | --base-row-moves <file>]\n" +
   "  --base     the merged Playwright JSON report of the run before the change\n" +
   "  --head     the merged Playwright JSON report of the run at the head\n" +
   "  --row-map  a row map bun e2e/tools/row-map.ts printed (default: run it in this checkout)\n" +
-  "  --base-commit  the commit whose e2e/row-moves.ts the change starts from (default: the merge base with origin/main)";
+  "  --base-commit  the commit whose e2e/row-moves.ts the change starts from (default: the merge base with origin/main)\n" +
+  "  --base-row-moves  that file itself, for a run with no git history";
 
 export interface MovedTableRow {
   /** From `packages/dispatch`: `e2e/x.stub.e2e.ts`. */
@@ -275,12 +278,19 @@ function rowMapText(path: string | undefined): { text: string; source: string } 
   return { source: "bun e2e/tools/row-map.ts", text: map.stdout.toString() };
 }
 
-function readArguments(): { base: string; head: string; rowMap?: string; baseCommit?: string } {
+function readArguments(): {
+  base: string;
+  head: string;
+  rowMap?: string;
+  baseCommit?: string;
+  baseRowMoves?: string;
+} {
   try {
     const { values } = parseArgs({
       options: {
         base: { type: "string" },
         "base-commit": { type: "string" },
+        "base-row-moves": { type: "string" },
         head: { type: "string" },
         "row-map": { type: "string" },
       },
@@ -290,6 +300,7 @@ function readArguments(): { base: string; head: string; rowMap?: string; baseCom
     return {
       base: values.base,
       baseCommit: values["base-commit"],
+      baseRowMoves: values["base-row-moves"],
       head: values.head,
       rowMap: values["row-map"],
     };
@@ -297,6 +308,12 @@ function readArguments(): { base: string; head: string; rowMap?: string; baseCom
     console.error(usage);
     process.exit(2);
   }
+}
+
+/** The `rowMoves` of a row-moves file at `path`, which exists only at run time, so no static
+ *  import can name it. */
+async function movesIn(path: string): Promise<Readonly<Record<string, RowMove>>> {
+  return (await import(resolve(path))).rowMoves;
 }
 
 /** `e2e/row-moves.ts` as the base commit has it (default: this checkout's merge base with
@@ -325,8 +342,7 @@ async function baseRowMoves(
   const dir = mkdtempSync(join(tmpdir(), "row-diff-"));
   try {
     writeFileSync(join(dir, "row-moves.ts"), shown.stdout);
-    // The base commit's file exists only at run time, so no static import can name it.
-    return (await import(join(dir, "row-moves.ts"))).rowMoves;
+    return await movesIn(join(dir, "row-moves.ts"));
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -349,7 +365,13 @@ if (import.meta.main) {
   try {
     diff = diffRows({
       base,
-      baseMoves: await baseRowMoves(args.baseCommit),
+      // With no key at the head the change adds none, so the base's file is not needed.
+      baseMoves:
+        Object.keys(rowMoves).length === 0
+          ? {}
+          : args.baseRowMoves !== undefined
+            ? await movesIn(args.baseRowMoves)
+            : await baseRowMoves(args.baseCommit),
       head,
       movedTable,
       moves: rowMoves,
