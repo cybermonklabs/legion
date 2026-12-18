@@ -423,14 +423,8 @@ func (p *PgVersioned) refusalRoomLock(ctx context.Context, room string, fn func(
 		releaseMark()
 		conn.Release()
 	}()
-	key := store.RoomKey(room)
-	if held, err := store.WaitForSessionLock(ctx, conn, key.Session, key.Unlock, key.Args...); err != nil {
-		if held {
-			freeRoomLock(p.logger, conn, room)
-		}
-		return fmt.Errorf("lock document room: %w", err)
-	}
-	defer freeRoomLock(p.logger, conn, room)
+	// Control: no wait for the room's lock before fn, so each transaction of fn waits for it inside
+	// (lockDocumentRoom after Begin), as main's refusal did.
 	return fn(conn)
 }
 
