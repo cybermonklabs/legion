@@ -67,7 +67,7 @@ The review App's command names `--ttl 12h`, because a human-tier request that na
 without the flag every renewal would wait for a person, and with it the approver reads the twelve hours on the card and decides them for that one profile and target.
 The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and target:
 one for the release of every account its boot reads (no target), and one each for the write and the read profile of each set of repositories it mints for, every twelve hours.
-While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`, and the daemon reads that as it reads exit 75: no answer about the App, so it asks again once the first is decided.
+While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`; `agent-secrets` then waits for that request's decision within its `--wait` and asks for its own after it, exiting 75 if the wait runs out first, and the daemon reads that exit, or the refusal from an `agent-secrets` that stops on it, as no answer about the App, so it asks again once the first is decided.
 A daemon that holds no App key uses both Apps through `token_command`, as the live proofs do for the implement App (`scripts/e2e/lib/github-apps.sh`, `app_token_command`):
 
 ```yaml

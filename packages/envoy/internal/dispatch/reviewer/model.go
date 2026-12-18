@@ -98,7 +98,9 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // message, and a reply that must be one object of schema, decoded as T, which usable may still
 // refuse with a detail ("" for a reply it can use; nil refuses none). A reply that is not such an
 // object, or that usable refuses, is FaultMalformed, and the call asks again, callTries tries in
-// all. Every try waits for the pacer first, charged with the prompt's estimated tokens and the
+// all; so does a try whose stream broke with no error status (FaultProviderError with Status 0,
+// such as an Anthropic stream a proxy ended before its message_stop). Every try waits for the
+// pacer first, charged with the prompt's estimated tokens and the
 // whole reply's bound, so every try is paid for. Every try runs inside the call's one time bound
 // (Model.Timeout, and ctx's own deadline where it is sooner): a try that cannot start inside it
 // is not made, and the call ends on the fault of the try before it. So a retry never makes a
@@ -119,7 +121,8 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 			return none, c, last
 		case err != nil:
 			var failed *ModelError
-			if !errors.As(err, &failed) || failed.Fault != agentloop.FaultMalformed {
+			if !errors.As(err, &failed) || !(failed.Fault == agentloop.FaultMalformed ||
+				failed.Fault == agentloop.FaultProviderError && failed.Status == 0 && failed.Err == nil) {
 				return none, c, err
 			}
 			last = err
