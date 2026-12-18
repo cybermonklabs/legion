@@ -122,8 +122,9 @@ interface FakeCheckRun {
 }
 
 /** One check suite of a commit, as the check-suites read answers it: its App (`app_id`, GitHub
- *  Actions' 15368 when unset), its head branch (null when unset), the pull requests it lists as a
- *  check run lists them (`FakeCheckRun`), how many runs it holds and when it last changed. */
+ *  Actions' 15368, slug `github-actions`, when unset; any other App answers the slug
+ *  `app-<id>`), its head branch (null when unset), the pull requests it lists as a check run lists
+ *  them (`FakeCheckRun`), how many runs it holds and when it last changed. */
 interface FakeCheckSuite {
   readonly id: number;
   readonly status: string;
@@ -1359,7 +1360,12 @@ const fake = {
             ...suite
           }) => ({
             ...suite,
-            app: { id: app_id ?? 15368, slug: "github-actions" },
+            // GitHub Actions' suite is the one Dispatch tells apart by its slug (verify's
+            // githubActionsSlug), so another App's suite answers a slug of its own.
+            app: {
+              id: app_id ?? 15368,
+              slug: app_id === undefined || app_id === 15368 ? "github-actions" : `app-${app_id}`,
+            },
             head_branch: head_branch ?? null,
             head_sha: sha,
             latest_check_runs_count: latest_check_runs_count ?? 0,

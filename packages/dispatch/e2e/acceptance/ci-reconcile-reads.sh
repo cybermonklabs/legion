@@ -127,12 +127,14 @@ trap 'exit 143' TERM
 # --- the rows' bookkeeping ----------------------------------------------------------------------
 
 failed_rows=()
+rows=0
 row=""
 row_failure=""
 
 # begin ROW: prints the row's line and starts its assertions.
 begin() {
   row="$1"
+  rows=$((rows + 1))
   row_failure=""
   printf '== %s\n' "$row"
 }
@@ -459,7 +461,7 @@ finish
 write_heads "after process 2's rows"
 
 if [[ "${#failed_rows[@]}" -gt 0 ]]; then
-  printf 'FAIL: %s %s of 11 rows failed: %s\n' "$driver" "${#failed_rows[@]}" "${failed_rows[*]}"
+  printf 'FAIL: %s %s of %s rows failed: %s\n' "$driver" "${#failed_rows[@]}" "$rows" "${failed_rows[*]}"
   exit 1
 fi
 pass "$driver" "complete: every row ok"
