@@ -522,7 +522,10 @@ function isSyncStatusFrame(message: string | Buffer): boolean {
  * `holding`, or after `hold()`, new connections are held rather than connected, so the editor
  * does not sync: the open document reports no layout and every anchored card is still stacked at
  * the top of the margin, which is the state the link's hold exists for, and a reconnect after
- * `sever()` waits. `release()` connects what is held and anything that arrives afterwards.
+ * `sever()` waits. `release()` connects what is held and anything that arrives afterwards, and
+ * answers how many held connections it connected: Playwright opens a held socket to the page
+ * before any server answers it, so the page meets that socket's refusal as an open socket that
+ * closes, never as a failed handshake.
  * `holdServerFrames()` holds only tag-8 server acknowledgements on connected routes, while still
  * applying each client update to the server. Install it before the page's first navigation: only
  * sockets opened afterwards are routed, and Playwright has no fallthrough for WebSocket routes.
@@ -533,7 +536,7 @@ export async function documentTransport(
 ): Promise<{
   hold: () => void;
   holdServerFrames: () => void;
-  release: () => Promise<void>;
+  release: () => Promise<number>;
   releaseServerFrames: () => Promise<void>;
   sever: () => Promise<void>;
 }> {
@@ -586,9 +589,11 @@ export async function documentTransport(
     },
     release: async () => {
       releasing = true;
-      for (const connectHeld of connects.splice(0)) {
+      const held = connects.splice(0);
+      for (const connectHeld of held) {
         connectHeld();
       }
+      return held.length;
     },
     releaseServerFrames: async () => {
       holdingServerFrames = false;

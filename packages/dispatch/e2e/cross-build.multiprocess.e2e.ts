@@ -4,14 +4,19 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   LIVE_SOCKET_WEB_BUILD_PARAM,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts";
-import { Y } from "@legion/proof-editor/sync-wire";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
+import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
@@ -84,6 +89,7 @@ import {
   answerTo,
   dropFirstAnswer,
   holdFirstRequest,
+  type KeyedAnswer,
   keepTabEntriesAtLoad,
   keptEntry,
   keptWrites,
@@ -106,7 +112,18 @@ import {
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
-import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
+import type { ProxiedRequest, ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
+import {
+  appendIssueEvent,
+  deleteDocument,
+  documentText,
+  newestVersionMarkdown,
+  restoreDocument,
+  servesSafeDelete,
+  setSafeDeleteSwitches,
+  storedHolds,
+  storedText,
+} from "./safe-delete";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -121,6 +138,8 @@ import {
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import { decodeFrame, frameBytes } from "./witness/doc-wire";
+import { frameOf, openRoomProbe, type RoomProbe } from "./witness/room-probe";
+import { readStored } from "./witness/shadow";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 /**
@@ -181,6 +200,10 @@ import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
  * (`GET /api/v1/agents/states`); a B from before that route answers it no route on every attempt,
  * and the page then reads the same rows from the full list (`GET /api/v1/agents`), which every
  * build serves. B stores the comment with both mentions, each in the mode its party advertises.
+ *
+ * The safe delete rows ("safe delete: ") hold a page of an earlier build, which cannot see a
+ * document's delete, to keeping its saved rows while this tree refuses its out-of-date writes, and
+ * an edit to crossing processes only once Postgres stores it; the comments above them say how.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -3181,6 +3204,1085 @@ test(`saved edits (login): bob is shown none of the edits alice saved on a page 
     await expect(keptEditEntry(panel, alices)).toBeVisible();
     await expect(keptEditEntry(panel, olders)).toBeVisible();
   } finally {
+    await context.close();
+  }
+});
+
+// The safe delete's rows ("safe delete: "). An edit crosses processes only as a row Postgres has
+// stored: the awareness relay carries no document update (docs/awareness_relay.go `Publish`), and
+// Dispatch B applies A's rows through its catch-up as already stored (docs/room_catch_up.go,
+// `remoteUpdateOrigin`). The store-across-processes rows prove it with raw document sockets
+// (witness/room-probe.ts) while the store gate (witness/store-gate.ts) holds the document's lock,
+// which every store of the document takes: a room's append and its settlement alike, so neither
+// can store the edit while a row reads `doc_updates` without it.
+
+/** How long a held row samples, from the send of its edit, while every store of the document
+ *  waits. */
+const crossProcessHeldMs = 8_000;
+
+/** How long a row waits, once the store is let go, for the edit to reach every socket. */
+const crossProcessReleasedMs = 30_000;
+
+/** The socket parameters of a page that holds the document-delete capability, at count 0. */
+const capableSocket = {
+  [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
+  delete_count: "0",
+} as const;
+
+/** One sample: each socket's hold of the edit and each writer's SyncStatus answers, read first,
+ *  then `doc_updates`. `doc_updates` only grows, so a socket that holds the edit, or a writer
+ *  answered 1, in a sample whose stored read lacks the edit had it before Postgres did. */
+interface CrossProcessSample {
+  readonly at: number;
+  readonly holds: Readonly<Record<string, boolean>>;
+  /** Each writer's SyncStatus answers so far, in order: true for 1, false for 0. */
+  readonly receipts: Readonly<Record<string, readonly boolean[]>>;
+  readonly stored: boolean;
+}
+
+/** Skips the row where Dispatch B is a build before the hold: these rows need this tree's hold on
+ *  both processes, which every build that serves the safe-delete switches has. */
+async function skipWithoutTheHoldOnB(): Promise<void> {
+  const reason = (await servesSafeDelete("b"))
+    ? undefined
+    : `${builds.b} serves no safe-delete switches, so it is a build before the hold; the ` +
+      "store-across-processes rows run with both processes at this tree " +
+      "(DISPATCH_E2E_BINARY_B unset, or this tree's own build)";
+  if (reason !== undefined) console.log(reason);
+  test.skip(reason !== undefined, reason);
+}
+
+async function crossProcessDocument(title: string): Promise<string> {
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XP", name: "Cross process" }, onA);
+  const issue = await createIssue({ project: "XP", title }, onA);
+  const { artifact } = await createIssueArtifact(
+    issue.key,
+    { content: `# ${title}\n\nWritten before the edit.\n`, name: title },
+    onA
+  );
+  return artifact.id;
+}
+
+/** A raw document socket on `target`, as alice, once it holds the room's state writable. */
+async function syncedProbe(
+  browser: Browser,
+  target: DispatchProcess,
+  artifactId: string,
+  query: Readonly<Record<string, string>> = {}
+): Promise<RoomProbe> {
+  const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
+  const name = `the raw socket on ${target}${query[WEB_CAPABILITIES_PARAM] === undefined ? "" : " with the capability"}`;
+  await expect
+    .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
+      message: `${name} authenticated and took the room's state`,
+      timeout: 30_000,
+    })
+    .toBe(true);
+  expect(probe.failure(), name).toBeUndefined();
+  expect(probe.closes, name).toEqual([]);
+  expect(probe.scope(), name).toBe("read-write");
+  return probe;
+}
+
+/** A Yjs update over `state` that appends a paragraph holding `text`. */
+function paragraphEdit(state: Uint8Array, text: string): Uint8Array {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    const before = Y.encodeStateVector(doc);
+    doc.transact(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(text)]);
+      doc.getXmlFragment("prosemirror").push([paragraph]);
+    });
+    return Y.encodeStateAsUpdate(doc, before);
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Sends `update` as a sync Update frame on `probe`'s socket, as a page sends an edit or a saved
+ *  row it replays. */
+async function sendUpdate(probe: RoomProbe, artifactId: string, update: Uint8Array): Promise<void> {
+  const frame = frameOf(artifactId, MessageType.Sync, (encoder) => {
+    writeVarUint(encoder, 2);
+    writeVarUint8Array(encoder, update);
+  });
+  const [page] = probe.context.pages();
+  if (page === undefined) throw new Error(`the raw socket on ${probe.process} has no page`);
+  await page.evaluate((bytes) => {
+    const socket: unknown = Reflect.get(window, "witnessRoomProbe");
+    if (!(socket instanceof WebSocket)) throw new Error("the page holds no raw document socket");
+    socket.send(new Uint8Array(bytes));
+  }, frame);
+}
+
+function receiptsOf(probe: RoomProbe): boolean[] {
+  return probe.frames.flatMap(({ frame }) => (frame.kind === "sync-status" ? [frame.applied] : []));
+}
+
+async function crossProcessSample(
+  artifactId: string,
+  update: Uint8Array,
+  sockets: Readonly<Record<string, RoomProbe>>,
+  writers: Readonly<Record<string, RoomProbe>>
+): Promise<CrossProcessSample> {
+  const at = Date.now();
+  const holds = Object.fromEntries(
+    Object.entries(sockets).map(([name, probe]) => [name, probe.holds(update)])
+  );
+  const receipts = Object.fromEntries(
+    Object.entries(writers).map(([name, probe]) => [name, receiptsOf(probe)])
+  );
+  return { at, holds, receipts, stored: await storedHolds(artifactId, update) };
+}
+
+/** Samples every `everyMs` until `until` (epoch ms) or until `done` holds. */
+async function sampleUntil(
+  until: number,
+  take: () => Promise<CrossProcessSample>,
+  done: (sample: CrossProcessSample) => boolean = () => false,
+  everyMs = 150
+): Promise<CrossProcessSample[]> {
+  const samples: CrossProcessSample[] = [];
+  while (Date.now() < until) {
+    const sample = await take();
+    samples.push(sample);
+    if (done(sample)) break;
+    await sleep(everyMs);
+  }
+  return samples;
+}
+
+/** When the first frame `probe` received that left its document holding `update` arrived. */
+function firstFrameHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
+  const doc = new Y.Doc();
+  try {
+    for (const { at, frame } of probe.frames) {
+      if (frame.kind !== "sync" || frame.step === "step1") continue;
+      Y.applyUpdate(doc, new Uint8Array(Buffer.from(frame.payload.base64, "base64")));
+      if (Y.snapshotContainsUpdate(Y.snapshot(doc), update)) return at;
+    }
+    return undefined;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** The samples in which one of the sockets `names` held the edit while `doc_updates` lacked it. */
+function heldBeforeStored(
+  samples: readonly CrossProcessSample[],
+  names: readonly string[]
+): CrossProcessSample[] {
+  return samples.filter((sample) => !sample.stored && names.some((name) => sample.holds[name]));
+}
+
+// SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
+// for A's append and B's catch-up.
+test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await skipWithoutTheHoldOnB();
+  const id = await crossProcessDocument("Held append");
+  const writer = await syncedProbe(browser, "a", id, capableSocket);
+  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
+  const earlierOnB = await syncedProbe(browser, "b", id);
+  const opened = [writer, capableOnB, earlierOnB];
+  let gate: StoreGate | undefined;
+  try {
+    const edit = paragraphEdit(writer.state(), `Edit E ${randomUUID()}`);
+    expect(await storedHolds(id, edit), "doc_updates before E is sent").toBe(false);
+    gate = await holdDocumentLock(id, Date.now() + 60_000);
+    const sentAt = Date.now();
+    await sendUpdate(writer, id, edit);
+    // A socket opened on B under the lock, after E was sent: its SyncStep2 is B's whole room.
+    const freshOnB = await syncedProbe(browser, "b", id, capableSocket);
+    opened.push(freshOnB);
+    const roomOfBHeldE = freshOnB.holds(edit);
+    const onB = { capableOnB, earlierOnB, freshOnB };
+    const names = Object.keys(onB);
+    const take = () => crossProcessSample(id, edit, onB, { writer });
+    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    await gate.commit();
+    const releasedAt = Date.now();
+    const released = await sampleUntil(
+      releasedAt + crossProcessReleasedMs,
+      take,
+      (sample) => sample.stored && names.every((name) => sample.holds[name]),
+      25
+    );
+    const firstOnB = Object.fromEntries(
+      Object.entries(onB).map(([name, probe]) => [name, firstFrameHolding(probe, edit)])
+    );
+    console.log(
+      `safe delete: held append: ${JSON.stringify({ firstOnB, held, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
+    );
+    expect(held.length, "samples while the store was held").toBeGreaterThan(5);
+    expect(
+      held.filter((sample) => sample.stored),
+      "samples in which doc_updates held E while the store was held"
+    ).toEqual([]);
+    expect(
+      heldBeforeStored([...held, ...released], names),
+      "no socket on B receives E before doc_updates holds E"
+    ).toEqual([]);
+    expect(roomOfBHeldE, "B's room, read by a socket opened while E was not stored").toBe(false);
+    expect(
+      Object.entries(firstOnB).filter(([, at]) => at !== undefined && at < releasedAt),
+      "sockets on B that got a frame holding E before the store was let go"
+    ).toEqual([]);
+    expect(
+      held.filter((sample) => (sample.receipts.writer ?? []).length > 0),
+      "samples in which the writer on A had an answer while the store was held"
+    ).toEqual([]);
+    const last = released.at(-1);
+    expect(last?.stored, "doc_updates holds E once the store is let go").toBe(true);
+    for (const name of names) {
+      expect(last?.holds[name], `the socket on B ${name} holds E once it is stored`).toBe(true);
+    }
+    await expect
+      .poll(() => receiptsOf(writer), { message: "the writer on A's answer to E, once stored" })
+      .toEqual([true]);
+  } finally {
+    await gate?.close();
+    for (const probe of opened) await probe.close();
+  }
+});
+
+// SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
+// the store and the receipt; then a failed append and the sockets' close.
+test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await skipWithoutTheHoldOnB();
+  const id = await crossProcessDocument("Receipt on B");
+  const replayer = await syncedProbe(browser, "b", id, capableSocket);
+  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
+  const earlierOnB = await syncedProbe(browser, "b", id);
+  const opened = [replayer, capableOnB, earlierOnB];
+  const others = { capableOnB, earlierOnB };
+  const names = Object.keys(others);
+  let gate: StoreGate | undefined;
+  try {
+    const edit = paragraphEdit(replayer.state(), `Edit G ${randomUUID()}`);
+    gate = await holdDocumentLock(id, Date.now() + 60_000);
+    const sentAt = Date.now();
+    await sendUpdate(replayer, id, edit);
+    const take = () => crossProcessSample(id, edit, others, { replayer });
+    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    await gate.commit();
+    const releasedAt = Date.now();
+    const released = await sampleUntil(
+      releasedAt + crossProcessReleasedMs,
+      take,
+      (sample) =>
+        sample.stored &&
+        (sample.receipts.replayer ?? []).length > 0 &&
+        names.every((name) => sample.holds[name]),
+      25
+    );
+    console.log(
+      `safe delete: receipt on B: ${JSON.stringify({ held, released, releasedAt, sentAt })}`
+    );
+    expect(held.length, "samples while the store was held").toBeGreaterThan(5);
+    expect(
+      held.filter((sample) => sample.stored),
+      "samples in which doc_updates held G while the store was held"
+    ).toEqual([]);
+    expect(
+      [...held, ...released].filter(
+        (sample) => !sample.stored && (sample.receipts.replayer ?? []).length > 0
+      ),
+      "no receipt before doc_updates holds the edit"
+    ).toEqual([]);
+    expect(
+      heldBeforeStored([...held, ...released], names),
+      "no other socket on B receives G before doc_updates holds G"
+    ).toEqual([]);
+    const last = released.at(-1);
+    expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
+    expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
+
+    // B's next append fails: every socket of B's room closes 4412, and the socket that sent the
+    // edit is answered no 1 for it.
+    await setSafeDeleteSwitches("b", { fail_next_append: id });
+    const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
+    const answeredBefore = receiptsOf(replayer).length;
+    await sendUpdate(replayer, id, failed);
+    for (const [name, probe] of Object.entries({ replayer, ...others })) {
+      await expect
+        .poll(() => probe.closes.map(({ code }) => code), {
+          message: `the socket on B ${name}'s close, once B's append of H failed`,
+          timeout: 30_000,
+        })
+        .toEqual([4412]);
+    }
+    expect(
+      receiptsOf(replayer)
+        .slice(answeredBefore)
+        .filter((applied) => applied),
+      "the socket's answers of 1 after it sent H"
+    ).toEqual([]);
+    expect(await storedHolds(id, failed), "doc_updates holds H after the failed append").toBe(
+      false
+    );
+  } finally {
+    await setSafeDeleteSwitches("b", {});
+    await gate?.close();
+    for (const probe of opened) await probe.close();
+  }
+});
+
+// The safe delete's rows of a page of an earlier build (legion-envoy-v36.7.0, legion-envoy-v37.0.0
+// or F0's release), whose code cannot see a delete: this build keeps that page's saved rows and
+// refuses its out-of-date writes, and nothing it draws is judged. This build serves no delete that
+// marks a document, so each row deletes and restores through the delete-mark test hook
+// (`deleteDocument`, `restoreDocument`, e2e/safe-delete.ts).
+//
+// The earlier-page precondition: such a row first confirms that the page loads build B's entry
+// chunk and that nothing it sends names the document-delete capability. Where either fails, as in
+// a run with DISPATCH_E2E_WEB_DIST_B unset, whose B serves this tree's page, the row is UNKNOWN:
+// skipped, never a pass.
+
+/** Why no row of an earlier page can run with the B this run was given, read before any starts. */
+const noEarlierPageOfB =
+  webDistOf("b") === webDistOf("a")
+    ? "UNKNOWN: the earlier-page precondition does not hold: Dispatch B serves this tree's page " +
+      "(DISPATCH_E2E_WEB_DIST_B unset), which names the document-delete capability"
+    : firstRolloutCommit !== undefined
+      ? "the first-rollout build registers no schema numbers, so this tree's server admits no " +
+        "page writable beside it, and no earlier page of it types"
+      : undefined;
+
+/** Skips the row, as UNKNOWN where the precondition does not hold, with `reason` in its record. */
+function skipFor(reason: string | undefined): void {
+  if (reason !== undefined) {
+    console.log(reason);
+    test.info().annotations.push({ description: reason, type: "precondition" });
+  }
+  test.skip(reason !== undefined, reason);
+}
+
+/** What a context's pages sent that names the document-delete capability: each request that
+ *  carries the header and each document socket that carries the parameter. An earlier page sends
+ *  neither. */
+function watchCapability(context: BrowserContext): string[] {
+  const named: string[] = [];
+  context.on("request", (request) => {
+    if (request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()] !== undefined) {
+      named.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    }
+  });
+  context.on("page", (page) =>
+    page.on("websocket", (socket) => {
+      const url = new URL(socket.url());
+      if (url.searchParams.has(WEB_CAPABILITIES_PARAM)) named.push(`socket ${url.pathname}`);
+    })
+  );
+  return named;
+}
+
+/** The earlier-page precondition for `page` of build B, whose context `named` watches: the row is
+ *  UNKNOWN unless the page runs build B's entry chunk and nothing it sent named the capability. */
+async function expectEarlierPage(page: Page, named: readonly string[]): Promise<void> {
+  const entry = entryChunkOf(webDistOf("b"));
+  const loaded = await page
+    .locator('head > script[type="module"][src^="/assets/"]')
+    .getAttribute("src");
+  skipFor(
+    loaded !== entry
+      ? `UNKNOWN: the earlier-page precondition does not hold: the page runs ${loaded}, not build B's entry chunk ${entry}`
+      : named.length > 0
+        ? `UNKNOWN: the earlier-page precondition does not hold: the page named the document-delete capability: ${named.join(", ")}`
+        : undefined
+  );
+}
+
+/** Opens `document` in a new tab of `context` and waits until it is connected and writable. */
+async function openWritable(context: BrowserContext, document: SavedEditDocument): Promise<Page> {
+  const page = await context.newPage();
+  await page.goto(document.path);
+  await expect(documentEditor(page)).toContainText(document.shows);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  return page;
+}
+
+async function setHandshake(mode: "eager" | "passthrough"): Promise<void> {
+  const answer = await fetch(new URL(`/_proxy/handshake/${mode}`, baseUrl), { method: "POST" });
+  expect(answer.status, `the proxy's ${mode} handshake`).toBe(204);
+}
+
+async function refusedUpgrades(): Promise<RefusedUpgradeRecord[]> {
+  return (await (
+    await fetch(new URL("/_proxy/refused-upgrades", baseUrl))
+  ).json()) as RefusedUpgradeRecord[];
+}
+
+/** The status and code of each upgrade of `id`'s document socket the upstream refused, as the
+ *  passthrough proxy handed it to the page: `409 EARLIER_PAGE_REFUSED`, say. */
+async function refusedDocumentUpgrades(id: string): Promise<string[]> {
+  return (await refusedUpgrades())
+    .filter((refused) => refused.path.startsWith(`/ws/doc/${id}?`))
+    .map((refused) => `${refused.status} ${refused.body.split(":")[0]}`);
+}
+
+/** An edit batch (`POST /api/v1/artifacts/{id}/edits`) that adds `text` after the text every
+ *  saved-edit document holds, made at the count of deletes `count`, or naming none, as a page of
+ *  a build before the count writes it. */
+function editBatch(text: string, count: number | undefined): Record<string, unknown> {
+  return {
+    ops: [{ find: savedEditText, op: "replace", with: `${savedEditText} ${text}` }],
+    summary: "A queued edit",
+    ...(count === undefined ? {} : { delete_count: count }),
+  };
+}
+
+/** Puts one write in the write store of the tab `page` opens next, as the tab's store keeps one a
+ *  reload interrupted: `POST path` with `body`, pressed now by alice and still out, so the store
+ *  takes it up at the tab's load and makes it through the page's own client, under its key and
+ *  with every header that page sends, trying again until Dispatch answers it. Every build from
+ *  legion-envoy-v36.7.0 on keeps a write in this one format (version 1 of
+ *  `web/src/features/writes/write-storage.ts`, of the plain kind `write`), and no page of any of
+ *  them makes a document edit from a control, so the row seeds it. It is seeded once: from then on
+ *  the tab's store owns the record. Answers the write's key. */
+async function seedQueuedWrite(
+  page: Page,
+  path: string,
+  body: Record<string, unknown>
+): Promise<string> {
+  const key = randomUUID();
+  const entry = {
+    carried: "POST",
+    detail: null,
+    issue: null,
+    key,
+    keyed: true,
+    kind: "write",
+    label: "A queued edit",
+    login: "alice",
+    made: "saved",
+    presentation: "indicator",
+    pressedAt: Date.now(),
+    request: { body, method: "POST", path },
+    sent: true,
+    state: { status: "sending" },
+    target: null,
+    version: 1,
+  };
+  await page.addInitScript(
+    ({ entry, key }) => {
+      if (window !== window.top) return;
+      const seeded = `dispatch-e2e-seeded:${key}`;
+      if (window.sessionStorage.getItem(seeded) !== null) return;
+      window.sessionStorage.setItem(seeded, "1");
+      window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(entry));
+    },
+    { entry, key }
+  );
+  return key;
+}
+
+/** The write the tab's store keeps under `key`, as it kept it, or undefined where it keeps none. */
+async function keptWriteOf(
+  page: Page,
+  key: string
+): Promise<
+  { readonly state: { readonly status: string; readonly refusal?: unknown } } | undefined
+> {
+  const kept = (await tabEntries(page, `dispatch.write:${key}`))[`dispatch.write:${key}`];
+  return kept === undefined ? undefined : JSON.parse(kept);
+}
+
+/** Each answer `answers` lists, as `status code`. */
+function answered(answers: readonly { status: number; code?: string }[]): string[] {
+  return answers.map(({ code, status }) => `${status} ${code ?? "(no code)"}`);
+}
+
+// SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
+// deleted (and restored), and the page comes back once its text read is stale, 30 s after its load.
+async function returningTab(browser: Browser, restored: boolean): Promise<void> {
+  skipFor(noEarlierPageOfB);
+  const [document] = await savedEditDocuments(
+    restored ? "A tab that returns after a restore" : "A tab that returns to a deleted document",
+    ["Returning notes"]
+  );
+  if (document === undefined) throw new Error("one document");
+  const editsPath = `/api/v1/artifacts/${document.id}/edits`;
+  const textPath = `/api/v1/artifacts/${document.id}/text`;
+  const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
+  const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
+  const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
+  try {
+    // B's tab, against B's server: it types and queues an edit while Dispatch cannot hear it.
+    contexts.b = await splitContext(browser, "b", "b");
+    const named = watchCapability(contexts.b);
+    const older = await contexts.b.newPage();
+    const olderEdits = watchAnswers(older, "POST", editsPath);
+    const olderReads = watchAnswers(older, "GET", textPath);
+    const olderDown = await outage(older, `**${editsPath}`, "POST");
+    await seedQueuedWrite(older, editsPath, editBatch(queued.b, undefined));
+    const olderTransport = await documentTransport(older);
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(document.shows);
+    await expectEarlierPage(older, named);
+    await expect(connectedDot(older)).toHaveText("connected");
+    const loadedAt = Date.now();
+    olderTransport.hold();
+    await olderTransport.sever();
+    const olderRows = await typedRows(older, document.id, typed.b);
+
+    // A page of A, at count 0 too, the restore's other case: its queued edit names count 0.
+    let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
+    let newerRows: StoredEditRow[] = [];
+    let newerDown: { end: () => void } | undefined;
+    let newerEdits: KeyedAnswer[] = [];
+    if (restored) {
+      contexts.a = await splitContext(browser, "a", "a");
+      const page = await contexts.a.newPage();
+      newerEdits = watchAnswers(page, "POST", editsPath);
+      newerDown = await outage(page, `**${editsPath}`, "POST");
+      const key = await seedQueuedWrite(page, editsPath, editBatch(queued.a, 0));
+      const transport = await documentTransport(page);
+      await page.goto(document.path);
+      await expect(documentEditor(page)).toContainText(document.shows);
+      await expect(connectedDot(page)).toHaveText("connected");
+      transport.hold();
+      await transport.sever();
+      newerRows = await typedRows(page, document.id, typed.a);
+      newer = { key, page, release: transport.release };
+    }
+    expect(named, "what B's tab sent that named the capability").toEqual([]);
+
+    await contexts.b.setOffline(true);
+    await contexts.a?.setOffline(true);
+    await stopProcess("b");
+    await deleteDocument({ process: "a" }, document.id);
+    if (restored) await restoreDocument({ process: "a" }, document.id);
+    await setHandshake("passthrough");
+    // The text read is fresh for 30 s (`staleTime`): only a read after that is the page's own
+    // read on its return, which the deleted-document case judges.
+    await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
+    const returnedAt = Date.now();
+    olderDown.end();
+    await contexts.b.setOffline(false);
+    const heldSockets = await olderTransport.release();
+    await older.evaluate(() => {
+      window.document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    if (restored) {
+      // Playwright opened each held reconnect to the page before any server answered it, so its
+      // refusal reached the page as an open socket that closed. Only a reconnect the page made
+      // after the release meets the refusal as production's failed handshake. The deleted-document
+      // case judges no socket: the check asks nothing of it there, and a page of these builds makes
+      // no reconnect after its held one, so its one refusal would be the held socket's.
+      await expect
+        .poll(
+          async () =>
+            (await refusedDocumentUpgrades(document.id)).filter(
+              (refused) => refused === "409 EARLIER_PAGE_REFUSED"
+            ).length,
+          {
+            message: `${builds.b}'s socket upgrade, refused as a failed handshake`,
+            timeout: 60_000,
+          }
+        )
+        .toBeGreaterThan(heldSockets);
+    }
+    // The page's own read of the text once it came back online: its open editor reads it again on
+    // the focus above. A page of these builds reads a document's text by its id only from an open
+    // editor once its lists no longer name the document.
+    await expect
+      .poll(() => answered(olderReads).length, {
+        message: `${builds.b}'s reads of the text after it came back online`,
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(1);
+    await rowsStay(older, document.id, olderRows, "the saved rows stay");
+    const editRefusal = restored ? "409 EARLIER_PAGE_REFUSED" : "410 ARTIFACT_DELETED";
+    await expect
+      .poll(() => answered(olderEdits), {
+        message: `${builds.b}'s queued edit, once it came back`,
+        timeout: 60_000,
+      })
+      .toContain(editRefusal);
+    if (!restored) {
+      expect(
+        answered(olderReads).slice(1),
+        `${builds.b}'s page on its return: its text read gets 410 ARTIFACT_DELETED`
+      ).toContain("410 ARTIFACT_DELETED");
+    }
+
+    if (newer !== undefined && contexts.a !== undefined && newerDown !== undefined) {
+      newerDown.end();
+      await contexts.a.setOffline(false);
+      await newer.release();
+      await expect
+        .poll(() => answered(newerEdits), {
+          message: `${builds.a}'s queued edit made at count 0`,
+          timeout: 60_000,
+        })
+        .toContain("409 DOCUMENT_DELETED_SINCE_READ");
+      const kept = await keptWriteOf(newer.page, newer.key);
+      expect(kept?.state, `${builds.a}'s write store keeps the refused edit`).toMatchObject({
+        refusal: { code: "DOCUMENT_DELETED_SINCE_READ", kind: "api", status: 409 },
+        status: "refused",
+      });
+      await rowsStay(newer.page, document.id, newerRows, `the rows ${builds.a}'s tab saved`);
+    }
+
+    const stored = await storedText(document.id);
+    const version = await newestVersionMarkdown(document.id);
+    for (const text of [typed.b, queued.b, typed.a, queued.a]) {
+      expect(stored, `doc_updates after the tabs came back holds "${text}"`).not.toContain(text);
+      expect(version, `the newest version holds "${text}"`).not.toContain(text);
+    }
+    console.log(
+      `safe delete: returning tab (${restored ? "restored" : "deleted"}): ${JSON.stringify({
+        newerEdits: answered(newerEdits),
+        olderEdits: answered(olderEdits),
+        olderReads: answered(olderReads),
+        refused: await refusedDocumentUpgrades(document.id),
+        returnedAt,
+      })}`
+    );
+  } finally {
+    await restoreProcesses();
+    await contexts.a?.close();
+    await contexts.b?.close();
+  }
+}
+
+/** Types `text` into `page` once its document socket is cut, and answers the rows the browser's
+ *  store saved of it, one for each character at least. */
+async function typedRows(page: Page, id: string, text: string): Promise<StoredEditRow[]> {
+  const before = new Set((await storedRows(page, id)).map(rowName));
+  const typed = async () => (await storedRows(page, id)).filter((row) => !before.has(rowName(row)));
+  await typeAtEnd(page, text);
+  await expect
+    .poll(async () => (await typed()).length, {
+      message: "the store holds a row of the tab's for each character typed",
+    })
+    .toBeGreaterThanOrEqual(text.length);
+  return typed();
+}
+
+test(`safe delete: flag and capability: returning tab: a page of ${builds.b} that comes back after a delete and a restore is refused its socket and its queued edit 409 EARLIER_PAGE_REFUSED and keeps its saved rows, and a page of ${builds.a} is refused its count-0 edit DOCUMENT_DELETED_SINCE_READ and keeps it`, async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  await returningTab(browser, true);
+});
+
+test(`safe delete: flag and capability: deleted on return: a page of ${builds.b} that comes back to a deleted document reads 410 ARTIFACT_DELETED, is refused its queued edit and keeps its saved rows`, async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  await returningTab(browser, false);
+});
+
+test(`safe delete: flag and capability: count 0: what a page of ${builds.b} types into a document never deleted is stored`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  skipFor(noEarlierPageOfB);
+  skipFor(
+    (await pageWritable("b", "a"))
+      ? undefined
+      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it writes nothing`
+  );
+  const [document] = await savedEditDocuments("A document never deleted", ["Count zero notes"]);
+  if (document === undefined) throw new Error("one document");
+  const context = await splitContext(browser, "b", "a");
+  const named = watchCapability(context);
+  try {
+    const page = await openWritable(context, document);
+    await expectEarlierPage(page, named);
+    const typed = `Typed at count 0 ${randomUUID().slice(0, 8)}`;
+    await typeAtEnd(page, typed);
+    await expect
+      .poll(() => storedText(document.id), {
+        message: `doc_updates holds what ${builds.b}'s page typed`,
+        timeout: 30_000,
+      })
+      .toContain(typed);
+    await expectEarlierPage(page, named);
+  } finally {
+    await context.close();
+  }
+});
+
+test(`safe delete: flag and capability: other callers: a page of ${builds.a} and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const [document] = await savedEditDocuments("A restored document", ["Restored notes"]);
+  if (document === undefined) throw new Error("one document");
+  const editsPath = `/api/v1/artifacts/${document.id}/edits`;
+  await deleteDocument({ process: "a" }, document.id);
+  await restoreDocument({ process: "a" }, document.id);
+  const written = {
+    pageAt0: `Page at count 0 ${randomUUID()}`,
+    pageAt1: `Page at count 1 ${randomUUID().slice(0, 8)}`,
+    requestAt0: `Request at count 0 ${randomUUID()}`,
+    requestAt1: `Request at count 1 ${randomUUID()}`,
+  };
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const page = await context.newPage();
+    const pageEdits = watchAnswers(page, "POST", editsPath);
+    const held = await outage(page, `**${editsPath}`, "POST");
+    const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
+    await page.goto(document.path);
+    await expect(documentEditor(page)).toContainText(document.shows);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+    await typeAtEnd(page, written.pageAt1);
+    await expect
+      .poll(() => storedText(document.id), {
+        message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
+        timeout: 30_000,
+      })
+      .toContain(written.pageAt1);
+    held.end();
+    await expect
+      .poll(() => answered(pageEdits), {
+        message: `${builds.a}'s queued edit made at count 0`,
+        timeout: 60_000,
+      })
+      .toContain("409 DOCUMENT_DELETED_SINCE_READ");
+    expect((await keptWriteOf(page, key))?.state.status, "the page keeps its refused edit").toBe(
+      "refused"
+    );
+
+    // A request that names no page build, as alice: the same edit batch at each count.
+    const asAlice = {
+      ...(await userHeaders("alice", "a")),
+      ...pinnedTo("a"),
+      "Content-Type": "application/json",
+    };
+    const requested: string[] = [];
+    for (const [text, count] of [
+      [written.requestAt1, 1],
+      [written.requestAt0, 0],
+    ] as const) {
+      const answer = await fetch(new URL(editsPath, baseUrl), {
+        body: JSON.stringify(editBatch(text, count)),
+        headers: asAlice,
+        method: "POST",
+      });
+      const body = (await answer.json().catch(() => ({}))) as { readonly code?: string };
+      requested.push(answered([{ code: body.code, status: answer.status }])[0] ?? "");
+    }
+    expect(requested, "the request with no page build at count 1, then at count 0").toEqual([
+      "200 (no code)",
+      "409 DOCUMENT_DELETED_SINCE_READ",
+    ]);
+    const stored = await storedText(document.id);
+    expect(stored, "doc_updates holds the request's edit at count 1").toContain(written.requestAt1);
+    expect(stored, "doc_updates holds the page's edit at count 0").not.toContain(written.pageAt0);
+    expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
+      written.requestAt0
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// This build's own page in front of an event a later build appended, as a revert puts it: an
+// event of a type no build knows, appended by the events test hook and pinned. Each region that
+// draws the issue's events draws a line that names the type, and nothing throws.
+test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XU", name: "Cross build events" }, onA);
+  const issue = await createIssue(
+    { project: "XU", spec: "# Events\n\nThe spec.\n", title: "An event of a type no build knows" },
+    onA
+  );
+  const type = "safe_delete.unknown_type_probe";
+  const eventId = await appendIssueEvent(issue.key, type, { note: "Appended by the test hook." });
+  const state = (await getMyState("alice"))[issue.key];
+  await putIssueState(
+    issue.key,
+    { dismissed: [`pinned_items:event:${eventId}`], seq: (state?.seq ?? 0) + 1 },
+    { login: "alice", process: "a" }
+  );
+  const typeErrors: string[] = [];
+  const watchErrors = (page: Page) => {
+    page.on("pageerror", (error) => {
+      if (/TypeError/u.test(`${error.name} ${error.message}`)) typeErrors.push(error.message);
+    });
+    page.on("console", (message) => {
+      if (message.type() === "error" && /TypeError/u.test(message.text())) {
+        typeErrors.push(message.text());
+      }
+    });
+  };
+  const named = (region: Locator) => region.getByText(type, { exact: false });
+
+  const today = await splitContext(browser, "a", "a");
+  try {
+    const page = await today.newPage();
+    watchErrors(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    const activity = page.getByRole("list", { name: "Issue activity" });
+    await expect(activity.or(failedRegion(page)).first()).toBeVisible();
+    await expect(named(activity), "a readable line that names the type, in Activity").toBeVisible();
+    await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
+    const pin = page
+      .locator("article")
+      .filter({ has: page.getByRole("button", { name: "Unpin" }) })
+      .filter({ hasText: type });
+    await expect(pin, "a readable line that names the type, in the margin's Pinned").toBeVisible();
+    await expect(failedRegion(page), "today's issue page").toHaveCount(0);
+  } finally {
+    await today.close();
+  }
+
+  const outline = await splitContext(browser, "a", "a");
+  try {
+    await withIssuePage(outline, "alice");
+    const page = await outline.newPage();
+    watchErrors(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    const history = page.getByRole("list", { name: "Issue activity" });
+    await expect(history.or(failedRegion(page)).first()).toBeVisible();
+    await expect(named(history), "a readable line that names the type, in History").toBeVisible();
+    await expect(
+      named(page.locator(`[data-pin="event:${eventId}"]`)),
+      "a readable line that names the type, in the Pinned panel"
+    ).toBeVisible();
+    await expect(failedRegion(page), "the new issue page").toHaveCount(0);
+  } finally {
+    await outline.close();
+  }
+  expect(typeErrors, "TypeErrors the pages raised").toEqual([]);
+});
+
+/** What a typist typed: when each press started, the text of every press in order, and the
+ *  longest run of that text the page's editor showed. */
+interface Typed {
+  readonly pressed: readonly number[];
+  readonly text: string;
+  readonly shown: number;
+}
+
+/** A typist on `page`: one character each `everyMs`, into a new paragraph at the document's end,
+ *  with when each press started, and the longest run of what it typed the page's editor showed,
+ *  read every 50 ms: the characters that reached the page's document. */
+function typeSteadily(page: Page, everyMs: number): { stop(): Promise<Typed> } {
+  const letters = "abcdefghijklmnopqrstuvwxyz";
+  const pressed: number[] = [];
+  let shown = 0;
+  let typing = true;
+  const typedText = () =>
+    Array.from({ length: pressed.length }, (_, at) => letters[at % letters.length]).join("");
+  const presses = (async () => {
+    pressed.push(Date.now());
+    await typeAtEnd(page, "a");
+    while (typing) {
+      await sleep(everyMs);
+      const at = Date.now();
+      await page.keyboard.press(letters[pressed.length % letters.length] ?? "a");
+      pressed.push(at);
+    }
+  })();
+  const reads = (async () => {
+    while (typing) {
+      const last = await documentEditor(page)
+        .locator("p")
+        .last()
+        .textContent({ timeout: 500 })
+        .catch(() => null);
+      if (last !== null && last.length > shown && typedText().startsWith(last)) shown = last.length;
+      await sleep(50);
+    }
+  })();
+  return {
+    async stop() {
+      typing = false;
+      await Promise.all([presses, reads]);
+      return { pressed: [...pressed], shown, text: typedText() };
+    },
+  };
+}
+
+/** The longest line of `text` that `typed` starts with: how much of what was typed it holds. */
+function typedRun(text: string, typed: string): number {
+  return Math.max(
+    0,
+    ...text
+      .split("\n")
+      .filter((line) => typed.startsWith(line))
+      .map((line) => line.length)
+  );
+}
+
+/** What makes a page read its lists again: the browser goes offline and back online, and the tab
+ *  is shown and focused again. */
+async function onlineAndFocused(page: Page): Promise<void> {
+  await page.context().setOffline(true);
+  await page.waitForTimeout(500);
+  await page.context().setOffline(false);
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+}
+
+// SLOW(>=2s): a page of B types for over a minute: each of the delete and the restore waits until
+// the page's lists are stale (30 s), so the events that follow it make the page read them again.
+test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  skipFor(noEarlierPageOfB);
+  skipFor(
+    (await pageWritable("b", "a"))
+      ? undefined
+      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
+  );
+  const [document] = await savedEditDocuments("An earlier page typing through a delete", [
+    "Typed notes",
+  ]);
+  if (document === undefined) throw new Error("one document");
+  const issueKey = document.path.split("/")[2] ?? "";
+  // The reads that give a page of these builds an issue's documents: the issue and its artifacts.
+  const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
+  const context = await splitContext(browser, "b", "a");
+  const named = watchCapability(context);
+  let typist: { stop(): Promise<Typed> } | undefined;
+  try {
+    const page = await openWritable(context, document);
+    await expectEarlierPage(page, named);
+    // When the page sent each read of its documents: a read is fresh for 30 s (`staleTime`), and
+    // the events make the page read again only a list that is stale by then.
+    const listReadsAt: number[] = [Date.now()];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
+        listReadsAt.push(Date.now());
+      }
+    });
+    const listsStale = async () => {
+      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
+        await page.waitForTimeout(Math.max(1, wait));
+      }
+    };
+    // The close codes the server sent the page's document sockets, as the proxy relayed them.
+    const documentCloses = async () =>
+      (await socketsProxied())
+        .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
+        .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
+    typist = typeSteadily(page, 10);
+    const readsAfter: string[][] = [];
+    // Runs `change` once the page's lists are stale, then, once a read the change itself made the
+    // page send is stale too, the events, and answers when `change` was answered. UNKNOWN where
+    // the page read no document list after the events.
+    const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
+      await listsStale();
+      await change();
+      const changedAt = Date.now();
+      await page.waitForTimeout(2_000);
+      expect(
+        (await documentCloses()).filter((code) => code === 4409 || code === 4410),
+        "no 4409 and no 4410 close"
+      ).toEqual([]);
+      await listsStale();
+      const mark = (await proxiedRequests()).length;
+      const eventsAt = Date.now();
+      await onlineAndFocused(page);
+      for (const end = Date.now() + 45_000; Date.now() < end; await sleep(250)) {
+        if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
+      }
+      readsAfter.push(
+        (await proxiedRequests())
+          .slice(mark)
+          .filter((read) => read.method === "GET")
+          .map((read) => read.path)
+      );
+      skipFor(
+        (listReadsAt.at(-1) ?? 0) >= eventsAt
+          ? undefined
+          : `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`
+      );
+      return changedAt;
+    };
+    const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
+    await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    await page.waitForTimeout(3_000);
+    const typed = await typist.stop();
+    typist = undefined;
+    await expectEarlierPage(page, named);
+
+    const closes = await documentCloses();
+    const rows = await storedRows(page, document.id);
+    const { doc: stored } = await readStored(document.id);
+    const kept = new Y.Doc();
+    let storedRun = 0;
+    let keptRun = 0;
+    try {
+      storedRun = typedRun(documentText(stored), typed.text);
+      Y.applyUpdate(kept, Y.encodeStateAsUpdate(stored));
+      for (const row of rows) Y.applyUpdate(kept, new Uint8Array(row.update));
+      keptRun = typedRun(documentText(kept), typed.text);
+    } finally {
+      stored.destroy();
+      kept.destroy();
+    }
+    const beforeDelete = typed.pressed.filter((at) => at < deletedAt).length;
+    const record = {
+      beforeDelete,
+      closes,
+      keptRun,
+      pressed: typed.pressed.length,
+      readsAfter,
+      rows: rows.length,
+      shown: typed.shown,
+      storedRun,
+      typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
+    };
+    console.log(`safe delete: earlier page keeps its rows: ${JSON.stringify(record)}`);
+    test.info().annotations.push({ description: JSON.stringify(record), type: "what it typed" });
+    expect(
+      closes.filter((code) => code === 4409 || code === 4410),
+      "no 4409 and no 4410 close"
+    ).toEqual([]);
+    expect(
+      keptRun,
+      "each character that reached the page's document is in a saved row or in doc_updates"
+    ).toBeGreaterThanOrEqual(typed.shown);
+    skipFor(
+      keptRun > beforeDelete
+        ? undefined
+        : `UNKNOWN: ${builds.b}'s page kept nothing it typed after the delete, so what doc_updates holds of it judges nothing`
+    );
+    expect(
+      storedRun,
+      "doc_updates holds nothing that the page typed after the delete"
+    ).toBeLessThanOrEqual(beforeDelete);
+
+    // The same tab reloaded into this tree's page lists the rows as kept work.
+    await pinContext(context, "a", "a");
+    await page.reload();
+    const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
+    await expect(line).toBeVisible({ timeout: 30_000 });
+    await line.click();
+    const panel = keptEditsPanel(page);
+    await expect(
+      panel.getByRole("heading", { name: "Saved before this document's last delete" })
+    ).toBeVisible();
+    await expect(panel.getByTestId("kept-edit").first()).toBeVisible();
+  } finally {
+    await typist?.stop().catch(() => undefined);
     await context.close();
   }
 });
