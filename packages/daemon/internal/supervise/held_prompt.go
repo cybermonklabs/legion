@@ -50,7 +50,7 @@ const releasedPromptsKept = 4
 // releasedPrompts is the request ids of the held prompts of one delivery that a release with the
 // agent in no prompt ended (releaseHold), oldest first, at most releasedPromptsKept of them. Oh My
 // Pi may still refuse such a prompt after the release, and the task's next send goes under the same
-// delivery id, so the refusal's request id (StreamLateRefusal's RequestID) is the one thing that
+// delivery id, so the refusal's request id (StreamLateRefusal's Request) is the one thing that
 // tells it from a refusal of that send: a refusal this names is logged and dropped (fence,
 // releasedRefusalLine). It holds for the delivery it names alone: names answers false for every
 // other delivery, so once the pending delivery takes a new id or is retired the list names

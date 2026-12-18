@@ -149,13 +149,13 @@ func TestATentativeConfirmationIsNoProofAfterARebuildOrARestart(t *testing.T) {
 			t.Fatalf("the delivery writes are %v, want %s never retired", h.store.deliveryLog(), r.sent)
 		}
 		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID == r.sent {
-			t.Fatalf("past the bound the store holds the delivery %+v (held %t), want the task taken back under a new id", stored, ok)
+		if !ok || stored.ID != r.sent {
+			t.Fatalf("past the bound the store holds the delivery %+v (held %t), want the task taken back under its one id %s", stored, ok, r.sent)
 		}
-		if got := next.prompted()[sent:]; !slices.Equal(got, []string{stored.ID}) {
-			t.Fatalf("past the bound the connection was sent %v, want the task again under the id the take-back gave it, %s", got, stored.ID)
+		if got := next.prompted()[sent:]; !slices.Equal(got, []string{r.sent}) {
+			t.Fatalf("past the bound the connection was sent %v, want the task again under its id %s", got, r.sent)
 		}
-		wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, r.sent, doubtByRestart)[0], stored.ID)
+		wantDoubtLines(h, ResentInDoubtLine, r.sent, doubtByRestart)
 		wantDoubtLines(h, AwaitsResultLine, r.sent, doubtByRestart)
 	})
 

@@ -624,7 +624,7 @@ const (
 // what a death with a suspension already held does (died, endHeld), for a suspension that
 // arrives after the death rather than before it.
 //
-// The task of the dead turn goes back to waiting first, unconfirmed and under a new id, exactly
+// The task of the dead turn goes back to waiting first, unconfirmed and under its id, exactly
 // as a death in a turn takes it back (interrupted): the turn ran, the agent read the task, and
 // no process finished it. It carries the note of a pod that ran out of memory where the report
 // that found the process gone said so (goneDeath's OutOfMemory), and the claim keeps that report's

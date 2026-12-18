@@ -12,8 +12,8 @@ import (
 // Oh My Pi's refusal of a held prompt the daemon released with the agent in no prompt reaches the
 // machine after that release, before or after the next sweep sends the task again under its id,
 // and it must not be taken for the refusal of that send again. The refusal names the released
-// prompt's request id (StreamLateRefusal's RequestID), which the send's end gave the machine
-// (runtime's PromptRequestError).
+// prompt's request id (StreamLateRefusal's Request), which the send's end gave the machine (the
+// request id runtime.Conn.Prompt answers, PromptRefused.Request).
 
 // releasedRefusalWords is Oh My Pi's refusal of a prompt with no code, as a failed admission gives
 // it, which the stream mints as runtime.OutcomePromptRefused.
@@ -71,7 +71,7 @@ func (r *heldRig) sweptAgain(t *testing.T, sendConn *standIn) {
 // refusalOfR1 is Oh My Pi's refusal of the released prompt r1, not replayed, as the first
 // connection's stream pushed it: it names r1's delivery and r1's request id.
 func (r *heldRig) refusalOfR1(first *standIn) StreamLateRefusal {
-	return StreamLateRefusal{Claim: r.h.token, DeliveryID: r.sent, RequestID: r.request, Error: releasedRefusalWords,
+	return StreamLateRefusal{Claim: r.h.token, DeliveryID: r.sent, Request: r.request, Error: releasedRefusalWords,
 		Outcome: runtime.OutcomePromptRefused, ConnSequence: first.Sequence()}
 }
 

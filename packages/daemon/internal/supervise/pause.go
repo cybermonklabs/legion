@@ -376,12 +376,22 @@ func (m *Machine) owedStops() []PauseStop {
 // putStop writes c through stop's transaction (Deps.PauseStopped) under the claim-write deadline,
 // and says so once it has landed (PauseRoleStoppedMessage). The launch it owes is decided here,
 // at the write, beside what the stop met: a claim that holds a task no turn has taken is owed the
-// launch that delivers it (holdsTask), which a later write of an owed stop reads afresh. A pending
-// delivery c carries goes as a copy with the mark of a tentative confirmation memory derives now
-// (tentative), as putClaimAndDelivery writes it, and a stop that lands with one is the mark the
-// store holds (Machine.tentativeStored). Every stop of a delivery comes here (persistStop,
-// putStops), so neither caller marks the delivery itself.
+// launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
+//
+// The stop's transaction writes the delivery the claim carries (internal/daemon's stopTx), so the
+// delivery records what this machine knows of the shim's record of its id here, as every other
+// write of a delivery does (putDelivery, putClaimAndDelivery): a row left with an earlier record,
+// or with none, would have a daemon built from it credit a turn with news the shim's record does
+// not carry (restoredShimCopy). It goes as a copy with the mark of a tentative confirmation memory
+// derives now (tentative), as putClaimAndDelivery writes it, and a stop that lands with one is the
+// mark the store holds (Machine.tentativeStored). Every stop of a delivery comes here
+// (persistStop, putStops), so neither caller marks the delivery itself.
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
+	if c.Pending != nil {
+		pending := *c.Pending
+		pending.ShimRecord = m.shimRecord(pending)
+		c.Pending = &pending
+	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if c.Pending != nil {
 		pending := *c.Pending

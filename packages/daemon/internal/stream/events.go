@@ -102,6 +102,10 @@ type ToolStep struct {
 //
 // TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
 // report that names the prompt's turn, 0 where none does.
+//
+// Generation is the launch the connection that read the result was registered for, as its Hello
+// names it, as Answered's is: a task keeps its delivery id across a death of its process, so the
+// supervisor drops a result of an earlier launch that waited in the queues behind the relaunch.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -115,6 +119,7 @@ type PromptResult struct {
 	Code         string
 	Outcome      runtime.Outcome
 	TurnSequence uint64
+	Generation   uint64
 }
 
 // LateRefusal is OMP answering `{success:false}` for a prompt it had already answered
@@ -125,18 +130,14 @@ type PromptResult struct {
 // is the delivery that prompt carried, so a delivery the supervisor counted as started by a turn
 // that was never its own, or a prompt it holds, can be taken back. A refusal OMP gave while no
 // daemon was connected reaches the next connection from the shim's backlog; the prompt's request
-// id names its delivery, so it is a LateRefusal there too. Each kind carries that request id
-// (RequestID). Error is OMP's reason, verbatim, for the log, and Outcome the member minted here
-// from the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
+// id names its delivery, so it is a LateRefusal there too. Each kind names the refused prompt's
+// request (Request). Error is OMP's reason, verbatim, for the log, and Outcome the member minted
+// here from the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
 	Error      string
 	Outcome    runtime.Outcome
-	// RequestID is the request id of the prompt the refusal refuses (the response's id), which
-	// every LateRefusal carries, so the supervisor counts the refusal against that prompt alone and
-	// never against a later send of the same delivery (supervise.StreamLateRefusal's RequestID).
-	RequestID string
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool
@@ -144,6 +145,11 @@ type LateRefusal struct {
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
 	// through.
 	ConnSequence uint64
+	// Request is the request id of the prompt refused, as the refusal names it (Conn.Prompt): every
+	// prompt of a task carries its one delivery id, so only the request tells which send of the
+	// task is refused. A refusal the shim fans out to a later request of the same delivery names
+	// that later request (shimwire's Dedupe).
+	Request string
 }
 
 // Answered is OMP's message_end of an assistant message: the model that answered, under

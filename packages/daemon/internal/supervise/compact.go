@@ -535,9 +535,9 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // confirmed the task; a held prompt's whether a turn confirmed the task tentatively or not, since
 // only its result or the agent in no prompt ends the hold. The wait armed at the acknowledgement
 // may have run out under the compaction, where a working claim ignores it. Nothing under the
-// compaction ends a hold: no wait runs and no sweep asks while it does (askTurnOver). A prompt of an
-// earlier id that the wait already took the task back from is no such prompt: the task under its
-// new id is still owed, and the send below sends it, as it would have with no compaction.
+// compaction ends a hold: no wait runs and no sweep asks while it does (askTurnOver). A prompt
+// whose wait already took the task back is no such prompt: the task is still owed, and the send
+// below sends it, as it would have with no compaction.
 //
 // A suspension held over the claim is the one end that gives the claim back to nothing, and it
 // says so to whoever asked for the compaction (ErrCompactSuspended). The hold runs here, as
