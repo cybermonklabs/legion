@@ -8,7 +8,6 @@ import {
   findBlockHost,
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -54,6 +53,7 @@ import { useTextReferences } from "../refs/useTextReferences";
 import { AskBlockCard } from "./AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
+import { useDocumentAnswered } from "./document-queries";
 import { editorStylesLoaded, loadEditorStyles } from "./editor-styles";
 import { embedHighlight, type Highlight } from "./highlight";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
@@ -85,13 +85,10 @@ export interface DocumentViewProps {
   artifactId: string;
   issueKey: string | null;
   owner?: DocumentOwner;
-  mode: "display";
   text: { markdown: string; tree?: DisplayTree; blocks?: readonly ArtifactBlock[] };
   surface: DispatchReadingSurface;
   blockAsks: readonly Ask[];
   servedAsk?: (blockId: string) => ServedAsk | undefined;
-  /** The block whose ask card the host draws outside this document. */
-  hostedBlockId?: string;
   readOnly: boolean;
   rowResolution: boolean;
   onAskAnswered?: (askId: string) => void;
@@ -125,17 +122,15 @@ export interface DocumentViewProps {
 
 type CardData = Pick<
   DocumentViewProps,
-  "blockAsks" | "hostedBlockId" | "owner" | "servedAsk" | "readOnly" | "rowResolution" | "surface"
+  "blockAsks" | "owner" | "servedAsk" | "readOnly" | "rowResolution" | "surface"
 > & { onAnswered: (askId: string) => void };
 const DocumentCards = createContext<CardData | null>(null);
 
-/** An ask card the host draws around the document answers its own question: only the inner card
- *  of the block named `hostedBlockId` is withheld, never the block's text or any other card. */
+/** The card of one ask block of the drawn document, from the document's card data. */
 function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
   const card = useContext(DocumentCards);
   if (card === null) throw new Error("A document ask card needs its document.");
   const blockId = blockIdOf(host.node) ?? "";
-  if (blockId === card.hostedBlockId) return null;
   const storedAnswer =
     card.surface === "document-version-body" && recordsAnswerState(host.node.attrs);
   return (
@@ -464,7 +459,6 @@ function DrawnDocument({
   surface,
   blockAsks,
   servedAsk,
-  hostedBlockId,
   readOnly,
   rowResolution,
   onAskAnswered,
@@ -499,18 +493,10 @@ function DrawnDocument({
   const focus = useRef<KeptFocus | undefined>(undefined);
   const stopFocus = useRef<(() => void) | undefined>(undefined);
   const highlightId = highlight?.id;
-  const queryClient = useQueryClient();
-  const onAnswered = useCallback(
-    (askId: string) => {
-      void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
-      onAskAnswered?.(askId);
-    },
-    [artifactId, queryClient, onAskAnswered]
-  );
+  const onAnswered = useDocumentAnswered(artifactId, onAskAnswered);
   const cards = useMemo(
     () => ({
       blockAsks,
-      hostedBlockId,
       onAnswered,
       owner,
       readOnly,
@@ -518,7 +504,7 @@ function DrawnDocument({
       servedAsk,
       surface,
     }),
-    [blockAsks, hostedBlockId, onAnswered, owner, readOnly, rowResolution, servedAsk, surface]
+    [blockAsks, onAnswered, owner, readOnly, rowResolution, servedAsk, surface]
   );
   const source = useMemo(
     () => textSourceOf("artifact", artifactId, issueKey),

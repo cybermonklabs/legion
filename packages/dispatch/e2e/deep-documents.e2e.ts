@@ -209,9 +209,10 @@ const VERSION_REFUSALS = [
 /** What the description draws in place of a description it cannot draw
  *  (`PriorityDescription.tsx`). */
 const DESCRIPTION_REFUSALS = ["This description could not be drawn"] as const;
-/** The lines a page draws beside a drawn editor where it fell back: the live document behind the
- *  version view that could not load (`ProofDocument.tsx`), and a description the server's parser
- *  does not take whole, drawn from its reading (`PriorityDescription.tsx`). */
+/** The lines a page draws beside a drawn editor where it fell back: the live document that could
+ *  not load (`ProofDocument.tsx`'s line for `useLiveDocument`'s `shownLoadError`), and a
+ *  description the server's parser does not take whole, drawn from its reading
+ *  (`PriorityDescription.tsx`). */
 const FALLBACK_LINES = [
   "This document could not load",
   "Dispatch cannot read this description as markdown",

@@ -2809,7 +2809,7 @@ function caretBlock(): string | null | undefined {
 }
 
 /**
- * An editor made again in the row's place (`doc/ProofDocument.tsx`'s teardown, and the next
+ * An editor made again in the row's place (`doc/useLiveDocument.ts`'s teardown, and the next
  * connection's editor after it). The editable leaves the page, and Chromium sends it a focusout
  * that names nothing, drops the focus to the page's body, and moves the caret out to where the
  * editable stood, as the DOM moves every range in a node taken out of it; happy-dom drops the
@@ -3304,7 +3304,7 @@ test("a focus a script moves out of the row before its editor has drawn the docu
 });
 
 // Two things the editor does to the caret Enter put in a node before the reader has done
-// anything. An editor is made again in the row's place (`doc/ProofDocument.tsx`'s teardown, and
+// anything. An editor is made again in the row's place (`doc/useLiveDocument.ts`'s teardown, and
 // the next connection's editor after it): the old editable leaves the page, and the focus falls
 // to the page's body. And ProseMirror writes its own selection over a caret it has not read yet -
 // its focus handler, 20 ms after the focus, and its redraws - which moves the caret out of the

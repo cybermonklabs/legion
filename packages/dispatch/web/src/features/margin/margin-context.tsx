@@ -156,12 +156,12 @@ const REANCHOR_SEND_WAIT_MS = 5000;
 
 /** How long a refused send waits for a document to register its bridge before the margin tells
  *  the reader the document is not open. The bridge binds only once the document has synced and
- *  its editor is built (`ProofDocument`'s `onSynced`, `createEditor`, `bindEditor`), while a
- *  reload resumes a margin send pressed within `KEPT_SEND_RESUME_MS`: the refusal of a send on
- *  the document the reader is looking at can land seconds before that document's editor exists.
- *  Long enough for a document to load on a slow connection, and short enough that a reader on no
- *  document at all is not left waiting for a recovery that cannot come. Exported for the margin
- *  row that drives that bound. */
+ *  its editor is built (`useLiveDocument`'s `onSynced` and `createEditor`, `LiveDocumentBody`'s
+ *  `bindEditor`), while a reload resumes a margin send pressed within `KEPT_SEND_RESUME_MS`: the
+ *  refusal of a send on the document the reader is looking at can land seconds before that
+ *  document's editor exists. Long enough for a document to load on a slow connection, and short
+ *  enough that a reader on no document at all is not left waiting for a recovery that cannot
+ *  come. Exported for the margin row that drives that bound. */
 export const BRIDGE_BIND_WAIT_MS = 10_000;
 
 /** What the composer says when a compose that names its text by quote - a closed issue's

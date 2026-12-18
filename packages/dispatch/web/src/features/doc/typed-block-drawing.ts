@@ -36,7 +36,7 @@ function attributeValue(value: unknown): string {
 /**
  * One block a pointer names, as a link to it: the reference's short form as its words, the app
  * path as its `href`, and the reference itself as `data-dispatch-href`, which is how a link
- * drawn inside a document reaches the router and the hover card (`ProofDocument`'s click
+ * drawn inside a document reaches the router and the hover card (`LiveDocumentBody`'s click
  * handler and `RefPreview`'s trigger, the same pair `pictureView` writes for). A pointer that
  * names nothing, or names something with no page of this dashboard - a person (R5) - is the
  * text it is.

@@ -98,6 +98,7 @@ go_library(
         "retire.go",
         "room_appends.go",
         "room_catch_up.go",
+        "room_connections.go",
         "room_door.go",
         "room_query.go",
         "room_server.go",

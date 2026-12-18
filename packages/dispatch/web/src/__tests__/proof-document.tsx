@@ -180,7 +180,7 @@ interface ProbedMargin {
 
 type HostOptions = Pick<
   ProofDocumentProps,
-  "freshness" | "hostedBlockId" | "onBlockLanded" | "onEditorConstructed" | "onEditorHandle"
+  "freshness" | "onBlockLanded" | "onEditorConstructed" | "onEditorHandle"
 >;
 type RenderOptions = HostOptions & {
   highlightTerm?: string;

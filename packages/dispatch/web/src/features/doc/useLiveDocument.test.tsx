@@ -82,6 +82,7 @@ function fixture() {
           onConstructed,
           onBuilt,
           onTorndown,
+          textNeeded: false,
           writer: WRITER,
         }),
       { initialProps: artifactId, wrapper: underRuntime }

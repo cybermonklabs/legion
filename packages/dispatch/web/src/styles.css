@@ -1566,7 +1566,7 @@ html:has([data-issue-page])
 /* A block of the new issue page that takes typing says so: a row of the outline marked
    `[data-editable]`, whose node takes typing (`useNodeEditing.ts`'s `nodeEditable`), and the box a
    row's editor scrolls in, of the cue's one class, `dispatch-edit-cue` (`StagedDocument.tsx`'s
-   `EditorBox`), while the document in it takes typing, its article (`ProofDocument.tsx`'s
+   `EditorBox`), while the document in it takes typing, its article (`LiveDocumentBody.tsx`'s
    `.dispatch-doc`) marked `data-read-only="false"`. Under a pointer that hovers it draws the text
    cursor and the page's faint pane behind it - for a row, behind its card, where its focus is
    drawn too - and while the editor in it holds the focus, a 1 px rule in the page's ink, the rule
@@ -1754,7 +1754,7 @@ html:has([data-issue-page])
   }
 }
 
-/* `ProofDocument.tsx` (`setSearchHighlights`) registers `dispatch-search` ranges inside
+/* `LiveDocumentBody.tsx` (`setSearchHighlights`) registers `dispatch-search` ranges inside
    `.dispatch-doc`. Firefox does not inherit `::highlight()` styles from `:root` or an ancestor
    element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
    `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so

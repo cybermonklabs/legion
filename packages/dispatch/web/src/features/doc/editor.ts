@@ -32,6 +32,12 @@ export type {
 
 export type EditorHandle = ProofEditorHandle;
 
+/** Whether `view` takes edits, has the focus and holds a selection: where a document's chords for
+ *  the selection (Comment, Define) act. A read-only or historical document cannot hold focus. */
+export function editingSelection(view: EditorHandle["view"] | undefined): boolean {
+  return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+}
+
 declare global {
   interface Window {
     /** A browser check sets this before the page loads to reach a loader the page offers no

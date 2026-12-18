@@ -79,13 +79,16 @@ interface UseLiveDocumentOptions {
   /** The document and the signed-in login each row this page saves names, so the row's login
    *  alone restores and counts it and the row can be named once the document is gone. */
   writer: ConnectionCallbacks["writer"];
+  /** Whether the page still needs the served text while the room draws the current body: an ask
+   *  card waits for its served ask (`servedAskOfBlock`). */
+  textNeeded: boolean;
   onConstructed?(editor: Pick<EditorHandle, "view">): void;
   onBuilt?(editor: EditorHandle, connection: DocumentConnection): (() => void) | undefined;
   onTorndown?(): void;
 }
 
 export function useLiveDocument(options: UseLiveDocumentOptions) {
-  const { access, artifactId, root, editorOptions } = options;
+  const { access, artifactId, root, editorOptions, textNeeded } = options;
   const { createEditor, loadTransport } = useContext(DocumentRuntime);
   const queryClient = useQueryClient();
   const textQueryOptions = useMemo(() => liveTextQueryOptions(artifactId), [artifactId]);
@@ -105,10 +108,13 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const [syncGivenUp, setSyncGivenUp] = useState(false);
   /** The editor is built and its room connected, so the room draws the current text. */
   const editorConnected = editor !== undefined && connection === "connected";
+  /** The room draws the current text and nothing on the page waits for the served text, so the
+   *  text read's observers need no refresh (`event-refresh.ts`). */
+  const roomSuppliesText = editorConnected && !textNeeded;
   const liveTextQuery = useQuery({
     ...textQueryOptions,
-    meta: { roomSuppliesText: editorConnected },
-    refetchOnWindowFocus: editorConnected ? false : undefined,
+    meta: { roomSuppliesText },
+    refetchOnWindowFocus: roomSuppliesText ? false : undefined,
     // The admission observer exists to see a repaired document while blocked, not to publish
     // the dataUpdatedAt of reads other views needed while this editor was already running.
     notifyOnChangeProps: phase === "blocked" ? ["dataUpdatedAt", "isSuccess"] : [],
@@ -428,16 +434,25 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     );
   }, [access]);
 
+  /** An admission the page explains in place of the editor: the repair and rebuild offers, the
+   *  newer-content note, and a document that is gone or deleted. A plain failure shows as the
+   *  load error instead. */
+  const hidesEditor = admission !== undefined && admission.kind !== "failed";
+  const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+
   return {
     phase,
     connection,
     pending,
     admission,
+    hidesEditor,
     loadError,
+    shownLoadError,
     schemaReadOnly,
     syncGivenUp,
     editor,
     editorConnected,
+    roomSuppliesText,
     readmit,
   };
 }

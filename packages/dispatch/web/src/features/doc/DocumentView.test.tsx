@@ -150,7 +150,6 @@ function renderDisplay(
                   artifactId={artifact.id}
                   blockAsks={[]}
                   issueKey="CORE-1"
-                  mode="display"
                   readOnly={false}
                   rowResolution={false}
                   surface="document-version-body"
@@ -380,43 +379,6 @@ test("V5: two open decisions each host their own card", async () => {
   // The cards' reads go with the document's once its links are drawn (`ReadTogether`), so they
   // land after the draw; the row waits for them.
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  expect(readDocumentCounts()).toEqual(none);
-});
-
-test("a hosted ask suppresses only its own card and preserves another card's draft", async () => {
-  const second: Ask = { ...openAsk, block_id: "q2", id: "ask-2", question: "Also deploy?" };
-  serveAsks(openAsk, second);
-  const markdown = `Before the questions.\n\n${askMarkdown("q1")}\n${askMarkdown("q2", second.question)}\nAfter the questions.`;
-  const view = renderDisplay({
-    blockAsks: [openAsk, second],
-    servedAsk: (id) => ({ ask: id === "q1" ? openAsk : second }),
-    text: { markdown, tree: displayTree(markdown) },
-  });
-  const article = await drawnDocument();
-  const firstBlock = block(article, "q1");
-  const secondBlock = block(article, "q2");
-  const user = userEvent.setup();
-  const note = await within(secondBlock).findByRole("textbox");
-  await user.click(await within(secondBlock).findByRole("radio", { name: "Ship Release it" }));
-  await user.type(note, "Keep this draft");
-  view.rerender({ hostedBlockId: "q1" });
-  await waitFor(() =>
-    expect(firstBlock.querySelector('[data-ask-card="ask-1"]')).not.toBeInTheDocument()
-  );
-  expect(firstBlock).toHaveTextContent("Should we ship?");
-  expect(article).toHaveTextContent("Before the questions.");
-  expect(article).toHaveTextContent("After the questions.");
-  expect(block(article, "q1")).toBe(firstBlock);
-  expect(block(article, "q2")).toBe(secondBlock);
-  expect(within(secondBlock).getByRole("textbox")).toBe(note);
-  expect(note).toHaveValue("Keep this draft");
-  expect(secondBlock.querySelector('[data-ask-card="ask-2"]')).toBeInTheDocument();
-  view.rerender({ hostedBlockId: "not-a-question" });
-  await waitFor(() =>
-    expect(firstBlock.querySelector('[data-ask-card="ask-1"]')).toBeInTheDocument()
-  );
-  expect(within(secondBlock).getByRole("textbox")).toBe(note);
-  expect(note).toHaveValue("Keep this draft");
   expect(readDocumentCounts()).toEqual(none);
 });
 

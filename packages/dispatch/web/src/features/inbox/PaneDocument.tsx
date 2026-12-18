@@ -335,6 +335,7 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this cleanup is of: the placement is let go with the item it was armed for, and the cleanup reads nothing of it.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -390,7 +391,6 @@ export function DocumentPane({
   blockId,
   fallback,
   head,
-  hostedBlockId,
   issueKey,
   item,
   label,
@@ -413,9 +413,6 @@ export function DocumentPane({
   fallback: ReactNode;
   /** The head above the document, given what the column found in it. */
   head: (document: DocumentAtBlock) => ReactNode;
-  /** The block whose ask card the host draws outside this document. Only its inner card is
-   *  suppressed; the block and every other card stay in the document. */
-  hostedBlockId?: string;
   issueKey: string | null;
   /** The Inbox row the reader opened, which is what the placement is armed for: the ask's id
    *  for a question, the thread's for a thread. It is the item and not the document and block,
@@ -517,10 +514,8 @@ export function DocumentPane({
         artifactId={artifactId}
         blockAsks={blockAsks}
         blockReferences
-        hostedBlockId={hostedBlockId}
         issueKey={ownerIssue}
         key={artifactId}
-        mode="display"
         onAskAnswered={onAskAnswered}
         onRefused={() => setRefusal({ id: artifactId, token: text.token })}
         owner={owner}

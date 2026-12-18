@@ -29,8 +29,10 @@ import {
   blockAsksOf,
   liveTextQueryOptions,
   ownerAsksQueryOptions,
+  useDocumentAnswered,
+  versionWithMarksQueryOptions,
 } from "./document-queries";
-import type { EditorHandle, EditorOptions } from "./editor";
+import { type EditorHandle, type EditorOptions, editingSelection } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
 import { NameVersionDialog } from "./NameVersionDialog";
@@ -79,8 +81,6 @@ export interface ProofDocumentProps {
   freshness?: EventFreshness;
   highlight: Highlight | undefined;
   highlightTerm?: string;
-  /** The block whose ask card the host draws outside this document. */
-  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
   insertMenus?: boolean;
   isClosed: boolean;
@@ -132,7 +132,6 @@ export function ProofDocument({
   freshness,
   highlight,
   highlightTerm = "",
-  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -164,7 +163,15 @@ export function ProofDocument({
   const [hasShownCurrent, setHasShownCurrent] = useState(version === undefined);
   if (version === undefined && !hasShownCurrent) setHasShownCurrent(true);
   const [liveState, setLiveState] = useState<LiveDocumentStatus>();
-  const { admission, connection, loadError, pending, schemaReadOnly } = liveState ?? {};
+  // Before the live body mounts, nothing is hidden and no load error is shown.
+  const {
+    admission,
+    connection,
+    hidesEditor = false,
+    pending,
+    schemaReadOnly,
+    shownLoadError,
+  } = liveState ?? {};
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const queryClient = useQueryClient();
@@ -208,20 +215,10 @@ export function ProofDocument({
     admission?.kind === "removed" || admission?.kind === "deleted"
       ? { kind: admission.kind, message: admission.message }
       : undefined;
-  // An admission the page explains in place of the editor: the repair and rebuild offers, the
-  // newer-content note, and a document that is gone or deleted.
-  const admissionHidesEditor =
-    repairError !== undefined ||
-    rebuildError !== undefined ||
-    newerContent ||
-    removedAdmission !== undefined;
-  const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
-  // The past version on screen, read as `VersionView` reads it, with its anchor marks and under
-  // its key, so the two share one read.
+  // The past version on screen, in the read `VersionView` makes of it.
   const versionQuery = useQuery({
+    ...versionWithMarksQueryOptions(artifact.id, version ?? 0),
     enabled: version !== undefined,
-    queryKey: ["artifact", artifact.id, "version", version, "marks"],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0, { marks: true }),
   });
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
@@ -339,19 +336,12 @@ export function ProofDocument({
   const requestNamedVersion = useCallback(() => {
     setIsNameDialogOpen(true);
   }, []);
-  // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
-  // versions) refresh once it lands, since the server's ask node now holds the outcome the block
-  // shows and the answer writes one version, which changes only the block's server-owned
+  // The answer itself goes through the shared ask card; the document's own reads refresh once it
+  // lands (`useDocumentAnswered`). The answer's version changes only the block's server-owned
   // attributes when the answer is that version's whole change (the server's
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
-  // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback<AskAnswered>(
-    (askId) => {
-      void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      onAskAnswered?.(askId);
-    },
-    [queryClient, artifact.id, onAskAnswered]
-  );
+  // version).
+  const blockAnswered = useDocumentAnswered(artifact.id, onAskAnswered);
   const openBlockAsks = useMemo(
     () =>
       blockAsks
@@ -488,10 +478,7 @@ export function ProofDocument({
       keys: "$mod+Alt+m",
       label: "Comment on selection",
       run: () => editorRef.current?.commentOnSelection(),
-      when: () => {
-        const view = editorRef.current?.view;
-        return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
-      },
+      when: () => editingSelection(editorRef.current?.view),
     },
   ]);
 
@@ -617,7 +604,7 @@ export function ProofDocument({
           {readLineText(specMarks.changed)}
         </p>
       )}
-      {shownLoadError === undefined || admissionHidesEditor ? null : (
+      {shownLoadError === undefined || hidesEditor ? null : (
         <p className={failedText} role="alert">
           This document could not load: {shownLoadError}
         </p>
@@ -637,7 +624,6 @@ export function ProofDocument({
           focusInEditor={focusInEditor}
           freshness={freshness}
           highlightTerm={highlightTerm}
-          hostedBlockId={hostedBlockId}
           insertMenus={insertMenus}
           isClosed={isClosed}
           login={user.login}

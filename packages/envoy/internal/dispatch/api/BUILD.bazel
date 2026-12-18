@@ -1490,6 +1490,7 @@ go_test(
         "live_agent_replay_test.go",
         "live_agent_test.go",
         "live_document_private_project_test.go",
+        "live_document_rig_test.go",
         "live_document_test.go",
         "live_events_horizon_test.go",
         "live_events_test.go",

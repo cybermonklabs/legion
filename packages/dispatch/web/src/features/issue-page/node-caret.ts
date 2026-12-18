@@ -228,7 +228,7 @@ const TAB_STOPS = [
  *  `dispatch-action-bar.ts`): one element, hidden with an inline `display: none` while the
  *  selection holds no text, and put in the element that holds the editable as the editor makes
  *  it - on this page, inside the editor's box (`EditorBox`). ProseMirror puts the editable in the
- *  element the page gives the editor (`ProofDocument.tsx`'s root) before it makes any plugin's
+ *  element the page gives the editor (`LiveDocumentBody.tsx`'s root) before it makes any plugin's
  *  view, and Milkdown moves it into a box of its own inside that element, and back, as it makes
  *  its plugins' views and drops them again, so the editable stands in that element whenever the
  *  bar is made. */

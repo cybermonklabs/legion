@@ -35,7 +35,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
-import type { EditorHandle, EditorOptions } from "./editor";
+import { type EditorHandle, type EditorOptions, editingSelection } from "./editor";
 import { composerKindFor, selectionBarKindFor } from "./marks";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
@@ -128,7 +128,10 @@ export interface LiveDocumentStatus {
   readonly connection: ConnectionState;
   readonly pending: PendingReports;
   readonly admission: AdmissionBlock | undefined;
-  readonly loadError: string | undefined;
+  /** The admission is one the page explains in place of the editor (`useLiveDocument`). */
+  readonly hidesEditor: boolean;
+  /** The failure the page shows in its load-error line, or undefined. */
+  readonly shownLoadError: string | undefined;
   readonly schemaReadOnly: boolean;
   /** The room is drawing the current body and there is no ask card waiting for served text. */
   readonly roomSuppliesText: boolean;
@@ -176,9 +179,6 @@ interface LiveDocumentBodyProps {
   /** The host's freshness for decision and card identity reads (`ProofDocumentProps.freshness`). */
   freshness?: EventFreshness;
   highlightTerm: string;
-  /** The block whose ask card the host draws outside the document
-   *  (`ProofDocumentProps.hostedBlockId`). */
-  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document
    *  (`ProofDocumentProps.insertMenus`). */
   insertMenus: boolean;
@@ -220,7 +220,6 @@ export function LiveDocumentBody({
   focusInEditor,
   freshness,
   highlightTerm,
-  hostedBlockId,
   insertMenus,
   isClosed,
   login,
@@ -471,10 +470,12 @@ export function LiveDocumentBody({
     connection,
     editor,
     editorConnected,
-    loadError,
+    hidesEditor,
     pending,
     readmit,
+    roomSuppliesText,
     schemaReadOnly,
+    shownLoadError,
     syncGivenUp,
   } = useLiveDocument({
     access: editorAccess,
@@ -487,6 +488,8 @@ export function LiveDocumentBody({
       onEditorHandle(undefined);
     },
     root,
+    // An ask card waits for its served ask, which the served text holds.
+    textNeeded: askBlockHosts.length > 0,
     // Each row this page saves names the signed-in login, whose rows alone, with the rows of no
     // login, it restores and counts, and the document, so the row can be named once the document
     // is gone.
@@ -519,18 +522,31 @@ export function LiveDocumentBody({
             keys: DEFINE_IN_EDITOR_KEYS,
             label: "Define the selected words",
             run: () => editorRef.current?.defineSelection(),
-            when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
-            },
+            when: () => editingSelection(editorRef.current?.view),
           },
           defineKey(root, () => editorRef.current?.defineSelection()),
         ]
   );
-  const roomSuppliesText = editorConnected && askBlockHosts.length === 0;
   useEffect(() => {
-    onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
-  }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
+    onLiveState({
+      admission,
+      connection,
+      hidesEditor,
+      pending,
+      roomSuppliesText,
+      schemaReadOnly,
+      shownLoadError,
+    });
+  }, [
+    admission,
+    connection,
+    hidesEditor,
+    onLiveState,
+    pending,
+    roomSuppliesText,
+    schemaReadOnly,
+    shownLoadError,
+  ]);
   // While the room draws the current text, the feed asks for the reads this document's versions
   // start once the document has been still for a while, not at each version
   // (`holdVersionReadsWhileLive`). A past version on screen, and a room that is not connected,
@@ -575,8 +591,6 @@ export function LiveDocumentBody({
     };
   }, [editor, highlightTerm, pastVersion]);
 
-  const admissionHidesEditor = admission !== undefined && admission.kind !== "failed";
-  const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
   const referenceItems =
     blockReferencesQuery.data?.map(({ id, count }) => ({
@@ -602,7 +616,7 @@ export function LiveDocumentBody({
         className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
         data-live-document
         data-read-only={isClosed || schemaReadOnly}
-        hidden={pastVersion || admissionHidesEditor}
+        hidden={pastVersion || hidesEditor}
         onClick={followReference}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editor !== undefined || undefined }}
         ref={article}
@@ -619,9 +633,7 @@ export function LiveDocumentBody({
             (`DocumentReferences`), unless the page stops waiting for the first sync that builds
             the editor they mount in (`FIRST_SYNC_WAIT_MS`). */}
         <ReadTogether
-          waiting={
-            !pastVersion && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp
-          }
+          waiting={!pastVersion && shownLoadError === undefined && !hidesEditor && !syncGivenUp}
         >
           <DocumentReferences editor={editor} source={textSource} />
           <DocumentRefPicker
@@ -632,7 +644,6 @@ export function LiveDocumentBody({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
-            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -12,6 +11,7 @@ import type { ChangeBaseline } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DocumentView } from "./DocumentView";
 import { useDisplayDocumentDefine } from "./document-define";
+import { versionWithMarksQueryOptions } from "./document-queries";
 import type { Highlight } from "./highlight";
 import type { ServedAsk, TypedBlockNames } from "./typed-block-drawing";
 
@@ -69,13 +69,8 @@ export function VersionView({
     asks,
     "d"
   );
-  // A past version draws its threads' anchor marks, so its read asks for them (`marks`), under a
-  // key of its own: the compare, an earlier approval's diff and the Inbox's approval baseline read
-  // the same version without them under `["artifact", id, "version", n]`.
-  const versionQuery = useQuery({
-    queryKey: ["artifact", artifactId, "version", version, "marks"],
-    queryFn: () => api.getArtifactVersion(artifactId, version, { marks: true }),
-  });
+  // A past version draws its threads' anchor marks, so its read asks for them.
+  const versionQuery = useQuery(versionWithMarksQueryOptions(artifactId, version));
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [refusal, setRefusal] = useState<{ text: typeof versionQuery.data; message: string }>();
   // The page's reads wait for this read before they go out together (`PageReadTogether`).
@@ -114,7 +109,6 @@ export function VersionView({
           highlight={highlight}
           issueKey={issueKey}
           keepServerAttributes
-          mode="display"
           onDrawn={() => setRefusal(undefined)}
           onHighlightMissing={setHighlightMissing}
           onRefused={(message) => setRefusal({ message, text })}

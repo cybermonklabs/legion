@@ -272,10 +272,8 @@ A saved version names its typed blocks through the optional `typedBlockNames` of
 Without that prop, the view draws the schema's tokens.
 Only the eyebrow and attribute labels change, over the schema's own drawing, so every `data-` name, block id, value and link stays; an `ask` block is never renamed.
 A host passes one object for the life of the view, since a new one draws the document again, and a view reads no identity of the reader for it.
-A host that draws an ask card around a document passes `hostedBlockId` through `DocumentPane` or the live entry.
-Only that block's inner card is suppressed; its source text and every other card remain.
-The current Inbox hosts leave it unset because their inner cards still own the answer controls.
 `artifactQueryOptions` in `features/doc/document-queries.ts` owns the shared artifact read; observers add their own selection without changing its key or cache precedence.
+`versionWithMarksQueryOptions` there is the one read of a past version with its anchor marks, which the page's version panel and `VersionView` share.
 
 A framed live document reads `FrameSizeContext` during render and its current width and rem size at synchronization.
 Widths below 80rem use compact awareness without restarting the editor on a frame resize.

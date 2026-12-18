@@ -51,12 +51,12 @@ export const ROW_EDITOR_UNDO = "local";
  *
  * It reports what the document's room admitted the page to (`document-admission.tsx`), so no row
  * of the outline of a document its room admitted read-only draws the cue that it takes typing.
- * The room's answer reaches the page only as `ProofDocument`'s mark on its article
+ * The room's answer reaches the page only as `LiveDocumentBody`'s mark on its article
  * (`READ_ONLY_ATTRIBUTE`), which this reads in the box as the mark changes and as the editor is
  * made. On an open issue the mark says read-only only for the room's answer, so that is reported
  * as it comes. It says the document takes typing for the room's answer too, but also from the
- * moment the article is drawn, as `ProofDocument` starts every connection, before the room has
- * answered; so that is reported only once the editor is made, which `ProofDocument` does only
+ * moment the article is drawn, as `useLiveDocument` starts every connection, before the room has
+ * answered; so that is reported only once the editor is made, which `useLiveDocument` does only
  * after the room has admitted its socket: as the editor is made, and at each later admission while
  * it stands - a reconnect's, a reopened issue's. On a closed issue the mark says read-only for the
  * close itself, as the server admits every socket of a closed issue read-only, so nothing is read
@@ -200,7 +200,7 @@ export function StagedDocument({
  * inside its edge while the editor in it holds the focus, which takes no room in the box. It
  * draws the cue only while the document in it takes typing: one the editor admits read-only - a
  * closed issue's, or one this build's schema is out of date for, its article marked so
- * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
+ * (`LiveDocumentBody.tsx`'s `data-read-only`) - draws none of it.
  *
  * What the box says of itself to the keyboard follows `takesTyping`:
  *
@@ -310,8 +310,8 @@ function useMarkWhileScrolling(box: RefObject<HTMLElement | null>, enabled: bool
   }, [box, enabled]);
 }
 
-/** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
- *  typing, `"false"`, or is read-only, `"true"`. */
+/** `LiveDocumentBody`'s mark on the article it draws the document in: whether the document
+ *  takes typing, `"false"`, or is read-only, `"true"`. */
 const READ_ONLY_ATTRIBUTE = "data-read-only";
 
 /** Whether the live document's article in `box` - the first in it, before any version's - is
