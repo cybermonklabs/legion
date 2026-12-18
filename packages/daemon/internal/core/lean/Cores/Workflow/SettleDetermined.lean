@@ -583,9 +583,9 @@ theorem free_owner :
 
 /-- MergerOwed: doc.go:33; only a merging place's entry writes it (doc.go:635-637). -/
 theorem free_mergerOwed :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := true }) ∧
-      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := true }).s.mergerOwed ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := true }) :=
+    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := ["x"] }) ∧
+      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := ["x"] }).s.mergerOwed ∧
+      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := ["x"] }) :=
   settled_pair (fun A => A.s.mergerOwed) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 

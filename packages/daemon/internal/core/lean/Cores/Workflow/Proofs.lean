@@ -724,7 +724,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
     let entry := entryRun B.s.runs T'.id n step.role
     EntryOutput { B.s with
       tasks := B.s.tasks.set i { waiting with
-        state := if othersMerged (B.s.tasks.set i waiting) waiting.id then TaskVerifying else TaskDone }, rows, owed,
+        state := if othersMerged (B.s.tasks.set i waiting) waiting then TaskVerifying else TaskDone }, rows, owed,
       mergerOwed := if entry.2 && entry.1.given then put B.s.mergerOwed T'.id compare else B.s.mergerOwed.erase T'.id,
       agentWaiters := B.s.agentWaiters.filter (·.task != T'.id) }
       (afterTold ended readyLast + 1) left
@@ -891,7 +891,7 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     let entry := entryRun B.s.runs T.id T.«at» step.role
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { waiting with
-          state := if othersMerged (B.s.tasks.set ti waiting) waiting.id then TaskVerifying else TaskDone },
+          state := if othersMerged (B.s.tasks.set ti waiting) waiting then TaskVerifying else TaskDone },
         agentWaiters := waiters, rows, owed,
         mergerOwed := if entry.2 && entry.1.given then put B.s.mergerOwed T.id compare else B.s.mergerOwed.erase T.id }
       B.effects
@@ -1918,7 +1918,7 @@ theorem takeMerge_eq (st : Stepping) (t : Task) (step : LineStep) (claim : Strin
             (entryRun st.s.runs t.id t.«at» step.role).1.given) = true then put st.s.mergerOwed t.id compare
             else st.s.mergerOwed.erase t.id,
           s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-            { t with state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone } } n)
+            { t with state := if othersMerged st.s.tasks t then TaskVerifying else TaskDone } } n)
         { (default : Effect) with
           kind := EffectTakeMerge
           step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }

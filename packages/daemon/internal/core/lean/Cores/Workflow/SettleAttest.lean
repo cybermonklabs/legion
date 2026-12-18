@@ -2572,7 +2572,9 @@ def rejoinCase : Stepping :=
     effects := [], «at» := 0 }
 
 /-- An attesting plan where `m` waits for attestation at its implementing place, its last step, before its merge, its
-implementer row completed, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
+implementer row completed, no read of its own head standing, and `o` is not done: `m`'s move reads the merge's gate,
+which stays shut, `m`'s attestation incomplete (the gate reads only the tasks `m` reads, LEGION's decision of
+2026-12-17 23:45Z, and `m` reads none). -/
 def gateCase : Stepping :=
   { s := { (default : State) with
       attests := true,

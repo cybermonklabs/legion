@@ -35,11 +35,29 @@ def MergeForward.asked (m : MergeForward) : String :=
 def implements (t : Task) : Bool :=
   t.line.any fun step => step.implements
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
+
+/-- Go's `gatedPassed`: `t` merges, runs, and waits for attestation at its last step's place: each of its steps passed
+and only its merge's gate holds it (LEGION's decision of 2026-12-18 02:08Z). LEGION's words read that step's row too
+(completed, not failed, with no request for changes, as `lastStepPassed`'s gate clause does); the copy and the Go read
+the task alone, which agrees with the row wherever the copy holds a task at its gate (`GatedRows.gated_row`). -/
+def gatedPassed (t : Task) : Bool :=
+  merges t && t.state == TaskRunning && t.wait == WaitAttestation && isStepPlace t t.«at» &&
+    !isStepPlace t (t.«at» + 1)
+
+/-- Go's `inputPassed`: `t`'s steps passed (`stepsPassed`), or it waits at its merge's gate having passed them all
+(`gatedPassed`), LEGION's decision of 2026-12-18 02:08Z: a task that needs it may join it and an attester may cover it.
+Exactly `joinInputs`, `completionInputs`, `attesterCovered`, `revocable` and `standsOnMain` read it; every other reader
+of `stepsPassed` reads `stepsPassed`. -/
+def inputPassed (t : Task) : Bool :=
+  stepsPassed t || gatedPassed t
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
@@ -59,10 +77,11 @@ own pull request counts on its own. The one "on main" predicate: `revocable`, `s
 def onMain (t : Task) : Bool :=
   onMainByOwnPullRequest t || t.passedHeadOnMain
 
-/-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
-verifying or done) and its work is not on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z). -/
+/-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed, or it waits at
+its merge's gate having passed them (`inputPassed`, LEGION's decision of 2026-12-18 02:08Z), and its work is not on main
+(`onMain`, LEGION's decision of 2026-12-17 23:45Z). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMain t
+  inputPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -118,7 +137,7 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || !inputPassed need || need.passedHead == "" then
       return ([], false)
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
@@ -138,7 +157,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !inputPassed input then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
@@ -548,12 +567,13 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
                 why := inputHeadWords input st.s.issue verdict head source id } }).2
   return st
 
-/-- Go's `standsOnMain`: `t`'s steps passed and its work is on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z),
+/-- Go's `standsOnMain`: `t`'s steps passed, or it waits at its merge's gate having passed them (`inputPassed`,
+LEGION's decision of 2026-12-18 02:08Z), and its work is on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z),
 whoever merged it. No return can bring an input its head lacks (`revocable` is false), and it holds no task that needs
 it nor the merge's gate (`inputDone`), so the issue reaches verifying, whose checks raise a defect of main's. It is
 done only as any task is, through `finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
 def standsOnMain (t : Task) : Bool :=
-  stepsPassed t && onMain t
+  inputPassed t && onMain t
 
 /-- Go's `inputDone`: `need` holds no task that needs it, nor the merge's gate: it is done or verifying, or stands as on
 main (`standsOnMain`). -/
@@ -589,7 +609,7 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
         let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
+        if !ok || input.passedHead == "" || id != t.id && !inputPassed input ||
             a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
           return false
     p := p + 1
@@ -731,9 +751,6 @@ def finishRounds : Nat → Stepping → Stepping
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
-
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
@@ -742,12 +759,12 @@ rule of 2026-12-17 23:11Z, the spec's R22). -/
 def mergeTaken (t : Task) : Bool :=
   merges t && isDone t
 
-/-- Go's `othersMerged`: every task of `tasks` that merges, but the one of id `id`, has merged (`isDone`). The take of
-`id`'s merge is then the issue's last, and only that take moves the issue to verifying: LEGION's rule of 2026-12-17
-23:11Z ("a merge ends its task, not the issue"; "the issue goes to verifying only when each merging task has merged"),
-the spec's R12 and R22. -/
-def othersMerged (tasks : List Task) (id : String) : Bool :=
-  tasks.all fun u => u.id == id || !merges u || isDone u
+/-- Go's `othersMerged`: every task of `tasks` that merges, but `t`, has merged (`isDone`). The take of `t`'s merge is
+then the issue's last, and only that take moves the issue to verifying: LEGION's rule of 2026-12-17 23:11Z ("a merge
+ends its task, not the issue"; "the issue goes to verifying only when each merging task has merged"), the spec's R12
+and R22. A take is only of a task whose line merges; for any other the take is the issue's, as before the rule. -/
+def othersMerged (tasks : List Task) (t : Task) : Bool :=
+  !merges t || tasks.all fun u => u.id == t.id || !merges u || isDone u
 
 /-- Go's `attestsInput`: a step of `w` attests the task of id `id` (`attestedInputs`). -/
 def attestsInput (s : State) (w : Task) (id : String) : Bool := Id.run do

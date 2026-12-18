@@ -29,7 +29,7 @@ waits for attestation.
 
 namespace Workflow.Faults.GateReadAfterOthers
 
-open Workflow SettleAttest Faults.SettleGateFaults
+open Workflow SettleAttest SettleFrame Faults.SettleGateFaults
 
 /-- The copy's merge's gate with the old order: the rounds, then shut at the first task it reads that is neither done
 nor standing as on main, before the ancestry read. -/

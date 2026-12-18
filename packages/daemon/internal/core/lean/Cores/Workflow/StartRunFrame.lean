@@ -536,6 +536,19 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
       · exact Rf.rejoinAttester hy
       · exact hy
 
+/-- The settle's start pass enters each started task at its first place, after its `start_task`, and writes no open
+run. -/
+theorem Rf.startReady {st : Stepping} (h : Rf X G st) : Rf X G (startReady st) := by
+  unfold Workflow.startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (Rf X G) h fun t _ b hb => ?_
+  unfold startOne
+  dsimp only
+  split
+  · exact hb
+  · exact Rf.enter hb
+
 /-! ## Every event -/
 
 /-- The output of a step keeps only open runs of `s`, at `s`'s generation. -/
@@ -660,8 +673,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+  runsKept_of (Rf.startReady (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
+    (Rf.settleAttestations (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

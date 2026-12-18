@@ -2053,7 +2053,7 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
       simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] using
         (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
           C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-            { t with state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone }))
+            { t with state := if othersMerged st.s.tasks t then TaskVerifying else TaskDone }))
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.pull]
 
 theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl

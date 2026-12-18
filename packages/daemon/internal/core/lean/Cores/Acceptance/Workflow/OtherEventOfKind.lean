@@ -18,7 +18,7 @@ changed.
 - `AtSettleStart.plant`: at the `SettleStart` of `a`'s place 2 in `SettleRules.startState`, the copy moots the tester's
   owed task as run end; the plant keeps it owed.
 - `AtReport.plant`: at the tester's valid report with no verdict on `Witness.at_ 3`, which moves nothing, the copy
-  leaves `MergerOwed` false; the plant sets it.
+  leaves `MergerOwed` empty; the plant puts task `a` in it.
 
 For each: `copy_same`, the control, shows the copy answers the other event exactly as the constructor; `old_holds`
 shows the plant meets the statement read at the constructor, as it stood before; `refutes` shows the statement over
@@ -59,7 +59,8 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧
+          plant s (NewSettle t) = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
@@ -76,7 +77,8 @@ theorem refutes : ¬ SettlePassesAt plant := by
     decide +kernel
   obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  rw [returnLacking_not_attests hDa, plant_at] at hS
+  have hDt : startReady D = D := startReady_read (by rw [later_tasks hK rfl hB hC hD hfin]; decide +kernel)
+  rw [returnLacking_not_attests hDa, hDt, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho
   exact absurd ho (by decide +kernel)
@@ -166,12 +168,12 @@ open Witness
 /-- The tester's report with no verdict at 200 that is not `NewReport 200 (tester "")`. -/
 def junk : Event := { NewReport 200 (tester "") with effect := 1 }
 
-/-- The copy, but at `junk` on `at_ 3`, where it sets `MergerOwed`. -/
+/-- The copy, but at `junk` on `at_ 3`, where it puts task `a` in `MergerOwed`. -/
 def plant (s : State) (e : Event) : State × List Effect :=
-  if s = at_ 3 ∧ e = junk then ({ (step s e).1 with mergerOwed := true }, (step s e).2) else step s e
+  if s = at_ 3 ∧ e = junk then ({ (step s e).1 with mergerOwed := ["a"] }, (step s e).2) else step s e
 
 theorem plant_at :
-    plant (at_ 3) junk = ({ (step (at_ 3) junk).1 with mergerOwed := true }, (step (at_ 3) junk).2) := by
+    plant (at_ 3) junk = ({ (step (at_ 3) junk).1 with mergerOwed := ["a"] }, (step (at_ 3) junk).2) := by
   simp only [plant, and_self, ↓reduceIte]
 
 theorem plant_other {s : State} {e : Event} (h : ¬ (s = at_ 3 ∧ e = junk)) : plant s e = step s e := by
@@ -184,7 +186,7 @@ theorem junk_ne (t : Core.Time) (r : Report) : NewReport t r ≠ junk :=
 
 /-- The case: the tester's report is valid and moves nothing, on a plan that does not attest, with no merger owed. -/
 theorem case_facts : Valid (at_ 3) (tester "") ∧ Still (at_ 3) 200 (tester "") ∧ (at_ 3).attests = false ∧
-    (at_ 3).mergerOwed = false := by
+    (at_ 3).mergerOwed = [] := by
   decide
 
 /-- The control: the copy answers `junk` exactly as `NewReport 200 (tester "")`. -/
@@ -211,9 +213,9 @@ theorem refutes : ¬ ValidReportAdvances plant := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨hv, hst, hatt, hm0⟩ := case_facts
   obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt
-  have hm : true = (at_ 3).mergerOwed := congrArg State.mergerOwed hs
+  have hm : ["a"] = (at_ 3).mergerOwed := congrArg State.mergerOwed hs
   rw [hm0] at hm
-  exact Bool.false_ne_true hm.symm
+  exact absurd hm (by simp)
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule plant := fun h => refutes ((validReportAdvancesRule_iff plant).1 h)

@@ -184,7 +184,9 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
   have he : NewSettle 300 = eS := rfl
-  rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
+  have hDt : startReady D = D :=
+    startReady_read (by rw [SettlePasses.later_tasks hK rfl hB hC hD hfin]; decide +kernel)
+  rw [Workflow.returnLacking_not_attests hDa, hDt, he, broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
   have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel

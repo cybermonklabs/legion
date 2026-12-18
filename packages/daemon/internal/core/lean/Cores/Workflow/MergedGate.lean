@@ -142,19 +142,28 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
 
 /-! ## The merge already made is taken at once, from the task's own pull request -/
 
-/-- Writing a task over its own slot leaves `othersMerged` of its id as it was: the slot is the one `othersMerged`
-skips. -/
-theorem othersMerged_set : ∀ (ts : List Task) (i : Nat) (v : Task), (ts.getD i default).id = v.id →
-    othersMerged (ts.set i v) v.id = othersMerged ts v.id
-  | [], _, _, _ => rfl
-  | u :: us, 0, v, h => by
-    simp only [List.getD_cons_zero] at h
-    simp [othersMerged, h]
-  | u :: us, k + 1, v, h => by
-    simp only [List.getD_cons_succ] at h
-    have := othersMerged_set us k v h
-    simp only [othersMerged, List.set_cons_succ, List.all_cons] at this ⊢
-    rw [this]
+/-- Writing a task over its own slot leaves `othersMerged` of it as it was: the slot is the one `othersMerged` skips. -/
+theorem othersMerged_set (ts : List Task) (i : Nat) (v : Task) (h : (ts.getD i default).id = v.id) :
+    othersMerged (ts.set i v) v = othersMerged ts v := by
+  unfold othersMerged
+  congr 1
+  induction ts generalizing i with
+  | nil => rfl
+  | cons u us ih =>
+    cases i with
+    | zero =>
+      simp only [List.getD_cons_zero] at h
+      simp [h]
+    | succ k =>
+      simp only [List.getD_cons_succ] at h
+      simp only [List.set_cons_succ, List.all_cons]
+      rw [ih k h]
+
+/-- `othersMerged` reads only the task's id and line. -/
+theorem othersMerged_congr (ts : List Task) {v w : Task} (hid : v.id = w.id) (hl : v.line = w.line) :
+    othersMerged ts v = othersMerged ts w := by
+  unfold othersMerged merges
+  rw [hid, hl]
 
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose work is on main (`onMain`,
 the gate) and whose own pull request merged to main (`onMainByOwnPullRequest`, the merge already made, LEGION's rule of
@@ -179,7 +188,7 @@ start is owed. -/
 def TakesMerge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Prop :=
   let T := x.s.tasks.getD j default
   ((moveOn x j c n w).s.tasks.getD j default).state =
-      (if othersMerged (passAttested x j).2.s.tasks T.id then TaskVerifying else TaskDone) ∧
+      (if othersMerged (passAttested x j).2.s.tasks T then TaskVerifying else TaskDone) ∧
     (∃ f ∈ (moveOn x j c n w).effects, f.kind = EffectTakeMerge ∧ f.step.task = T.id ∧
       f.merge = { repo := T.pullRepo, number := T.pullNumber }) ∧
     ∀ o ∈ (moveOn x j c n w).s.owed, o ∈ x.s.owed
@@ -254,7 +263,9 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
     simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hlen, Option.getD_some]
-    split <;> rw [othersMerged_set _ _ _ (by rw [hid]; split <;> rfl)] <;> rfl
+    split <;> rw [othersMerged_set _ _ _ (by rw [hid]; split <;> rfl)] <;>
+      exact congrArg (fun b => if b = true then TaskVerifying else TaskDone)
+        (othersMerged_congr _ (by rw [hB]) (by rw [hB]))
   · rw [he']
     refine ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl, rfl, ?_⟩
     split <;> rfl

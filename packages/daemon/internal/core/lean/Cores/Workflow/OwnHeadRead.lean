@@ -277,11 +277,12 @@ theorem finishAttested_reads_own_head : FinishesOnOwnHeadRead finishAttested := 
 
 /-- The merge's gate (doc.go lines 562-569), which attests the task that merges: where the copy's `mergeAttested` lets
 the task at `ti` through, that task, as the gate reads it after the finish, has a read of its own current head
-standing, which found every input its attesters need, or its own pull request merged to main: it stands as merged at
-its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the one case in which a
-merged pull request lets a task through the gate. -/
+standing, which found every input its attesters need, or its work is on main (`onMain`: its own pull request merged to
+main, or its last passed head an ancestor of the base branch's head): it stands as merged at its gate (LEGION's
+decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105; "on main" as LEGION's decisions of 23:45Z and
+2026-12-18 00:51Z have it), the one case in which work on main lets a task through the gate. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
-    onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = true ∨
+    onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
       ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
   ((gate_iff st ti).1 h).2.imp id readFound_of_complete
 

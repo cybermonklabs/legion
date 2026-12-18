@@ -98,7 +98,7 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks =
         st.s.tasks.set (taskIndex st.s.tasks t.id).1
-          { t with state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone } ∧
+          { t with state := if othersMerged st.s.tasks t then TaskVerifying else TaskDone } ∧
       (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
       (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
@@ -366,7 +366,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       at hSt hSo hSr hSk hSa ⊢
     rw [hindex, hHt, List.set_set] at hSt
     have F := frame S
-      { t2 with state := if othersMerged (B.tasks.set ti t2) t2.id then TaskVerifying else TaskDone } h2id hSt
+      { t2 with state := if othersMerged (B.tasks.set ti t2) t2 then TaskVerifying else TaskDone } h2id hSt
       (hSk.trans hHk.known) (hSa.trans hHk.arch)
       (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
         (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))

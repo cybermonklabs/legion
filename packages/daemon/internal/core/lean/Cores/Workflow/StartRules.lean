@@ -71,15 +71,15 @@ theorem entry_frame {s0 : State} {b : Stepping} {t : Task} (hf : (taskIndex b.s.
       ⟨_, by show (emit b (startEffect s0 t)).2.effects = _; rw [emit_eq]⟩
   have hN1 : ((entryFrom s0 b t).s.tasks.map (·.id)).Nodup := by
     show ((b.s.tasks.set _ _).map (·.id)).Nodup
-    rw [map_id_set rfl]; exact hN
+    rw [map_id_set (x := entered b t) rfl]; exact hN
   have hfX : taskIndex (entryFrom s0 b t).s.tasks (entered b t).id = ((taskIndex b.s.tasks t.id).1, true) := by
-    show taskIndex (b.s.tasks.set _ (entered b t)) (entered b t).id = _
-    have h1 := C5Frames.taskIndex_nodup hN1 (n := (taskIndex b.s.tasks t.id).1) (by
+    have hlt' : (taskIndex b.s.tasks t.id).1 < (entryFrom s0 b t).s.tasks.length := by
       show _ < (b.s.tasks.set _ _).length
-      rw [List.length_set]; exact hlt)
-    show taskIndex (b.s.tasks.set _ (entered b t)) (entered b t).id = _
-    rw [show (b.s.tasks.set (taskIndex b.s.tasks t.id).1 (entered b t)).getD (taskIndex b.s.tasks t.id).1 default =
-      entered b t from getD_set_self hlt] at h1
+      rw [List.length_set]; exact hlt
+    have h1 := C5Frames.taskIndex_nodup hN1 hlt'
+    have h2 : (entryFrom s0 b t).s.tasks.getD (taskIndex b.s.tasks t.id).1 default = entered b t :=
+      getD_set_self hlt
+    rw [h2] at h1
     exact h1
   have hE := frame_enter (entryFrom s0 b t) (entered b t) false default "" default (by rw [hfX]) hN1
   rw [show (taskIndex (entryFrom s0 b t).s.tasks (entered b t).id).1 = (taskIndex b.s.tasks t.id).1 by
@@ -186,9 +186,9 @@ theorem startReady_starts (P : Stepping) (hN : (P.s.tasks.map (·.id)).Nodup)
       · obtain ⟨l, hl⟩ := hk1.2.2.2
         exact Or.inl ⟨f, by rw [hl]; exact List.mem_append_left _ hf, hfk⟩
       · rcases List.mem_cons.mp h with heq | h
-        · have he := startOne_emits P.s b x hNb (by rw [hk.2.2.1, ← heq]; exact List.mem_map_of_mem ht) (heq ▸ hr)
-          rw [← heq] at he
-          exact Or.inl he
+        · obtain ⟨f, hf, hk', ht'⟩ :=
+            startOne_emits P.s b x hNb (by rw [hk.2.2.1, ← heq]; exact List.mem_map_of_mem ht) (heq ▸ hr)
+          exact Or.inl ⟨f, hf, hk', by rw [ht', ← heq]⟩
         · exact Or.inr h
   exact key _ P (Keep.refl P) (fun _ h => h) (Or.inr ht)
 

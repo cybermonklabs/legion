@@ -592,12 +592,24 @@ theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact hti
     | exact TaskOK.congr hti rfl rfl
 
+/-- A take writes its task done only where it merges (`othersMerged`), else verifying. -/
+theorem TaskOK.take {a : State} {i : Nat} {t : Task} (ts : List Task) (hti : TaskOK a i t) :
+    TaskOK a i { t with state := if othersMerged ts t then TaskVerifying else TaskDone } := by
+  refine ⟨hti.1, fun hd => Or.inr (Or.inl ?_)⟩
+  dsimp only at hd
+  split at hd
+  · exact absurd hd (by decide)
+  · rename_i ho
+    cases hm : merges t
+    · simp [othersMerged, hm] at ho
+    · exact hm
+
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kd_step
-  all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide)
+  all_goals exact TaskOK.take _ hti
 
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
@@ -789,8 +801,12 @@ theorem KeepsDone.startReady {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
   dsimp only
   split
   · exact hb
-  · exact KeepsDone.enter (KeepsDone.put (KeepsDone.emit hb) rfl rfl rfl (TaskOK.congr ((KeepsDone.emit hb).task _) rfl rfl))
-      (EnterOK.congr (KeepsDone.fresh_id hb t.id) rfl rfl)
+  · have he := KeepsDone.emit (f := startEffect x.s t) hb
+    have hput : KeepsDone a { (emit b (startEffect x.s t)).2 with
+        s.tasks := putTask (emit b (startEffect x.s t)).2.s.tasks (taskIndex b.s.tasks t.id).1
+          { b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default with «at» := 1 } } :=
+      KeepsDone.put he rfl rfl rfl (TaskOK.congr (hb.task _) rfl rfl)
+    exact KeepsDone.enter hput (EnterOK.congr (KeepsDone.fresh_id hb t.id) rfl rfl)
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :

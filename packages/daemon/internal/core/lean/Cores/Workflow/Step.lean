@@ -224,7 +224,7 @@ the merge. -/
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
-  let state := if othersMerged st.s.tasks t.id then TaskVerifying else TaskDone
+  let state := if othersMerged st.s.tasks t then TaskVerifying else TaskDone
   let owed := if ran && entry.given then put st.s.mergerOwed t.id compare else st.s.mergerOwed.erase t.id
   let mut st := { st with s.mergerOwed := owed, s.tasks := putTask st.s.tasks ti { t with state } }
   st := tellEnded st ended

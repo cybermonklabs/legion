@@ -396,6 +396,18 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   show B.s.attests = A.s.attests
   rw [hB]
 
+/-- Where nothing is held at its retro, the later passes change the tasks only by the carried joins' marks. -/
+theorem later_tasks {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
+    (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
+    (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
+    D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask := by
+  have hBt : B.s.tasks = A.s.tasks := by rw [hB]
+  have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
+  have hCl := lingers_released hK hl hB hC
+  rw [hD.2 hCl, hCB]
+  show B.s.tasks.map SettleKeeps.joinedTask = _
+  rw [hBt]
+
 /-! ### Fixtures -/
 
 /-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
@@ -417,8 +429,9 @@ end SettlePasses
 
 open SettleRules SettleKeeps SettlePasses
 
-/-- The start pass changes nothing where no task waits for its needs before its first step. -/
-theorem startReady_read {st : Stepping} (h : ∀ t ∈ st.s.tasks, t.«at» ≠ 0 ∨ t.needs = []) : startReady st = st := by
+/-- The start pass changes nothing where no task of the pass may start. -/
+theorem startReady_of_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, startsReady st.s t = false) :
+    startReady st = st := by
   unfold startReady
   split
   · rfl
@@ -429,13 +442,16 @@ theorem startReady_read {st : Stepping} (h : ∀ t ∈ st.s.tasks, t.«at» ≠ 
       | cons t l ih =>
         intro hl
         rw [List.foldl_cons]
-        have hn : startsReady st.s t = false := by
-          unfold startsReady
-          rcases h t (hl t List.mem_cons_self) with h0 | h0 <;> simp [h0]
-        have hb : startOne st.s st t = st := by unfold startOne; simp [hn]
+        have hb : startOne st.s st t = st := by unfold startOne; simp [h t (hl t List.mem_cons_self)]
         rw [hb]
         exact ih fun u hu => hl u (List.mem_cons_of_mem _ hu)
     exact this _ fun _ hm => hm
+
+/-- The start pass changes nothing where no task waits for its needs before its first step. -/
+theorem startReady_read {st : Stepping} (h : ∀ t ∈ st.s.tasks, t.«at» ≠ 0 ∨ t.needs = []) : startReady st = st :=
+  startReady_of_none fun t ht => by
+    unfold startsReady
+    rcases h t ht with h0 | h0 <;> simp [h0]
 
 /-! ## A `Settle` -/
 

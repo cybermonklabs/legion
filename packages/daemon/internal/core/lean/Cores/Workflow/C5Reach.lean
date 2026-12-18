@@ -467,7 +467,7 @@ theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : Str
     (h : Waits s r x.s.tasks) : Waits s r (takeMerge x t step claim n).s.tasks := by
   have ht : (takeMerge x t step claim n).s.tasks =
       putTask x.s.tasks (taskIndex x.s.tasks t.id).1
-        { t with state := if othersMerged x.s.tasks t.id then TaskVerifying else TaskDone } := by
+        { t with state := if othersMerged x.s.tasks t then TaskVerifying else TaskDone } := by
     unfold takeMerge
     simp only [Id.run_bind, Id.run_pure, emit_tasks, tellEnded_tasks]
   rw [ht]
