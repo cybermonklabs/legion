@@ -78,7 +78,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "send",
     keys: ["$mod+Enter"],
     label:
-      "Send. In an ask's option label, add the next option, and in its option description, nothing",
+      "Send. In an ask's option label, add the next option; in its option description and in a decision's Your change box on the issue page, nothing",
   },
   {
     enabled: true,
@@ -116,23 +116,26 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
   },
   ...(
     [
-      [
-        "parties",
-        "pick-party",
-        "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
-      ],
-      [
-        "issues",
-        "pick-issue",
-        "At the start of a word, in any box but a Threads message box, pick an issue to link to",
-      ],
-      [
-        "all",
-        "pick-anything",
-        "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
-      ],
-    ] as const satisfies readonly (readonly [RefPickerDoor, string, string])[]
-  ).map(([door, id, label]) => ({
+      {
+        door: "parties",
+        id: "pick-party",
+        label:
+          "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+      },
+      {
+        door: "issues",
+        id: "pick-issue",
+        label:
+          "At the start of a word, in any box but a Threads message box, pick an issue to link to",
+      },
+      {
+        door: "all",
+        id: "pick-anything",
+        label:
+          "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+      },
+    ] as const satisfies readonly { door: RefPickerDoor; id: string; label: string }[]
+  ).map(({ door, id, label }) => ({
     enabled: true,
     id,
     keys: REF_PICKER_TRIGGERS.filter((trigger) => trigger.door === door).map(({ chars }) => chars),

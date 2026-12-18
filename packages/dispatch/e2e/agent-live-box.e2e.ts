@@ -296,6 +296,59 @@ test("agent live composer: the box rests one row tall, grows a line at a time up
   expect(previous.height, "the emptied box is one row again, as at rest").toBe(rest.height);
 });
 
+// SLOW(>=2s): Opens the live view, loads a word that wraps onto a third row, and types a space inside it.
+test("agent live composer: a space typed inside a wrapped word, which lets its first letters up a row, makes the box a row shorter", async ({
+  page,
+}) => {
+  await page.setViewportSize(SCREEN);
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "agent live composer");
+  // The fewest letters after `x ` that run onto a third row at the box's width: the word starts a
+  // row of its own and breaks, and once a space follows its first letters those go up to the first
+  // row, and the rest fits in one row below it.
+  const letters = await field.evaluate((box) => {
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+    const probe = document.createElement("textarea");
+    probe.className = box.className;
+    probe.rows = box.rows;
+    probe.tabIndex = -1;
+    Object.assign(probe.style, {
+      height: "auto",
+      left: "0",
+      overflowY: "hidden",
+      position: "absolute",
+      top: "0",
+      visibility: "hidden",
+      width: `${box.getBoundingClientRect().width}px`,
+    });
+    box.after(probe);
+    const height = (text: string) => {
+      probe.value = text;
+      return probe.scrollHeight;
+    };
+    const threeRows = height("x\nb\nb");
+    let count = 1;
+    while (count < 2000 && height(`x ${"b".repeat(count)}`) < threeRows) count += 1;
+    probe.remove();
+    return count;
+  });
+  const lead = 5;
+  await load(field, `x ${"b".repeat(letters)}`);
+  const wrapped = await expectBox(
+    field,
+    `"x " and ${letters} letters, which wrap onto a third row, fit in the box`,
+    (at) => ({ underCap: at.natural < at.max })
+  );
+  await caret(field, `x ${"b".repeat(lead)}`.length);
+  await page.keyboard.type(" ");
+  await expect(field).toHaveValue(`x ${"b".repeat(lead)} ${"b".repeat(letters - lead)}`);
+  await expectBox(
+    field,
+    `a space after the word's first ${lead} letters takes them up to the first row, and the box is a row shorter`,
+    (at) => ({ shorter: at.natural < wrapped.natural && at.height < wrapped.height })
+  );
+});
+
 // SLOW(>=2s): Opens the live view, loads a draft past the box's cap, then types and deletes at its end and in its middle, reading the box's scroll after each.
 test("agent live composer: in a draft past its cap the box keeps the caret's line in view at the end and the reader's place in the middle, and fits what is left once lines go", async ({
   page,
