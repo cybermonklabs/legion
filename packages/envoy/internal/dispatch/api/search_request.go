@@ -204,7 +204,12 @@ type searchReading struct {
 const searchTermBreaks = `!&|()<`
 
 // readSearchQuery reads q as searchReading describes, in one pass over its characters. It
-// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation.
+// follows websearch_to_tsquery's operators and quotes, not every rule of its punctuation, and
+// TestReadSearchQueryKeepsNoWordTheQueryExcludes holds each of its rules beside Postgres's own
+// reading of the same query. Every reader of a query's words takes them from here, since each
+// wants only the words the person did not exclude: a reading that kept `brown` of
+// `-"quick brown"` sent that query, which ranks by nothing, down a cut's ranked-first path
+// (ranksFirstAtACut), and opened its snippet on the excluded word.
 //
 // Outside a phrase, whitespace, a searchTermBreaks character and a quote end a term. A dash
 // negates the next term that holds a word, or the next phrase: every dash of a term holding no
@@ -212,8 +217,9 @@ const searchTermBreaks = `!&|()<`
 // negates and an even one does not (`- beta` and `-beta` exclude beta; `-- beta` reads it as a
 // word, as websearch_to_tsquery's !!'beta' matches beta). A term holding no letter or digit is
 // no word, so a stray dash never becomes one, and a term's trailing dashes are no part of its
-// word. `or` in any case is the OR operator, unless a dash waits for it, which `or` then cancels
-// (`-or beta` is beta).
+// word. A bare `or` in any case is no word: websearch_to_tsquery reads it as OR between two
+// terms, and elsewhere as the word or, which the english configuration drops as a stop word; a
+// dash before it is spent on it (`- or beta` is !'or' & 'beta').
 //
 // A quote opens a phrase, which runs to the next quote or to the end of the query; the text
 // before the quote is a term of its own and the text after the closing quote starts a new one, so
