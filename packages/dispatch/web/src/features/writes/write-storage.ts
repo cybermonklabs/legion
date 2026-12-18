@@ -133,7 +133,7 @@ export interface KeptWrite {
    *  kept as a write that has sent nothing and holds no request, while its key has carried that
    *  earlier press's request all the same. Every write kept here holds the field, and every one
    *  `load` hands back: the release before this one writes it too, the one before that wrote no
-   *  such field, and `load` is the one place that converts a missing one (`KeptEntry`), so
+   *  such field, and `carriedOf` is the one place that converts a missing one (`KeptEntry`), so
    *  nowhere else is absence a case. */
   readonly carried: WriteMethod | null;
   /** The issue the write changes (`WriteBase.issue`), or `null` for none. An entry written before
@@ -219,8 +219,9 @@ const keptRequestShape = shape.either(
  *  every field those releases read, and so still loads there. Every entry this release writes
  *  holds `carried`, `keyed` and `made`, and `subject` only where its press named one
  *  (`KeptWrite.subject`); a missing one of the first three is an entry of an older shape, and
- *  `load` is the one place that converts it, so this shape is the only one that has any of them
- *  absent and nothing downstream of `load` reads one. */
+ *  `load` is the one place that converts it - `carried` through `carriedOf`, which
+ *  `forgetMisread` reads an earlier entry's with too - so this shape is the only one that has any
+ *  of them absent and nothing downstream of those reads one. */
 type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
@@ -252,6 +253,14 @@ const keptEntryShape = shape.record({
 /** Whether an entry with a readable login fits this build and belongs in this slot. */
 function readableEntry(entry: unknown, key: string): entry is KeptEntry {
   return keptEntryShape(entry) && entry.key === key;
+}
+
+/** What the key of `entry` carried (`KeptWrite.carried`): the entry's own record where it holds
+ *  one - one this release wrote is read as written, the `null` of a key nothing went out under
+ *  too - else what the older release that wrote it derived. */
+function carriedOf(entry: KeptEntry): WriteMethod | null {
+  if (entry.carried !== undefined) return entry.carried;
+  return entry.sent && entry.request !== null ? entry.request.method : null;
 }
 
 const nonBlankString: Shape<string> = (value): value is string =>
@@ -366,7 +375,7 @@ export class WriteStorage {
   /** Replaces the record under `write.key` and answers whether a reload will find it there:
    *  `false` where the page has no storage, once this storage is retired, or where the browser
    *  refused the write. Refusal leaves the earlier record intact. The store can clear the warning
-   *  if that record still suffices. */
+   *  if that record still suffices, and lets it go where it would mislead (`forgetMisread`). */
   keep(write: KeptWrite): boolean {
     if (this.#retired) return false;
     const storage = this.#storage;
@@ -396,14 +405,34 @@ export class WriteStorage {
 
   /** Whether the record under `key` has a request or belongs to a kind that can remake it. */
   holds(key: string, resumes: (kind: string) => boolean): boolean {
+    return this.#held(key, resumes) !== undefined;
+  }
+
+  /** Removes the record under `key` where a reload would take a write up from it (`holds`) and
+   *  read another `carried` from it than `carried`: after a keep the browser refused, such a
+   *  record would come back as a write whose request never went out, and be made again under a
+   *  key Dispatch may have forgotten, while the request that did go out may have landed. */
+  forgetMisread(
+    key: string,
+    carried: WriteMethod | null,
+    resumes: (kind: string) => boolean
+  ): void {
+    const entry = this.#held(key, resumes);
+    if (entry !== undefined && carriedOf(entry) !== carried) {
+      removeEntry(this.#storage, keptSlot(key));
+    }
+  }
+
+  /** The record under `key` where it has a request or belongs to a kind that can remake it. */
+  #held(key: string, resumes: (kind: string) => boolean): KeptEntry | undefined {
     const storage = this.#storage;
-    if (storage === undefined || this.#retired) return false;
+    if (storage === undefined || this.#retired) return undefined;
     const entry = readEntry(storage, keptSlot(key));
-    return (
-      readableLogin(entry) !== undefined &&
+    return readableLogin(entry) !== undefined &&
       readableEntry(entry, key) &&
       (entry.request !== null || resumes(entry.kind))
-    );
+      ? entry
+      : undefined;
   }
 
   /** Records whether the store has no record a reload can use for `key`. */
@@ -470,11 +499,8 @@ export class WriteStorage {
         unreadable.push({ key, label: labelShape(entry) ? entry.label : undefined, login });
         continue;
       }
-      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
-      // What that older release derived, read only where the entry itself holds no record: one
-      // this release wrote is read as written, the `null` of a key nothing went out under too.
-      const derived = write.sent && write.request !== null ? write.request.method : null;
-      const carried = keptCarried === undefined ? derived : keptCarried;
+      const { carried: _carried, keyed, made, subject, version: _version, ...write } = entry;
+      const carried = carriedOf(entry);
       // The method the write makes is its kept request's - the one its press named, or the one
       // it last went out as - else the one its key carried. With neither, it is a write its kind
       // makes again from its own record (`WriteKind.resume`) that nothing has gone out under, and

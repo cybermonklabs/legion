@@ -444,7 +444,8 @@ export function useDraftUploadWithCounter<Draft = void>({
         }
         // A stopped press retries under its own key. If Dispatch no longer holds the key, that
         // Retry sends nothing and shows the expired note. Only a Retry from that note reads the
-        // document's current base and uses a new key, keeping the old record until the new one is saved.
+        // document's current base and uses a new key, keeping the old record until the new one is
+        // saved or goes out.
         const sameKey = retriesUnderItsKey(upload.error ?? undefined);
         add(1, draft);
         if (sameKey) {

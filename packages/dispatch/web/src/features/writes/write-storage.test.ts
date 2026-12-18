@@ -600,6 +600,38 @@ test("a write the storage refuses leaves the record kept under that key, so a re
   }
 });
 
+// After a keep the browser refused, the store lets go of a record under that key that a reload
+// would take the write up from and read another `carried` from: a record of the press, kept
+// before anything went out under its key, would come back as a write never sent, and be made
+// again under its key however long ago Dispatch forgot that key. A record a reload does not take
+// up - no request, of a kind that cannot remake it - says nothing of what went out, and stays for
+// its row's Discard, as does one that says what went out as the refused keep does.
+test("forgetMisread lets go of a record a reload would take up and read another carried from, and of no other", () => {
+  const tab = keptTab();
+  const page = new WriteStorage(tab.storage, new EventTarget());
+  try {
+    const pressed = { carried: null, sent: false, state: { status: "queued" } } as const;
+    const records = [
+      kept("pressed", pressed),
+      kept("bare", { ...pressed, request: null }),
+      kept("remade", { ...pressed, kind: "remade", request: null }),
+      kept("same"),
+    ];
+    for (const record of records) expect(page.keep(record)).toBe(true);
+    for (const { key } of records) {
+      page.forgetMisread(key, KEYED_METHOD, (kind) => kind === "remade");
+    }
+    expect(records.map(({ key }) => tab.storage.getItem(`${SLOT}${key}`) !== null)).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ]);
+  } finally {
+    tab.close();
+  }
+});
+
 // A page with no storage at all - a browser that refuses the tab one - keeps nothing and still
 // asks to confirm leaving while a write is unconfirmed: the write itself is unaffected.
 test("a page with no storage keeps nothing and still asks before the tab is closed", () => {

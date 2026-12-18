@@ -1089,8 +1089,11 @@ test("an upload whose file is not kept is sent, kept nowhere, and still confirme
   });
 });
 
-// A new-key Retry whose file was not kept leaves the earlier record and file until it settles.
-test("a retried upload whose file is not kept moves its key but keeps its earlier record and file", async () => {
+// A new-key Retry whose file was not kept leaves the earlier record and file until its request
+// goes out under the new key: from then a reload would take that refusal up for a Retry under a
+// third key while the request under the second may land, so they go, and the row says a reload
+// loses the write.
+test("a retried upload whose file is not kept moves its key, and lets go of its earlier record and file once its request goes out", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const files = heldFiles();
@@ -1107,21 +1110,83 @@ test("a retried upload whose file is not kept moves its key but keeps its earlie
       await settle();
       writes.retry(row(writes)?.id ?? 0);
       await settle();
+      expect(tab.kept(old)).toMatchObject({ key: old, state: { status: "refused" } });
+      expect(files.rows.get(old)).toBe(once);
 
       const next = files.pending()[0] ?? "";
       await files.release(next, false);
       await settle();
-      expect(row(writes)?.key).toBe(next);
+      expect(row(writes)).toMatchObject({ key: next, status: "refused", storageRefused: true });
       expect(attempts).toBe(2);
-      expect(tab.kept(old)).toMatchObject({ key: old, state: { status: "refused" } });
+      expect(tab.kept(old)).toBeUndefined();
       expect(tab.kept(next)).toBeUndefined();
-      expect(files.rows.get(old)).toBe(once);
+      expect(files.rows.has(old)).toBe(false);
       expect(files.rows.has(next)).toBe(false);
     } finally {
       tab.close();
     }
   });
 });
+
+// A Retry under a new key of a write Dispatch refused, whose record storage refuses: once its
+// request goes out, the refused record it moved from goes too, so a reload cannot take that
+// refusal up for a Retry under a third key while the request under the second may land. The row
+// says a reload loses the write, and a reload finds nothing. Where storage keeps the new record,
+// a reload makes the write again under the second key alone.
+for (const refused of [true, false]) {
+  test(`a Retry under a new key whose record storage ${refused ? "refuses lets go of the refused record once its request goes out, and a reload finds nothing" : "keeps is made again by a reload under that key alone"}`, async () => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      try {
+        const keys: string[] = [];
+        let answer: () => Promise<unknown> = () => Promise.reject(verdict);
+        void writes
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label: "CORE-1 set to done",
+            method: "PATCH",
+            presentation: "indicator",
+            write: (bounds) => {
+              keys.push(bounds.key);
+              bounds.sent?.(patch);
+              return answer();
+            },
+          })
+          .catch(() => {});
+        await settle();
+        expect(row(writes)?.status).toBe("refused");
+        const old = keys[0] ?? "";
+        // Dispatch makes the change the Retry asks for, but its answer never reaches the page.
+        answer = () => noAnswer;
+        const save = refused
+          ? spyOn(tab.storage, "setItem").mockImplementation(refuseKeep)
+          : undefined;
+        writes.retry(row(writes)?.id ?? 0);
+        await settle();
+        save?.mockRestore();
+        const next = keys[1] ?? "";
+        expect(next).not.toBe(old);
+        expect(row(writes)).toMatchObject({
+          key: next,
+          status: "sending",
+          storageRefused: refused,
+        });
+        expect(tab.kept(old)).toBeUndefined();
+
+        const send = spyOn(api, "send").mockResolvedValue({} as never);
+        const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
+        reloaded.resume("alice");
+        await settle();
+        if (refused) expect(reloaded.rows()).toEqual([]);
+        expect(send.mock.calls.map(([, bounds]) => bounds.key)).toEqual(refused ? [] : [next]);
+      } finally {
+        tab.close();
+      }
+    });
+  });
+}
 
 // W26. A write belongs to the person who pressed it: another login's kept write is dropped unmade
 // on load, and once someone else is signed in, every write of another login stops and goes - in
@@ -3962,7 +4027,7 @@ test("a stopped write stays kept as an upload across a reload during its surface
   });
 });
 
-test("a stopped write stays kept as an upload whose replacement's file put fails, and once the replacement lands a reload finds neither record nor file", async () => {
+test("a stopped write stays kept as an upload until its new-key Retry's request goes out: with the replacement's file put failed, the row then says a reload loses it, and once the replacement lands a reload finds neither record nor file", async () => {
   await onFakeClock(async () => {
     const files = heldFiles();
     const { held, tab, writes } = await stoppedUpload(files, {
@@ -3971,16 +4036,16 @@ test("a stopped write stays kept as an upload whose replacement's file put fails
     const answer = Promise.withResolvers<unknown>();
     void retryUpload(writes, held, undefined, () => answer.promise);
     await settle();
+    expect(tab.kept(held.key)).toMatchObject({ state: stopped });
     await files.release(files.pending()[0] ?? "", false);
     await settle();
-    expect(tab.kept(held.key)).toMatchObject({ state: stopped });
-    expect(files.rows.get(held.key)).toBe(once);
+    expect(writes.rows()).toMatchObject([{ sent: true, status: "sending", storageRefused: true }]);
+    expect(tab.kept(held.key)).toBeUndefined();
+    expect(files.rows.has(held.key)).toBe(false);
 
     answer.resolve({});
     await settle();
     expect(writes.rows()).toEqual([]);
-    expect(tab.kept(held.key)).toBeUndefined();
-    expect(files.rows.has(held.key)).toBe(false);
     const reloaded = new Writes(signedIn(), tab.page(), files);
     reloaded.resume("alice");
     await settle();
@@ -4040,31 +4105,95 @@ test("a stopped write stays kept as an upload when its same-key Retry's keep fai
   });
 });
 
-test("a stopped write stays kept as an upload whose new-key Retry went out but whose request could not be saved: the row says at once a reload loses it, and after a reload before the answer one row stands, the old one, with its body and its spent key", async () => {
+test("a stopped write stays kept as an upload until its new-key Retry goes out: where that request could not be saved, the old record and file go as it goes out, the row says at once a reload loses it, and a reload before the answer finds no row to make again", async () => {
   await onFakeClock(async () => {
     const files = memoryFiles();
     const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS + 3 * SEND_DEADLINE_MS);
     const { held, tab, writes } = await stoppedUpload(files, { key });
     await tick(3 * SEND_DEADLINE_MS);
-    const before = tab.storage.getItem(slot(key));
     spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
     void retryUpload(writes, held);
     await settle();
     expect(writes.rows()).toMatchObject([{ status: "sending", storageRefused: true }]);
-    expect(tab.storage.getItem(slot(key))).toBe(before);
+    expect(tab.kept(key)).toBeUndefined();
+    expect(files.rows.has(key)).toBe(false);
 
     const send = spyOn(api, "send").mockReturnValue(noAnswer);
     const reloaded = new Writes(signedIn(), tab.page(), files);
     reloaded.resume("alice");
     await settle();
     expect(send).not.toHaveBeenCalled();
-    const [old] = reloaded.rows();
-    expect(reloaded.rows()).toHaveLength(1);
-    expect(old).toMatchObject({ key, status: "refused" });
-    expect(old?.status === "refused" && old.refusal).toBeInstanceOf(SendExpiredError);
-    expect(files.rows.get(key)).toBe(once);
+    expect([reloaded.rows(), reloaded.unreadable()]).toEqual([[], []]);
   });
 });
+
+// A write that holds its request from its press, as every write on a line does, is kept first as
+// one nothing has gone out under. Where storage refuses the keep made as that request goes out,
+// that record goes: a reload past `KEPT_SEND_RESUME_MS` would read it as never sent, and its Retry
+// would go out under a key Dispatch may have forgotten while the request may have landed. The row
+// says a reload loses the write. Where storage keeps it, a reload past the key's life says the
+// write can be made twice, and its Retry takes a new key.
+for (const refused of [true, false]) {
+  test(`a write on a line whose keep as its request goes out is ${refused ? "refused leaves no record saying it was not sent" : "kept comes back past its key's life as one that can be made twice, retried under a new key"}`, async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+    // A key Dispatch has forgotten by the time of the reload.
+    const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1_000);
+    const save = tab.storage.setItem.bind(tab.storage);
+    let refusing = false;
+    spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+      if (refusing) refuseKeep();
+      save(name, value);
+    });
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      refusing = refused;
+      (bounds as WriteBounds).sent?.(request as WriteRequest);
+      // Dispatch makes the comment; its answer never reaches the page.
+      return noAnswer as never;
+    });
+    try {
+      void writes
+        .run({
+          detail: null,
+          key,
+          kind: plainWrite,
+          label: "Reply to ask-1",
+          made: "posted",
+          presentation: "indicator",
+          request: reply,
+          target: "ask:ask-1",
+        })
+        .catch(() => {});
+      await settle();
+      expect(row(writes)).toMatchObject({ key, sent: true, storageRefused: refused });
+      expect(tab.kept(key)).toEqual(
+        refused ? undefined : expect.objectContaining({ carried: "POST", sent: true })
+      );
+
+      refusing = false;
+      send.mockClear();
+      send.mockImplementation(() => Promise.resolve({}) as never);
+      if (!refused) pressedLongAgo(tab, key);
+      const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
+      reloaded.resume("alice");
+      await settle();
+      if (refused) {
+        expect([reloaded.rows(), reloaded.unreadable()]).toEqual([[], []]);
+      } else {
+        const back = row(reloaded);
+        expect(back).toMatchObject({ key, status: "refused" });
+        expect(back?.status === "refused" && back.refusal).toBeInstanceOf(SendExpiredError);
+        reloaded.retry(back?.id ?? 0);
+        await settle();
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+      expect(send.mock.calls.some(([, bounds]) => bounds.key === key)).toBe(false);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+}
 
 test("a stopped write stays kept and a surface Retry under its key leaves one row", async () => {
   await onFakeClock(async () => {

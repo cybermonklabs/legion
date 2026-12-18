@@ -315,6 +315,12 @@ export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K
   return kind;
 }
 
+/** Whether writes of the kind named `kind` are made again from their record alone
+ *  (`WriteKind.resume`): a record of one stands for its write with no request in it. */
+function resumes(kind: string): boolean {
+  return kinds.get(kind)?.resume !== undefined;
+}
+
 /** `write` as a write of `kind`, with its record typed, or `undefined` for another kind's. A
  *  write's record is only ever made by its own kind (`run`, `resume`, `WriteKind.fallback`). */
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
@@ -528,9 +534,11 @@ interface Keeping {
  *  again from it on its own (`resends`) - a quiet write's, or one whose kind made another in its
  *  place (`WriteKind.fallback`), which a reload moves on again as this page did - rather than
  *  taking it up refused. It stays in storage until a record of the write under its new key is
- *  written, or until the write leaves the store, and a reload takes the write up from it: one
- *  that resends stands in for the write all along, a refused one only while nothing has gone out
- *  under the new key, since no record then makes that request again under it. */
+ *  written, until the write leaves the store, or, for a refused one, until a request goes out
+ *  under the new key, and a reload takes the write up from it: one that resends stands in for
+ *  the write all along, a refused one only while nothing has gone out under the new key, since
+ *  a reload would then take that refusal up for a Retry under a third key while the request
+ *  under the second may land. */
 interface MovedFrom {
   readonly key: string;
   readonly file: boolean;
@@ -954,11 +962,12 @@ export class Writes {
    *  moves a file waits for it: the file is kept under the new key first, and the key and the
    *  attempt move in the tick that answers, so nothing names the new key before the file is under
    *  it. The record under the old key, with its file, stays until one under the new key is
-   *  written (`#leaving`), so a reload before then brings the write back refused for the reader
-   *  to retry again; a second press while the file moves does nothing. A write of a kind whose
-   *  Retry is a press of its own is retried by its kind (`WriteKind.retry`). A conflict
-   *  (`isConflict`) is not made again: Dispatch would refuse its body the same way. One a newer
-   *  write that landed made needless (`Entry.outdated`) is let go instead, and nothing is sent. */
+   *  written or a request goes out under it (`#leaving`), so a reload before then brings the
+   *  write back refused for the reader to retry again; a second press while the file moves does
+   *  nothing. A write of a kind whose Retry is a press of its own is retried by its kind
+   *  (`WriteKind.retry`). A conflict (`isConflict`) is not made again: Dispatch would refuse its
+   *  body the same way. One a newer write that landed made needless (`Entry.outdated`) is let go
+   *  instead, and nothing is sent. */
   retry(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
@@ -1711,6 +1720,10 @@ export class Writes {
           // The request is going out under this key now, whatever becomes of this entry.
           this.#carried.set(entry.write.key, request.method);
           if (!current()) return;
+          // A refused record the write moved from stands for it only while nothing has gone out
+          // under its new key (`MovedFrom`): from here a reload would take that refusal up for a
+          // Retry under a third key while this request may land, so it goes now.
+          if (entry.moved?.resends === false) this.#forgetMoved(entry);
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);
           if (!entry.write.sent || issue !== entry.write.issue) {
@@ -2069,7 +2082,10 @@ export class Writes {
    *  or what a refused write it took the place of kept (`Entry.replaces`) - gives way only to one
    *  a reload makes it again from: holding its request, or of a kind that makes its writes from
    *  its record (`WriteKind.resume`); and where the browser refuses that, it stays, so a storage
-   *  that refuses this write's record leaves the reader's text in the records it would replace.
+   *  that refuses this write's record leaves the reader's text in the records it would replace -
+   *  but for an earlier one under its key whose `carried` differs from what its key has carried
+   *  (`WriteStorage.forgetMisread`), and a refused one it moved from once a request goes out
+   *  under its new key (`MovedFrom`), each of which a reload would misread.
    *  The record taken up from and what a refused write kept go once the storage has kept this
    *  write's record. Sets `storageRefused` - the browser refused this keep, and no such record
    *  stands - tells the page's storage the same (`WriteStorage.markUnkept`), and answers whether
@@ -2091,8 +2107,9 @@ export class Writes {
     const stands = takenUp || (!resumable && this.#standsFor(entry));
     let refused = false;
     if (resumable || (!fileOut && !stands)) {
+      const carried = this.#carried.get(key) ?? null;
       const written = this.#kept.keep({
-        carried: this.#carried.get(key) ?? null,
+        carried,
         detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
         issue: write.issue ?? null,
         key,
@@ -2122,6 +2139,8 @@ export class Writes {
         entry.takenUpFrom = undefined;
         entry.replaces = [];
         for (const name of standing) this.#kept.forget(name);
+      } else {
+        this.#kept.forgetMisread(key, carried, resumes);
       }
       refused = !written;
     } else if (takenUp || entry.moved !== undefined || !stands) {
@@ -2147,16 +2166,16 @@ export class Writes {
         ? moved.key
         : write.key;
     const standing = takenUpFrom === undefined ? replaces : [takenUpFrom.key, ...replaces];
-    const resumes = (kind: string) => kinds.get(kind)?.resume !== undefined;
     return [key, ...standing].some((name) => this.#kept.holds(name, resumes));
   }
 
   /** What `entry`'s write leaves behind as it moves off its key, the one rule for every such
    *  move - a quiet write's spent key, `#fallBack`, a Retry under a new key, `WriteSpec.replaces`:
    *  the record a reload takes it up from, which stays in storage until a record of it under its
-   *  new key is written (`#keep`) or it leaves the store (`#forget`). A write that moved before,
-   *  and has written none under its key since, leaves the record it moved from, and what is
-   *  under the key it leaves now goes. */
+   *  new key is written (`#keep`), it leaves the store (`#forget`), or, for a refused one, a
+   *  request goes out under its new key (`#send`). A write that moved before, and has written
+   *  none under its key since, leaves the record it moved from, and what is under the key it
+   *  leaves now goes. */
   #leaving(entry: Entry): MovedFrom {
     const { file, moved, write } = entry;
     if (moved === undefined) {
