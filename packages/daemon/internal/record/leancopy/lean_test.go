@@ -19,6 +19,15 @@ var (
 	personsCloseFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.PersonsClose",
 		"Close.Faults.PersonsClose.refutes_reads_facts_only", "Close.Faults.PersonsClose.refutes_sound",
 		"Close.Faults.PersonsClose.control")
+	doors               = leanlink.NewTheorems(leanProject, "Cores.Close.Doors", "Close.Doors.doors_sound", "Close.Doors.doors_done_means")
+	architectsParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ArchitectsPark",
+		"Close.Faults.ArchitectsPark.refutes", "Close.Faults.ArchitectsPark.control")
+	outsideSessionPersonFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.OutsideSessionPerson",
+		"Close.Faults.OutsideSessionPerson.refutes", "Close.Faults.OutsideSessionPerson.control")
+	controllerParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ControllerPark",
+		"Close.Faults.ControllerPark.refutes", "Close.Faults.ControllerPark.control")
+	mergeClosesFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.MergeCloses",
+		"Close.Faults.MergeCloses.refutes", "Close.Faults.MergeCloses.refutes_lingering", "Close.Faults.MergeCloses.control")
 )
 
 func TestLean_closeFacts_get_put(t *testing.T) { codecLaws.Check(t, "Close.closeFacts_get_put") }
@@ -55,4 +64,35 @@ func TestLean_persons_close_refutes_sound(t *testing.T) {
 }
 func TestLean_persons_close_control(t *testing.T) {
 	personsCloseFault.Check(t, "Close.Faults.PersonsClose.control")
+}
+
+func TestLean_doors_sound(t *testing.T)      { doors.Check(t, "Close.Doors.doors_sound") }
+func TestLean_doors_done_means(t *testing.T) { doors.Check(t, "Close.Doors.doors_done_means") }
+
+func TestLean_architects_park_refutes(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.refutes")
+}
+func TestLean_architects_park_control(t *testing.T) {
+	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.control")
+}
+func TestLean_outside_session_person_refutes(t *testing.T) {
+	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.refutes")
+}
+func TestLean_outside_session_person_control(t *testing.T) {
+	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.control")
+}
+func TestLean_controller_park_refutes(t *testing.T) {
+	controllerParkFault.Check(t, "Close.Faults.ControllerPark.refutes")
+}
+func TestLean_controller_park_control(t *testing.T) {
+	controllerParkFault.Check(t, "Close.Faults.ControllerPark.control")
+}
+func TestLean_merge_closes_refutes(t *testing.T) {
+	mergeClosesFault.Check(t, "Close.Faults.MergeCloses.refutes")
+}
+func TestLean_merge_closes_refutes_lingering(t *testing.T) {
+	mergeClosesFault.Check(t, "Close.Faults.MergeCloses.refutes_lingering")
+}
+func TestLean_merge_closes_control(t *testing.T) {
+	mergeClosesFault.Check(t, "Close.Faults.MergeCloses.control")
 }

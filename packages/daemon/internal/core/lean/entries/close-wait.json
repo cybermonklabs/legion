@@ -1,6 +1,6 @@
 {
   "id": "close-wait",
-  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done); an issue closes by itself only when every agreed check passed (guarantee 7b)",
+  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done); an issue closes by itself only when every agreed check passed (guarantee 7b); and every door that writes done for a merged issue goes through the close's judge or is a person's close (Close.Doors)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
@@ -9,6 +9,10 @@
     "packages/daemon/internal/record/defects.go",
     "packages/daemon/internal/record/record_production_checks.go",
     "packages/daemon/internal/dispatch/types.go",
+    "packages/daemon/internal/workflow/engine_dispatch.go",
+    "packages/daemon/internal/workflow/table.go",
+    "packages/daemon/internal/workflow/pullrequest.go",
+    "packages/daemon/internal/api/issues.go",
     "packages/daemon/internal/ghrepo/",
     "packages/daemon/internal/ghconfig/bundle.go",
     "packages/daemon/internal/record/leancopy/",
@@ -24,12 +28,19 @@
       "Cores.Close.Guarantee",
       "Cores.Close.Faults.DropsUnknown",
       "Cores.Close.Faults.ReadBeforeEntry",
-      "Cores.Close.Faults.PersonsClose"
+      "Cores.Close.Faults.PersonsClose",
+      "Cores.Close.Doors",
+      "Cores.Close.Faults.ArchitectsPark",
+      "Cores.Close.Faults.OutsideSessionPerson",
+      "Cores.Close.Faults.ControllerPark",
+      "Cores.Close.Faults.MergeCloses"
     ],
     "archive": "Cores.Close.Link"
   },
   "go": {
-    "packages": ["./internal/record/leancopy/..."],
+    "packages": [
+      "./internal/record/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/record/leancopy",
       "target": "FuzzCloseWaitAgreesWithLean"
@@ -65,6 +76,16 @@
       "name": "Close.check_reason_answered_by_read",
       "module": "Cores.Close.Guarantee",
       "test": "TestLean_check_reason_answered_by_read"
+    },
+    {
+      "name": "Close.Doors.doors_sound",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_doors_sound"
+    },
+    {
+      "name": "Close.Doors.doors_done_means",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_doors_done_means"
     }
   ],
   "faults": [
@@ -107,6 +128,56 @@
       "test": "TestLean_persons_close_refutes_sound",
       "valid": "Close.Faults.PersonsClose.control",
       "valid_test": "TestLean_persons_close_control"
+    },
+    {
+      "id": "architects-park",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.ArchitectsPark",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.ArchitectsPark.refutes",
+      "test": "TestLean_architects_park_refutes",
+      "valid": "Close.Faults.ArchitectsPark.control",
+      "valid_test": "TestLean_architects_park_control"
+    },
+    {
+      "id": "outside-session-person",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.OutsideSessionPerson",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.OutsideSessionPerson.refutes",
+      "test": "TestLean_outside_session_person_refutes",
+      "valid": "Close.Faults.OutsideSessionPerson.control",
+      "valid_test": "TestLean_outside_session_person_control"
+    },
+    {
+      "id": "controller-park",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.ControllerPark",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.ControllerPark.refutes",
+      "test": "TestLean_controller_park_refutes",
+      "valid": "Close.Faults.ControllerPark.control",
+      "valid_test": "TestLean_controller_park_control"
+    },
+    {
+      "id": "merge-closes",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.MergeCloses",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.MergeCloses.refutes",
+      "test": "TestLean_merge_closes_refutes",
+      "valid": "Close.Faults.MergeCloses.control",
+      "valid_test": "TestLean_merge_closes_control"
+    },
+    {
+      "id": "merge-closes-lingering",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.MergeCloses",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.MergeCloses.refutes_lingering",
+      "test": "TestLean_merge_closes_refutes_lingering",
+      "valid": "Close.Faults.MergeCloses.control",
+      "valid_test": "TestLean_merge_closes_control"
     },
     {
       "id": "go-close-drops-unknown",

@@ -8,6 +8,11 @@ import Cores.Close.Faults.DropsUnknown
 import Cores.Close.Faults.ReadBeforeEntry
 import Cores.Close.Faults.PersonsClose
 import Cores.Close.Faults.BrokenTable
+import Cores.Close.Doors
+import Cores.Close.Faults.ArchitectsPark
+import Cores.Close.Faults.OutsideSessionPerson
+import Cores.Close.Faults.ControllerPark
+import Cores.Close.Faults.MergeCloses
 import Cores.Close.Link
 
 /-!
@@ -15,6 +20,6 @@ import Cores.Close.Link
 
 `lake build Cores.Close` builds every module of the close core's copy: its types and Go's Unicode
 tables, the string rules it reads, `CloseWaitOf` and `CloseWait.Done`, the codec, guarantee 7b's
-three statements with their axioms checks, the planted faults with their refutations and controls,
-and the exports Go's `internal/record/leancopy` links (`Close.Link`).
+three statements with their axioms checks, the decision of the doors to the close of a merged issue
+(`Close.Doors`), the planted faults with their refutations and controls, and the exports Go's `internal/record/leancopy` links (`Close.Link`).
 -/

@@ -226,8 +226,13 @@ MODULES = {
     ],
     "Cores.Close": [
         "Cores.Close.Codec",
+        "Cores.Close.Doors",
+        "Cores.Close.Faults.ArchitectsPark",
         "Cores.Close.Faults.BrokenTable",
+        "Cores.Close.Faults.ControllerPark",
         "Cores.Close.Faults.DropsUnknown",
+        "Cores.Close.Faults.MergeCloses",
+        "Cores.Close.Faults.OutsideSessionPerson",
         "Cores.Close.Faults.PersonsClose",
         "Cores.Close.Faults.ReadBeforeEntry",
         "Cores.Close.Guarantee",
@@ -241,11 +246,26 @@ MODULES = {
         "Cores.Close.Types",
         "Cores.Codec",
     ],
+    "Cores.Close.Doors": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.Faults.ArchitectsPark": [
+        "Cores.Close.Doors",
+    ],
     "Cores.Close.Faults.BrokenTable": [
         "Cores.Close.Strings",
     ],
+    "Cores.Close.Faults.ControllerPark": [
+        "Cores.Close.Doors",
+    ],
     "Cores.Close.Faults.DropsUnknown": [
         "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.Faults.MergeCloses": [
+        "Cores.Close.Doors",
+    ],
+    "Cores.Close.Faults.OutsideSessionPerson": [
+        "Cores.Close.Doors",
     ],
     "Cores.Close.Faults.PersonsClose": [
         "Cores.Close.Guarantee",
@@ -1055,7 +1075,12 @@ ENTRIES = {
         "modules": [
             "Cores.Close",
             "Cores.Close.Codec",
+            "Cores.Close.Doors",
+            "Cores.Close.Faults.ArchitectsPark",
+            "Cores.Close.Faults.ControllerPark",
             "Cores.Close.Faults.DropsUnknown",
+            "Cores.Close.Faults.MergeCloses",
+            "Cores.Close.Faults.OutsideSessionPerson",
             "Cores.Close.Faults.PersonsClose",
             "Cores.Close.Faults.ReadBeforeEntry",
             "Cores.Close.Guarantee",
