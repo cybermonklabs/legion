@@ -3,11 +3,12 @@ import Cores.Workflow.ProgressEntryMoves
 /-!
 # The review round keeps the invariant within a fact (`settleRound_keeps`)
 
-`settleRound` (`Step.lean:406-449`) reads the round of the reviewer's completion. A rejection that returns work writes
+`settleRound` (`Step.lean:438-459`) reads the round of the reviewer's completion. A rejection that returns work writes
 the failing evidence (`rejectedAttestation`) and returns the task (`returnWork`, to the step `returnPlace` names); one
 that returns nothing tells the reviewer once (`tellRejection`). An approval writes the passing evidence
 (`approveAttestation`) and moves the task on (`moveOn`), or waits. A stuck round tells the owner and the reviewer, and
-writes the round's row or linked pull request. Each write but the moves keeps every field the invariant reads
+writes the round's row or linked pull request (`tellStuckMergeState`, `stuckRound`). Each exit that moves no task opens
+the round (`openRound`, an effect where the task is due). Each write but the moves keeps every field the invariant reads
 (`ProgressEntry.Fr`); the moves are `ProgressEntry`'s, of the round's task, which the writes before them leave as it
 was.
 -/
@@ -54,6 +55,34 @@ theorem fr_tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (rd : Roun
   repeat' split
   all_goals repeat' fr_step
 
+theorem fr_ite {a x y : Stepping} {c : Prop} [Decidable c] (hx : Fr a x) (hy : Fr a y) :
+    Fr a (if c then x else y) := by
+  split
+  · exact hx
+  · exact hy
+
+theorem fr_emit_rows (a : Stepping) (rows : List Row) (e : Effect) :
+    Fr a (emit { a with s.rows := rows } e).2 :=
+  (fr_rows a rows).trans (fr_emit _ e)
+
+/-- `stuckRound` writes at most the round's row and tells the owner: a frame. -/
+theorem fr_stuckRound (st : Stepping) (t : Task) (row : Row) (before rd : Round) :
+    Fr st (stuckRound st t row before rd) := by
+  unfold stuckRound
+  dsimp only [Id.run, pure, bind]
+  repeat' (first
+    | with_reducible apply fr_ite
+    | with_reducible exact Fr.refl _
+    | with_reducible exact fr_emit _ _
+    | with_reducible exact fr_rows _ _
+    | with_reducible exact fr_emit_rows _ _ _)
+
+theorem fr_openRound (st : Stepping) (ti : Nat) (w : StepRecord) : Fr st (openRound st ti w) := by
+  unfold openRound
+  split
+  · exact fr_emit _ _
+  · exact Fr.refl _
+
 /-- A frame keeps the task at each index as the invariant reads it. -/
 theorem fr_task_at {a b : Stepping} (f : Fr a b) (i : Nat) :
     (b.s.tasks.getD i default).state = (a.s.tasks.getD i default).state ∧
@@ -91,14 +120,19 @@ theorem settleRound_keeps_of
     rw [a2, Rows.stepAt_congr a3]; exact hok
   unfold settleRound
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | with_reducible exact (h.fr frj).fr (fr_tellRejection _ _ _ _)
-    | with_reducible exact hRet (h.fr frj) (by rw [j4]; exact hi) (by rw [j1]; exact hr) hokj _ _ _ _
-    | with_reducible exact h.fr fra
-    | with_reducible exact hMove (h.fr fra) (by rw [a4]; exact hi) (by rw [a1]; exact hr) hoka _ _ _
-    | with_reducible exact h.fr (fr_tellStuckMergeState _ _ _ _)
-    | exact h.fr (by repeat' fr_step)
+  split
+  · split
+    · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_openRound _ _ _))
+    · exact hRet (h.fr frj) (by rw [j4]; exact hi) (by rw [j1]; exact hr) hokj _ _ _ _
+  · split
+    · split
+      · exact (h.fr fra).fr (fr_openRound _ _ _)
+      · exact hMove (h.fr fra) (by rw [a4]; exact hi) (by rw [a1]; exact hr) hoka _ _ _
+    · split
+      · split
+        · exact h.fr ((fr_tellStuckMergeState _ _ _ _).trans (fr_openRound _ _ _))
+        · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_openRound _ _ _))
+      · exact h.fr (fr_openRound _ _ _)
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of
