@@ -280,7 +280,9 @@ class Carry {
       matches = all;
     }
     let copyClock = this.units.elementClock(target, replacer);
-    for (const index of matches) {
+    // By index: `for…of` over the matches makes an iterator result per token.
+    for (let at = 0; at < matches.length; at++) {
+      const index = matches[at];
       const matched = index < 0 ? undefined : targetTokens[index];
       if (matched?.fresh && matched.client === replacer) {
         copyClock = Math.max(copyClock, matched.clock + matched.length - 1);

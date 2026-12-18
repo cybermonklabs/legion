@@ -44,6 +44,20 @@ export function isCarryContainer(element: Y.XmlElement): boolean {
 }
 
 /**
+ * What a token's literal spreads where it takes none of the fields a spread may add: one object
+ * for every token, where a literal would make one for each.
+ */
+const NO_FIELDS = {};
+
+/**
+ * The character of `text` at UTF-16 index `at`, as `for…of` reads a string: a surrogate pair's
+ * two code units, or one, without the object per character that the string's iterator makes.
+ */
+export function characterAt(text: string, at: number): string {
+  return (text.codePointAt(at) ?? 0) > 0xffff ? text.slice(at, at + 2) : text[at];
+}
+
+/**
  * A remote transaction as the planner reads it: `unwritten` names the compensating deletes the
  * page planned for earlier transactions and has not written yet, whose items read as deleted
  * before `transaction`.
@@ -324,7 +338,7 @@ export function unitTokens(
         marks: runKey,
         node: { kind: "text", marks, text },
         own: own.has(client),
-        ...(wroteKey === runKey || own.has(client) ? {} : { wroteMarks: wroteKey }),
+        ...(wroteKey === runKey || own.has(client) ? NO_FIELDS : { wroteMarks: wroteKey }),
       });
       order?.origins.push({
         child: childOf(item),
@@ -441,8 +455,9 @@ function textBefore(
       if (wrote === undefined) wroteMarks = marks;
       else setWrote(content.key, value);
     } else if (content instanceof Y.ContentString) {
-      let offset = 0;
-      for (const character of content.str) {
+      const { str } = content;
+      for (let offset = 0; offset < str.length; ) {
+        const character = characterAt(str, offset);
         if (reading.unwritten.has(client, clock + offset)) {
           skip?.(client, clock + offset, character.length, item);
         } else {
@@ -661,6 +676,19 @@ function copyRunProof(
 }
 
 /**
+ * The flags a target token of a text takes, by `foreign` + 2 × `copyRun`, in the order its
+ * literal spreads them: shared, so a text of a million letters makes no object per letter for
+ * them, and spread once for both, since V8 gives every object a literal makes a field for each
+ * of its spreads.
+ */
+const TEXT_FLAGS: readonly Pick<TargetToken, "copyRun" | "foreign">[] = [
+  NO_FIELDS,
+  { foreign: true },
+  { copyRun: true },
+  { foreign: true, copyRun: true },
+];
+
+/**
  * Appends `text`'s characters to `tokens`, each with the marks the live format items before it
  * give it, read as `YText.toDelta` reads formatting, and its marks as the copy wrote them: from
  * the format items there before the transaction and the replacer's own that were not written
@@ -729,9 +757,11 @@ function targetText(
       else foreign.delete(content.key);
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
-      const copyRun = proven(item);
-      let at = 0;
-      for (const character of content.str) {
+      const look = copied ? lookOfCopy() : NO_FIELDS;
+      const flags = TEXT_FLAGS[(foreign.size > 0 ? 1 : 0) + (proven(item) ? 2 : 0)];
+      const { str } = content;
+      for (let at = 0; at < str.length; ) {
+        const character = characterAt(str, at);
         tokens.push({
           client,
           clock: clock + at,
@@ -742,9 +772,8 @@ function targetText(
           live,
           marks,
           offset,
-          ...(copied ? lookOfCopy() : {}),
-          ...(foreign.size > 0 ? { foreign: true } : {}),
-          ...(copyRun ? { copyRun } : {}),
+          ...look,
+          ...flags,
         });
         at += character.length;
         if (live) offset += character.length;

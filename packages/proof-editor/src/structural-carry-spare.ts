@@ -8,7 +8,7 @@
 import * as Y from "yjs";
 import { itemKey } from "./item-ranges";
 import { inCopy } from "./structural-carry-alignment";
-import { addedBy, marksKey, type Reading, shownBefore } from "./structural-carry-read";
+import { addedBy, characterAt, marksKey, type Reading, shownBefore } from "./structural-carry-read";
 import { carryWork, type DeletionLog, type RemovedFormat } from "./structural-carry-types";
 import type { AlignedUnit } from "./structural-carry-units";
 
@@ -83,8 +83,9 @@ export function sparePool(
 ): LookCounts {
   const { matches, replacer, targetTokens } = unit;
   const taken = new Uint8Array(targetTokens.length);
-  for (const index of matches) {
-    if (index >= 0) taken[index] = 1;
+  // By index here and below: `for…of` makes an iterator result per token or letter.
+  for (let at = 0; at < matches.length; at++) {
+    if (matches[at] >= 0) taken[matches[at]] = 1;
   }
   const deleted = new Set(unit.deletes.map(({ id }) => itemKey(id)));
   const pool = new LookCounts();
@@ -182,7 +183,8 @@ function keepSurplus(
   if (spare.size === 0) return;
   // The count leans to carrying: a letter counted that she never held can make one of the
   // page's letters read twice, but one left out that she held would lose a typed letter.
-  for (const { client, clock, key, marks, own } of unit.tokens) {
+  for (let at = 0; at < unit.tokens.length; at++) {
+    const { client, clock, key, marks, own } = unit.tokens[at];
     if (!own || clock <= boundary(client)) spare.takeInLookOrAny(key, marks);
   }
   for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
@@ -229,8 +231,9 @@ function takeDeleted(
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
       const visible = shownBefore(reading, item);
-      let offset = 0;
-      for (const character of content.str) {
+      const { str } = content;
+      for (let offset = 0; offset < str.length; ) {
+        const character = characterAt(str, offset);
         const at = clock + offset;
         offset += character.length;
         if (visible && !reading.unwritten.has(client, at)) continue;
