@@ -1052,7 +1052,7 @@ func (l *lostRows) placeOf(row string) (cwd, gitBranch, timestamp string) {
 		return t.cwd, t.gitBranch, t.timestamp
 	}
 	r := l.rowOf[row]
-	return r.CWD, r.GitBranch, r.Timestamp
+	return r.CWD, r.GitBranch, r.timestamp()
 }
 
 // closeCalls is the result row Claude Code writes for each call of answer, an observed answer, that
@@ -1258,7 +1258,7 @@ func (l *lostRows) cutTurns(b *bridge, observed []JournalRecord, file int) []los
 			continue
 		}
 		if !wrote {
-			planned = lostRowTarget{cwd: present.CWD, gitBranch: present.GitBranch, timestamp: present.Timestamp}
+			planned = lostRowTarget{cwd: present.CWD, gitBranch: present.GitBranch, timestamp: present.timestamp()}
 		}
 		if results := l.closeCalls(b, o.RowUUID, tip, file); len(results) > 0 {
 			cut = append(cut, results...)

@@ -1,5 +1,5 @@
 {
-  "description": "The row Claude Code 2.1.310 and 2.1.311 resume a session from, and the rows the conversation they resume holds, for transcripts of the shape a lost-row repair leaves (their loaders, GMt in 2.1.310 and RAt in 2.1.311). claude-envoy's live view copies their rules by hand to draw the resumed conversation (resumedLeaf, chainTo, rowBeforeMissingParent and MISSING_PARENT_WINDOW_MS in packages/claude-envoy/src/claude-transcript.ts), and the daemon's Claude Code bridge copies them into Go to choose the gap and last-prompt rows its repair writes (claudeResume's leaf, walk, stepBack and claudeResumeStep in packages/daemon/internal/claudebridge/repair.go). A test on each side reads this file, claude-envoy's src/claude-transcript.test.ts and TestClaudeResumeReadsTheContractsFixture in the bridge, so a change to one copy's rules that the other does not follow is red on the side that did not move. step_ms is how far before a row whose parent the transcript lacks, or the walk took already, Claude Code looks for the row its chain goes on from. Each case's rows are the lines of the transcript, less the fields neither copy's rules read, such as the session and the message bodies, which a test adds where its reader needs them. outcome is what Claude Code does with the transcript: resumes, the conversation that ends at leaf; empty, no earlier row, taking the next Send in a fresh conversation, as after a person's clear; or exits, finding no conversation, before it takes the next Send. leaf is the row Claude Code resumes from, null for empty and exits; chain is the rows its walk holds, from the first to the leaf, a gap row it walks through among them, which the resumed request leaves out, and empty for empty and exits. The live view draws nothing for either, and the bridge's repair tells them apart. measured_on names the releases whose run showed the outcome and, for a resume, the chain's user and assistant rows in order in the resumed request: the transcripts are those of the bridge's TestTheResumeRuleHoldsTheConversationClaudeCodeResumed and of TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks, which CI's coverage run reads against each listed release.",
+  "description": "The row Claude Code 2.1.310 and 2.1.311 resume a session from, and the rows the conversation they resume holds, for transcripts of the shape a lost-row repair leaves (their loaders, GMt in 2.1.310 and RAt in 2.1.311). claude-envoy's live view copies their rules by hand to draw the resumed conversation (resumedLeaf, chainTo, rowBeforeMissingParent and MISSING_PARENT_WINDOW_MS in packages/claude-envoy/src/claude-transcript.ts), and the daemon's Claude Code bridge copies them into Go to choose the gap and last-prompt rows its repair writes (claudeResume's leaf, walk, stepBack and claudeResumeStep in packages/daemon/internal/claudebridge/repair.go). A test on each side reads this file, claude-envoy's src/claude-transcript.test.ts and TestClaudeResumeReadsTheContractsFixture in the bridge, so a change to one copy's rules that the other does not follow is red on the side that did not move. step_ms is how far before a row whose parent the transcript lacks, or the walk took already, Claude Code looks for the row its chain goes on from. Each case's rows are the lines of the transcript, less the fields neither copy's rules read, such as the session and the message bodies, which a test adds where its reader needs them. A row's timestamp is as its line holds it: Claude Code ranks timestamps as strings where it chooses the newest row, and parses them only to step back and to tell whether it can resume from a row. outcome is what Claude Code does with the transcript: resumes, the conversation that ends at leaf; empty, no earlier row, taking the next Send in a fresh conversation, as after a person's clear; or exits, finding no conversation, before it takes the next Send. leaf is the row Claude Code resumes from, null for empty and exits; chain is the rows its walk holds, from the first to the leaf, a gap row it walks through among them, which the resumed request leaves out, and empty for empty and exits. The live view draws nothing for either, and the bridge's repair tells them apart. measured_on names the releases whose run showed the outcome and, for a resume, the chain's user and assistant rows in order in the resumed request: the transcripts are those of the bridge's TestTheResumeRuleHoldsTheConversationClaudeCodeResumed and of TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks, which CI's coverage run reads against each listed release.",
   "step_ms": 5000,
   "cases": [
     {
@@ -665,7 +665,7 @@
       "chain": ["question", "answer", "lost-send"]
     },
     {
-      "name": "no last-prompt row and a row below the file's last row with an empty time: it is left out, as a missing one is",
+      "name": "no last-prompt row and a row below the file's last row with an empty time: it ranks below every other time, so from the newest row with one",
       "measured_on": ["2.1.310", "2.1.311"],
       "rows": [
         {
@@ -720,6 +720,143 @@
           "uuid": "lost-send",
           "parentUuid": "answer",
           "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "no last-prompt row, a newer row off the last row's chain, and only a row with an empty time below the last row: it counts, as an empty string, and Claude Code exits",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "tie",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "exits",
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "no last-prompt row and two rows below the file's last row whose times rank one way as strings and the other as times: Claude Code takes the string order, where 05Z is above 05.100Z",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "tie",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "lost-send",
+      "chain": ["question", "answer", "lost-send"]
+    },
+    {
+      "name": "no last-prompt row and a fork_briefing attachment of the newest time below the file's last row: it is not the newest row, so from the last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "attachment",
+          "uuid": "fork",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "attachment": { "type": "fork_briefing", "text": "the fork's briefing" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "no last-prompt row and a fork_briefing attachment of the newest time off the file's last row's chain: it is not the newest row, so from the last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:00.050Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "attachment",
+          "uuid": "fork",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:09.000Z",
+          "attachment": { "type": "fork_briefing", "text": "the fork's briefing" }
         },
         {
           "type": "assistant",

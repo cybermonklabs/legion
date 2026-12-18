@@ -491,8 +491,12 @@ interface NativeRow extends RowRange {
   readonly digest: string
   /** The row's own time, absent where it has none (`claudeTimelineRow`). */
   readonly time: number | undefined
-  /** The row holds a time that does not parse, rather than none (`compareRank`). */
-  readonly timeUnparsed?: true
+  /** The row's `timestamp` where its line holds a string there, which Claude Code's passes for the
+   *  newest row rank as text (`resumedLeaf`). */
+  readonly stamp?: string
+  /** The row is a `fork_briefing` attachment, which Claude Code's loader takes for neither the last
+   *  nor the newest row, nor for a row that ends an explicit `last-prompt` row's hold. */
+  readonly forkBriefing?: true
   /** The row takes a place by itself (`ClaudeTimelineRow`'s `takesPlace`). */
   readonly takesPlace: boolean
   /** The row this one rests on (`ClaudeTimelineRow`'s `parent`). */
@@ -708,17 +712,18 @@ function describeNativeRow(
   const timeline = claudeTimelineRow(data, options.sessionId)
   if (timeline === undefined) return undefined
   const { compaction, event: projected, parent, repair, takesPlace, time, type, uuid } = timeline
-  const { parentUuid, timestamp } = data
+  const { attachment, parentUuid, timestamp } = data
   const row = {
     ...range,
     digest: rowDigest(body),
+    ...(type === "attachment" &&
+      isObject(attachment) &&
+      attachment["type"] === "fork_briefing" && { forkBriefing: true as const }),
     parent,
     ...(repair === "restored" && { restored: true as const }),
+    ...(typeof timestamp === "string" && { stamp: timestamp }),
     takesPlace,
     time,
-    ...(time === undefined &&
-      typeof timestamp === "string" &&
-      timestamp !== "" && { timeUnparsed: true as const }),
     type,
     uuid,
   }
@@ -798,9 +803,9 @@ function describeNativeRow(
 }
 
 /** Reads one line into the checkpoint (`Checkpoint`) as Claude Code's loader does: a row of the
- *  timeline ends an explicit row's hold, and a compaction's boundary drops the checkpoint; a
- *  `last-prompt` row naming a row makes it the checkpoint, and an explicit one naming none drops
- *  it and holds until a row of the timeline comes. */
+ *  timeline other than a `fork_briefing` attachment ends an explicit row's hold, and a
+ *  compaction's boundary drops the checkpoint; a `last-prompt` row naming a row makes it the
+ *  checkpoint, and an explicit one naming none drops it and holds until such a row comes. */
 function readCheckpoint(
   checkpoint: Checkpoint | undefined,
   data: JsonObject,
@@ -810,6 +815,7 @@ function readCheckpoint(
     if (row.compact === true) {
       return { explicit: false, leaf: undefined, read: checkpoint?.read === true, withdrawn: false }
     }
+    if (row.forkBriefing === true) return checkpoint
     return checkpoint?.explicit === true || checkpoint?.withdrawn === true
       ? { ...checkpoint, explicit: false, withdrawn: false }
       : checkpoint
@@ -849,16 +855,11 @@ function reaches(rows: ReadonlyMap<string, NativeRow>, from: NativeRow, to: stri
   return false
 }
 
-/** How `left` compares with `right`, each holding a time, in Claude Code's passes for the newest
- *  row: a time that does not parse ranks above every time that does, and those by the time. A row
- *  with no time, or an empty one, takes part in neither pass. */
-function compareRank(left: NativeRow, right: NativeRow): number {
-  const tier = (row: NativeRow) => (row.time === undefined ? 1 : 0)
-  return tier(left) - tier(right) || (left.time ?? 0) - (right.time ?? 0)
-}
-
-/** Of the rows other than `of` whose parent links reach it and that hold a time, the newest by
- *  `compareRank`, the later in the file of two that rank alike; `of` where no such row reaches it. */
+/** Of the rows other than `of` whose parent links reach it, the one Claude Code's loader resumes
+ *  from in place of `of`, the file's last row, where the newest row is another (`Pr` inside `es`
+ *  in 2.1.311): the one whose `timestamp`, a string, "" included, ranks highest as text, the later
+ *  in the file of two that rank alike, a `fork_briefing` attachment among them; `of` where no such
+ *  row is. */
 function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): NativeRow {
   const known = new Map<string, boolean>([[of.uuid, true]])
   const descends = (row: NativeRow): boolean => {
@@ -877,24 +878,33 @@ function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): 
     for (const each of path) known.set(each, found)
     return found
   }
-  let newest: NativeRow | undefined
+  let newest = of
+  let at = ""
   for (const row of rows.values()) {
-    if (row.uuid === of.uuid || (row.time === undefined && row.timeUnparsed !== true)) continue
-    if (newest !== undefined && compareRank(row, newest) < 0) continue
-    if (descends(row)) newest = row
-  }
-  return newest ?? of
-}
-
-/** Of the rows that hold a time, the newest by `compareRank`, the earlier in the file of two that
- *  rank alike. */
-function newestRow(rows: ReadonlyMap<string, NativeRow>): NativeRow | undefined {
-  let newest: NativeRow | undefined
-  for (const row of rows.values()) {
-    if (row.time === undefined && row.timeUnparsed !== true) continue
-    if (newest === undefined || compareRank(row, newest) > 0) newest = row
+    if (row.uuid === of.uuid || row.stamp === undefined || row.stamp < at || !descends(row))
+      continue
+    newest = row
+    at = row.stamp
   }
   return newest
+}
+
+/** The rows Claude Code's loader keeps as the file's last and newest (`po` and `go` in 2.1.311's
+ *  `processEntry`), each other than a `fork_briefing` attachment: the last in the file, and the one
+ *  whose `timestamp`, a string other than "", ranks highest as text, the earlier in the file of two
+ *  that rank alike. */
+function lastAndNewest(rows: ReadonlyMap<string, NativeRow>): {
+  readonly last: NativeRow | undefined
+  readonly newest: NativeRow | undefined
+} {
+  let last: NativeRow | undefined
+  let newest: NativeRow | undefined
+  for (const row of rows.values()) {
+    if (row.forkBriefing === true) continue
+    if (last === undefined || row.start > last.start) last = row
+    if (row.stamp !== undefined && row.stamp > (newest?.stamp ?? "")) newest = row
+  }
+  return { last, newest }
 }
 
 /** `from`, or the nearest row above it by parent links, that is a user or assistant row. */
@@ -918,8 +928,8 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * - the checkpoint (`Checkpoint`'s `leaf`), where it names a row of the timeline, but the file's
  *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
  * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
- *   row is another, the newest row whose parent links reach the last row (`newestDescendant`), as
- *   `compareRank` ranks rows;
+ *   row is another, the newest row whose parent links reach the last row (`newestDescendant`);
+ *   neither the last nor the newest row is a `fork_briefing` attachment (`lastAndNewest`);
  * - from there, the nearest user or assistant row (`nearestTurn`), or none where that row has no
  *   time that parses: Claude Code then finds no conversation to resume, and exits.
  * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
@@ -927,10 +937,17 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * naming it, which the repair writes where Claude Code's own rows would resume elsewhere. Where no
  * user or assistant row is above, Claude Code resumes none, and the chain is drawn from the row
  * the climb began at, such as the rows of a session's start before its first prompt.
+ *
+ * Both passes for the newest row rank `timestamp` strings as text, as Claude Code does, and not as
+ * times, so "…05Z" ranks above "…05.100Z", a time that does not parse can rank newest, and ""
+ * ranks below every other. That is on purpose, not a parse to restore: the daemon's coverage cases
+ * "string order against time order", "only empty-time descendants", "empty descendant time" and
+ * "unreadable descendant time" (packages/daemon/internal/claudebridge/capture_coverage_test.go)
+ * measured it on 2.1.310 and 2.1.311, and contracts' fixtures/claude-resume-leaf.json holds them.
  */
 function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
   const { checkpoint, rows } = native
-  const last = native.leaf === undefined ? undefined : rows.get(native.leaf)
+  const { last, newest } = lastAndNewest(rows)
   if (last === undefined || checkpoint?.withdrawn === true) return undefined
   const named = checkpoint?.leaf === undefined ? undefined : rows.get(checkpoint.leaf)
   let from: NativeRow
@@ -941,7 +958,7 @@ function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
         : named
   } else {
     from =
-      checkpoint?.read !== true && newestRow(rows)?.uuid !== last.uuid
+      checkpoint?.read !== true && newest !== undefined && newest.uuid !== last.uuid
         ? newestDescendant(rows, last)
         : last
   }

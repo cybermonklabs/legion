@@ -208,6 +208,8 @@ func coverageResumeCases() []coverageResumeCase {
 		{"string order against time order", []string{"Q", "A", "LOST", "SEND"}},
 		{"fork briefing below the last row", []string{"Q", "A", "SEND"}},
 		{"fork briefing newest off the chain", []string{"Q", "A", "SEND"}},
+		{"fork briefing last in the file", []string{"Q", "A", "SEND"}},
+		{"fork briefing after an explicit checkpoint", []string{"Q", "A", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -263,6 +265,11 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 				"content": textBlock(prefix + key), "stop_reason": "end_turn", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1}}
 		}
 		return r
+	}
+	fork := func(parent string, ms int) map[string]any {
+		return map[string]any{"type": "attachment", "uuid": ids["FORK"], "parentUuid": ids[parent], "isSidechain": false,
+			"timestamp": stamp(ms), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
+			"attachment": map[string]any{"type": "fork_briefing", "text": prefix + "FORK"}}
 	}
 	q, a := row("Q", "", "user", 0), row("A", "Q", "assistant", 100)
 	lost, repaired := row("LOST", "A", "user", 5000), row("REPAIRED", "LOST", "assistant", 5100)
@@ -336,35 +343,43 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	case "only empty-time descendants":
 		// Claude Code's loader starts the pass for the newest row below A from an empty time and
 		// takes each row whose time, compared as a string, is not below the newest so far: LOST, at
-		// "", is that row, and the resume goes from it, which has no time, and exits. Both copies
-		// leave a row with an empty time out of that pass and resume Q, A from A.
+		// "", is that row, and the resume goes from it, which has no time, and exits. A loader that
+		// left an empty time out of that pass would resume Q, A from A.
 		lost["timestamp"] = ""
 		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
 	case "string order against time order":
 		// LOST, at 5 s written with no milliseconds, and TIE, 100 ms later, both rest on A, and both
 		// are newer than A, so the pass for the newest row below A runs. Claude Code's loader compares
-		// the times as strings, where "…05Z" sorts after "…05.100Z", so it takes LOST. Both copies
-		// compare parsed times, take TIE, and resume Q, A, TIE.
+		// the times as strings, where "…05Z" sorts after "…05.100Z", so it takes LOST. A loader that
+		// compared parsed times would take TIE and resume Q, A, TIE.
 		lost["timestamp"] = time.Date(2026, 12, 1, 0, 0, 5, 0, time.UTC).Format(time.RFC3339)
 		rows = []map[string]any{q, lost, row("TIE", "A", "assistant", 5100), a}
 	case "fork briefing below the last row":
 		// Claude Code's loader leaves a fork_briefing attachment out of its pass for the newest row,
-		// so A, the newest row left, is the last row and the resume goes from A. claude-envoy's copy
-		// counts FORK in that pass: FORK is then the newest row, the pass below A takes it, and the
+		// so A, the newest row left, is the last row and the resume goes from A. A loader that counted
+		// FORK in that pass would find FORK the newest row, the pass below A would take it, and the
 		// resume would go from LOST, which has no time, and exit.
 		delete(lost, "timestamp")
-		rows = []map[string]any{q, lost, {"type": "attachment", "uuid": ids["FORK"], "parentUuid": ids["LOST"], "isSidechain": false,
-			"timestamp": stamp(5000), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
-			"attachment": map[string]any{"type": "fork_briefing", "text": prefix + "FORK"}}, a}
+		rows = []map[string]any{q, lost, fork("LOST", 5000), a}
 	case "fork briefing newest off the chain":
 		// As above, the loader's pass for the newest row leaves FORK out, A is the newest row left
-		// and the last, and the resume goes from A. claude-envoy's copy counts FORK there: FORK is
-		// then the newest row, the pass below A runs and takes LOST, and the resume would hold Q, A,
+		// and the last, and the resume goes from A. A loader that counted FORK there would find FORK
+		// the newest row, the pass below A would run and take LOST, and the resume would hold Q, A,
 		// LOST.
 		lost["timestamp"] = stamp(50)
-		rows = []map[string]any{q, lost, {"type": "attachment", "uuid": ids["FORK"], "parentUuid": ids["Q"], "isSidechain": false,
-			"timestamp": stamp(9000), "cwd": run.cwd, "sessionId": run.session, "userType": "external", "version": "2.1.311",
-			"attachment": map[string]any{"type": "fork_briefing", "text": prefix + "FORK"}}, a}
+		rows = []map[string]any{q, lost, fork("Q", 9000), a}
+	case "fork briefing last in the file":
+		// Claude Code's loader takes a fork_briefing attachment for neither the file's last row nor
+		// its newest, so A is both and the resume goes from A. A loader that took FORK for the last
+		// row would go from FORK, find no row below it, and resume Q alone, FORK's parent.
+		rows = []map[string]any{q, a, fork("Q", 9000)}
+	case "fork briefing after an explicit checkpoint":
+		// Claude Code's loader lets no fork_briefing attachment end an explicit last-prompt row's
+		// hold, so the checkpoint naming A holds past FORK and the resume goes from A. A loader that
+		// let FORK end the hold would go from the file's last row, as it reaches A: from REPAIRED, with
+		// Q, A, LOST, REPAIRED.
+		checkpoint["leafUuid"], checkpoint["explicit"] = ids["A"], true
+		rows = []map[string]any{q, a, lost, repaired, checkpoint, fork("REPAIRED", 9000)}
 	case "unreadable time off the chain":
 		tie := row("TIE", "A", "assistant", 0)
 		tie["timestamp"] = "not-a-time"

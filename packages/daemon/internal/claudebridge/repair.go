@@ -195,8 +195,9 @@ func openRegular(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
-// repairRow is what the repair reads of a transcript row; LeafUUID and Explicit are a last-prompt
-// row's, its leafUuid as the line holds it (nil where it has none) and whether it is explicit.
+// repairRow is what the repair reads of a transcript row; Timestamp is nil where the line holds no
+// string there; LeafUUID and Explicit are a last-prompt row's, its leafUuid as the line holds it
+// (nil where it has none) and whether it is explicit.
 type repairRow struct {
 	Type        string          `json:"type"`
 	UUID        string          `json:"uuid"`
@@ -204,7 +205,7 @@ type repairRow struct {
 	IsSidechain bool            `json:"isSidechain"`
 	CWD         string          `json:"cwd"`
 	GitBranch   string          `json:"gitBranch"`
-	Timestamp   string          `json:"timestamp"`
+	Timestamp   *string         `json:"timestamp"`
 	Legion      *repairLabel    `json:"legion"`
 	LeafUUID    json.RawMessage `json:"leafUuid"`
 	Explicit    bool            `json:"explicit"`
@@ -223,6 +224,14 @@ func (r repairRow) parent() string {
 		return ""
 	}
 	return *r.ParentUUID
+}
+
+// timestamp is r's timestamp, "" where its line holds none.
+func (r repairRow) timestamp() string {
+	if r.Timestamp == nil {
+		return ""
+	}
+	return *r.Timestamp
 }
 
 // ours is whether the repair wrote r as the row kind of the stopped turn.
@@ -423,10 +432,10 @@ const claudeResumeStep = 5000
 
 // claudeResume is a main transcript file as Claude Code 2.1.310 and 2.1.311 read it to resume a
 // session (their loaders, GMt and RAt): the message rows, user, assistant, attachment and system
-// rows with a uuid, sidechain rows among them, in file order; the row of each uuid the loader's map
-// holds, its last; the map's order, each uuid where its first row came; each row's time in
-// milliseconds where it parses; the rows naming each uuid as their parent; and the last-prompt
-// rows, each after the count of message rows before it.
+// rows with a uuid, sidechain rows among them, in file order, each with its timestamp as the line
+// holds it; the row of each uuid the loader's map holds, its last; the map's order, each uuid where
+// its first row came; each row's time in milliseconds where it parses; the rows naming each uuid as
+// their parent; and the last-prompt rows, each after the count of message rows before it.
 type claudeResume struct {
 	rows     []*repairRow
 	at       map[string]int
@@ -474,7 +483,7 @@ func (c *claudeResume) add(r *repairRow) {
 		c.order = append(c.order, i)
 	}
 	c.at[r.UUID] = i
-	at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+	at, err := time.Parse(time.RFC3339Nano, r.timestamp())
 	c.ms, c.timed = append(c.ms, at.UnixMilli()), append(c.timed, err == nil)
 	if p := r.parent(); p != "" {
 		c.children[p] = append(c.children[p], i)
@@ -505,18 +514,27 @@ const (
 )
 
 // leaf is the row Claude Code resumes from, as its loader chooses it (kr in 2.1.310, es in 2.1.311),
-// and what it does with the transcript: the last last-prompt row's leafUuid, moved on to the file's
-// last main row where that row's parents reach it, unless the last-prompt row is explicit and no
-// main row follows it; with no last-prompt row, the file's last main row, moved on to the newest
-// main row whose parents reach it (newestReaching) where another main row that holds a time ranks
-// newest (compareRank, the first of two that rank alike); then the nearest user or assistant row
-// at or above that. Where the last last-prompt row is explicit and names no row, and no main row
+// and what it does with the transcript. A main row here is one that is neither a sidechain row nor
+// a fork_briefing attachment (the coverage cases "fork briefing …" measured that). The last
+// last-prompt row's leafUuid is moved on to the file's last main row where that row's parents
+// reach it, unless the last-prompt row is explicit and no main row follows it. With no last-prompt
+// row, the file's last main row is moved on to the row newestReaching finds, where the newest main
+// row is another one: the main row whose timestamp, a string other than "", ranks highest, the
+// first in the file of two that rank alike. Then the leaf is the nearest user or assistant row at
+// or above that. Where the last last-prompt row is explicit and names no row, and no main row
 // follows it, Claude Code resumes no earlier row (resumesEmpty); where the row it would resume from
 // has no time that parses, it exits (resumeExits). The leaf is "" in both, and where the climb
 // finds no user or assistant row, which leaves a repair to name the leaf itself.
+//
+// Both passes for the newest row rank timestamps as Claude Code does, as strings, and not as times:
+// a row takes part only where its timestamp is a JSON string, and string order ranks it, so "…05Z"
+// ranks above "…05.100Z", a time that does not parse can rank newest, and "" ranks below every
+// other. That is on purpose, not a parse to restore: the coverage cases "string order against time
+// order", "only empty-time descendants", "empty descendant time" and "unreadable descendant time"
+// (capture_coverage_test.go) measured it on 2.1.310 and 2.1.311. The exit and the step back
+// (stepBack) parse the time, as Claude Code does there.
 func (c *claudeResume) leaf() (string, resumeOutcome) {
-	var last, checkpoint string
-	newest := -1
+	var last, newest, newestAt, checkpoint string
 	var named, explicit, withdrawn bool
 	next := 0
 	prompts := func(upTo int) {
@@ -538,8 +556,8 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 			continue
 		}
 		last = r.UUID
-		if (c.timed[i] || r.Timestamp != "") && (newest < 0 || c.compareRank(i, newest) > 0) {
-			newest = i
+		if r.Timestamp != nil && *r.Timestamp > newestAt {
+			newest, newestAt = r.UUID, *r.Timestamp
 		}
 		explicit, withdrawn = false, false
 	}
@@ -548,7 +566,7 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 		return "", resumesEmpty
 	}
 	from := last
-	if !named && from != "" && newest >= 0 && c.rows[newest].UUID != from {
+	if !named && from != "" && newest != "" && newest != from {
 		from = c.newestReaching(from)
 	}
 	if _, ok := c.held(checkpoint); ok {
@@ -591,23 +609,11 @@ func (c *claudeResume) reaches(from, to string) bool {
 	return false
 }
 
-// compareRank is how row i compares with row j, each holding a time, in Claude Code's passes for
-// the newest row: a time that does not parse ranks above every time that does, and those by the
-// time. A row with no time, or an empty one, takes part in neither pass.
-func (c *claudeResume) compareRank(i, j int) int {
-	switch {
-	case c.timed[i] && c.timed[j]:
-		return cmp.Compare(c.ms[i], c.ms[j])
-	case c.timed[i] == c.timed[j]:
-		return 0
-	case c.timed[i]:
-		return -1
-	}
-	return 1
-}
-
-// newestReaching is the main row other than to that holds a time and whose parents reach to, the
-// newest by compareRank, the later in the map of two that rank alike; to where none reaches it.
+// newestReaching is the row Claude Code resumes from in place of to, the file's last main row,
+// where the newest main row is another (Pr in 2.1.311's es): of the rows other than to whose
+// parents reach to, sidechain rows apart, the one whose timestamp, a string, "" included, ranks
+// highest (leaf), the later in the map of two that rank alike; to where no such row is. A
+// fork_briefing attachment takes part, as in Claude Code.
 func (c *claudeResume) newestReaching(to string) string {
 	known := map[string]bool{to: true}
 	reach := func(u string) bool {
@@ -631,18 +637,14 @@ func (c *claudeResume) newestReaching(to string) string {
 		}
 		return got
 	}
-	best := -1
+	best, bestAt := to, ""
 	for _, first := range c.order {
-		i := c.at[c.rows[first].UUID]
-		r := c.rows[i]
-		if !r.IsSidechain && r.UUID != to && (c.timed[i] || r.Timestamp != "") && (best < 0 || c.compareRank(i, best) >= 0) && reach(r.UUID) {
-			best = i
+		r := c.rows[c.at[c.rows[first].UUID]]
+		if !r.IsSidechain && r.UUID != to && r.Timestamp != nil && *r.Timestamp >= bestAt && reach(r.UUID) {
+			best, bestAt = r.UUID, *r.Timestamp
 		}
 	}
-	if best < 0 {
-		return to
-	}
-	return c.rows[best].UUID
+	return best
 }
 
 // walk is the rows a resume from leaf holds, leaf first, as Claude Code's chain walk takes them
