@@ -144,3 +144,8 @@ test("a query typed faster than the pause embeds once however many letters it ha
     await context.close();
   }
 });
+
+// Scratch (INFRA-8856 c-cases-kept): a case that fails, so the embedder job uploads its failure files.
+test("scratch planted: fails on every try", async () => {
+  expect("planted").toBe("a failure");
+});
