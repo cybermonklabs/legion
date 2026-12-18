@@ -85,17 +85,15 @@ On a pull request an empty answer is UNKNOWN, not green: every tracked file is d
 The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
 
 A change to a file that a run of ci.yaml executes reaches, on a pull request, the tests that hold it, as any change does: the harness that checks it and the `//:tree` checks.
-Beside them it selects the tests tagged `merge-group-excluded`, which no merge group runs.
-The merge group runs every other test under the change's own ci.yaml, so a fault the change makes in how CI runs a test still fails before main; for those tests the pull request is the only run before main that can show it.
+Beside them it selects the tests whose run under the change no merge group shows: those tagged `merge-group-excluded`, which no merge group runs, and those that read a value a pull-request leg alone gives them, in their `env_inherit` or that of a rule their data reaches (`PULL_REQUEST_VALUES` in `targets.py`: the fuzz and kept-property counts ci.yaml's test step sets on pull requests alone, the registry check's head mode, and the change base, which `edited-migrations-base.sh` chooses by the event), which a merge group runs with its own values.
+The merge group runs every other test under the change's own ci.yaml, with the values a pull request runs it with, so a fault the change makes in how CI runs a test still fails before main.
+`.github/scripts/ci-route.test.sh` holds `PULL_REQUEST_VALUES` to every variable a test step of ci.yaml sets apart on a pull request and a merge group; `ci-leg.test.sh` holds ci-leg.sh's registry mode and change base on each event.
 `bazel run //tools/bazelci/cmd/ci-executed` prints those files from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
 The added tests are no answer of bazel-diff's: a change whose impacted targets hold no test is still UNKNOWN and refused.
 A change to an option line of `.bazelrc` selects `//...`: such a line can change what any test runs, and no test's data holds the file.
 Another workflow, action or script selects only tests whose inputs declare it.
 Bazel's test cache still decides whether a selected test executes.
-
-The rule selected `//...` for such a change before.
-Replayed over 63 sampled pull-request runs of 2026-12-17, the old rule widened 36, 15 of them only through the source closure of `//packages/envoy/cmd/merge-bot-check`, which ci-ok runs on merge groups alone; under this rule one of the 36 still selects every test (a `.bazelrc` option line), and the 36 select 56% fewer tests but start only 7% fewer legs: a change that reaches the Dispatch API or `bazel/go/defs.bzl` reaches hundreds of tests whatever the rule, and the legs follow each test's uncached time.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.

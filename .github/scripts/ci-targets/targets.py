@@ -26,17 +26,19 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      HEAD whose impacted targets hold no test; an empty change selects nothing and passes.
      The widening rules, on the pull_request route. A change between --base and HEAD to a file a
      run of ci.yaml executes reaches, through the graph, the tests that hold it, as any file does:
-     the harness that checks it, and the //:tree checks. Beside them it selects the tests tagged
-     merge-group-excluded, which no merge group runs: the merge group runs every other test under
-     the change's own ci.yaml, so for those tests the pull request is the one run before main
-     that runs them under it, and a fault the change makes in how CI runs them shows nowhere
-     else. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` prints from
-     repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD files of the
-     Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script reaches only
-     the targets that declare it. A change that adds, removes or edits a line of .bazelrc that
-     sets an option selects //..., every test the run can select, and Bazel's test cache then
-     decides what executes: such a line can change what any test runs while no test's data holds
-     the file. A change to a comment or a blank line alone widens nothing.
+     the harness that checks it, and the //:tree checks. Beside them it selects the tests whose run
+     under the change's own ci.yaml no merge group shows: those tagged merge-group-excluded, which
+     no merge group runs, and those that read a value a pull-request leg alone gives them
+     (PULL_REQUEST_VALUES, in their env_inherit or that of a rule their data reaches), which a
+     merge group runs with its own value. The merge group runs every other test under the change's
+     ci.yaml with the values it runs them with on a pull request. --execution is the JSON that
+     `bazel run //tools/bazelci/cmd/ci-executed` prints from repositoryinputs.ExecutedByCI: its
+     Files and Data, plus the source and BUILD files of the Bazel tools it runs
+     (`deps(set(<Tools>))`). Another workflow, action or script reaches only the targets that
+     declare it. A change that adds, removes or edits a line of .bazelrc that sets an option
+     selects //..., every test the run can select, and Bazel's test cache then decides what
+     executes: such a line can change what any test runs while no test's data holds the file. A
+     change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -156,6 +158,15 @@ HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The tag of a test no merge group runs (left_out): a pull request runs it on the pull_request
 # route, and the schedule on the full route.
 GROUP_EXCLUDED_TAG = "merge-group-excluded"
+# The variables a pull-request leg gives a test a value of its own, which no merge-group leg gives
+# it: the fuzz and kept-property run counts of ci.yaml's ordinary test step (set on pull_request
+# alone), the registry check's mode (head on a pull request, merged-range in a merge group), and
+# the change base and its registry copy, which .github/scripts/edited-migrations-base.sh chooses
+# by the event (ci-leg.sh's validate_selection exports the three). GITHUB_EVENT_NAME, which GitHub
+# sets and no file of the run can change, is not one. .github/scripts/ci-route.test.sh holds this
+# list to every variable a test step of ci.yaml spells apart on a pull request and a merge group.
+PULL_REQUEST_VALUES = ("LEGION_BASE_SHA", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_RUN_FUZZ_ITERS", "REGISTRY_BASE_SHA",
+                       "REGISTRY_MODE")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
@@ -362,10 +373,15 @@ def left_out(tags, route, job="", event=None):
     return None
 
 
-def group_excluded():
-    """The tests tagged merge-group-excluded, which no merge group runs: on the pull_request route,
-    the one run before main that runs them under the change's own ci.yaml."""
-    return sorted(query_xml(f'attr(tags, "\\b{GROUP_EXCLUDED_TAG}\\b", tests(//...))'))
+def pull_request_only():
+    """The tests whose run under a change's own ci.yaml only a pull request shows before main: those
+    tagged merge-group-excluded, which no merge group runs, and those that read a value a
+    pull-request leg alone gives them (PULL_REQUEST_VALUES) in their own env_inherit or in that of
+    a rule their data reaches (data_reach: a wrapper's inner, a timed service test's service)."""
+    tests = population(None)
+    _, inherited = data_reach(sorted(tests), tests)
+    return sorted(label for label, rule in tests.items()
+                  if GROUP_EXCLUDED_TAG in rule["tags"] or inherited[label] & set(PULL_REQUEST_VALUES))
 
 
 def step_tests(universe):
@@ -655,12 +671,13 @@ def select(args):
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
         if widening and universe is not None:
-            # The merge group runs every other test under the change's own ci.yaml; these it never
-            # runs, so this run is the one before main that runs them under it.
-            unrun = set(group_excluded()) - set(universe)
+            # The merge group runs every other test under the change's own ci.yaml, with the values
+            # a pull request runs it with: these it never runs, or runs with values of its own.
+            unrun = set(pull_request_only()) - set(universe)
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so it also selects the tests "
-                  f"no merge group runs (tagged {GROUP_EXCLUDED_TAG}), {len(unrun)} of them not reached already"
+                  f"whose run under it no merge group shows (tagged {GROUP_EXCLUDED_TAG}, or reading "
+                  f"{', '.join(PULL_REQUEST_VALUES)}), {len(unrun)} of them not reached already"
                   f"{': ' + ', '.join(sorted(unrun)) if unrun else ''}", file=sys.stderr)
             universe = sorted(set(universe) | unrun)
         if universe is not None and bazelrc_options_changed(args.base):
@@ -676,8 +693,8 @@ def select(args):
     if args.route == "pull_request" and changed and not set(tests) - unrun:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
-        # the change, and a green verdict over it would test nothing. The tests no merge group runs,
-        # which a change to what the run executes adds, are no answer of bazel-diff's.
+        # the change, and a green verdict over it would test nothing. The tests whose run only a
+        # pull request shows, which a change to what the run executes adds, are no answer of bazel-diff's.
         names = sorted(changed)
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
