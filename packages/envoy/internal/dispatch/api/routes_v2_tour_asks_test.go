@@ -15,8 +15,6 @@ import (
 
 func init() { addTourSteps("asks", asksTourSteps) }
 
-// asksTourSteps are the route tour's steps of the asks: each route, the
-// states of PUT /api/v2/asks/{id}/state, and the reads with what include= and the filters add.
 func asksTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	askMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}}
@@ -124,6 +122,30 @@ func asksTourSteps() []tourStep {
 				}
 			},
 			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/by-session", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
 		},
 	}
 }

@@ -164,7 +164,7 @@ func writeCensusLens(t *testing.T, database *store.Store, state string, tuples .
 	}
 	defer tx.Rollback(ctx)
 	at := time.Now().UTC()
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindLens, censusLens)
+	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, tx, graphstore.KindLens, censusLens)
 	if err != nil {
 		t.Fatalf("read the lens %s: %v", censusLens, err)
 	}

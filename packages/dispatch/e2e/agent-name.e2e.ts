@@ -67,9 +67,10 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Inbox ask cards: the asker's copy-handles button stays, and the live link sits beside it,
-    // never inside it. The card is the pane's, beside the list from 1280 px (INFRA-575) and in
-    // place of it below (INFRA-5200), so each question is read on the card its row opens.
+    // Inbox ask cards: the asker's control, which opens its popover of copy handles and Reaches,
+    // stays, and the live link sits beside it, never inside it. The card is the pane's, beside
+    // the list from 1280 px and in place of it below, so
+    // each question is read on the card its row opens.
     await page.goto("/");
     for (const [askId, id, name, running] of [
       [seeded.runAsk, runId, runCurrent, true],
@@ -130,7 +131,9 @@ test("the live link opens that agent's conversation, running or not", async ({ b
   }
 });
 
-test("the page reads the agent list once, asks nothing per agent, and shows a rename and a stop without a reload", async ({
+// SLOW(>=2s): the seed's session writes, the Conversation loaded, and two polls moved on the
+// page's clock.
+test("the page reads its agents' states together, asks nothing per agent, and shows a rename and a stop without a reload", async ({
   browser,
 }) => {
   // The open page learns of a rename and then of a stop only from the shell's 15 s registry
@@ -140,14 +143,17 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const registryReads: string[] = [];
+    const statesReads: URL[] = [];
+    const listReads: string[] = [];
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === "/api/v1/agents") {
-        registryReads.push(path);
-      } else if (path.startsWith("/api/v1/agents/")) {
-        perAgentReads.push(path);
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/agents/states") {
+        statesReads.push(url);
+      } else if (url.pathname === "/api/v1/agents") {
+        listReads.push(url.pathname);
+      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+        perAgentReads.push(url.pathname);
       }
     });
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
@@ -158,7 +164,10 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
       "not-running"
     );
     await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    expect(registryReads).toHaveLength(1);
+    await expect
+      .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
+      .toEqual([runId, stopId, untitledId].sort());
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
 
     // The listener renames the running agent, then drops it: the open page follows both. The page
@@ -178,22 +187,25 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
     await page.clock.runFor(1);
     await expect(claim).toHaveAttribute("data-agent-state", "not-running");
     await expect(claim.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
   } finally {
     await alice.close();
   }
 });
 
-// The ask card's provenance line holds the turn, the asker's copy-handles button with the live
-// link beside it, and the time. On a phone the live link's 44 px touch box and "Waiting on you"
-// leave the asker's name a few letters ("Le…") unless the asker gets a line of its own.
+// The ask card's provenance line holds the asker's control, which opens the asker's popover, with
+// the live link beside it, and the time. On a phone the live link's 44 px touch box leaves the
+// asker's name a few letters ("Le…") unless the asker gets a line of its own. The turn is named
+// under the question only where it is not the reader's own, so the reader's own
+// question names none.
 //
 // It stayed on the real stack after a measurement, not by the exclusion rules: moved to the
 // stubbed layer it read `scrollWidth` 144 against `clientWidth` 116 and failed, because the
 // claim is a text measurement and a stubbed page paints before its web fonts have loaded, where
 // the real stack's server round trips give them the time. A row whose claim is a width needs a
 // settled font, and this layer is faster than that.
-test("on a phone the ask card's asker reads its whole name beside Waiting on you and the live link @phone", async ({
+test("on a phone the ask card's asker reads its whole name beside the live link, and names no turn of the reader's own @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -203,7 +215,7 @@ test("on a phone the ask card's asker reads its whole name beside Waiting on you
     await page.goto("/");
     // The card of the row the reader opens: below 1280 px it is read in place of the list.
     const card = await askCard(page, seeded.runAsk);
-    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveText("Waiting on you");
+    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
     await expect(
       card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
     ).toBeVisible();

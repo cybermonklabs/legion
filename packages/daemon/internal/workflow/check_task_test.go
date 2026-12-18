@@ -32,7 +32,7 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	opened := time.Date(2026, 10, 19, 6, 0, 0, 123456000, time.UTC)
 	issue := record.Issue{Key: "LEGION-208", Title: "a production check"}
 	for _, last := range []bool{false, true} {
-		task := checkTask(issue, record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2}, checkTaskLookID, "merge", "merge-43", last, nil, "")
+		task := checkTask(issue, record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2}, checkTaskLookID, "merge", "merge-43", last, nil, "", "")
 		_, value, ok := strings.Cut(task, "check_opened_at `")
 		if !ok {
 			t.Fatal("the task gives no check identity to report")
@@ -115,7 +115,7 @@ func checkTaskFor(cause, detail string, last bool) string {
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 		OpenedAt: checkOpened, Looks: 2}
-	return checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "")
+	return checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "", "")
 }
 
 // The task tells the checking agent what woke this look, and nothing else does: the session may be
@@ -179,7 +179,6 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Besides it, only the look at the check's bound and the retry of a look nobody reported start one.",
-		"the daemon stops this process and keeps this session",
 		"a task naming the summary you gave as what woke it",
 	} {
 		if !strings.Contains(task, want) {
@@ -203,20 +202,19 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 }
 
-// A defect a look finds is routed as the tester's prompt routes it (prompts/go/tester.md) and as
-// skill://legion-worker/references/findings.md says. A fail of the issue's own requirement starts
-// the issue's next change and goes to no controller; a defect outside the issue goes as that
-// reference says, and the task names the reference rather than a route of its own. The task is the
-// text in front of the tester at every look, so a task that sent every such defect to the tester's
-// own controller, or that kept the ask for a decision alone, would overrule the prompt it comes
-// with.
+// A defect a look finds is routed as the tester's role prompt routes it. A fail of the issue's
+// own requirement starts the issue's next change and goes to no controller; a defect outside the
+// issue goes as that prompt says, and the task names the prompt rather than a route of its own.
+// The task is the text in front of the tester at every look, so a task that sent every such defect
+// to the tester's own controller, or that kept the ask for a decision alone, would overrule the
+// prompt it comes with.
 func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
-			"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.",
+			"A defect outside this issue goes as your role prompt says for a defect outside the change.",
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
@@ -225,6 +223,33 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		}
 		for _, retired := range []string{"the controller topic your Legion addressing line names",
 			"the controller's role token from your Legion addressing line", "only a defect that needs a decision"} {
+			if strings.Contains(task, retired) {
+				t.Errorf("the check task (last %t) still says %q", last, retired)
+			}
+		}
+	}
+}
+
+// Dispatch reads a failed live result at the merge commit as not known only for a production or
+// graph check. It reads any other check as a code check, which a result at the merge's branch
+// decides, so the same fail there reads as a real fail of the change. So every look's task limits
+// that fail to a production or graph check. For any other check, missing deploy evidence is no
+// result, and the look records only what it observed: such a check may need no production at all.
+func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *testing.T) {
+	t.Parallel()
+	for _, last := range []bool{false, true} {
+		task := checkTaskFor(wakeMerge, "merge-43", last)
+		for _, want := range []string{
+			"Record missing deploy evidence as a failed live result only for a production or graph check.",
+			"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed.",
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result.",
+		} {
+			if !strings.Contains(task, want) {
+				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
+			}
+		}
+		for _, retired := range []string{"A failed live result for missing deploy evidence reads not known.",
+			"Keep a failed live result for missing deploy evidence"} {
 			if strings.Contains(task, retired) {
 				t.Errorf("the check task (last %t) still says %q", last, retired)
 			}
@@ -270,7 +295,7 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 			checks: []dispatch.CheckBlock{after, branch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checks, unread := lookChecksOf(tc.read)
+			checks, unread, _ := lookChecksOf(tc.read)
 			if unread != tc.unread || !reflect.DeepEqual(checks, tc.checks) {
 				t.Fatalf("the look's checks of %s = %+v, unread %q; want %+v, unread %q", tc.name, checks, unread, tc.checks, tc.unread)
 			}
@@ -293,14 +318,14 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 2}
 	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
 	for _, last := range []bool{false, true} {
-		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "")
+		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "", "")
 		if !strings.Contains(empty, checkTaskNamesNoCheck) {
 			t.Fatalf("the task (last %t) of a decoded read that names no check a look runs = %q, want it to say %q", last, empty, checkTaskNamesNoCheck)
 		}
 		if strings.Contains(empty, "each check above") {
 			t.Errorf("the task (last %t) of a decoded read that names no check a look runs = %q, want no reference to checks above when none are listed", last, empty)
 		}
-		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "")
+		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "", "")
 		if strings.Contains(listed, checkTaskNamesNoCheck) {
 			t.Fatalf("the task (last %t) with a check = %q, want no word that the document names no check", last, listed)
 		}
@@ -311,7 +336,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			}
 		}
 		for _, unread := range []string{"no read of the checks", "the read failed: 502 BAD_GATEWAY", "the read's answer does not decode"} {
-			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread)
+			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread, "")
 			if strings.Contains(task, "names no check for this look to run") {
 				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want no word that the document names no check", last, unread, task)
 			}
@@ -329,7 +354,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			line := lines[at]
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
 				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
-				"Record a production or graph check's result at the commit of the build the live system runs, which holds merge commit merge-43.",
+				"Record a production or graph check's result at the commit dispatch results names as its program's deploy, which must hold merge commit merge-43.",
 				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {
 					t.Fatalf("the task's line of a read that is not usable (last %t) = %q, want it to say %q", last, line, want)

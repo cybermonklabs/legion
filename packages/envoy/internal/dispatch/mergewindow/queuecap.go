@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -44,10 +45,13 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap. It is the one place a cap enters a snapshot, so the
-// evaluator's pass and the tail removal's command read the setting alike.
+// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
-	s.QueueCap = caps[s.Repo]
+	s.QueueCap = 0
+	if slices.Contains(s.RequiredChecks, CheckRunName) {
+		s.QueueCap = caps[s.Repo]
+	}
 	return s
 }
 
@@ -108,23 +112,23 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 }
 
 // onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
-// waits for a read of its queue place (queuePlaceUnread), and the recorded queue does not name it, as
+// waits for a read of its queue place (QueuePlaceUnread), and the recorded queue does not name it, as
 // after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
 // would stand on a pull request GitHub may already hold in its queue. One the record names is
 // keptAsRecorded.
 func (w *window) onItsWayIn(i int) bool {
-	return !w.queued(i) && queuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
+	return !w.queued(i) && QueuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
 }
 
 // keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
-// names whose queue move waits for a read (queuePlaceUnread): a dequeue or an ejection, a late delivery
+// names whose queue move waits for a read (QueuePlaceUnread): a dequeue or an ejection, a late delivery
 // of an enqueue the read already found, or a re-enqueue after a push; a run is published at its
 // head (Snapshot.Published); and the queue record and GitHub's facts are read. Its head keeps that
 // run (kept) where the head's own verdict is one the cap alone decides.
 func (w *window) keptAsRecorded(i int) bool {
 	p := w.prs[i]
 	return w.s.QueueCap > 0 && w.s.QueueUnread == "" && w.s.Unread == "" && !w.queued(i) &&
-		queuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
+		QueuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
 }
 
 // kept is whether head h keeps the run published there until the queue read answers: a subject
@@ -182,12 +186,14 @@ func headKind(h headJudgement) VerdictKind {
 // the same pass: where that layer is freed, it was freed earlier in the pass and took its own
 // place; where it cannot be, the layer above waits for that layer, not for the cap (WaitsForLayer),
 // even behind the head that found too few, and while the line still runs it holds no place and
-// stops no one. A wait for the cap counts above it (CapWait.Above) each pull request that waits for
-// the cap before it, and each layer that waits for layers below it that each wait for the cap or
-// are so counted, since that layer takes a place right after them; a layer that waits for a layer
-// below it that cannot be freed in this pass, or that is Not judged, takes no next place and is not
-// counted. With a cap and the queue not read, the queue's length is not known, and every head
-// is Not judged, naming the queue.
+// stops no one. Each wait for the cap names the queue's length and cap, the places taken first
+// and the pull requests that take them, the places given to heads above it in this pass, and the
+// places its head needs. A wait for the cap counts above it (CapWait.Above) each pull request that
+// waits for the cap before it, and each layer that waits for layers below it that each wait for
+// the cap or are so counted, since that layer takes a place right after them; a layer that waits
+// for a layer below it that cannot be freed in this pass, or that is Not judged, takes no next
+// place and is not counted. With a cap and the queue not read, the queue's length is not known,
+// and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -196,7 +202,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
 	// whose own verdict is not Free is charged a place and is not settled.
 	freed := map[int]bool{}
-	taken := 0
+	var taken []int
 	for k, h := range heads {
 		if w.kept(h) {
 			heads[k].kept = true
@@ -205,7 +211,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 				case w.keptAsRecorded(i):
 					freed[i] = true
 				case w.onItsWayIn(i) || h.judged[m].kind == Free:
-					taken++
+					taken = append(taken, w.prs[i].Number)
 					freed[i] = true
 				}
 			}
@@ -220,7 +226,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
 				continue
 			}
-			taken++
+			taken = append(taken, w.prs[i].Number)
 			if h.judged[m].kind == Free {
 				freed[i] = true
 				moving = i
@@ -243,14 +249,15 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.judged[m].kind != Free {
 				continue
 			}
-			taken++
+			taken = append(taken, w.prs[i].Number)
 			freed[i] = true
 			admissions = append(admissions, w.admission(i, h.head, kind,
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
 	length, limit := len(w.s.Queue), w.s.QueueCap
-	free := limit - length - taken
+	initialFree := limit - length - len(taken)
+	free := initialFree
 	switch {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
@@ -308,7 +315,10 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
-			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above})
+			waiting = w.wait(waiting, heads[c.head], c, CapWait{
+				Length: length, Cap: limit, Above: above, Taken: taken,
+				Given: initialFree - free, Needed: len(c.subjects),
+			})
 		}
 		above += len(c.subjects)
 		for _, i := range c.subjects {
@@ -446,13 +456,19 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 // readyBefore is whether candidate a became ready before b: a recorded time before one not
 // recorded, an earlier time before a later one, and at one time the lower number.
 func readyBefore(a, b capCandidate) bool {
+	return CompareAdmissionReadiness(Admission{Since: a.since, Number: a.number}, Admission{Since: b.since, Number: b.number}) < 0
+}
+
+// CompareAdmissionReadiness orders admissions by earliest recorded readiness, then number.
+// A recorded time precedes one that is not recorded.
+func CompareAdmissionReadiness(a, b Admission) int {
 	switch {
-	case a.since.Equal(b.since):
-		return a.number < b.number
-	case a.since.IsZero():
-		return false
-	case b.since.IsZero():
-		return true
+	case a.Since.Equal(b.Since):
+		return cmp.Compare(a.Number, b.Number)
+	case a.Since.IsZero():
+		return 1
+	case b.Since.IsZero():
+		return -1
 	}
-	return a.since.Before(b.since)
+	return a.Since.Compare(b.Since)
 }

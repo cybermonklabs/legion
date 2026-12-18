@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { AnchoredBlockHost } from "@legion/proof-editor";
+import { type AnchoredBlockHost, AnchoredBlockView } from "@legion/proof-editor";
 import {
   type EditorView,
   type NodeView,
@@ -117,4 +117,37 @@ test("the anchored block's node view draws the block and a slot a thread portals
 
   anchored.destroy?.();
   expect(hosts.at(-1)).toBeUndefined();
+});
+
+test("attributes on a wrapper strictly between an anchored block's root and content hole are not ignored", () => {
+  const nestedSchema = new Schema({
+    nodes: {
+      doc: { content: "block+" },
+      paragraph: {
+        attrs: { blockId: { default: null } },
+        content: "inline*",
+        group: "block",
+        toDOM: (node) => ["div", { "data-block-id": node.attrs.blockId }, ["p", 0]],
+      },
+      text: { group: "inline" },
+    },
+  });
+  const view = new AnchoredBlockView(
+    nestedSchema.node("paragraph", { blockId: "b-2" }, [nestedSchema.text("Words.")]),
+    document,
+    "b-2",
+    new Map<number, AnchoredBlockHost>(),
+    () => {}
+  );
+  const wrapper = view.dom.firstElementChild;
+  const content = view.contentDOM;
+  if (wrapper === null || content === undefined) {
+    throw new Error("the anchored view has no wrapper or content hole");
+  }
+  expect(wrapper).not.toBe(view.dom);
+  expect(wrapper).not.toBe(content);
+  expect(view.dom.contains(wrapper)).toBe(true);
+  expect(wrapper.contains(content)).toBe(true);
+  expect(view.ignoreMutation({ target: wrapper, type: "attributes" } as never)).toBe(false);
+  view.destroy();
 });

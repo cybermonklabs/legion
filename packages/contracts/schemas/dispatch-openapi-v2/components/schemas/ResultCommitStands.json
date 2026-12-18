@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "enum": [
+        "at_basis",
+        "other_commit",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "basis": {
+      "$ref": "#/components/schemas/CheckBasis"
+    },
+    "reason": {
+      "enum": [
+        "repository_unreadable",
+        "read_failed"
+      ],
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "answer"
+  ],
+  "type": "object"
+}

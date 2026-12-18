@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -111,8 +113,8 @@ func recordCorrectionRoot(t *testing.T, pool *store.Pool, records record.Store, 
 	root := record.Issue{Key: key, Tree: key, Project: correctionProject, Title: title, Phase: phase.Implementing,
 		Generation: correctionGeneration, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, root, phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: slot, AdmittedAt: correctionMoment}); err != nil {
@@ -167,7 +169,7 @@ func (r *correctionRig) follow(seq int64, resolved string) {
 	r.t.Helper()
 	fact := r.prepared(intake.ListedIssue(dispatch.IssueSummary{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A",
 		HandedOver: true, LastSeq: seq, ResolvedRepo: resolved}))
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -542,7 +544,7 @@ func TestRepositoryCorrectionReadsTheDefaultBranchForARecordedIssueTheBootsListi
 		HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/tools"}}
 	w.dispatch.(*repositoryDispatch).listed = listing
 	follows := w.followRequested.Load()
-	if _, err := w.reconcileListing(ctx, listing, nil, true); err != nil {
+	if _, _, err := w.reconcileListing(ctx, listing, nil, true, nil); err != nil {
 		t.Fatalf("the boot's listing that moves %s to acme/tools: %v", correctionKey, err)
 	}
 	r.uncorrected()
@@ -593,7 +595,8 @@ func correctionConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: correctionProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
+		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "correctionConsumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "correctionConsumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

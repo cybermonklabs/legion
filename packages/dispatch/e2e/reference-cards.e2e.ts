@@ -25,6 +25,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { settledState } from "./settled";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -246,11 +247,7 @@ for (const form of FORMS) {
         },
         missing === undefined
           ? undefined
-          : () =>
-              page.waitForResponse(
-                (response) =>
-                  new URL(response.url()).pathname === missing && response.status() === 404
-              )
+          : () => readAnswered(page, (read) => read.pathname === missing, 404)
       );
     } finally {
       await context.close();

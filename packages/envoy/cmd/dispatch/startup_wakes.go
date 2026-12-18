@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -39,12 +41,14 @@ func (startup *startupState) configureWakes() {
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	var gitHubAuthorityWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
+	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -68,6 +72,7 @@ func (startup *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
@@ -76,6 +81,14 @@ func (startup *startupState) configureWakes() {
 		// The evaluator wakes on writes of window facts and on events, which carry priority,
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+	}
+	// The merge-group cancel's worker wakes on each event the delivery intake records, or opens
+	// again, for it (mergecancel.Channel), and at each due time its passes return; registered only
+	// where DISPATCH_MERGE_GROUP_CANCELS names an entry and the App's key is present, the one case
+	// the worker runs.
+	var mergeGroupCancelWake <-chan struct{}
+	if len(startup.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
+		mergeGroupCancelWake = listenerHub.Wake(mergecancel.Channel)
 	}
 	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
 	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
@@ -92,9 +105,11 @@ func (startup *startupState) configureWakes() {
 		settings:             settingsWake,
 		legionSettings:       legionSettingsWake,
 		gitHubReads:          gitHubReadsWake,
+		gitHubAuthority:      gitHubAuthorityWake,
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
 		events:               eventsWake,
+		checkStates:          checkStatesWake,
 		factsEvents:          factsEventsWake,
 		factsState:           factsStateWake,
 		factsChanges:         factsChangesWake,
@@ -102,6 +117,7 @@ func (startup *startupState) configureWakes() {
 		schema:               schemaWake,
 		windowRefresh:        windowRefreshWake,
 		mergeWindow:          mergeWindowWakes,
+		mergeGroupCancel:     mergeGroupCancelWake,
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,

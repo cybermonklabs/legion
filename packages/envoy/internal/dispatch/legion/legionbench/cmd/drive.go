@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -231,10 +232,8 @@ func drive(args []string) error {
 		})
 	}
 	events := appendEvents(ctx, r, o, token, order, total, windowStart)
-	select {
-	case <-ctx.Done():
-	case <-time.After(o.grace):
-	}
+	// A context that ends during the grace ends it early; the watch stops either way.
+	_ = clock.Real().Sleep(ctx, o.grace)
 	stopWatch()
 	watcher.Wait()
 	windowEnd := time.Now()
@@ -550,10 +549,8 @@ func appendEvents(ctx context.Context, r *report, o driveOptions, token string, 
 	interval := time.Duration(float64(time.Second) / o.rate)
 	var events []appended
 	for index := range total {
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, time.Until(start.Add(time.Duration(index)*interval))) != nil {
 			return events
-		case <-time.After(time.Until(start.Add(time.Duration(index) * interval))):
 		}
 		target := order[index%len(order)]
 		role := phaseRoles[target.Phase]

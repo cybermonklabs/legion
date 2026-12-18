@@ -1,0 +1,14 @@
+# The module scripts/red-at-base.test.sh builds (Gazelle leaves it alone: //:BUILD.bazel excludes
+# it), as that harness's data.
+filegroup(
+    name = "srcs",
+    srcs = glob(["**/*.go"]) + ["go.mod"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
