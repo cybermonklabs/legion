@@ -47,6 +47,38 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 
 - `docs/`: the listener's design (`docs/architecture.md`), the operating constraints (`docs/constraints.md`) and the guide of `spec-check state` (`docs/spec-check-state.md`).
 
+## Signed GitHub authority events
+
+With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/github` before it normalizes a delivery.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+
+The listener also publishes these repository-less events:
+
+| Event and action | Subject |
+| --- | --- |
+| `installation.deleted` and `installation.suspend` | `notifications.github.unknown.unknown.installation` |
+| `installation_repositories.removed` | `notifications.github.unknown.unknown.installation_repositories` |
+| `github_app_authorization.revoked` | `notifications.github.unknown.unknown.github_app_authorization` |
+
+Installation payloads carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
+The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
+A suspension with no listed repositories changes no repository authority.
+Authorization payloads carry the sender's numeric `github_user_id`.
+Each envelope keeps the existing GitHub delivery id and deduplication key.
+Unknown delivery fields remain readable, and unsupported actions publish nothing.
+
+Dispatch applies these events through its existing JetStream intake.
+The transaction records delivery deduplication and ends authority before acknowledgement.
+A failed transaction is retried, not acknowledged.
+The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
+No new table or migration is required.
+The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
+The browser event is `github_repository.invalidated`.
+
+
 ## Development
 
 Run the Go commands from `packages/envoy`:
@@ -69,10 +101,10 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
 Without them most of those tests skip, and `go test` still prints `ok`.
-`scripts/dev-postgres.sh` starts a pgvector Postgres and prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any skip.
+`scripts/dev-postgres.sh` starts a pgvector Postgres and prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
-The `ci-job-*.yaml` files in `.github/workflows/` at the repository root show how CI runs each.
+The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -93,7 +125,8 @@ Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test r
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most `maxQuestions` questions or pairs, and
 the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
@@ -145,7 +178,7 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 
@@ -153,7 +186,7 @@ The release's first push creates the GHCR package `envoy-merge-window` private, 
 
 The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outside person's agents reach Envoy through.
 The header of `cmd/listener/project_scope.go` holds its rules and names the function that holds each one.
-`cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address.
+`cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
 `readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
 `proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.
 `cmd/listener/relay_socket.go` holds the relay socket's protocol and limits.
@@ -166,7 +199,7 @@ The deployment constraints and address-limit caveat below remain outside those c
   Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
 
 - An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
-  A coarser prefix or a ceiling shared by buckets would bound that exposure (`edgeCallerAddress`, `cmd/listener/edge_forwarded.go`).
+  A coarser prefix or a ceiling shared by buckets would bound that exposure (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
 
 ## The listener's conditional role claim
 
@@ -177,7 +210,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 `scripts/e2e-local.sh` runs the listener end to end against a NATS server of this checkout's own build, with no container runtime.
 `scripts/README.md`, "e2e-local.sh", says what it checks and the evidence it leaves in `out/e2e/`.
-CI runs it as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs it as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
 ## Contract source of truth
 

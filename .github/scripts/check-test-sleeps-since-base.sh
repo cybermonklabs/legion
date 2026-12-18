@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Refuses new time.Sleep uses in in-scope Envoy test files and test files neither tag set loads.
-# BASE must be the commit this run lands onto; unreadable history must not narrow the diff.
+# Its Bazel target, //.github/scripts:check_test_sleeps (families/tree_checks.bzl), runs it in a
+# test leg of ci.yaml through with-legion-base.sh, which sets BASE to the run's change base: on a
+# pull request the first parent of its merge commit, on a merge group main's commit under the
+# group, on a dispatch its migration base or its merge base with main. A run with no base fails
+# here, so missing history never narrows the diff.
 # The shared testsleep analyzer's widening change removes matching coverage here in that change.
+#
+# Run in the checkout: BASE=<commit> .github/scripts/check-test-sleeps-since-base.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -106,51 +112,34 @@ for package in "${infra_packages[@]}"; do
     refuse "packages/envoy/infra/$package, which infra_packages lists, holds no tracked Go file at HEAD: list the package at its new path in the change that moves or deletes it"
 done
 
-[ -n "${BASE:-}" ] || refuse "BASE is empty: on a merge group lint's step \"Find main's commit under this merge group\" found no commit, and on a dispatch the changes job found none, so the change has no commit to be compared with"
+[ -n "${BASE:-}" ] || refuse "BASE is empty: the run has no change base (with-legion-base.sh found CI_COMPARISON_KIND=none), so the change has no commit to be compared with"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || refuse "BASE is '$BASE', not the 40-hex id of a commit"
-[ -n "${RUNNER_TEMP:-}" ] || refuse "RUNNER_TEMP is empty: the script keeps golangci-lint and the hooked nats-server there"
 
+# The leg's history step leaves HEAD's and main's whole history in the checkout, and
+# with-legion-base.sh has checked it holds BASE, so nothing is fetched here.
 head=$(git rev-parse HEAD)
-if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags --filter=blob:none origin "$BASE" ||
-    refuse "BASE $BASE is no commit the checkout holds, and git fetch of it from origin failed"
-fi
-depth=""
-while :; do
-  if git merge-base --is-ancestor "$BASE" "$head"; then break; else ancestor=$?; fi
-  [ "$ancestor" = 1 ] ||
-    refuse "git merge-base --is-ancestor $BASE $head exited $ancestor, so whether BASE is under HEAD is unknown"
-  [ "$(git rev-parse --is-shallow-repository)" = true ] ||
-    refuse "BASE $BASE is not an ancestor of HEAD $head, whose whole history the checkout holds"
-  case $depth in
-    "") depth=64 ;;
-    4096) refuse "BASE $BASE is not an ancestor of HEAD $head within depth $depth, the deepest this script fetches" ;;
-    *) depth=$((depth * 4)) ;;
-  esac
-  "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$head" ||
-    refuse "git fetch of HEAD $head to depth $depth from origin failed, so the checkout cannot show BASE $BASE under it"
-done
-echo "check-test-sleeps-since-base.sh: base $BASE, an ancestor of HEAD $head${depth:+ once HEAD was fetched to depth $depth}"
+if git merge-base --is-ancestor "$BASE" "$head"; then ancestor=0; else ancestor=$?; fi
+case $ancestor in
+  0) ;;
+  1) refuse "BASE $BASE is not an ancestor of HEAD $head" ;;
+  *) refuse "git merge-base --is-ancestor $BASE $head exited $ancestor, so whether BASE is under HEAD is unknown" ;;
+esac
+echo "check-test-sleeps-since-base.sh: base $BASE, an ancestor of HEAD $head"
 
-scratch=$(mktemp -d "$RUNNER_TEMP/test-sleeps-XXXXXX")
-golangci_staging=""
-trap 'rm -rf "$scratch" ${golangci_staging:+"$golangci_staging"}' EXIT
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
 
-# Keep the install path and toolchain identical to the boundary step's.
+# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint, as
+# dispatch-boundary.sh builds it, whose go.mod and go.sum hold its version and its modules; the
+# check refuses that module where its release is not GolangciVersion.
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || refuse "this script reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of tools/quality/internal/tools/golangci.go, and found none"
-quality_cache="$RUNNER_TEMP/quality-cache"
-mkdir -p "$quality_cache"
-golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
-go_version=$(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go env GOVERSION) || true
-[ -n "$go_version" ] || refuse "go env GOVERSION printed nothing"
-golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-if [ ! -x "$golangci_dir/golangci-lint" ]; then
-  (cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
-  rm -rf "$golangci_dir"
-  mv "$golangci_staging" "$golangci_dir"
-fi
-golangci="$golangci_dir/golangci-lint"
+pinned_module=tools/pinned/golangci-lint
+pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
+[ "$pinned" = "$version" ] || refuse "$pinned_module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"
+golangci="$scratch/golangci-lint"
+GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci" github.com/golangci/golangci-lint/v2/cmd/golangci-lint ||
+  refuse "go build of golangci-lint from $pinned_module failed"
 
 # A package such as hooktest/skiponly has no Go file without odatrace. Giving it to golangci-lint
 # under natslive would fail before analysis; the unread-file check requires another pass to load it.

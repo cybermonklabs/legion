@@ -913,8 +913,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -1697,7 +1697,11 @@ type streamUpdate struct {
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
 // sent while the stream's group elects a leader can draw no answer, and a read sent then can be
 // lost too, so a read sent once could leave a raise that landed reported as one that failed. The
-// lines of those reads sent again go to logger.
+// lines of those reads sent again go to logger. After an update lost with its connection
+// (ErrRequestLostWithConnection) the read waits first for that connection to be back, at most
+// RequestTimeout and no longer than ctx (awaitReconnect), as sentAgain waits before it sends
+// again: the update may have landed, and a read made while nats.go reconnects is refused at once
+// (ErrReconnecting), which would end the step on it.
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
@@ -1717,7 +1721,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case !unanswered(err):
 			return result, err
 		}
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		// An update lost with its connection is read back once that connection is back.
+		limit := readLimitOf(ctx)
+		awaitReconnect(ctx, limit.clock, err)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil

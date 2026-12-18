@@ -218,11 +218,11 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 // is sent again while it draws no answer (testnats.AwaitReply): its read of the consumer, the
 // delete and AddConsumer, whose read of the consumer before its create (nats.go v1.55.0
 // jsm.go:447-471) can draw no answer from any member. The consumer's leader answers the delete
-// once it has applied the removal, and the meta leader can apply it later. Until then the meta
-// leader holds the assignment: it leaves the read unanswered while its copy of the group names a
-// leader or JetStream has run less than 10 s, and answers 10008, which AwaitReply sends again too,
-// after (isGroupLeaderless); the other members hold no assignment to answer for (nats-server
-// v2.15.1 jsConsumerInfoRequest).
+// once it has applied the removal, and the meta leader can apply it later; until then the meta
+// leader holds the assignment, and it leaves the read unanswered while its copy still names the
+// deleted leader, and answers the 503 of error code 10008, which AwaitReply sends again too, once
+// that copy knows no leader and its JetStream has run 10 s; the other members hold no assignment
+// to answer for (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
 //
 // A retry's not-found answer can mean only an in-flight tombstone, before the removal is
 // committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
@@ -264,6 +264,14 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
+	// The new consumer's first leader answers the create, and a member can still lag behind the
+	// meta log then, holding the deleted consumer's assignment; once its copy of the deleted group
+	// knows no leader and its JetStream has run 10 s, it answers every read of the consumer at once
+	// with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
+	// isGroupLeaderless). The row reads the consumer next, through check or reconcile, so the
+	// remake ends once every member has applied the meta group's log (AwaitMetaApplied), as
+	// docs/testing/a-request-after-a-delete-on-a-cluster.md has a request after a delete wait.
+	h.cluster.AwaitMetaApplied(t)
 }
 
 // writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or
@@ -336,6 +344,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)
@@ -1502,7 +1511,7 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 }
 
 // In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the four stores and no consumer, and returns exactly the four; Check then owes
+// empty hub makes the five stores and no consumer, and returns exactly the five; Check then owes
 // the durable to Dispatch on one line and counts no difference.
 func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
@@ -1516,9 +1525,10 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the four stores %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores %v", changes, want)
 	}
 	h.settle(t, withoutConsumers(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
