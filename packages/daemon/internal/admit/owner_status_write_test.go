@@ -840,8 +840,8 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 
 // A person's done on a merged child that waits in verifying closes it before its checks close it,
 // with its production check open (workflow's personClosedPast, then its leave). The owner's icebox
-// on it gets what a person's icebox on the same record gets: the other claims of the child are
-// suspended, while the checking role's claim and the pod stay and the check runs on, since a park
+// on it gets what a person's icebox on the same record gets: the sessions of the child's other
+// claims end, while the checking role's claim and the pod stay and the check runs on, since a park
 // of a merged closed child keeps a running check (workflow's leave).
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
@@ -879,8 +879,9 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
-	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "end_session"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
-		t.Fatalf("the rows a person's icebox on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
+	ended := rolesOf(rowsFor(added, ownerChild), "end_session")
+	if len(ended) == 0 || slices.Contains(ended, claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
+		t.Fatalf("the rows a person's icebox on %s added = %#v, want the sessions of its other roles ended while the tester's claim and the pod stay for the running check: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's icebox on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
