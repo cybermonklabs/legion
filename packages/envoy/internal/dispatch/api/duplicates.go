@@ -615,9 +615,9 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	// The drain writes, so it runs before the read's transaction holds the request's connection,
-	// and outside the request's commit step: no part of the create is written by it.
-	if err := s.drainSearchItemsBeforeSearch(store.WithoutBeforeCommit(ctx)); err != nil {
+	// The drain writes, so it runs before the read's transaction holds the request's connection;
+	// it runs as the worker it stands in for, so no part of the create is written by it.
+	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
 		return nil, err
 	}
 	tx, err := s.begin(ctx)

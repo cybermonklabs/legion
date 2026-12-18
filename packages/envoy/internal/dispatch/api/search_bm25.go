@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The keyword half of a search of the present ranks by BM25: bm25 indexes over search_items, every
@@ -1209,18 +1210,40 @@ const searchItemsFillGoneLine = "dispatch: search refused: the search items fill
 // drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes
 // back short, where the server's process runs no search items worker
 // (Deps.SearchItemsWorkerRuns false, every server a test builds), so that search reads every
-// write committed before it.
+// write committed before it. It stands in for the worker, which runs outside every request, so
+// its batches run on a context that ends with ctx and carries none of ctx's values
+// (searchItemsWorkerContext): they are the worker's transactions, not the request's, and take
+// none of the request's steps or marks, such as the step that marks its key committed.
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
+	worker, stop := searchItemsWorkerContext(ctx)
+	defer stop()
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx)
+		taken, err := s.deps.Store.DrainSearchItemsQueue(worker)
 		if err != nil {
+			if ended := ctx.Err(); ended != nil {
+				// The batch was cut off because ctx ended: answer ctx's own error, as a batch run on
+				// ctx would, so a caller can tell a deadline from a cancellation.
+				return fmt.Errorf("%w: %v", ended, err)
+			}
 			return err
 		}
 		if taken < store.SearchItemsQueueBatch {
 			return nil
 		}
+	}
+}
+
+// searchItemsWorkerContext is a context that ends when ctx does and holds none of its values,
+// tracked by the pool as a background entry point's is (poolguard.WithTransactionTracking). It
+// takes ctx's end, not its deadline: a test's deadline can be a fake clock's. stop releases it.
+func searchItemsWorkerContext(ctx context.Context) (worker context.Context, stop context.CancelFunc) {
+	worker, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
+	unlink := context.AfterFunc(ctx, cancel)
+	return worker, func() {
+		unlink()
+		cancel()
 	}
 }

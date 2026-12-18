@@ -613,9 +613,9 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		// Where no search items worker runs, the queue is drained first, outside the request's
-		// commit step, so the pick and both stages read every write committed before the check.
-		pick.err = s.drainSearchItemsBeforeSearch(store.WithoutBeforeCommit(keywordCtx))
+		// Where no search items worker runs, the queue is drained first, as the worker would, so
+		// the pick and both stages read every write committed before the check.
+		pick.err = s.drainSearchItemsBeforeSearch(keywordCtx)
 		if pick.err == nil {
 			pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion,
 				model.Actor{}, viewer, dropUnheldTerms)
