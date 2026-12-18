@@ -63,15 +63,11 @@ func TestACheckOfTheWholeHistoryHoldsNoReadiness(t *testing.T) {
 		return run.runner.Run(ctx, command)
 	})
 	c := start(t, testOptions(t, run))
-	select {
-	case <-started:
-	case <-time.After(testTimeout):
-		t.Fatalf("the cache never checked its whole history; it logged %q", c.log.all())
-	}
+	testwait.Receive(t, "the cache's check of its whole history", started)
 	c.ready(t)
 	vouched := func() string {
 		response := c.get(t, "/tar", c.bearer(t))
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("/tar answered %s", response.Status)
 		}
@@ -84,9 +80,7 @@ func TestACheckOfTheWholeHistoryHoldsNoReadiness(t *testing.T) {
 		t.Fatalf("/tar vouched for %s while the check of the history ran", got)
 	}
 	close(release)
-	if !testwait.Holds(testTimeout, testwait.Poll, func() bool { return checkedLine(c.log.all(), c.dir(), "the whole history") }) {
-		t.Fatalf("the check never ended; the cache logged %q", c.log.all())
-	}
+	testwait.Eventually(t, "the cache's check of its whole history to end", func() bool { return checkedLine(c.log.all(), c.dir(), "the whole history") })
 	if got := vouched(); got == "" {
 		t.Errorf("/tar vouched for no history once the check ended")
 	}
@@ -108,12 +102,11 @@ func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error)
 	return report, pod.ran("fsck"), err
 }
 
-// checkedLine is the line the cache logs for a check of its history that succeeded, how naming
-// whether it checked the whole history or only what is new since the history it checked before.
+// checkedLine is whether lines hold the line the cache logs for a check of its history that
+// succeeded, how naming whether it checked the whole history or only what is new since the history
+// it checked before.
 func checkedLine(lines []string, dir, how string) bool {
-	return slices.ContainsFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "checked the history of "+dir+" whole ("+how)
-	})
+	return logged(lines, "checked the history of "+dir+" whole ("+how)
 }
 
 // The cache checks its clone's history once for each snapshot it serves, the whole of it after a
@@ -166,12 +159,22 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 		t.Fatalf("the due refresh ran %d repacks and git fsck %d more times, want a repack and the whole history checked once", run.repacks(), run.ran("fsck")-fscks)
 	}
 	third := c.verified.Load()
+	if third == nil {
+		t.Fatalf("the due refresh recorded no checked history; it logged %q", log.all())
+	}
 	if report, checks, err := fill(t, remote, server.URL); err != nil || report.VouchedHistory != third.Digest || checks != 0 {
 		t.Fatalf("the fill after the repack reported %q, ran git fsck %d times, failed %v; want the vouched %s and no fsck", report.VouchedHistory, checks, err, third.Digest)
 	}
 
+	left := filepath.Join(opts.Root, historyCheckPrefix+"killed")
+	if err := os.MkdirAll(filepath.Join(left, "repo.git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	restarted := cacheOn(t, opts)
 	restarted.loadVerified()
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the check a killed process left at %s is still there (%v)", left, err)
+	}
 	restarted.lock.Lock()
 	restarted.narrowed = true
 	restarted.lock.Unlock()
@@ -183,7 +186,7 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 }
 
 // A clone whose history is not whole is vouched for by no /tar, so an issue pod's fill checks it and
-// fails, as it did before the cache checked anything.
+// fails.
 func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	remote := newRemote(t)
 	advance(t, remote, "a second commit")
@@ -207,9 +210,7 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	if got := c.verified.Load(); got != nil {
 		t.Fatalf("the cache kept the checked history %+v of a clone that lost a blob", got)
 	}
-	if !slices.ContainsFunc(log.all(), func(line string) bool {
-		return strings.HasPrefix(line, "the history of "+c.dir+" is not checked whole, so /tar vouches for none: ")
-	}) {
+	if !logged(log.all(), "the history of "+c.dir+" is not checked whole, so /tar vouches for none: ") {
 		t.Errorf("the cache logged %q, want the failed check", log.all())
 	}
 	if _, err := os.Stat(filepath.Join(opts.Root, verifiedHistoryFile)); !os.IsNotExist(err) {
@@ -228,9 +229,9 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	}
 }
 
-// What a fetch added is checked before /tar vouches for it: a new ref whose history reaches an
-// object the clone lacks fails the check from the history checked before, then the whole check, and
-// the cache vouches for nothing.
+// What a fetch added is checked before /tar vouches for it: a new pack whose commit reaches a blob
+// the clone lacks fails the check from the history checked before, then the whole check, and the
+// cache vouches for nothing.
 func TestTheCacheChecksWhatAFetchAddedBeforeItVouches(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -251,6 +252,7 @@ func TestTheCacheChecksWhatAFetchAddedBeforeItVouches(t *testing.T) {
 	head := git(t, c.dir, "--git-dir="+c.dir, "rev-parse", "refs/heads/main")
 	commit := git(t, c.dir, "--git-dir="+c.dir, "commit-tree", tree, "-p", head, "-m", "a fetch that lost a blob")
 	git(t, c.dir, "--git-dir="+c.dir, "update-ref", "refs/heads/main", commit)
+	gitWithInput(t, c.dir, commit+"\n"+tree+"\n", "pack-objects", "--quiet", filepath.Join(c.dir, "objects", "pack", "pack"))
 	revLists, fscks := run.ran("rev-list"), run.ran("fsck")
 	c.verifyHistory(ctx)
 
@@ -262,6 +264,179 @@ func TestTheCacheChecksWhatAFetchAddedBeforeItVouches(t *testing.T) {
 	}
 	if !logged(log.all(), "the check of the history of "+c.dir+" since the one checked before failed, so it is checked whole: ") {
 		t.Errorf("the cache logged %q, want the failed check from the history checked before", log.all())
+	}
+}
+
+// The cache vouches only for what /tar streams: a history that is whole in its clone only through a
+// loose object, through a ref /tar leaves out, or through a pack of a checked pack's name and other
+// bytes is checked in a repository of the streamed files, found not whole, and vouched for by no
+// /tar, so an issue pod's fill checks it and refuses it.
+func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(t *testing.T, dir string)
+	}{
+		{"a commit main names that the clone holds loose", func(t *testing.T, dir string) {
+			head := git(t, dir, "--git-dir="+dir, "rev-parse", "refs/heads/main")
+			commit := git(t, dir, "--git-dir="+dir, "commit-tree", head+"^{tree}", "-p", head, "-m", "loose")
+			git(t, dir, "--git-dir="+dir, "update-ref", "refs/heads/main", commit)
+		}},
+		{"a ref /tar leaves out that shadows a packed ref of a missing commit", func(t *testing.T, dir string) {
+			head := git(t, dir, "--git-dir="+dir, "rev-parse", "refs/heads/main")
+			git(t, dir, "--git-dir="+dir, "update-ref", "refs/heads/main", head)
+			if err := os.WriteFile(filepath.Join(dir, "packed-refs"), []byte(strings.Repeat("ab", 20)+" refs/heads/tmp_main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "refs", "heads", "tmp_main"), []byte(head+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a pack of the checked pack's name whose bytes lack a blob", func(t *testing.T, dir string) {
+			old := packNames(t, dir)
+			dropABlob(t, dir)
+			renamePacks(t, dir, old)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newRemote(t)
+			advance(t, remote, "a second commit")
+			run := newTestRunner(t, remote)
+			opts := testOptions(t, run)
+			log := &syncLog{}
+			opts.Log = log.log
+			c := cacheOn(t, opts)
+			server := httptest.NewServer(c.handler())
+			t.Cleanup(server.Close)
+			ctx := context.Background()
+			if err := tick(ctx, c); err != nil {
+				t.Fatalf("refresh: %v", err)
+			}
+			if c.verified.Load() == nil {
+				t.Fatalf("the refresh recorded no checked history; it logged %q", log.all())
+			}
+
+			tc.damage(t, c.dir)
+			c.checkHistory(ctx)
+			if got := c.verified.Load(); got != nil {
+				t.Fatalf("the cache recorded %+v for a history /tar does not stream whole; it logged %q", got, log.all())
+			}
+			if vouched := tarVouched(t, server.URL); vouched != "" {
+				t.Errorf("/tar vouched for %s", vouched)
+			}
+			if _, checks, err := fill(t, remote, server.URL); err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") || checks != 1 {
+				t.Fatalf("the fill ran git fsck %d times and answered %v, want one check that refuses the history", checks, err)
+			}
+		})
+	}
+}
+
+// A check from the history checked before that fails is not the end: the whole check that follows
+// it decides, and a whole history is recorded and vouched for.
+func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
+	remote := newRemote(t)
+	run := newTestRunner(t, remote)
+	opts := testOptions(t, run)
+	log := &syncLog{}
+	opts.Log = log.log
+	c := cacheOn(t, opts)
+	server := httptest.NewServer(c.handler())
+	t.Cleanup(server.Close)
+	ctx := context.Background()
+	if err := tick(ctx, c); err != nil {
+		t.Fatalf("first refresh: %v", err)
+	}
+	advance(t, remote, "a fetch's worth")
+	if err := c.refresh(ctx); err != nil {
+		t.Fatalf("second refresh: %v", err)
+	}
+	run.instead("rev-list", func(context.Context, workspace.Command) (workspace.Result, error) {
+		return workspace.Result{ExitCode: 128, Stderr: "fatal: a stand-in failure\n"}, nil
+	})
+	fscks := run.ran("fsck")
+	c.checkHistory(ctx)
+	got := c.verified.Load()
+	if got == nil || run.ran("fsck") != fscks+1 || !checkedLine(log.all(), c.dir, "the whole history") {
+		t.Fatalf("the cache recorded %+v, ran git fsck %d more times and logged %q; want the whole history checked and recorded", got, run.ran("fsck")-fscks, log.all())
+	}
+	if vouched := tarVouched(t, server.URL); vouched != got.Digest {
+		t.Errorf("/tar vouched for %q, want %s", vouched, got.Digest)
+	}
+}
+
+// /tar vouches for no snapshot the cache has not checked: after a fetch and before its check, it
+// streams the new snapshot with no digest, and after the check with the new one.
+func TestTarVouchesForNoSnapshotItHasNotChecked(t *testing.T) {
+	remote := newRemote(t)
+	run := newTestRunner(t, remote)
+	opts := testOptions(t, run)
+	opts.Log = (&syncLog{}).log
+	c := cacheOn(t, opts)
+	server := httptest.NewServer(c.handler())
+	t.Cleanup(server.Close)
+	ctx := context.Background()
+	if err := tick(ctx, c); err != nil {
+		t.Fatalf("first refresh: %v", err)
+	}
+	first := c.verified.Load()
+	if first == nil || tarVouched(t, server.URL) != first.Digest {
+		t.Fatalf("after the first check the cache recorded %+v and /tar vouched for %q", first, tarVouched(t, server.URL))
+	}
+	advance(t, remote, "a fetch's worth")
+	if err := c.refresh(ctx); err != nil {
+		t.Fatalf("second refresh: %v", err)
+	}
+	if vouched := tarVouched(t, server.URL); vouched != "" {
+		t.Fatalf("/tar vouched for %s before the new snapshot was checked", vouched)
+	}
+	c.checkHistory(ctx)
+	second := c.verified.Load()
+	if second == nil || second.Digest == first.Digest || tarVouched(t, server.URL) != second.Digest {
+		t.Fatalf("after the second check the cache recorded %+v and /tar vouched for %q", second, tarVouched(t, server.URL))
+	}
+}
+
+// tarVouched is the digest GET <url>/tar names in workspace.VerifiedHistoryHeader, its answer read
+// whole.
+func tarVouched(t *testing.T, url string) string {
+	t.Helper()
+	response, err := http.DefaultClient.Do(tarRequest(t, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("/tar answered %s", response.Status)
+	}
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		t.Fatal(err)
+	}
+	return response.Header.Get(workspace.VerifiedHistoryHeader)
+}
+
+// renamePacks gives the bare clone at dir's one pack and its index the names of the pack old named
+// (packNames before a repack), and removes its reverse index: a pack of a checked pack's name and
+// other bytes.
+func renamePacks(t *testing.T, dir string, old []string) {
+	t.Helper()
+	packs := filepath.Join(dir, "objects", "pack")
+	oldPack := ""
+	for _, name := range old {
+		if strings.HasSuffix(name, ".pack") {
+			oldPack = strings.TrimSuffix(name, ".pack")
+		}
+	}
+	now := packNames(t, dir)
+	for _, name := range now {
+		_, suffix, _ := strings.Cut(name, ".")
+		if suffix == "rev" {
+			if err := os.Remove(filepath.Join(packs, name)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.Rename(filepath.Join(packs, name), filepath.Join(packs, oldPack+"."+suffix)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

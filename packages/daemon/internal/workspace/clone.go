@@ -498,8 +498,10 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 // served` for a cache with no bucket or of a release before it. A reason is one line, and names no
 // signed address, query, token or ref's contents (StreamReport.TarReason). A fill that took the
 // history /tar vouched for adds `history=<digest> checked whole by the repository cache`, the
-// digest it held its clone to (StreamReport.VouchedHistory), since no `git fsck` ran in the pod. A
-// report that chose no source says nothing.
+// digest it held its clone to (StreamReport.VouchedHistory), since no `git fsck` ran in the pod;
+// one whose clone held another history than the one vouched for adds `history=<vouched> vouched
+// for, the clone holds <digest, or why it could not read it>: git fsck checked it`
+// (StreamReport.VouchMissed). A report that chose no source says nothing.
 func logCacheSource(log func(string), stream StreamReport) {
 	switch stream.Source {
 	case SourceBucket:
@@ -509,8 +511,11 @@ func logCacheSource(log func(string), stream StreamReport) {
 		}
 	case SourceTar:
 		log("source=/tar reason=" + strings.Join(strings.Fields(stream.TarReason), " "))
-		if stream.VouchedHistory != "" {
+		switch {
+		case stream.VouchedHistory != "":
 			log("history=" + stream.VouchedHistory + " checked whole by the repository cache")
+		case stream.VouchMissed != "":
+			log("history=" + strings.Join(strings.Fields(stream.VouchMissed), " ") + ": git fsck checked it")
 		}
 	}
 }

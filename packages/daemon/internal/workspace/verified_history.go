@@ -3,6 +3,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -58,23 +59,23 @@ func IsPackEntry(name string) bool {
 // the checksum over the file's bytes and holds it to them (packChecksums), so in a clone that
 // passed that check this sum names the bytes.
 func TrailingSum(file io.ReaderAt, size int64, hashSize int) (string, error) {
-	if size < int64(hashSize) {
-		return "", fmt.Errorf("%d bytes, too short to hold the checksum git writes", size)
+	if hashSize <= 0 || size < int64(hashSize) {
+		return "", fmt.Errorf("%d bytes, too short to hold a checksum of %d bytes", size, hashSize)
 	}
 	sum := make([]byte, hashSize)
-	if _, err := file.ReadAt(sum, size-int64(hashSize)); err != nil {
+	// io.ReaderAt may answer io.EOF beside a whole read that ends at the end of the file.
+	if n, err := file.ReadAt(sum, size-int64(hashSize)); n < hashSize {
 		return "", err
 	}
 	return hex.EncodeToString(sum), nil
 }
 
-// HistoryOf is the history the git directory gitDir holds, as HistoryDigest reads it: every regular
-// file of it that CacheEntry takes, so the refs, HEAD and packed-refs, and each pack and index of
-// objects/pack, whose checksums are hashSize bytes long. A directory CacheEntry does not take is
-// passed over whole, as the cache's walk passes it over.
-func HistoryOf(gitDir string, hashSize int) ([]HistoryFile, error) {
-	var files []HistoryFile
-	err := filepath.WalkDir(gitDir, func(file string, entry fs.DirEntry, err error) error {
+// WalkCacheEntries calls visit, in lexical order, for every directory and regular file of the git
+// directory gitDir that CacheEntry takes, with its slash-separated path relative to gitDir: what
+// the repository cache's /tar streams of its clone, and what HistoryOf reads of a clone. A
+// directory CacheEntry does not take is passed over whole.
+func WalkCacheEntries(gitDir string, visit func(name string, entry fs.DirEntry) error) error {
+	return filepath.WalkDir(gitDir, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || file == gitDir {
 			return err
 		}
@@ -83,16 +84,29 @@ func HistoryOf(gitDir string, hashSize int) ([]HistoryFile, error) {
 			return err
 		}
 		name := filepath.ToSlash(relative)
-		if (!entry.IsDir() && !entry.Type().IsRegular()) || !CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
+		if entry.IsDir() {
+			if !CacheEntry(name, true) {
 				return fs.SkipDir
 			}
+			return visit(name, entry)
+		}
+		if !entry.Type().IsRegular() || !CacheEntry(name, false) {
 			return nil
 		}
+		return visit(name, entry)
+	})
+}
+
+// HistoryOf is the history the git directory gitDir holds, as HistoryDigest reads it: every regular
+// file of it that CacheEntry takes (WalkCacheEntries), so the refs, HEAD and packed-refs, and each
+// pack and index of objects/pack, whose checksums are hashSize bytes long.
+func HistoryOf(gitDir string, hashSize int) ([]HistoryFile, error) {
+	var files []HistoryFile
+	err := WalkCacheEntries(gitDir, func(name string, entry fs.DirEntry) error {
 		if entry.IsDir() {
 			return nil
 		}
-		sum, err := historySum(file, name, hashSize)
+		sum, err := historySum(filepath.Join(gitDir, filepath.FromSlash(name)), name, hashSize)
 		if err != nil {
 			return fmt.Errorf("read %s of %s: %w", name, gitDir, err)
 		}
@@ -100,6 +114,31 @@ func HistoryOf(gitDir string, hashSize int) ([]HistoryFile, error) {
 		return nil
 	})
 	return files, err
+}
+
+// UnlistedRefs is each file under the git directory gitDir's refs that HistoryOf leaves out (a ref
+// whose name CacheEntry refuses, such as tmp_<name>, or one that is no regular file), by its
+// slash-separated path: a ref git reads that no digest names, so a git directory that holds one
+// does not hold the history a digest names.
+func UnlistedRefs(gitDir string) ([]string, error) {
+	var unlisted []string
+	err := filepath.WalkDir(filepath.Join(gitDir, "refs"), func(file string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		relative, err := filepath.Rel(gitDir, file)
+		if err != nil {
+			return err
+		}
+		if name := filepath.ToSlash(relative); !entry.Type().IsRegular() || !CacheEntry(name, false) {
+			unlisted = append(unlisted, name)
+		}
+		return nil
+	})
+	return unlisted, err
 }
 
 // historySum is the sum HistoryDigest takes of the file at path, whose name in its git directory is

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,20 @@ func historyDigestOf(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return HistoryDigest(files)
+}
+
+// headOf is the commit main names in the bare repository dir.
+func headOf(t *testing.T, dir string) string {
+	t.Helper()
+	return strings.TrimSpace(runSetup(t, dir, "git", "--git-dir="+dir, "rev-parse", "refs/heads/main"))
+}
+
+// withExtraRef is the bare repository dir with refs/heads/extra naming the commit main names, and
+// nothing else changed.
+func withExtraRef(t *testing.T, dir string) string {
+	t.Helper()
+	runSetup(t, dir, "git", "--git-dir="+dir, "update-ref", "refs/heads/extra", headOf(t, dir))
+	return dir
 }
 
 // fsckCalls is how many `git fsck` run ran.
@@ -68,6 +83,28 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 			vouched:  func(t *testing.T, remote, _ string) string { return historyDigestOf(t, cacheOf(t, remote)) },
 			says:     "the repository cache's history is not whole",
 		},
+		{
+			name:     "a vouched history whose pack the transfer damaged inside, its checksum kept",
+			streamed: corruptCacheOf,
+			vouched:  func(t *testing.T, _, streamed string) string { return historyDigestOf(t, streamed) },
+			says:     "which does not verify",
+		},
+		{
+			name:     "a vouched history of one ref more than the clone holds",
+			streamed: cacheOf,
+			vouched: func(t *testing.T, _, streamed string) string {
+				files, err := HistoryOf(streamed, 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return HistoryDigest(append(files, HistoryFile{Name: "refs/heads/extra", Sum: RefSum([]byte(headOf(t, streamed) + "\n"))}))
+			},
+		},
+		{
+			name:     "a clone of one ref more than the vouched history",
+			streamed: func(t *testing.T, remote string) string { return withExtraRef(t, cacheOf(t, remote)) },
+			vouched:  func(t *testing.T, remote, _ string) string { return historyDigestOf(t, cacheOf(t, remote)) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -81,11 +118,9 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 
 			report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
 			if tc.says != "" {
+				// "not whole" is git fsck's refusal, and "does not verify" pack-check's, ahead of it.
 				if err == nil || !strings.Contains(err.Error(), tc.says) {
 					t.Fatalf("StreamCache = %v, want %q", err, tc.says)
-				}
-				if checks := fsckCalls(run); checks != 1 {
-					t.Errorf("StreamCache ran git fsck %d times, want once", checks)
 				}
 				return
 			}
@@ -107,6 +142,29 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 			}
 			runSetup(t, gitDir, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
 		})
+	}
+}
+
+// A clone that holds a ref no digest names, one CacheEntry refuses, is not the history the cache
+// vouched for, whatever the digest of what the digest does name: git reads that ref, so the fill
+// runs `git fsck`, which refuses a ref of a missing object.
+func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	streamed := cacheOf(t, run.remote)
+	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", gitDir)
+	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", "tmp_local"), []byte(strings.Repeat("ab", 20)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cache := &fakeCache{body: cacheTar(t, streamed), verified: historyDigestOf(t, streamed)}
+
+	report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
+	if err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") {
+		t.Fatalf("StreamCache = %v, want git fsck's refusal", err)
+	}
+	if report.VouchedHistory != "" || !strings.Contains(report.VouchMissed, "refs/heads/tmp_local") {
+		t.Errorf("StreamCache reported the vouched history %q and the miss %q, want none taken and the ref named", report.VouchedHistory, report.VouchMissed)
 	}
 }
 

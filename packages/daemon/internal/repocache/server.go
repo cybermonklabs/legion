@@ -863,27 +863,10 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 
 // walk calls visit, in lexical order, for every regular file and directory of the clone the tar
 // streams, with its slash-separated path relative to the clone: the clone's history and refs
-// (workspace.CacheEntry), nothing of its own configuration, and no temporary or lock file git is
-// writing.
+// (workspace.WalkCacheEntries), nothing of its own configuration, and no temporary or lock file git
+// is writing.
 func (c *cache) walk(visit func(name string, entry fs.DirEntry, info fs.FileInfo) error) error {
-	return filepath.WalkDir(c.dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == c.dir {
-			return nil
-		}
-		relative, err := filepath.Rel(c.dir, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if (!entry.IsDir() && !entry.Type().IsRegular()) || !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
+	return workspace.WalkCacheEntries(c.dir, func(name string, entry fs.DirEntry) error {
 		info, err := entry.Info()
 		if err != nil {
 			return err
