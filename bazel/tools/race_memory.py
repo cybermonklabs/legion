@@ -124,20 +124,31 @@ class ChildrenUnread(Exception):
     """A process's children could not be read, so a walk saw only part of the tree."""
 
 
+# The errors of a read of /proc/<pid>/... whose process or thread is gone: its files gone before the
+# open (FileNotFoundError) or under it (ProcessLookupError). Any other error is a file of a live
+# process that could not be read (EACCES, EIO), which ChildrenUnread reports.
+GONE = (FileNotFoundError, ProcessLookupError)
+
+
 def kernel_children(pid: int) -> list[int]:
     """pid's children by the kernel's own lists of each of its threads' children, as
     scripts/e2e/lib/process-tree.sh's proc_children reads them: only pid's own files are read. A
-    process or thread that exits between the list and the read has none to give."""
+    process or thread that exits between the list and the read has none to give; a list that
+    cannot be read otherwise raises ChildrenUnread."""
     try:
         tasks = list(Path(f"/proc/{pid}/task").iterdir())
-    except OSError:
+    except GONE:
         return []
+    except OSError as error:
+        raise ChildrenUnread(f"/proc/{pid}/task could not be read: {error}") from error
     found: list[int] = []
     for task in tasks:
         try:
             listed = (task / "children").read_text()
-        except OSError:
+        except GONE:
             continue
+        except OSError as error:
+            raise ChildrenUnread(f"{task}/children could not be read: {error}") from error
         found.extend(int(child) for child in listed.split())
     return found
 
@@ -170,10 +181,10 @@ def tree_statuses(
     kernel's own lists (kernel_children) by default, so only the files of the command's own
     processes are read. Unrelated processes' files can block indefinitely. Where the kernel lists
     no children (children_listed), run passes pgrep_children instead, propagating ChildrenUnread.
-    A process that exits between the list and the read is skipped, which is the common case while
-    a test builds: a compiler's children come and go while the sampler walks. Its files are then
-    gone before the open (FileNotFoundError) or gone under it (ProcessLookupError), and both are
-    OSErrors.
+    A process that exits between the list and the read is skipped (GONE), which is the common case
+    while a test builds: a compiler's children come and go while the sampler walks. A live
+    process's status file that cannot be read (any other OSError) raises ChildrenUnread, as an
+    unread list of children does.
 
     A process's name is whatever bytes it gave itself (prctl(PR_SET_NAME), /proc/self/comm, its
     executable's file name).
@@ -189,8 +200,10 @@ def tree_statuses(
         seen.add(pid)
         try:
             raw = Path(f"/proc/{pid}/status").read_bytes()
-        except OSError:
+        except GONE:
             continue
+        except OSError as error:
+            raise ChildrenUnread(f"/proc/{pid}/status could not be read: {error}") from error
         text = raw.decode("utf-8", errors="replace")
         # On gVisor, /proc/<pid>/task/<tid>/children also lists thread IDs. Skipping non-leaders
         # avoids O(T^2) duplicate walks and a thread's Name replacing the process's comm;

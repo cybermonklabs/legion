@@ -112,6 +112,37 @@ class FixtureWalkTest(unittest.TestCase):
         self.assertEqual(over, 1, out)
 
 
+class KernelWalkTest(unittest.TestCase):
+    """The kernel route of the walk: a process gone between the list and the read is skipped,
+    and a file of a live process that cannot be read fails the walk."""
+
+    def test_a_gone_process_is_skipped(self) -> None:
+        for error in (FileNotFoundError, ProcessLookupError):
+            with self.subTest(error=error.__name__):
+                with mock.patch.object(race_memory.Path, "read_bytes", side_effect=error):
+                    self.assertEqual(race_memory.tree_statuses(4242, lambda pid: []), [])
+                with mock.patch.object(race_memory.Path, "iterdir", side_effect=error):
+                    self.assertEqual(race_memory.kernel_children(4242), [])
+
+    def test_a_status_that_cannot_be_read_fails_the_walk(self) -> None:
+        denied = PermissionError(13, "denied")
+        with mock.patch.object(race_memory.Path, "read_bytes", side_effect=denied):
+            with self.assertRaisesRegex(race_memory.ChildrenUnread, "status could not be read"):
+                race_memory.tree_statuses(4242, lambda pid: [])
+
+    def test_a_list_of_children_that_cannot_be_read_fails_the_walk(self) -> None:
+        with mock.patch.object(race_memory.Path, "iterdir", side_effect=OSError(5, "I/O error")):
+            with self.assertRaisesRegex(race_memory.ChildrenUnread, "task could not be read"):
+                race_memory.kernel_children(4242)
+        tasks = [race_memory.Path("/proc/4242/task/4242")]
+        with (
+            mock.patch.object(race_memory.Path, "iterdir", return_value=tasks),
+            mock.patch.object(race_memory.Path, "read_text", side_effect=PermissionError(13, "no")),
+        ):
+            with self.assertRaisesRegex(race_memory.ChildrenUnread, "children could not be read"):
+                race_memory.kernel_children(4242)
+
+
 class PgrepTest(unittest.TestCase):
     """pgrep_children, the walk where the kernel lists no children, over a stand-in pgrep first on
     PATH: its failure, its timeout and its absence each fail the walk rather than read as no
