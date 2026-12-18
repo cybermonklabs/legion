@@ -727,6 +727,10 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 		return store.QuoteLiteral(string(v))
 	case int:
 		return strconv.Itoa(v)
+	case int64:
+		// The capped count's answer, which a statement of the present binds after the bm25 read's
+		// (searchBM25StatementArguments).
+		return strconv.FormatInt(v, 10)
 	case float64:
 		return strconv.FormatFloat(v, 'g', -1, 64)
 	case []string:

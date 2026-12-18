@@ -15,6 +15,7 @@ on:
       - "packages/envoy/infra/go.mod"
       - "packages/envoy/infra/go.sum"
       - "packages/contracts/**"
+      - "packages/design/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
       - "package.json"
