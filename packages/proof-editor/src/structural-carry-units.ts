@@ -3,19 +3,11 @@
  * the textblocks it deleted that held the page's own items or a character the page deliberately
  * deleted, the live element that holds each replaced element's block id after it (`twin`), who
  * wrote that copy, the pending records of a cut and the pastes that take them, and what each
- * unit's alignment reads (`AlignmentInput`).
+ * unit's alignment reads (`AlignmentInput`) and gives (`MatchedUnit`, `AlignedUnit`).
  */
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import type {
-  DeletionLog,
-  LoggedCharacter,
-  Marks,
-  PendingMoveRecord,
-  PendingMoves,
-  RecordedAttribute,
-} from "./structural-carry";
 import type { TargetToken } from "./structural-carry-alignment";
 import type { UnitOrder } from "./structural-carry-place";
 import {
@@ -28,7 +20,6 @@ import {
   marksKey,
   type OrderReading,
   type Reading,
-  type ReadWork,
   rootOf,
   scanNewStructs,
   shownBefore,
@@ -38,6 +29,17 @@ import {
   unitTokens,
   writtenBlockId,
 } from "./structural-carry-read";
+import {
+  type CarryDelete,
+  type CharacterMove,
+  carryWork,
+  type DeletionLog,
+  type LoggedCharacter,
+  type Marks,
+  type PendingMoveRecord,
+  type PendingMoves,
+  type RecordedAttribute,
+} from "./structural-carry-types";
 
 /** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */
 export interface AlignmentInput {
@@ -54,6 +56,24 @@ export interface AlignmentInput {
   readonly logged: readonly LoggedCharacter[];
   /** Where the unit's characters that were not visible before the transaction stood. */
   readonly order: UnitOrder;
+}
+
+/** A replaced unit and its alignment, before the page's logged deletes in it are explained. */
+export interface MatchedUnit extends AlignmentInput {
+  /** For each unit token, the index of the target token it is matched to, or -1. */
+  readonly matches: Int32Array;
+  /** The copy's clock: the highest clock of the replacer that makes up the copy of this unit. */
+  readonly copyClock: number;
+  /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
+  readonly fallback: readonly [number, number] | undefined;
+}
+
+/** A replaced unit, its alignment, and what the page's logged deletes in it explain. */
+export interface AlignedUnit extends MatchedUnit {
+  /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
+  readonly deletes: readonly CarryDelete[];
+  /** Each logged character that explains one of `deletes`, to follow it into the target. */
+  readonly moves: readonly CharacterMove[];
 }
 
 /** A `blockId` entry this transaction wrote on a live element. */
@@ -112,7 +132,7 @@ export class ReplacedUnits {
         for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
           const struct = structs[index];
           if (struct.id.clock >= clock + len) break;
-          this.reading.work.walked += 1;
+          carryWork.walked += 1;
           if (!(struct instanceof Y.Item) || !shownBefore(this.reading, struct)) continue;
           const parent = struct.parent;
           if (struct.parentSub !== null) {
@@ -158,7 +178,7 @@ export class ReplacedUnits {
   private writes(): readonly Write[] {
     if (this.writeList !== undefined) return this.writeList;
     const writes: Write[] = [];
-    scanNewStructs(this.reading.transaction, this.reading.work, (struct) => {
+    scanNewStructs(this.reading.transaction, (struct) => {
       const blockId = writtenBlockId(struct);
       const element = struct instanceof Y.Item ? struct.parent : null;
       if (blockId !== undefined && struct instanceof Y.Item && element instanceof Y.XmlElement) {
@@ -210,7 +230,7 @@ export class ReplacedUnits {
     const deleted = this.deletedPastes();
     const visit = (type: Y.XmlFragment): void => {
       for (let item = type._start; item !== null; item = item.right) {
-        const child = liveElementOf(item, this.reading.work);
+        const child = liveElementOf(item);
         if (child === undefined || deleted.has(child)) continue;
         const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
         if (typeof blockId === "string" && !elements.has(blockId)) elements.set(blockId, child);
@@ -408,9 +428,7 @@ export class ReplacedUnits {
       if (record === undefined || container === undefined || !isCarryContainer(container)) {
         continue;
       }
-      const target = holds(container, element)
-        ? element
-        : liveDescendant(container, unitBlockId, this.reading.work);
+      const target = holds(container, element) ? element : liveDescendant(container, unitBlockId);
       if (target === undefined) continue;
       let runMarks: Marks | undefined;
       let runKey = "";
@@ -480,7 +498,7 @@ export class ReplacedUnits {
     if (known !== undefined) return known;
     let holds = false;
     for (let item = element._start; item !== null && !holds; item = item.right) {
-      const child = liveElementOf(item, this.reading.work);
+      const child = liveElementOf(item);
       if (child === undefined) continue;
       const blockId: unknown = child.getAttribute(BLOCK_ID_ATTR);
       holds =
@@ -522,24 +540,20 @@ function holds(container: Y.XmlElement, element: Y.XmlElement): boolean {
 }
 
 /** The first live element under `container`, in document order, that holds `blockId`. */
-function liveDescendant(
-  container: Y.XmlElement,
-  blockId: string,
-  work: ReadWork
-): Y.XmlElement | undefined {
+function liveDescendant(container: Y.XmlElement, blockId: string): Y.XmlElement | undefined {
   for (let item = container._start; item !== null; item = item.right) {
-    const child = liveElementOf(item, work);
+    const child = liveElementOf(item);
     if (child === undefined) continue;
     if (child.getAttribute(BLOCK_ID_ATTR) === blockId) return child;
-    const inner = liveDescendant(child, blockId, work);
+    const inner = liveDescendant(child, blockId);
     if (inner !== undefined) return inner;
   }
   return undefined;
 }
 
 /** The element `item` holds while it is live, if it holds one; each call walks one item. */
-function liveElementOf(item: Y.Item, work: ReadWork): Y.XmlElement | undefined {
-  work.walked += 1;
+function liveElementOf(item: Y.Item): Y.XmlElement | undefined {
+  carryWork.walked += 1;
   if (item.deleted || !(item.content instanceof Y.ContentType)) return undefined;
   const type = item.content.type;
   return type instanceof Y.XmlElement ? type : undefined;

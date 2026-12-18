@@ -7,9 +7,10 @@
 
 import * as Y from "yjs";
 import { itemKey } from "./item-ranges";
-import type { AlignedUnit, DeletionLog, RemovedFormat } from "./structural-carry";
 import { inCopy } from "./structural-carry-alignment";
 import { addedBy, marksKey, type Reading, shownBefore } from "./structural-carry-read";
+import { carryWork, type DeletionLog, type RemovedFormat } from "./structural-carry-types";
+import type { AlignedUnit } from "./structural-carry-units";
 
 /**
  * How many characters or inline nodes of each look a pool holds, by marks and then content: the
@@ -44,6 +45,18 @@ export class LookCounts {
     keys.set(key, left - 1);
     this.total -= 1;
     return true;
+  }
+
+  /** Takes one of `key` in any look out of the pool, answering whether one was left. */
+  takeAny(key: string): boolean {
+    for (const keys of this.counts.values()) {
+      const left = keys.get(key) ?? 0;
+      if (left <= this.everyLook) continue;
+      keys.set(key, left - 1);
+      this.total -= 1;
+      return true;
+    }
+    return false;
   }
 
   /** Takes `count` of every look out of the pool, where so many are left. */
@@ -145,14 +158,16 @@ export class UnlikePool {
 
 /**
  * Takes out of `spare`, the spare letters of a unit that took the fallback, one for each letter
- * of the unit's element that her copy may hold: every one visible before the transaction but
- * the page's own above its boundary, which are the letters a spare would stand for, and every
- * one deleted before it, from the page's log or kept by Yjs in its look, or, where Yjs collected
- * it and the log does not name it, one of every look. A child of the element Yjs collected whole
- * may have held any number of letters, so it leaves no spare at all. A boundary shows what she
- * had, never what she lacked, and a delete the log does not hold may be another writer's that
- * she never saw. With no match, every letter of the copy would read as a spare, and the page's
- * unseen letters equal to ones she copied would be left out.
+ * of the unit's element that her copy may hold: every letter of it, live or deleted, by any
+ * writer, but the page's own live letters above its boundary, which are the ones the fallback
+ * carries; a deleted letter from the page's log or where Yjs kept its content, or, where Yjs
+ * collected it and the log does not name it, as one of every look. Each takes one in its own
+ * look, or, where none of that look is left, one of its content in any look: the page and her copy
+ * can read one letter in different looks, as where the page bolded it unseen. A child of the
+ * element Yjs collected whole may have held any number of letters, so it leaves no spare at all.
+ * A boundary shows what she had, never what she lacked, and a delete the log does not hold may be
+ * another writer's that she never saw. With no match, every letter of the copy would read as a
+ * spare, and the page's unseen letters equal to ones she copied would be left out.
  */
 function keepSurplus(
   reading: Reading,
@@ -165,14 +180,16 @@ function keepSurplus(
   // The count leans to carrying: a letter counted that she never held can make one of the
   // page's letters read twice, but one left out that she held would lose a typed letter.
   for (const { client, clock, key, marks, own } of unit.tokens) {
-    if (!own || clock <= boundary(client)) spare.take(key, marks);
+    if ((!own || clock <= boundary(client)) && !spare.take(key, marks)) spare.takeAny(key);
   }
-  for (const { content, marks } of unit.logged) spare.take(content, marks);
+  for (const { content, marks } of unit.logged) {
+    if (!spare.take(content, marks)) spare.takeAny(content);
+  }
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
   const formats = log.removedFormats(unit.targetBlockId);
   for (let child = unit.element._start; child !== null; child = child.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const { content } = child;
     if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) {
       takeDeleted(reading, content.type, logged, formats, spare);
@@ -186,8 +203,9 @@ function keepSurplus(
 /**
  * Takes out of `spare` one letter for each of `text`'s letters deleted before the transaction,
  * or by a compensating delete the page has not written yet, whose item `logged` does not name:
- * where Yjs kept its content, in the look the format items Yjs kept before it give it, and where
- * Yjs collected it, one of every look, but for a format item the page removed (`formats`).
+ * where Yjs kept its content, in the look the format items Yjs kept before it give it, or of its
+ * content in any look; and where Yjs collected it, one of every look, but for a format item the
+ * page removed (`formats`).
  */
 function takeDeleted(
   reading: Reading,
@@ -199,7 +217,7 @@ function takeDeleted(
   const current = new Map<string, unknown>();
   let marks = marksKey({});
   for (let item = text._start; item !== null; item = item.right) {
-    reading.work.walked += 1;
+    carryWork.walked += 1;
     const { content } = item;
     if (addedBy(reading.transaction, item)) continue;
     const { client, clock } = item.id;
@@ -215,7 +233,8 @@ function takeDeleted(
         const at = clock + offset;
         offset += character.length;
         if (visible && !reading.unwritten.has(client, at)) continue;
-        if (!logged.has(itemKey({ client, clock: at }))) spare.take(character, marks);
+        if (logged.has(itemKey({ client, clock: at }))) continue;
+        if (!spare.take(character, marks)) spare.takeAny(character);
       }
     } else if (content instanceof Y.ContentDeleted) {
       if (logged.size === 0 && formats.size === 0) {

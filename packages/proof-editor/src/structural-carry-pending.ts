@@ -7,7 +7,7 @@
  * that bound, and one that ages out, goes with a `console.warn` line.
  */
 
-import type { CarryPlan, PendingMoveRecord, PendingMoves } from "./structural-carry";
+import type { CarryPlan, PendingMoveRecord, PendingMoves } from "./structural-carry-types";
 
 /** How long a pending record of a cut waits for its paste. */
 export const PENDING_MOVE_WINDOW_MS = 60_000;

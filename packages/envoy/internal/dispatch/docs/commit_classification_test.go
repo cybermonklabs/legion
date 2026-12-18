@@ -1309,7 +1309,7 @@ const (
 )
 
 // publishedWriteRows is what the rows of a published live write exercise.
-var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
+var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishInOrder", "Service.publishLiveUpdate", "Service.applyCaptured"}
 
 // repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the
 // rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
@@ -1495,7 +1495,22 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
+		// applyRemoteBatch, which catchUpLocked calls, commits into the room the stored rows past
+		// the room's cursor that the cursor does not hold already, up to upTo and never above
+		// roomCursor.belowFence, one below the lowest version a committed live write of this
+		// process has not published yet. The rows' unguarded parts, merged, are one ApplyUpdateV1
+		// under remoteUpdateOrigin, whose suppression slot keeps the room's persistence from storing
+		// them again; a batch that changes nothing commits nothing. What it changed goes to the
+		// room's peers (sendCaughtUp) before the rows' guarded parts are restored
+		// (ApplyGuardedUpdateV1), whose landing is ygo's commit of its own (originLanding), and the
+		// cursor advances only after both. The publish's catch-up reaches the same call through
+		// catchUpToBase, with upTo the version before its write's first, and commits the same way
+		// under the same origin, so this row, which runs catchUpRoom with no upTo and no guarded
+		// part, classifies that commit too. The fence is what keeps it safe: every row the commit
+		// holds was stored before the lowest unpublished write, so no browser gets a row stored
+		// after that write before the write; a row above the fence waits for the catch-up that the
+		// write's unfence asks for.
+		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.catchUpLocked", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")

@@ -149,9 +149,8 @@ if (import.meta.main) {
   try {
     const page = await browser.newPage();
     await page.addScriptTag({ content: script });
-    // In each call below, one answer is the row: the page times every run inside the call and
-    // keeps nothing after.
     for (const { alignment, m, n } of ALIGNMENTS) {
+      // One answer is the row: the page times every run inside the call and keeps nothing after.
       const times = await page.evaluate(
         (input) => {
           const { carryTiming } = globalThis as unknown as CarryTimingPage;
@@ -189,6 +188,7 @@ if (import.meta.main) {
     const evidenceName = `evidence ${letters - 1} by ${letters}`;
     cases.push(caseTiming(evidenceName, evidenceSizes, PLAN_GATE_MS, evidence));
     for (const { authored, name } of FALLBACKS) {
+      // One answer is the row: the page times every run inside the call and keeps nothing after.
       const { times, tokens } = await page.evaluate(
         (input) => {
           const { carryTiming } = globalThis as unknown as CarryTimingPage;

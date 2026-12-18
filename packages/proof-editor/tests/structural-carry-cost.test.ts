@@ -24,8 +24,8 @@ import { createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
 import { endOfTask } from "../src/progressive-build";
 import { promotionYieldWork, resetPromotionYieldWork } from "../src/promotion-yield";
-import { carryWork, resetCarryWork } from "../src/structural-carry";
 import { type StructuralCarry, structuralCarryOf } from "../src/structural-carry-plugin";
+import { carryWork, resetCarryWork } from "../src/structural-carry-types";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import {
   type Change,

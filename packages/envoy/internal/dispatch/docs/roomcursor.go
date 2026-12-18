@@ -23,11 +23,13 @@ import (
 //
 // catchUp is held by the one catch-up of this instance that may run at a time (catchUpRoom): it
 // reads the cursor, reads the stored rows past it and applies them, and two of those side by side
-// would apply one row twice. A committed live write's publish holds it for the catch-up it runs
-// first (catchUpBeforePublish), so a catch-up still broadcasting finishes before the write is
-// broadcast; the publish waits for it no longer than its own bound (catchUpLock.lockBefore).
-// Lock order: the document's advisory lock (only a caller that already holds it, a settlement),
-// then catchUp, then the room's state.mu; the catch-up itself never takes the advisory lock.
+// would apply one row twice. A committed live write's publish whose room stands short of the
+// write's base holds it for the catch-up it runs first (catchUpBeforePublish), so a catch-up still
+// broadcasting finishes before the write is broadcast; the publish waits for it no longer than its
+// own bound (catchUpLock.lockBefore). The follower, which runs every room's catch-ups on one lane,
+// waits for it not at all and tries a busy room again shortly (tryCatchUpRoom). Lock order: the
+// document's advisory lock (only a caller that already holds it, a settlement), then catchUp, then
+// the room's state.mu; the catch-up itself never takes the advisory lock.
 //
 // unstored is every update made in this instance that only the room holds - a browser's, or a
 // service repair the room's persistence stores - from the moment the room's update observer
@@ -109,13 +111,21 @@ func (l *catchUpLock) Unlock() {
 	}
 }
 
+// tryLock takes the lock if it is free, and reports whether it did.
+func (l *catchUpLock) tryLock() bool {
+	select {
+	case l.slot() <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // lockBefore takes the lock, or gives up with ctx's error once ctx is done. A free lock is taken
 // whatever ctx says: with both ready, a select picks either at random.
 func (l *catchUpLock) lockBefore(ctx context.Context) error {
-	select {
-	case l.slot() <- struct{}{}:
+	if l.tryLock() {
 		return nil
-	default:
 	}
 	select {
 	case l.slot() <- struct{}{}:
@@ -278,12 +288,19 @@ func (load *roomLoad) unfence(versions []persistence.Version) bool {
 	return false
 }
 
+// leftBehind is the instance this load left, or nil before it starts one.
+func (load *roomLoad) leftBehind() *roomInstance {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	return load.instance
+}
+
 // tookResidentVersions records write's versions, which this process has just made durable for its
-// room outside the room itself, on the instance that has to take them in: the resident one, or
-// the one the load under way is about to leave behind (roomLoad), whose record is looked up once
-// and takes them, fenced where fence says so (Service.fenceWrite), under one hold. A document this
-// process holds no room or load for takes nothing: the room that loads next reads the versions
-// from the store.
+// room outside the room itself, on the instances that have to take them in, and fences them there
+// where fence says so (Service.fenceWrite): the one the load under way is about to leave behind
+// (roomLoad), whose record is looked up once and takes them under one hold, and the resident one,
+// fenced on the very cursor this advances. A document this process holds no room or load for takes
+// nothing: the room that loads next reads the versions from the store.
 func (s *Service) tookResidentVersions(write *liveWrite, fence bool) {
 	if loading, ok := s.roomLoads.Load(write.artifactID); ok {
 		load := loading.(*roomLoad)
@@ -292,8 +309,12 @@ func (s *Service) tookResidentVersions(write *liveWrite, fence bool) {
 			write.addFence(load)
 		}
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil {
-		advanceRoomCursorThrough(s.cursorOf(live), write.versions)
+	if cursor := s.cursorOf(s.srv.GetDoc(write.artifactID)); cursor != nil {
+		if fence {
+			cursor.fence(write.versions)
+			write.addFence(cursor)
+		}
+		advanceRoomCursorThrough(cursor, write.versions)
 	}
 }
 

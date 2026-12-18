@@ -168,8 +168,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // committed. Failing the replacement refused every write to the document until it too recovered.
 // A publish loads no room of its own (publishLiveWrite); here a browser opens the document
 // between the write's commit and its publish, so the publish finds the room loading and waits for
-// that load (Server.Apply, in the catch-up it runs first, catchUpBeforePublish), which meets the
-// failure.
+// that load (Server.Apply, on the goroutine of the wait its catch-up runs first, awaitRoomLoad),
+// which meets the failure.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
 	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
@@ -270,9 +270,10 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 // barrier of a room that is still loading: past the room's inject check, which ygo runs before it
 // looks the room up, and inside that lookup's wait, where the publish meets whatever the load
 // answers (sjawhar/ygo v1.55.1-sami.2, provider/websocket/inject.go:319-331 and
-// provider/websocket/server.go:1770-1783). The publish waits there in the catch-up it runs first
-// (catchUpBeforePublish), or in its own Apply. Neither the service nor ygo reports that a caller
-// has reached that wait, which is what the goroutine dump is read for (goroutinetest).
+// provider/websocket/server.go:1770-1783). The publish waits there in the wait for a load its
+// catch-up runs first, on a goroutine of that wait's own (awaitRoomLoad), or in its own Apply.
+// Neither the service nor ygo reports that a caller has reached that wait, which is what the
+// goroutine dump is read for (goroutinetest).
 func publishWaitsForALoadingRoom() bool {
 	for _, goroutine := range goroutinetest.Traces() {
 		header, _, _ := strings.Cut(goroutine, "\n")
@@ -280,7 +281,7 @@ func publishWaitsForALoadingRoom() bool {
 			continue
 		}
 		publishing := strings.Contains(goroutine, "(*Service).publishLiveUpdate(") ||
-			strings.Contains(goroutine, "(*Service).catchUpBeforePublish(")
+			strings.Contains(goroutine, "(*Service).awaitRoomLoad.func")
 		if publishing && strings.Contains(goroutine, "(*Server).getOrCreateRoom(") {
 			return true
 		}

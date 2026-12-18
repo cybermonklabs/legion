@@ -28,7 +28,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A document room sends its browsers an update after the updates it was made over, which that carry needs (`internal/dispatch/docs`).
   Updates the other process stored reach a room through its catch-up, in version order, one batch at a time, each batch before the guarded part it lands.
-  An API write's publish waits for a room still loading, then catches the room up to the version before the write, waiting for a catch-up still sending no longer than its bound; no catch-up sends a row stored after the write until the write is sent.
+  An API write's publish waits for a room still loading, then catches the room up to the version before the write behind any catch-up still sending, all within one bound; no catch-up sends a row stored after the write until the write is sent.
   Two gaps remain: an update made from the room's own state (a browser's keystroke, a block-ID backfill, a mark's removal) can reach the browsers before a batch the room has applied and not yet sent, and ygo sends two writers' updates in the order they reach each browser's queue, not always the order the room committed them.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.

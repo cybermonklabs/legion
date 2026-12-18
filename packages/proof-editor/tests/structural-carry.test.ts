@@ -7,7 +7,8 @@
  * the real editors and relay each frame as its sender wrote it or as a room re-encodes it. The
  * rows of the page's books (src/structural-carry-log.ts) record the page's local transactions
  * into its log of deliberate deletes, keep its pending records of moves in two transactions, and
- * step the time the books read.
+ * step the time the books read. The rows of the unlike pool (src/structural-carry-spare.ts) hand
+ * it an aligned unit's tokens directly.
  */
 
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -35,6 +36,11 @@ import * as Y from "yjs";
 import type { ItemId } from "../src/item-ranges";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
 import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
+import { planCarry } from "../src/structural-carry";
+import * as alignment from "../src/structural-carry-alignment";
+import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
+import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
+import { UnlikePool } from "../src/structural-carry-spare";
 import {
   type CarriedNode,
   type CarryPlan,
@@ -42,12 +48,9 @@ import {
   type DeletionLog,
   type PendingMoveRecord,
   type PendingMoves,
-  planCarry,
   resetCarryWork,
-} from "../src/structural-carry";
-import * as alignment from "../src/structural-carry-alignment";
-import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
-import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
+} from "../src/structural-carry-types";
+import type { AlignedUnit } from "../src/structural-carry-units";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import {
   applyInRoom,
@@ -3599,5 +3602,57 @@ describe("an element above the alignment's size bound: the band, or the fallback
       { id: { client: ALICE, clock: 1_506 }, text: "z" },
     ]);
     expect(watch.plans).toEqual([]);
+  });
+});
+
+describe("the unlike pool", () => {
+  const his = '{"proofAuthored":"bob"}';
+  const hers = '{"proofAuthored":"alice"}';
+  /**
+   * A unit whose one letter, an a of another writer than the page in his look, the alignment
+   * matched to the replacer's a in hers, which she wrote after her copy where `later`.
+   */
+  const unitWith = (later: boolean): AlignedUnit => ({
+    copyClock: 0,
+    deletes: [],
+    element: undefined,
+    fallback: undefined,
+    logged: [],
+    matches: Int32Array.of(0),
+    moves: [],
+    order: { children: [], hidden: [], origins: [] },
+    record: undefined,
+    replacer: ALICE,
+    target: new Y.XmlElement("paragraph"),
+    targetBlockId: "unit",
+    targetTokens: [
+      {
+        client: ALICE,
+        clock: 0,
+        fresh: true,
+        key: "a",
+        later,
+        length: 1,
+        live: true,
+        marks: hers,
+        offset: 0,
+      },
+    ],
+    tokens: [
+      {
+        client: CAROL,
+        clock: 0,
+        key: "a",
+        length: 1,
+        marks: his,
+        node: { kind: "text", marks: { proofAuthored: "bob" }, text: "a" },
+        own: false,
+      },
+    ],
+  });
+
+  test("an a the replacer wrote after her copy, matched to another writer's in other marks, is no spare of the page's a in her look; one of her copy is", () => {
+    expect(new UnlikePool(unitWith(true)).take("a", hers, 1, 0, true)).toBe(false);
+    expect(new UnlikePool(unitWith(false)).take("a", hers, 1, 0, true)).toBe(true);
   });
 });
