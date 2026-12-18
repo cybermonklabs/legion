@@ -425,6 +425,10 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
 //     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
 //     their caller sees. The restricted member is refused there, and that refusal is checked;
+//   - on a row whose caller rule refuses every person at a browser (refusesEveryBrowser), both are
+//     answered that rule's refusal by the caller gate, which stands in front of the sight gate; on
+//     a sightPath row that answer is its answer at the values of rows nobody holds, byte for byte
+//     once each value is a placeholder;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
 //     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
 //     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
@@ -480,6 +484,27 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		read := route.Method == http.MethodGet
 		for _, call := range f.calls(route, f.hidden) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
+				if refusesEveryBrowser(route.Caller) {
+					response := f.serve(route, call, login)
+					if !answersCode(gateRefusalOf(response).Code, route.Caller.Refusal) {
+						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.target, login,
+							response.Code, response.Body.String(), route.Caller.Refusal)
+					}
+					if route.Sight != sightPath || call.short {
+						checkLeaks(route, call, login, response)
+						continue
+					}
+					// The refusal may name the project of the path's key, so it is held to being the
+					// answer at a row nobody holds, which proves it holds nothing of HIDDEN's row.
+					missingCall := f.missingCall(route, call)
+					missing := f.serve(route, missingCall, login)
+					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both",
+							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
+					}
+					continue
+				}
 				refused := sightWalkWant(route, login, true)
 				if !read && !refused {
 					continue
