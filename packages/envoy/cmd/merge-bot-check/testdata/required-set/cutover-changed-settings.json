@@ -91,9 +91,7 @@
           "updated_at": "2026-12-10T09:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": [
-                "~DEFAULT_BRANCH"
-              ],
+              "include": ["~DEFAULT_BRANCH"],
               "exclude": []
             }
           },
@@ -142,9 +140,7 @@
           "updated_at": "2026-12-18T06:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": [
-                "~DEFAULT_BRANCH"
-              ],
+              "include": ["~DEFAULT_BRANCH"],
               "exclude": []
             }
           },
@@ -197,9 +193,7 @@
           "updated_at": "2026-12-18T09:00:00Z",
           "conditions": {
             "ref_name": {
-              "include": [
-                "~DEFAULT_BRANCH"
-              ],
+              "include": ["~DEFAULT_BRANCH"],
               "exclude": []
             }
           },
