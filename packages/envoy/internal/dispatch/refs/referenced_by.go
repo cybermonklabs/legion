@@ -584,17 +584,31 @@ var referencedByNodeTests = map[string]func(own func() string, seen string) stri
 }
 
 // loaderVisible is ` and ` the predicate of kind at address, for the credential bound at seen,
-// where the whole read's statement spares it through the gate (gateKeeps), and "" where the
+// where the whole read's statement spares it through the gate (endGateKeeps), and "" where the
 // statement binds it. The gate spares the predicate of a kind the store reserves for nobody, which
 // holds of every row a writer stores; a node's loader binds it whole all the same, so a row no
 // writer stores, a node of such a kind reserved for its author, is no node of the pages, and the
 // count must leave it out too. It reads the store's small index of the rows a predicate can refuse
 // (unhiddenKind), not each source's row.
 func loaderVisible(kind, address, seen string) string {
-	if gateKeeps(kind) {
+	if endGateKeeps(kind) {
 		return ""
 	}
 	return ` and ` + unhiddenKind(kind, address, seen)
+}
+
+// endGateKeeps is whether the whole read's statement binds kind's predicate over a source of that
+// kind (gatedEnd). Its gate decides by the kind as the graph addresses the source
+// (authorOnlyGate), which for a source the count tests as kind is kind itself, so it spares a
+// document's block, which gateKeeps keeps since the store keys a lens's finding as a block. It
+// keeps the predicate of a kind the store admits `author` for, and of a standing kind or one the
+// registry does not hold, as gateKeeps does.
+func endGateKeeps(kind string) bool {
+	if !rowAloneRefuses(kind) {
+		return true
+	}
+	admitted, _ := storeAdmitsAuthor()
+	return slices.Contains(admitted, kind)
 }
 
 // referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
