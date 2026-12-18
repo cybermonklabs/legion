@@ -218,9 +218,26 @@ def MergeQueued (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold MergeQueued; infer_instance
 
+/-- A task the record holds waiting for its needs (`record.TaskWaiting`): the loader reads it as running at place 0,
+where no step stands (`corerun/workflowcore/line.go:191-224`, `place` 78-90 at daemon-cutover 8ddf85a2), waiting for
+nothing. The core does not start it; the engine does (`startReady`, M9). -/
+def Unstarted (t : Task) : Prop := t.state = TaskRunning ∧ t.wait = "" ∧ t.«at» = 0
+
+instance (t : Task) : Decidable (Unstarted t) := by unfold Unstarted; infer_instance
+
+theorem Unstarted.idle {t : Task} (h : Unstarted t) : Idle t := ⟨h.1, h.2.1⟩
+
+/-- R7, "Legion starts a task when each task that it needs passed its last step": the need is done as the engine
+reads it (`needsDone`, `workflow/tasks.go:16-24`): its record state is done (the core's done, or verifying, `line.go:
+211-216`), or it passed where the plan attests. -/
+def NeedDone (s : State) (u : Task) : Prop :=
+  u.state = TaskDone ∨ u.state = TaskVerifying ∨ (s.attests = true ∧ u.state = TaskPassed)
+
+instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone; infer_instance
+
 /-! ## The next move -/
 
-/-- The next move of a task (M1-M8). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
+/-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1 -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
@@ -238,10 +255,19 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | join {t : Task} : t.state = TaskRunning → t.wait = WaitJoin → NextMove reaches s t
   /-- M6 -/
   | waitsOn {t u : Task} : Attesting t → WaitsFor s t u → NextMove reaches s u → NextMove reaches s t
+  /-- M6 for a task that has not started (R7): a need not done, which can move. `NextMove` is inductive, so the chain
+  of needs is finite (R29). -/
+  | needsWait {t u : Task} : Unstarted t → u ∈ s.tasks → u.id ∈ t.needs → ¬ NeedDone s u → NextMove reaches s u →
+      NextMove reaches s t
   /-- M7 -/
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMove reaches s t
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
+  /-- M9 (R7): a task that has not started, whose every need is done: the engine starts it (`startReady`,
+  `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`, `corerun/workflowcore/carry.go:
+  703-724`), at the gate's opening and at a new plan version. -/
+  | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -345,11 +371,13 @@ def OpenRunAt (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (OpenRunAt s t) := by unfold OpenRunAt; infer_instance
 
 /-- What a running task that waits for nothing carries between facts, which the next fact's settle cannot recompute:
-its owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, or its
-merge into another issue's branch (M7). -/
+its owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, its
+merge into another issue's branch (M7), or that it has not started (place 0: M6's wait on its needs, or the engine's
+start of it, M9). -/
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
-    (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
+    (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true) ∨
+    t.«at» = 0
 
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
@@ -358,7 +386,7 @@ for its agent (a held start, M2). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
-    (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
+    (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
@@ -699,6 +727,8 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
+  | needsWait hu _ _ _ _ => exact hI hu.idle
+  | startReady hu _ => exact hI hu.idle
 
 end Progress
 end Workflow
