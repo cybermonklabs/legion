@@ -226,10 +226,11 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 // startListenerSubscriptionWithin waits for the bind only while ctx is live. Its own requests
 // take ctx, but nats.go's lookup inside Subscribe does not. A bind still in flight when ctx ends
 // is left to the client's drain; the buffered result lets the attempt finish without a receiver.
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+// acquisition is the bind's read of the durable (startListenerSubscription, listenerDurable).
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
 	attempt := make(chan error, 1)
 	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler, nil)
+		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
 		attempt <- err
 	}()
 	var err error

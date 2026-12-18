@@ -13,6 +13,7 @@ go_library(
         "conn_lives.go",
         "connect.go",
         "consumer_info_time.go",
+        "consumer_list.go",
         "credential.go",
         "credential_wait.go",
         "default_logger.go",
