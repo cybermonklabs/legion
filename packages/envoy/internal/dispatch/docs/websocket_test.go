@@ -779,7 +779,11 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	// Shutdown has closed the pools the service declared (ClosePools), so a service of its own over
 	// the same store reads the text the shutdown left, as the next process reads it.
 	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	defer docstest.Shutdown(t, context.Background(), reloaded)
+	defer func() {
+		if err := docstest.Shutdown(t, context.Background(), reloaded); err != nil {
+			t.Errorf("shutdown the reloaded document service: %v", err)
+		}
+	}()
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "before\n" {
 		t.Fatalf("text after closing document peer = %q (%v), want before", got, err)
 	}

@@ -6,18 +6,22 @@ body: |-
   a read-only transaction of its own, and a refusal now names `asof:` where it named `store:`
   (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
   PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
-  literal or a comment that is not closed, naming the byte, rather than send it. That reader
-  asks only the lexer rules that can match at each byte, and reads the same tokens as one that
-  asks every rule. The shadows of issues, their links, external links and components, projects,
-  asks and their followers, comments, messages, their delivery attempts and documents now read
-  a typed history of their entity (`issues_history` and eleven more tables), which a trigger on
-  the event log writes in each event's own transaction and a migration fills for the events
-  before it, in place of the events' payloads. A read at a past time answers what it answered
-  before. Each purpose pool (the document rooms', their appends', the compaction's, the event
-  horizon's, the events outbox's, the display tree fill's, the health probe's, the lease pool
-  and the listener pool) is now declared, sized and closed by the package that uses it; a
-  server process still opens at most 124 connections to Postgres, now summed in `cmd/dispatch`
-  (`connectionsPerProcess`), which a test holds equal to `testlimits.ConnectionsPerProcess`.
+  literal or a comment that is not closed, rather than send it. That reader asks only the lexer
+  rules that can match at each byte, and reads the same tokens as one that asks every rule. The
+  shadows of issues, their links, external links and components, projects, asks and their
+  followers, comments, messages, their delivery attempts and documents gain a typed history of
+  their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
+  in each event's own transaction. A background fill, which the server starts at boot and waits
+  for none of, writes the rows of the events before the trigger, one range of event ids at a time
+  across the fleet, recorded in a progress row of its own (`issues_history_fill` and eleven
+  more). Until an entity's fill is done its reads at a past time keep the payload derivation they
+  read before; once it is, the process reads the history, so a read at a past time answers what
+  it answered before at every point of the fill. Each purpose pool (the document rooms', their
+  appends', the compaction's, the event horizon's, the events outbox's, the display tree fill's,
+  the health probe's, the lease pool and the listener pool) is now declared, sized and closed by
+  the package that uses it; a server process opens at most 128 connections to Postgres, summed in
+  `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
+  `testlimits.ConnectionsPerProcess`.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

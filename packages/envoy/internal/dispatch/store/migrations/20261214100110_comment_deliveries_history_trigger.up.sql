@@ -39,7 +39,7 @@ begin
   select new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id,
          (case when named.comment ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then named.comment end)::uuid,
          named.receipt->>'target',
-         (case when named.receipt->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(named.receipt->>'attempt', 'integer')
+         (case when named.receipt->>'attempt' ~ '^(0|-?[1-9][0-9]*)$' and pg_input_is_valid(named.receipt->>'attempt', 'integer')
                then named.receipt->>'attempt' end)::integer,
          named.receipt->>'delivery', named.receipt->>'session_id', named.receipt->>'state', named.receipt->>'error',
          (case when pg_input_is_valid(named.receipt->>'reply_id', 'uuid') then named.receipt->>'reply_id' end)::uuid,

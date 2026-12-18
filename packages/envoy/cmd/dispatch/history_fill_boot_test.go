@@ -116,7 +116,10 @@ func requireHistoryFillBootIssue(t *testing.T, when string, answer httpAnswer) {
 // openBeforeTheHistoryFills is a store this tree's runner migrated through the newest migration
 // before the first history fill's progress row: the store a deployment of the release before the
 // fills holds, with the histories' tables and triggers, which a later Migrate, as the next
-// release's boot runs it, brings to the progress rows.
+// release's boot runs it, brings to the progress rows, and with the search indexes that release's
+// boot built (store.BuildSearchIndexes). A boot that found them missing would build them before it
+// serves, and each concurrent build waits for every older snapshot, the test's held transaction
+// among them, for up to pgmigrate.IndexBuildLockTimeout.
 func openBeforeTheHistoryFills(t *testing.T) *store.Store {
 	t.Helper()
 	entries, err := fs.ReadDir(store.Migrations(), "migrations")
@@ -152,7 +155,13 @@ func openBeforeTheHistoryFills(t *testing.T) *store.Store {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		if err := database.MigrateThrough(ctx, before); err != nil {
+			return err
+		}
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes: %w", err)
+		}
+		return nil
 	})
 }
 
@@ -166,7 +175,7 @@ func seedIssueBeforeTheHistories(t *testing.T, ctx context.Context, database *st
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {

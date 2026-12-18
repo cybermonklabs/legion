@@ -116,6 +116,11 @@ func (s *Store) FillHistory(ctx context.Context, entity string, gate *HistoryGat
 // processes never work on two fills at once and never wait on each other. A range that failed
 // outside its write is logged, and the loop tries again historyFillRetry later.
 func RunHistoryFills(ctx context.Context, s *Store, gate *HistoryGate) {
+	runHistoryFills(ctx, s, gate, HistoryFillOptions{})
+}
+
+// runHistoryFills is RunHistoryFills with opts, whose hooks a test sets to see each range.
+func runHistoryFills(ctx context.Context, s *Store, gate *HistoryGate, opts HistoryFillOptions) {
 	var filler *historyFiller
 	for filler == nil {
 		present, err := s.presentHistoryFills(ctx)
@@ -123,7 +128,7 @@ func RunHistoryFills(ctx context.Context, s *Store, gate *HistoryGate) {
 		case err == nil && len(present) == 0:
 			return
 		case err == nil:
-			filler = newHistoryFiller(s, gate, HistoryFillOptions{}, present, false)
+			filler = newHistoryFiller(s, gate, opts, present, false)
 			continue
 		case ctx.Err() != nil:
 			return
@@ -245,7 +250,7 @@ func newHistoryFiller(s *Store, gate *HistoryGate, opts HistoryFillOptions, cand
 	arms := make([]string, len(candidates))
 	for place, index := range candidates {
 		arms[place] = fmt.Sprintf(
-			"select %d, done, passed_at, pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, clock_timestamp() from %s",
+			"select %d, done, passed_at, rest_until, pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, clock_timestamp() from %s",
 			index, historyFillTable(HistoryEntities[index]))
 	}
 	return &historyFiller{
@@ -255,13 +260,15 @@ func newHistoryFiller(s *Store, gate *HistoryGate, opts HistoryFillOptions, cand
 }
 
 // historyFillRow is a fill's progress row as a range's first statement reads it, unlocked: past
-// says every transaction at or below its migration_xid has ended, and now is the database's clock.
+// says every transaction at or below its migration_xid has ended, restUntil is the time before
+// which the fill's last range lets no range start, and now is the database's clock.
 type historyFillRow struct {
-	present  bool
-	done     bool
-	passedAt *time.Time
-	past     bool
-	now      time.Time
+	present   bool
+	done      bool
+	passedAt  *time.Time
+	restUntil *time.Time
+	past      bool
+	now       time.Time
 }
 
 // step runs one range of the fill it picks, in a transaction of its own, or answers why it ran
@@ -272,9 +279,10 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	if err != nil {
 		return historyStep{}, fmt.Errorf("begin a range of the history fills: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var rows [len(HistoryEntities)]historyFillRow
+	var restUntil *time.Time
 	read, err := tx.Query(ctx, f.rowsQuery)
 	if err != nil {
 		return historyStep{}, fmt.Errorf("read the history fills' progress rows: %w", err)
@@ -282,12 +290,15 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	for read.Next() {
 		var index int
 		var row historyFillRow
-		if err := read.Scan(&index, &row.done, &row.passedAt, &row.past, &row.now); err != nil {
+		if err := read.Scan(&index, &row.done, &row.passedAt, &row.restUntil, &row.past, &row.now); err != nil {
 			read.Close()
 			return historyStep{}, fmt.Errorf("read the history fills' progress rows: %w", err)
 		}
 		row.present = true
 		rows[index] = row
+		if row.restUntil != nil && (restUntil == nil || row.restUntil.After(*restUntil)) {
+			restUntil = row.restUntil
+		}
 	}
 	if err := read.Err(); err != nil {
 		return historyStep{}, fmt.Errorf("read the history fills' progress rows: %w", err)
@@ -325,11 +336,15 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	var cursor, endID, restMillis int64
 	var done bool
 	var started time.Time
+	// The rest the range owes is the latest rest_until of every row the first statement read and of
+	// the row it now holds, which another process's range may have moved since: a fill's first range
+	// rests after the last range of the fill before it as one range rests after another, so the
+	// fills together take at most half of one connection's time.
 	err = tx.QueryRow(ctx, `
 		select f.cursor, f.end_id, f.done, n.now,
-		       coalesce(ceil(extract(epoch from f.rest_until - n.now) * 1000), 0)::bigint
+		       coalesce(ceil(extract(epoch from greatest(f.rest_until, $1::timestamptz) - n.now) * 1000), 0)::bigint
 		from `+table+` f, (select clock_timestamp() as now) n
-		for update of f skip locked`).Scan(&cursor, &endID, &done, &started, &restMillis)
+		for update of f skip locked`, restUntil).Scan(&cursor, &endID, &done, &started, &restMillis)
 	if errors.Is(err, pgx.ErrNoRows) {
 		f.observe(historyRange{entity: entity, held: true})
 		return historyStep{kind: historyRest, rest: historyFillHeldRest}, nil

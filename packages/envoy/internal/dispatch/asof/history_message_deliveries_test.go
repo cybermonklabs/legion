@@ -13,13 +13,13 @@ func seedMessageDelivery(w world) {
 	w.t.Helper()
 	seedPostsOwners(w)
 	messagePost.create(postA, issueOwned(postsIssue), "A", postsMade)(w)
-	insertMessageAttempt(w, postA, "09:00:00")
+	insertMessageAttempt(w, postA, 1, "09:00:00")
 }
 
-func insertMessageAttempt(w world, message, clock string) {
+func insertMessageAttempt(w world, message string, attempt int, clock string) {
 	w.t.Helper()
 	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
-		values ($1, 1, 'btw', 'reader', 'pending', $2, $3)`, message, w.encode(alice), postsClock(clock))
+		values ($1, $2, 'btw', 'reader', 'pending', $3, $4)`, message, attempt, w.encode(alice), postsClock(clock))
 }
 
 // messageReceipt is the message.delivery receipt of the message's attempt
@@ -139,6 +139,17 @@ func init() {
 				columns:  map[string]any{"message_id": nil, "attempt": nil, "state": "sent"},
 				filled:   true,
 			},
+			{
+				// -0 is an integer's text but not its own, so the shadow matched it with no attempt,
+				// attempt 0 among them.
+				name: "a receipt whose attempt is written -0 names no attempt",
+				write: historyWrite{issue, "message.delivery", map[string]any{
+					"message_id": postA, "attempt": "-0", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"message_id": postA, "attempt": nil, "state": "sent"},
+				filled:   true,
+			},
 			invalidMessageReceipt("a receipt whose values fit no column records them as null"),
 			invalidMessageReceipt("a receipt whose values fit no column records them as null again, on the plan the first one cached"),
 		},
@@ -213,7 +224,7 @@ func init() {
 				steps: []historyStep{seedMessageDelivery, receivingMessage(issue, postA, 1, "queued", "10:00:00"),
 					func(w world) {
 						messagePost.create(postB, direct, "B", "08:30:00")(w)
-						insertMessageAttempt(w, postB, "09:00:00")
+						insertMessageAttempt(w, postB, 1, "09:00:00")
 					},
 					receivingMessage(direct, postB, 1, "sent", "10:05:00")},
 				pins: []historyPin{messageDeliveryAt(postA, "10:02:00", "queued"), messageDeliveryAt(postB, "10:02:00", ""),
@@ -232,6 +243,21 @@ func init() {
 						}
 					}
 				},
+			},
+			{
+				// A receipt whose attempt is written -0 dates no attempt, though the message has an
+				// attempt 0: the shadow compared the attempt as text.
+				name: "a receipt whose attempt is written -0 beside an attempt 0",
+				steps: []historyStep{seedMessageDelivery,
+					func(w world) { insertMessageAttempt(w, postA, 0, "09:00:00") },
+					func(w world) {
+						w.event(issue, "message.delivery", sessionActor("sender"), map[string]any{
+							"message_id": postA, "attempt": "-0", "delivery": "btw", "session_id": "reader", "target": deliveryTarget, "state": "sent",
+						}, postsClock("10:00:00"))
+					}},
+				pins: []historyPin{{cut: postsCut("10:30:00"),
+					read: `select coalesce((select state from message_deliveries where message_id = $1 and attempt = 0), 'none')`,
+					args: []any{postA}, want: ""}},
 			},
 		},
 		rules: []historyRuleRow{

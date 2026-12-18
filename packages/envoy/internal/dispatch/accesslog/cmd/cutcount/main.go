@@ -114,28 +114,28 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() != 0 || *start == "" || *end == "" {
-		fmt.Fprintln(stderr, "usage: cutcount -start START -end END [-lines] [-shadows FILE]... < INPUT | cutcount -start START -end END -print-filter")
+		_, _ = fmt.Fprintln(stderr, "usage: cutcount -start START -end END [-lines] [-shadows FILE]... < INPUT | cutcount -start START -end END -print-filter")
 		return 2
 	}
 	cutPattern, err := regexp.Compile(*cut)
 	if err != nil {
-		fmt.Fprintf(stderr, "cutcount: -cut: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cutcount: -cut: %v\n", err)
 		return 2
 	}
 	filter := countFilter(*cut, *start, *end)
 	if *printFilter {
-		fmt.Fprintln(stdout, filter)
+		_, _ = fmt.Fprintln(stdout, filter)
 		return 0
 	}
 	var shadows map[string]map[string]bool
 	if len(shadowFiles) > 0 {
 		var strangers []string
 		if shadows, strangers, err = readShadows(shadowFiles); err != nil {
-			fmt.Fprintf(stderr, "cutcount: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "cutcount: %v\n", err)
 			return 2
 		}
 		for _, stranger := range strangers {
-			fmt.Fprintf(stderr, "cutcount: %s\n", stranger)
+			_, _ = fmt.Fprintf(stderr, "cutcount: %s\n", stranger)
 		}
 		if len(strangers) > 0 {
 			return 1
@@ -163,13 +163,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		readInput = readLines
 	}
 	if err := readInput(stdin, add); err != nil {
-		fmt.Fprintf(stderr, "cutcount: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cutcount: %v\n", err)
 		return 2
 	}
 
 	qualifying, refused := count.Qualifying(), count.Refused()
-	fmt.Fprintf(stdout, "filter\t%s\n", filter)
-	fmt.Fprintf(stdout, "read\t%d lines; the filter finds %d: %d at a cut, %d at no cut, %d unread\n",
+	_, _ = fmt.Fprintf(stdout, "filter\t%s\n", filter)
+	_, _ = fmt.Fprintf(stdout, "read\t%d lines; the filter finds %d: %d at a cut, %d at no cut, %d unread\n",
 		read, found, lineTotal(qualifying)+lineTotal(refused), count.Uncut(), len(unread))
 	writeRows(stdout, "qualifying rows (status below 400, 499 or 5xx)", qualifying)
 	writeRows(stdout, "refused rows (status 400 to 498)", refused)
@@ -178,7 +178,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		code = 1
 	}
 	for _, line := range unread {
-		fmt.Fprintf(stderr, "cutcount: not a request line: %s\n", line)
+		_, _ = fmt.Fprintf(stderr, "cutcount: not a request line: %s\n", line)
 	}
 	if len(unread) > 0 {
 		code = 1
@@ -304,11 +304,11 @@ func lineTotal(rows []accesslog.CutRow) int {
 
 // writeRows prints rows under title, one row per line, and their total.
 func writeRows(stdout io.Writer, title string, rows []accesslog.CutRow) {
-	fmt.Fprintf(stdout, "\n%s\nmethod\troute\tcut\tstatus\tlines\n", title)
+	_, _ = fmt.Fprintf(stdout, "\n%s\nmethod\troute\tcut\tstatus\tlines\n", title)
 	for _, row := range rows {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%d\t%d\n", row.Method, row.Route, row.Cut, row.Status, row.Lines)
+		_, _ = fmt.Fprintf(stdout, "%s\t%s\t%s\t%d\t%d\n", row.Method, row.Route, row.Cut, row.Status, row.Lines)
 	}
-	fmt.Fprintf(stdout, "total\t%d\n", lineTotal(rows))
+	_, _ = fmt.Fprintf(stdout, "total\t%d\n", lineTotal(rows))
 }
 
 // mapKey is the map's entry a counted method and route join on: the route's GET entry for a HEAD
@@ -340,9 +340,9 @@ func writePicks(stdout, stderr io.Writer, shadows map[string]map[string]bool, qu
 		}
 		complete = false
 		if own := route.method + " " + route.route; own != key {
-			fmt.Fprintf(stderr, "cutcount: the shadow map holds no route %s, which a %s line joins on (%s)\n", key, route.method, own)
+			_, _ = fmt.Fprintf(stderr, "cutcount: the shadow map holds no route %s, which a %s line joins on (%s)\n", key, route.method, own)
 		} else {
-			fmt.Fprintf(stderr, "cutcount: the shadow map holds no route %s, which the count saw\n", key)
+			_, _ = fmt.Fprintf(stderr, "cutcount: the shadow map holds no route %s, which the count saw\n", key)
 		}
 	}
 	if !complete {
@@ -355,10 +355,10 @@ func writePicks(stdout, stderr io.Writer, shadows map[string]map[string]bool, qu
 		}
 		return strings.Compare(a.method, b.method)
 	})
-	fmt.Fprint(stdout, "\nroutes joined on the shadow map\nmethod\troute\tjoined on\ttables\n")
+	_, _ = fmt.Fprint(stdout, "\nroutes joined on the shadow map\nmethod\troute\tjoined on\ttables\n")
 	for _, route := range routes {
 		key := mapKey(route.method, route.route)
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", route.method, route.route, key, strings.Join(slices.Sorted(maps.Keys(shadows[key])), ","))
+		_, _ = fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", route.method, route.route, key, strings.Join(slices.Sorted(maps.Keys(shadows[key])), ","))
 	}
 
 	var picks [len(payloadEntities)]int
@@ -370,13 +370,13 @@ func writePicks(stdout, stderr io.Writer, shadows map[string]map[string]bool, qu
 			}
 		}
 	}
-	fmt.Fprint(stdout, "\npicks of the payload shadows' entities\nentity\tqualifying\tpicked\n")
+	_, _ = fmt.Fprint(stdout, "\npicks of the payload shadows' entities\nentity\tqualifying\tpicked\n")
 	for index, entity := range payloadEntities {
 		picked := "not picked"
 		if picks[index] >= 1 {
 			picked = "picked"
 		}
-		fmt.Fprintf(stdout, "%s\t%d\t%s\n", entity, picks[index], picked)
+		_, _ = fmt.Fprintf(stdout, "%s\t%d\t%s\n", entity, picks[index], picked)
 	}
 	return true
 }

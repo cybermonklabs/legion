@@ -490,7 +490,7 @@ func TestAnAskPayloadNoCastReadsCommitsAndFills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	payload := map[string]any{
 		"id": questionAskID, "question": "Ship it?", "multiple": "maybe", "edited_at": "not yet",
 		"block_artifact": map[string]any{"id": "handbook"}, "asked_of_at": "tomorrow 10:00",

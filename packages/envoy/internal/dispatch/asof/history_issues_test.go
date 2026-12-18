@@ -26,7 +26,7 @@ func TestAnIssuePayloadItsColumnsCannotHoldCommitsUnderEveryPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for n := range 8 {
 		id := w.eventThrough(tx, issueOwned(trackedIssue), "issue.updated", alice, unholdablePayload("Unholdable"), trackedAt("10:00:00").Add(time.Duration(n)*time.Second))
 		row := historyRow(t, tx, historyEntities["issues"], id)

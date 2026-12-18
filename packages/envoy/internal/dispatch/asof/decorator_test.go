@@ -299,7 +299,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin at the cut: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if err := tx.QueryRow(ctx, countEvents).Scan(&counted); err != nil || counted != 1 {
 			t.Errorf("the transaction at the cut: %d events, %v; want 1", counted, err)
 		}
@@ -384,7 +384,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			requireBoundTx(t, "the transaction", tx)
 		})
 		t.Run("Begin opens it as BeginTx does", func(t *testing.T) {
@@ -392,7 +392,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			requireBoundTx(t, "the transaction Begin opened", tx)
 		})
 		t.Run("its savepoints, and theirs, bind as it does", func(t *testing.T) {
@@ -400,7 +400,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			savepoint, err := tx.Begin(ctx)
 			if err != nil {
 				t.Fatalf("open a savepoint at the cut: %v", err)
@@ -436,7 +436,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if n := countOf(t, "the transaction's read", tx.QueryRow(ctx, countEvents)); n != 1 {
 				t.Errorf("the transaction's read counts %d events, want 1", n)
 			}
@@ -683,7 +683,7 @@ func TestTheCutDecoratorReadsTheHistoryGateOncePerStatementOrTransaction(t *test
 	if err != nil {
 		t.Fatalf("begin at the cut: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	countOf(t, "the transaction's first read", tx.QueryRow(ctx, links))
 	require(t, "the transaction's first read, begun while its fill was owed", "payload derivation")
 
@@ -722,7 +722,7 @@ func TestTheCutDecoratorReadsTheHistoryGateOncePerStatementOrTransaction(t *test
 		if err != nil {
 			t.Fatalf("begin at the cut: %v", err)
 		}
-		defer later.Rollback(ctx)
+		defer func() { _ = later.Rollback(ctx) }()
 		countOf(t, "the later transaction's read", later.QueryRow(ctx, links))
 		require(t, "the later transaction's read", "history reader")
 	})

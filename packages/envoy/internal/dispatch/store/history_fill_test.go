@@ -89,7 +89,7 @@ func historyFillFixture(t *testing.T, events []historyFillEvent) (*Store, []int6
 	if err != nil {
 		t.Fatalf("begin the fixture: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	exec := func(what, sql string, arguments ...any) {
 		t.Helper()
 		if _, err := tx.Exec(ctx, sql, arguments...); err != nil {
@@ -248,8 +248,9 @@ func (h *historyRanges) all() []historyRange {
 // leave as long between two ranges as the first of them ran; a range past a small statement
 // timeout runs again at half its width and the fill finishes; an event the fill cannot write is
 // logged by its id while the fill stays owed and its entity stays out of the gate, and the next
-// fill then runs; the fill waits for the transactions older than its migration; and a range that
-// loses its connection runs again whole.
+// fill then runs; the next fill's first range starts no sooner than the rest_until the last range
+// of the fill before it set; the fill waits for the transactions older than its migration; and a
+// range that loses its connection runs again whole.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
 	// does each of its subtests.
@@ -648,6 +649,63 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("the next fill's first range starts no sooner than the previous fill's rest_until", func(t *testing.T) {
+		first, second := HistoryEntities[0], HistoryEntities[1]
+		events := repeatedHistoryEvent(historySelected[first], 3)
+		database, _ := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		for _, entity := range HistoryEntities[2:] {
+			if _, err := database.Pool.Exec(ctx, `update `+historyFillTable(entity)+` set done = true`); err != nil {
+				t.Fatalf("record the %s fill done: %v", entity, err)
+			}
+		}
+		logtest.SetDefault(t, &logtest.Recorder{})
+
+		// The first fill's one range stays open this long, so the rest it owes is far longer than
+		// the moments between one range's commit and the next range's start.
+		const hold = 300 * time.Millisecond
+		seen := &historyRanges{}
+		opts := HistoryFillOptions{ranged: seen.add, holding: func(ctx context.Context, tx pgx.Tx, entity string, _, _ int64) {
+			if entity != first {
+				return
+			}
+			if _, err := tx.Exec(ctx, `select pg_sleep($1)`, hold.Seconds()); err != nil {
+				t.Errorf("hold the %s fill's range open: %v", first, err)
+			}
+		}}
+		runHistoryFills(ctx, database, NewHistoryGate(), opts)
+
+		ranges := seen.all()
+		var last, next *historyRange
+		for _, r := range ranges {
+			switch {
+			case r.held || r.err != nil:
+				t.Errorf("the fills met %+v, want ranges that each write", r)
+			case r.entity == first:
+				last = &r
+			case r.entity == second && next == nil:
+				next = &r
+			}
+		}
+		if last == nil || next == nil {
+			t.Fatalf("the fills ran %+v, want a range of the %s fill and then one of the %s fill", ranges, first, second)
+		}
+		if ran := last.ended.Sub(last.started); ran < hold {
+			t.Fatalf("the %s fill's last range ran %v, want at least the %v it was held open", first, ran, hold)
+		}
+		var restUntil time.Time
+		if err := database.Pool.QueryRow(ctx, `select rest_until from `+historyFillTable(first)).Scan(&restUntil); err != nil {
+			t.Fatalf("read the %s fill's rest_until: %v", first, err)
+		}
+		if next.started.Before(restUntil) {
+			t.Errorf("the %s fill's first range started %v before the rest_until the %s fill's last range [%d, %d] set, which ran %v; want it no sooner",
+				second, restUntil.Sub(next.started), first, last.from, last.to, last.ended.Sub(last.started))
+		}
+		if !readHistoryFillRecord(t, database, first).done || !readHistoryFillRecord(t, database, second).done {
+			t.Errorf("the %s and %s fills are not both done", first, second)
+		}
+	})
+
 	t.Run("the fill waits for the transactions older than its migration", func(t *testing.T) {
 		const entity = "issue_links"
 		events := repeatedHistoryEvent(historySelected[entity], 3)
@@ -656,12 +714,12 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("connect the older transaction: %v", err)
 		}
-		defer older.Close(ctx)
+		defer func() { _ = older.Close(ctx) }()
 		olderTx, err := older.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the older transaction: %v", err)
 		}
-		defer olderTx.Rollback(ctx)
+		defer func() { _ = olderTx.Rollback(ctx) }()
 		if _, err := olderTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 			t.Fatalf("give the older transaction an xid: %v", err)
 		}

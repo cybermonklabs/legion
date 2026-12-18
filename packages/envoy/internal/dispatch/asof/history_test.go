@@ -115,8 +115,10 @@ var historyCommitAt = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 // writes none. And the entity's own rows: each event its shadow reads that writes no row of its
 // table, and each event that its owners leave out.
 func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
+	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
+			t.Parallel()
 			w := newWorld(t)
 			entity.seed(w)
 			t.Run("its history table keys each event once and refers to nothing", func(t *testing.T) {
@@ -140,7 +142,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 				}
 				// A failed check ends the subtest with its transaction open, and the store's
 				// pool closes only once every connection is given back.
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				write := entity.eventOf(entity.types[0])
 				id := w.on(t).eventThrough(tx, write.owner, write.kind, alice, write.payload, historyCommitAt.Add(-time.Hour))
 				if row := historyRow(t, tx, entity, id); row == nil {
@@ -241,7 +243,7 @@ func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []in
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `delete from public.`+entity.history()+` where event_id = any($1)`, ids); err != nil {
 		t.Fatalf("%s: delete the history rows of the events %v: %v", entity.table, ids, err)
 	}
@@ -274,7 +276,7 @@ func commitHistoryWrites(t *testing.T, w world, write historyWrite, at ...time.T
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	ids := make([]int64, len(at))
 	for index, written := range at {
 		ids[index] = w.eventThrough(tx, write.owner, write.kind, alice, write.payload, written)
@@ -374,10 +376,13 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 // answers, at its cut, the history row's value. Each read answers the payload's value first, so the
 // row holds a state the payload decides too.
 func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
+	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
+			t.Parallel()
 			for _, row := range entity.reads {
 				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
 					gate := store.NewHistoryGate()
 					w := world{t: t, database: storetest.OpenWith(t, asof.WithCutDecorator(gate))}
 					entity.seed(w)
@@ -428,15 +433,20 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // already migrated through them (historyStart). The cuts are each time T the workload holds, at
 // T - 1µs, T and T + 1µs: each event's created_at and each time the entity's times name. Then each
 // non-event rule of the shadow holds its payload and its cut fixed, sets the rule's source in each
-// variant, and compares the payload derivation with the history reader in each.
+// variant, and compares the payload derivation with the history reader in each. Each variant runs
+// on a database of its own, beside the others.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
+	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
+			t.Parallel()
 			requireHistoryMigrations(t, entity)
 			for _, row := range entity.workload {
 				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
 					for _, variant := range workloadVariants(row) {
 						t.Run(variant.name, func(t *testing.T) {
+							t.Parallel()
 							r := openHistoryRun(t, entity, variant.start())
 							r.run(variant)
 							cuts := make([]string, 0, len(row.pins)+len(row.thenPins))
@@ -462,8 +472,10 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 			}
 			for _, rule := range entity.rules {
 				t.Run(rule.name, func(t *testing.T) {
+					t.Parallel()
 					for _, variant := range rule.variants {
 						t.Run(variant.name, func(t *testing.T) {
+							t.Parallel()
 							r := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
 							rule.seed(r.w)
 							if variant.beforeTheTrigger {
@@ -493,6 +505,7 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 // same event, writes the row the trigger wrote; the row copies the event's id, seq, created_at,
 // type and owners; and each typed column the entity takes from a payload member holds that member.
 func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	captured := map[string]bool{}

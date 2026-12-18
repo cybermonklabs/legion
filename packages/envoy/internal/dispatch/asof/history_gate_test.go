@@ -38,8 +38,10 @@ const historyGateReread = 30 * time.Second
 // payload after the re-read; a transaction that reads the gate at each statement binds the history
 // reader once B's gate holds the fill, and the second transaction reads the changed row.
 func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
+	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
+			t.Parallel()
 			if len(entity.reads) == 0 {
 				t.Fatalf("%s registers no read row (historyEntity.reads) to read at its cut", entity.table)
 			}
@@ -101,7 +103,7 @@ func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin process B's repeatable-read transaction at %s: %v", read.cut, err)
 			}
-			defer before.Rollback(ctx)
+			defer func() { _ = before.Rollback(ctx) }()
 			requireReadAt(t, before, ctx, read, read.payload, "process B's transaction begun before the fill")
 
 			if err := r.w.database.FillHistory(ctx, entity.table, r.gate, store.HistoryFillOptions{}); err != nil {
@@ -113,7 +115,7 @@ func TestAProcessReadsHistoryWithinOneReReadOfAFillDone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin process B's second repeatable-read transaction at %s: %v", read.cut, err)
 			}
-			defer after.Rollback(ctx)
+			defer func() { _ = after.Rollback(ctx) }()
 			requireReadAt(t, after, ctx, read, read.payload, "process B's transaction begun after the fill, before B's gate read the rows again")
 
 			fake.Set(reread)

@@ -262,11 +262,12 @@ func requireHistoryVersions(t *testing.T) historyVersions {
 // historyStart is the migrations a run of TestAVersionBeforeTheHistoryAnswersAtItsCut starts
 // from, on an empty log: the release before the history, which is every embedded migration but the
 // history tables, their triggers and the fills' progress rows, as a deployment stands when the
-// next release boots; that release with the tables and the triggers; or every migration. Each is a
-// template migrated once, the first two by the harness (storetest.OpenFrom) and the last Open's
-// (storetest.Open), so a run whose steps begin after the triggers, or after the fill, applies none
-// of the migrations it writes nothing before, and a run that writes before the triggers applies
-// each history migration after its writes, as the next release's boot does.
+// next release boots; that release with the tables and the triggers applied over it, as that boot
+// applies them; or every migration. Each is a template made once: the first migrated from empty,
+// the second a copy of the first (storetest.Built), so no run pays for the whole history twice, and
+// the last Open's (storetest.Open). So a run whose steps begin after the triggers, or after the
+// fill, applies none of the migrations it writes nothing before, and a run that writes before the
+// triggers applies each history migration after its writes, as the next release's boot does.
 type historyStart int
 
 const (
@@ -275,35 +276,50 @@ const (
 	throughTheProgressRows
 )
 
+var (
+	releaseBeforeTheHistory = storetest.Built{
+		Key:   "every embedded migration but the history tables, their triggers and the fills' progress rows (asof's history tests)",
+		From:  storetest.Template1,
+		Build: migrateTheReleaseBeforeTheHistory,
+	}
+	releaseBeforeThroughTheTriggers = storetest.Built{
+		Key:   "every embedded migration but the history fills' progress rows (asof's history tests)",
+		From:  &releaseBeforeTheHistory,
+		Build: migrateThroughTheTriggers,
+	}
+)
+
 // open is a database cloned from the template of s, dropped after t ends.
 func (s historyStart) open(t *testing.T) *store.Store {
 	t.Helper()
 	switch s {
 	case theReleaseBeforeTheHistory:
-		return storetest.OpenFrom(t, "every embedded migration but the history tables, their triggers and the fills' progress rows (asof's history tests)", s.migrate)
+		return storetest.OpenBuilt(t, releaseBeforeTheHistory)
 	case throughTheTriggers:
-		return storetest.OpenFrom(t, "every embedded migration but the history fills' progress rows (asof's history tests)", s.migrate)
+		return storetest.OpenBuilt(t, releaseBeforeThroughTheTriggers)
 	}
 	return storetest.Open(t)
 }
 
-// leavesOut answers whether the template of s leaves out the migration version.
-func (s historyStart) leavesOut(versions historyVersions, version int) bool {
-	historyTable := version > historyTablesBlock && version <= historyTablesBlock+len(pickedEntities)
-	trigger := version > historyTriggersBlock && version <= historyTriggersBlock+len(pickedEntities)
-	progress := false
+// isHistoryMigration answers whether the migration version is a history table, a trigger or a
+// fill's progress row.
+func isHistoryMigration(versions historyVersions, version int) bool {
+	if version > historyTablesBlock && version <= historyTablesBlock+len(pickedEntities) ||
+		version > historyTriggersBlock && version <= historyTriggersBlock+len(pickedEntities) {
+		return true
+	}
 	for _, row := range versions.progress {
-		progress = progress || row == version
+		if row == version {
+			return true
+		}
 	}
-	if s == theReleaseBeforeTheHistory {
-		return historyTable || trigger || progress
-	}
-	return progress
+	return false
 }
 
-// migrate brings the empty database databaseURL names to s: the runner applies the embedded set
-// less the migrations s leaves out (store.MigrateSet), which a later MigrateThrough applies.
-func (s historyStart) migrate(databaseURL string) error {
+// migrateTheReleaseBeforeTheHistory brings the empty database databaseURL names to the release
+// before the history: the runner applies the embedded set less the history migrations
+// (store.MigrateSet), which a later MigrateThrough applies.
+func migrateTheReleaseBeforeTheHistory(ctx context.Context, databaseURL string) error {
 	versions, err := embeddedHistoryVersions()
 	if err != nil {
 		return err
@@ -320,7 +336,7 @@ func (s historyStart) migrate(databaseURL string) error {
 		if err != nil {
 			return fmt.Errorf("the migration %s names no version: %w", entry.Name(), err)
 		}
-		if s.leavesOut(versions, version) {
+		if isHistoryMigration(versions, version) {
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
@@ -329,13 +345,27 @@ func (s historyStart) migrate(databaseURL string) error {
 		}
 		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
-	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer database.Pool.Close()
 	return database.MigrateSet(ctx, set)
+}
+
+// migrateThroughTheTriggers applies the history tables and their triggers to a copy of the release
+// before the history, as the next release's boot does.
+func migrateThroughTheTriggers(ctx context.Context, databaseURL string) error {
+	versions, err := embeddedHistoryVersions()
+	if err != nil {
+		return err
+	}
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the database: %w", err)
+	}
+	defer database.Pool.Close()
+	return database.MigrateThrough(ctx, versions.throughTriggers)
 }
 
 // requireHistoryMigrations fails t unless the embedded set holds the entity's history table, its

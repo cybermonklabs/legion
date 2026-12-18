@@ -16,13 +16,13 @@ func seedCommentDelivery(w world) {
 	w.t.Helper()
 	seedPostsOwners(w)
 	commentPost.create(postA, issueOwned(postsIssue), "A @reader", postsMade)(w)
-	insertCommentAttempt(w, postA, "09:00:00")
+	insertCommentAttempt(w, postA, 1, "09:00:00")
 }
 
-func insertCommentAttempt(w world, comment, clock string) {
+func insertCommentAttempt(w world, comment string, attempt int, clock string) {
 	w.t.Helper()
-	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at) values ($1, $2, 1, 'btw', 'pending', $3)`,
-		comment, deliveryTarget, postsClock(clock))
+	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at) values ($1, $2, $3, 'btw', 'pending', $4)`,
+		comment, deliveryTarget, attempt, postsClock(clock))
 }
 
 // commentReceipt is the comment.delivery receipt of the comment's attempt
@@ -148,6 +148,17 @@ func init() {
 				filled:   true,
 			},
 			{
+				// -0 is an integer's text but not its own, so the shadow matched it with no attempt,
+				// attempt 0 among them.
+				name: "a receipt whose attempt is written -0 names no attempt",
+				write: historyWrite{issue, "comment.delivery", map[string]any{
+					"comment_id": postA, "target": deliveryTarget, "attempt": "-0", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"comment_id": postA, "attempt": nil, "target": deliveryTarget, "state": "sent"},
+				filled:   true,
+			},
+			{
 				name:     "a reply's creating event whose id is no uuid's own lower-case text names no reply",
 				write:    historyWrite{issue, "comment.created", commentPost.payload(strings.ToUpper(postB), issue, "Done.", time.Time{}, time.Time{})},
 				recorded: true,
@@ -225,7 +236,7 @@ func init() {
 				steps: []historyStep{seedCommentDelivery,
 					func(w world) {
 						commentPost.create(postD, document, "D @reader", "08:30:00")(w)
-						insertCommentAttempt(w, postD, "09:00:00")
+						insertCommentAttempt(w, postD, 1, "09:00:00")
 					},
 					replyingTo(postA, postB, issue, "comment.created", "10:00:00"),
 					replyingTo(postD, postC, document, "comment.created", "10:05:00")},
@@ -245,6 +256,21 @@ func init() {
 						}
 					}
 				},
+			},
+			{
+				// A receipt whose attempt is written -0 dates no attempt, though the comment has an
+				// attempt 0: the shadow compared the attempt as text.
+				name: "a receipt whose attempt is written -0 beside an attempt 0",
+				steps: []historyStep{seedCommentDelivery,
+					func(w world) { insertCommentAttempt(w, postA, 0, "09:00:00") },
+					func(w world) {
+						w.event(issue, "comment.delivery", sessionActor("sender"), map[string]any{
+							"comment_id": postA, "target": deliveryTarget, "attempt": "-0", "delivery": "btw", "session_id": "reader", "state": "sent",
+						}, postsClock("10:00:00"))
+					}},
+				pins: []historyPin{{cut: postsCut("10:30:00"),
+					read: `select coalesce((select state from comment_deliveries where comment_id = $1 and attempt = 0), 'none')`,
+					args: []any{postA}, want: ""}},
 			},
 		},
 		rules: []historyRuleRow{

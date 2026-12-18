@@ -269,7 +269,7 @@ insert into public.comment_deliveries_history (event_id, event_seq, created_at, 
 select e.id, e.seq, e.created_at, e.type, e.issue_key, e.artifact_id,
        (case when named.comment ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then named.comment end)::uuid,
        named.receipt->>'target',
-       (case when named.receipt->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(named.receipt->>'attempt', 'integer')
+       (case when named.receipt->>'attempt' ~ '^(0|-?[1-9][0-9]*)$' and pg_input_is_valid(named.receipt->>'attempt', 'integer')
              then named.receipt->>'attempt' end)::integer,
        named.receipt->>'delivery', named.receipt->>'session_id', named.receipt->>'state', named.receipt->>'error',
        (case when pg_input_is_valid(named.receipt->>'reply_id', 'uuid') then named.receipt->>'reply_id' end)::uuid,
@@ -291,7 +291,7 @@ insert into public.message_deliveries_history (event_id, event_seq, created_at, 
 select e.id, e.seq, e.created_at, e.type, e.issue_key, e.artifact_id, e.project_key,
        (case when e.payload->>'message_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
              then e.payload->>'message_id' end)::uuid,
-       (case when e.payload->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(e.payload->>'attempt', 'integer')
+       (case when e.payload->>'attempt' ~ '^(0|-?[1-9][0-9]*)$' and pg_input_is_valid(e.payload->>'attempt', 'integer')
              then e.payload->>'attempt' end)::integer,
        e.payload->>'delivery', e.payload->>'session_id', e.payload->>'state', e.payload->>'error',
        (case when pg_input_is_valid(e.payload->>'duplicate', 'boolean') then e.payload->>'duplicate' end)::boolean

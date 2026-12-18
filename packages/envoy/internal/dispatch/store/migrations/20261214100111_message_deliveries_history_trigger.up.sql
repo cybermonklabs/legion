@@ -37,7 +37,7 @@ begin
   values (new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id, new.project_key,
           (case when new.payload->>'message_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 then new.payload->>'message_id' end)::uuid,
-          (case when new.payload->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(new.payload->>'attempt', 'integer')
+          (case when new.payload->>'attempt' ~ '^(0|-?[1-9][0-9]*)$' and pg_input_is_valid(new.payload->>'attempt', 'integer')
                 then new.payload->>'attempt' end)::integer,
           new.payload->>'delivery', new.payload->>'session_id', new.payload->>'state', new.payload->>'error',
           (case when pg_input_is_valid(new.payload->>'duplicate', 'boolean') then new.payload->>'duplicate' end)::boolean);
