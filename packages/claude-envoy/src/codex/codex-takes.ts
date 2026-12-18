@@ -1,7 +1,8 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
-import { type CodexCommand, codexSpillDirectory, fitArgument, queueMessage } from "./codex-cli"
+import { type CodexCommand, queueMessage } from "./codex-cli"
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
+import { codexSpillDirectory, fitArgument } from "./codex-spill"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**

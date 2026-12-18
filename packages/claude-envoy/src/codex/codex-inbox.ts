@@ -10,7 +10,7 @@ import {
   readQueuedTakes,
   type TakenMessage,
 } from "../taken-messages"
-import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./codex-cli"
+import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./codex-spill"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -19,7 +19,7 @@ import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./co
  * `additionalContext` reaches the model in its very next request. So a message that arrives while
  * a turn runs is written here as one file, and two parties may take it: the `PostToolUse` hook,
  * which puts it into the turn at the next tool call, and the MCP server, which queues it
- * (`queueMessage`, `./codex-cli`) when the turn ends with it still here. Each takes a message by
+ * (`queueMessage`, `./codex-spill`) when the turn ends with it still here. Each takes a message by
  * renaming its file into a directory of its own, so exactly one of them delivers it: `rename`
  * within one directory tree is atomic, and the second rename of the same file fails.
  *
@@ -323,7 +323,7 @@ export async function startContext(directory: string, text: string): Promise<str
 }
 
 /** What this plugin queued as one line: whose message it was, the take the session records where
- *  it took it, whether `fitArgument` (`./codex-cli`) cut it, so that the text ends with the line
+ *  it took it, whether `fitArgument` (`./codex-spill`) cut it, so that the text ends with the line
  *  naming the file that holds all of it, and whether it is the rest of a SessionStart context. */
 export interface CodexQueuedDelivery {
   readonly eventId?: string
@@ -359,7 +359,7 @@ export interface CodexDeliveries {
   /** Whether this plugin followed the session at the Unix millisecond `at`. */
   followed(at: number): boolean
   /** The ending `text` ends with that names a file this plugin spilled a queued text to
-   *  (`fitArgument`, `./codex-cli`), once that file holds a text of the size the ending names
+   *  (`fitArgument`, `./codex-spill`), once that file holds a text of the size the ending names
    *  that opens with `text`'s start; else undefined. */
   spilled(text: string): SpilledEndingAt | undefined
 }
@@ -494,7 +494,7 @@ function inboxItems(value: unknown): CodexInboxItem[] | undefined {
  * When the version-7 UUID `id` was made, in Unix milliseconds (its first 48 bits, RFC 9562
  * section 5.7), or undefined for any other id. A line queued with `thread/queue/add` carries the
  * client id its sender gave it as the UserMessage's `client_id`: this plugin's own (`queueMessage`,
- * `./codex-cli`) or the one `codex queue` makes with `Uuid::now_v7()`
+ * `./codex-spill`) or the one `codex queue` makes with `Uuid::now_v7()`
  * (tui/src/session_queue_commands.rs:57 at rust-v0.171.0). A message a person types at Codex's
  * terminal carries a version-4 one, and Codex's own input, such as a realtime delegation, none.
  */
@@ -526,7 +526,7 @@ export function uuidV7Time(id: string): number | undefined {
  * - The session was followed at a time where a record of following covers it: one with an end
  *   until that end, one with none while its process runs, which only `running` tells.
  * - A text ends with a spilled file's line where that file is one `fitArgument` wrote under the
- *   plugin's state directory and still holds the text (`readSpilledFile`, `./codex-cli`).
+ *   plugin's state directory and still holds the text (`readSpilledFile`, `./codex-spill`).
  */
 export function inboxDeliveries(
   directory: string,

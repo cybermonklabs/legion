@@ -18,7 +18,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { codexSpillDirectory, fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
@@ -32,6 +31,7 @@ import {
   startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexSpillDirectory, fitArgument, spilledEnding } from "../src/codex/codex-spill"
 import { historyRequest, replayRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 // The reader and stream under test: this checkout's, or those of the checkout that

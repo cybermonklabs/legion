@@ -26,12 +26,7 @@ import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import {
-  type CodexCommand,
-  codexProcessEnv,
-  fitArgument,
-  queueMessage,
-} from "../src/codex/codex-cli"
+import { type CodexCommand, codexProcessEnv, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { callingThread } from "../src/codex/codex-server"
@@ -59,6 +54,7 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { fitArgument } from "../src/codex/codex-spill"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
 import { recordTakenMessage } from "../src/taken-messages"

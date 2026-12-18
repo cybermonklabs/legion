@@ -10,7 +10,6 @@ import {
 } from "@legion/contracts"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
-import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
@@ -19,6 +18,7 @@ import {
   QUEUED_UNDER_REUSED_ID,
   uuidV7Time,
 } from "./codex-inbox"
+import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-spill"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
