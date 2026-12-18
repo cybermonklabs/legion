@@ -26,9 +26,11 @@ namespace Workflow
 
 open SettleAttest
 
-/-- `settle_moves`' conclusion, with the stepping `A` in place of the copy's `settleAttestations st`. -/
+/-- `settle_moves`' conclusion, with the stepping `A` in place of the copy's `settleAttestations st`. Restated to
+LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41), as `settle_moves` is: a lingering tree is no longer a case
+where the settle is nothing, and the rule and chain no longer need the tree not to linger. -/
 def SettleMovesTo (st A : Stepping) : Prop :=
-  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
+  (st.s.attests = false → A = st) ∧
   A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
   ∃ m, A.effects = st.effects ++ m ∧
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -37,7 +39,7 @@ def SettleMovesTo (st A : Stepping) : Prop :=
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-    (st.s.attests = true → st.s.lingers = false →
+    (st.s.attests = true →
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
 
@@ -55,18 +57,14 @@ the settle (`SettleAttest.chain_determines`). -/
 theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleMovesTo st A ↔ A = settleAttestations st := by
   refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
-  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
+  by_cases hi : st.s.attests = false
   · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
-      · exact absurd (Or.inl hx) hi
+      · exact absurd hx hi
       · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) hi
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
-    exact chain_is_the_copy hN ha hl (hr ha hl).2
+    exact chain_is_the_copy hN ha (hr ha).2
 
 /-- Where the tasks' ids are distinct, the settle read through the relation is the copy's settle. -/
 theorem settlesRule_iff {st : Stepping} {out : State × List Effect} (hN : (st.s.tasks.map (·.id)).Nodup) :

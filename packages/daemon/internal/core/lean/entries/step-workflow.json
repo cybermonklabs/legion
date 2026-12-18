@@ -65,7 +65,24 @@
       "Cores.Workflow.StartRunOnce",
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
-      "Cores.Workflow.Faults.RerunWithdrawsOwe"
+      "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "Cores.Workflow.Fact",
+      "Cores.Workflow.NoObsoleteHold",
+      "Cores.Workflow.NoObsoleteHoldCompose",
+      "Cores.Workflow.Faults.HoldsToday",
+      "Cores.Workflow.Faults.HoldLinger",
+      "Cores.Workflow.Faults.HoldRetroChildren",
+      "Cores.Workflow.Faults.HoldRestingRoots",
+      "Cores.Workflow.Faults.HoldAwaitChildren",
+      "Cores.Workflow.Faults.HoldAgentChildren",
+      "Cores.Workflow.Faults.HoldTreeWaits",
+      "Cores.Workflow.Faults.HoldHeldState",
+      "Cores.Workflow.Faults.JoinKeepsOwed",
+      "Cores.Workflow.Faults.CurrentNoPlace",
+      "Cores.Workflow.NoObsoleteHoldSettle",
+      "Cores.Workflow.NoObsoleteHoldHand",
+      "Cores.Workflow.NoObsoleteHoldContract",
+      "Cores.Workflow.NoObsoleteHoldProof"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -183,11 +200,6 @@
       "test": "TestLean_Faults_StartPointClosesOther_refutes"
     },
     {
-      "name": "Workflow.holdsStart_task",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_holdsStart_task"
-    },
-    {
       "name": "Workflow.invalidAgentWait_found",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_invalidAgentWait_found"
@@ -293,11 +305,6 @@
       "test": "TestLean_Ok_endOverRuns"
     },
     {
-      "name": "Workflow.Ok.releaseHeldRetro",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_Ok_releaseHeldRetro"
-    },
-    {
       "name": "Workflow.Ok.joinCarried",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_Ok_joinCarried"
@@ -398,11 +405,6 @@
       "test": "TestLean_Faults_RunEndOwnEnds_refutes"
     },
     {
-      "name": "Workflow.Faults.SettleReleaseFirst.refutes",
-      "module": "Cores.Workflow.Faults.SettleReleaseFirst",
-      "test": "TestLean_Faults_SettleReleaseFirst_refutes"
-    },
-    {
       "name": "Workflow.settle_run_end_owes",
       "module": "Cores.Workflow.C5Settle",
       "test": "TestLean_settle_run_end_owes"
@@ -418,24 +420,19 @@
       "test": "TestLean_AddsOwes_settleAttestations"
     },
     {
-      "name": "Workflow.AddsOwes.releaseHeldRetro",
-      "module": "Cores.Workflow.C5Settle",
-      "test": "TestLean_AddsOwes_releaseHeldRetro"
-    },
-    {
       "name": "Workflow.AddsOwes.joinCarried",
       "module": "Cores.Workflow.C5Settle",
       "test": "TestLean_AddsOwes_joinCarried"
     },
     {
-      "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
+      "name": "Workflow.Faults.JoinKeepsOwed.refutes",
+      "module": "Cores.Workflow.Faults.JoinKeepsOwed",
+      "test": "TestLean_Faults_JoinKeepsOwed_refutes"
     },
     {
-      "name": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
+      "name": "Workflow.Faults.JoinKeepsOwed.control",
+      "module": "Cores.Workflow.Faults.JoinKeepsOwed",
+      "test": "TestLean_Faults_JoinKeepsOwed_control"
     },
     {
       "name": "Workflow.await_agent_again_changes_nothing",
@@ -636,11 +633,6 @@
       "name": "Workflow.RevokeRules.Started.owed",
       "module": "Cores.Workflow.RevokeRules",
       "test": "TestLean_RevokeRules_Started_owed"
-    },
-    {
-      "name": "Workflow.RevokeRules.retroHold_held",
-      "module": "Cores.Workflow.RevokeRules",
-      "test": "TestLean_RevokeRules_retroHold_held"
     },
     {
       "name": "Workflow.RevokeRules.entry_owedAt_other",
@@ -1533,21 +1525,6 @@
       "test": "TestLean_stuckTold_get_put"
     },
     {
-      "name": "Workflow.childrenWait_get_put",
-      "module": "Cores.Workflow.Codec",
-      "test": "TestLean_childrenWait_get_put"
-    },
-    {
-      "name": "Workflow.openChild_get_put",
-      "module": "Cores.Workflow.Codec",
-      "test": "TestLean_openChild_get_put"
-    },
-    {
-      "name": "Workflow.restingRoot_get_put",
-      "module": "Cores.Workflow.Codec",
-      "test": "TestLean_restingRoot_get_put"
-    },
-    {
       "name": "Workflow.input_get_put",
       "module": "Cores.Workflow.Codec",
       "test": "TestLean_input_get_put"
@@ -1723,11 +1700,6 @@
       "test": "TestLean_busy_review_entry"
     },
     {
-      "name": "Workflow.merge_entry_clears_retro_hold",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_merge_entry_clears_retro_hold"
-    },
-    {
       "name": "Workflow.enters",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_enters"
@@ -1813,11 +1785,6 @@
       "test": "TestLean_sameAgent_iff"
     },
     {
-      "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations",
-      "module": "Cores.Workflow.Witnesses.Restated",
-      "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations"
-    },
-    {
       "name": "Workflow.Witnesses.held_pass_ends_run",
       "module": "Cores.Workflow.Witnesses.Restated",
       "test": "TestLean_Witnesses_held_pass_ends_run"
@@ -1833,14 +1800,9 @@
       "test": "TestLean_Witnesses_row_falls_back_to_latest_run"
     },
     {
-      "name": "Workflow.Witnesses.busy_retro_start_empties_told_record",
+      "name": "Workflow.Witnesses.busy_retro_waits_then_is_owed",
       "module": "Cores.Workflow.Witnesses.Restated",
-      "test": "TestLean_Witnesses_busy_retro_start_empties_told_record"
-    },
-    {
-      "name": "Workflow.Witnesses.busy_retro_start_holds_for_open_child",
-      "module": "Cores.Workflow.Witnesses.Restated",
-      "test": "TestLean_Witnesses_busy_retro_start_holds_for_open_child"
+      "test": "TestLean_Witnesses_busy_retro_waits_then_is_owed"
     },
     {
       "name": "Workflow.oweFailedFrom_none",
@@ -2133,11 +2095,6 @@
       "test": "TestLean_CaseRules_standing_rule"
     },
     {
-      "name": "Workflow.CaseRules.stoodAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_stoodAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_rule",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_rule"
@@ -2276,11 +2233,6 @@
       "name": "Workflow.PullRequestRules.covers_not_own",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_not_own"
-    },
-    {
-      "name": "Workflow.PullRequestRules.covers_lingers",
-      "module": "Cores.Workflow.PullRequestRules",
-      "test": "TestLean_PullRequestRules_covers_lingers"
     },
     {
       "name": "Workflow.PullRequestRules.covers_missing",
@@ -2548,11 +2500,6 @@
       "test": "TestLean_SettleDetermined_soloOut_writes"
     },
     {
-      "name": "Workflow.SettleDetermined.holdOut_writes",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_holdOut_writes"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_issue",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_issue"
@@ -2628,31 +2575,6 @@
       "test": "TestLean_SettleDetermined_free_ownArchitect"
     },
     {
-      "name": "Workflow.SettleDetermined.free_childrenWait",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_childrenWait"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_childrenWaitedAt",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_childrenWaitedAt"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_openChildren",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_openChildren"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_beneath",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_beneath"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_resting",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_resting"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_linked",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_linked"
@@ -2703,11 +2625,6 @@
       "test": "TestLean_SettleDetermined_free_generation"
     },
     {
-      "name": "Workflow.SettleDetermined.free_lingers",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_lingers"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_outOfWorkflow",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_outOfWorkflow"
@@ -2716,16 +2633,6 @@
       "name": "Workflow.SettleDetermined.free_openRuns",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_openRuns"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_treeWaits",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_treeWaits"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_mergeCannotLand",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_mergeCannotLand"
     },
     {
       "name": "Workflow.SettleDetermined.free_runs_owed",
@@ -3023,11 +2930,6 @@
       "test": "TestLean_Rows_Effects_Rows_count_remember"
     },
     {
-      "name": "Workflow.Rows.count_rememberHeld",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_count_rememberHeld"
-    },
-    {
       "name": "Workflow.Rows.count_tellEnded",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_count_tellEnded"
@@ -3038,24 +2940,9 @@
       "test": "TestLean_Rows_Effects_Rows_enter_starts"
     },
     {
-      "name": "Workflow.Rows.holdsStart_starts",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_holdsStart_starts"
-    },
-    {
       "name": "Workflow.Rows.moot_not_start",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_moot_not_start"
-    },
-    {
-      "name": "Workflow.Rows.starts_awaitChildren",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_starts_awaitChildren"
-    },
-    {
-      "name": "Workflow.Rows.starts_awaitChildren_ge",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_starts_awaitChildren_ge"
     },
     {
       "name": "Workflow.Rows.starts_enterReady",
@@ -3071,16 +2958,6 @@
       "name": "Workflow.Rows.starts_enter_ge",
       "module": "Cores.Workflow.Rows.Effects",
       "test": "TestLean_Rows_Effects_Rows_starts_enter_ge"
-    },
-    {
-      "name": "Workflow.Rows.starts_holdRetro_ge",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_starts_holdRetro_ge"
-    },
-    {
-      "name": "Workflow.Rows.starts_holdsStart_ge",
-      "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_starts_holdsStart_ge"
     },
     {
       "name": "Workflow.Rows.starts_mootAgentTask",
@@ -3123,11 +3000,6 @@
       "test": "TestLean_Rows_EnterExact_agentOn_eq"
     },
     {
-      "name": "Workflow.Rows.EnterExact.awaitChildren_shape",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_awaitChildren_shape"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.busyBlock_counts",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_busyBlock_counts"
@@ -3156,21 +3028,6 @@
       "name": "Workflow.Rows.EnterExact.busy_put",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_busy_put"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.childrenHold_forget",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_childrenHold_forget"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.childrenHold_iff",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_childrenHold_iff"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.childrenReason_eq",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_childrenReason_eq"
     },
     {
       "name": "Workflow.Rows.EnterExact.countP_filter_ne",
@@ -3378,16 +3235,6 @@
       "test": "TestLean_Rows_EnterExact_grows_waitAgent"
     },
     {
-      "name": "Workflow.Rows.EnterExact.holdingPhase_iff",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_holdingPhase_iff"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.holdsStart_working",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_holdsStart_working"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.idsCtl_breaks",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_idsCtl_breaks"
@@ -3408,11 +3255,6 @@
       "test": "TestLean_Rows_EnterExact_inputTail_exact"
     },
     {
-      "name": "Workflow.Rows.EnterExact.keys_loop",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_keys_loop"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.le_sum_map",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_le_sum_map"
@@ -3431,11 +3273,6 @@
       "name": "Workflow.Rows.EnterExact.liftedWait_keep",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_liftedWait_keep"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.map_beforeWait",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_map_beforeWait"
     },
     {
       "name": "Workflow.Rows.EnterExact.mem_put",
@@ -3488,11 +3325,6 @@
       "test": "TestLean_Rows_EnterExact_mootOwed_ids"
     },
     {
-      "name": "Workflow.Rows.EnterExact.not_childrenHold_default",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_not_childrenHold_default"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.oneAgent_iff",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_oneAgent_iff"
@@ -3531,11 +3363,6 @@
       "name": "Workflow.Rows.EnterExact.readyTail_shape",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_readyTail_shape"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.rememberHeld_eq",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_rememberHeld_eq"
     },
     {
       "name": "Workflow.Rows.EnterExact.remember_eq",
@@ -3733,11 +3560,6 @@
       "test": "TestLean_Rows_Frame_trans"
     },
     {
-      "name": "Workflow.Rows.awaitChildren_tasks",
-      "module": "Cores.Workflow.Rows.Frame",
-      "test": "TestLean_Rows_Frame_Rows_awaitChildren_tasks"
-    },
-    {
       "name": "Workflow.Rows.closeOwed_tasks",
       "module": "Cores.Workflow.Rows.Frame",
       "test": "TestLean_Rows_Frame_Rows_closeOwed_tasks"
@@ -3793,16 +3615,6 @@
       "test": "TestLean_Rows_Frame_Rows_forgetRunningAgent_tasks"
     },
     {
-      "name": "Workflow.Rows.holdRetro_tasks",
-      "module": "Cores.Workflow.Rows.Frame",
-      "test": "TestLean_Rows_Frame_Rows_holdRetro_tasks"
-    },
-    {
-      "name": "Workflow.Rows.holdsStart_frame",
-      "module": "Cores.Workflow.Rows.Frame",
-      "test": "TestLean_Rows_Frame_Rows_holdsStart_frame"
-    },
-    {
       "name": "Workflow.Rows.id_bind",
       "module": "Cores.Workflow.Rows.Frame",
       "test": "TestLean_Rows_Frame_Rows_id_bind"
@@ -3841,11 +3653,6 @@
       "name": "Workflow.Rows.owe_tasks",
       "module": "Cores.Workflow.Rows.Frame",
       "test": "TestLean_Rows_Frame_Rows_owe_tasks"
-    },
-    {
-      "name": "Workflow.Rows.rememberHeldRetroAgent_tasks",
-      "module": "Cores.Workflow.Rows.Frame",
-      "test": "TestLean_Rows_Frame_Rows_rememberHeldRetroAgent_tasks"
     },
     {
       "name": "Workflow.Rows.rememberRunningAgent_tasks",
@@ -3998,11 +3805,6 @@
       "test": "TestLean_Rows_OpenSpec_Rows_openRight_congr"
     },
     {
-      "name": "Workflow.Rows.opensIn_awaitChildren",
-      "module": "Cores.Workflow.Rows.OpenSpec",
-      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_awaitChildren"
-    },
-    {
       "name": "Workflow.Rows.opensIn_emit",
       "module": "Cores.Workflow.Rows.OpenSpec",
       "test": "TestLean_Rows_OpenSpec_Rows_opensIn_emit"
@@ -4021,16 +3823,6 @@
       "name": "Workflow.Rows.opensIn_forget",
       "module": "Cores.Workflow.Rows.OpenSpec",
       "test": "TestLean_Rows_OpenSpec_Rows_opensIn_forget"
-    },
-    {
-      "name": "Workflow.Rows.opensIn_holdRetro",
-      "module": "Cores.Workflow.Rows.OpenSpec",
-      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_holdRetro"
-    },
-    {
-      "name": "Workflow.Rows.opensIn_holdsStart",
-      "module": "Cores.Workflow.Rows.OpenSpec",
-      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_holdsStart"
     },
     {
       "name": "Workflow.Rows.opensIn_ite",
@@ -4056,11 +3848,6 @@
       "name": "Workflow.Rows.opensIn_remember",
       "module": "Cores.Workflow.Rows.OpenSpec",
       "test": "TestLean_Rows_OpenSpec_Rows_opensIn_remember"
-    },
-    {
-      "name": "Workflow.Rows.opensIn_rememberHeld",
-      "module": "Cores.Workflow.Rows.OpenSpec",
-      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_rememberHeld"
     },
     {
       "name": "Workflow.Rows.opensIn_takeMerge",
@@ -4208,11 +3995,6 @@
       "test": "TestLean_Rows_ReturnRule_count_ite_ge_id"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.holdsStart_told",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_holdsStart_told"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.mem_emit_of_mem",
       "module": "Cores.Workflow.Rows.ReturnRule",
       "test": "TestLean_Rows_ReturnRule_mem_emit_of_mem"
@@ -4288,11 +4070,6 @@
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensPast_refl"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.opensSince_awaitChildren",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_awaitChildren"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.opensSince_emit",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_emit"
@@ -4311,16 +4088,6 @@
       "name": "Workflow.Rows.ReturnRule.opensSince_forget",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_forget"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensSince_holdRetro",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdRetro"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensSince_holdsStart",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdsStart"
     },
     {
       "name": "Workflow.Rows.ReturnRule.opensSince_ite",
@@ -4346,11 +4113,6 @@
       "name": "Workflow.Rows.ReturnRule.opensSince_remember",
       "module": "Cores.Workflow.Rows.ReturnWhole",
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_remember"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.opensSince_rememberHeld",
-      "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_rememberHeld"
     },
     {
       "name": "Workflow.Rows.ReturnRule.opensSince_takeMerge",
@@ -4428,16 +4190,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_forget_runs"
     },
     {
-      "name": "Workflow.Rows.holdsStart_le",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_holdsStart_le"
-    },
-    {
-      "name": "Workflow.Rows.holdsStart_runs",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_holdsStart_runs"
-    },
-    {
       "name": "Workflow.Rows.mootAgentTask_runs",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_mootAgentTask_runs"
@@ -4463,11 +4215,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_append_open"
     },
     {
-      "name": "Workflow.Rows.opensAfter_awaitChildren",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_awaitChildren"
-    },
-    {
       "name": "Workflow.Rows.opensAfter_emit",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_emit"
@@ -4486,16 +4233,6 @@
       "name": "Workflow.Rows.opensAfter_forget",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_forget"
-    },
-    {
-      "name": "Workflow.Rows.opensAfter_holdRetro",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_holdRetro"
-    },
-    {
-      "name": "Workflow.Rows.opensAfter_holdsStart",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_holdsStart"
     },
     {
       "name": "Workflow.Rows.opensAfter_ite",
@@ -4528,11 +4265,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_remember"
     },
     {
-      "name": "Workflow.Rows.opensAfter_rememberHeld",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_rememberHeld"
-    },
-    {
       "name": "Workflow.Rows.opensAfter_set",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_set"
@@ -4556,11 +4288,6 @@
       "name": "Workflow.Rows.start_of_enter",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_start_of_enter"
-    },
-    {
-      "name": "Workflow.Rows.starts_awaitChildren_le",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_starts_awaitChildren_le"
     },
     {
       "name": "Workflow.Rows.starts_enterReady_le",
@@ -4588,11 +4315,6 @@
       "test": "TestLean_Rows_StartsExact_Rows_starts_waitAgent_le"
     },
     {
-      "name": "Workflow.Rows.wrong_awaitChildren",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_wrong_awaitChildren"
-    },
-    {
       "name": "Workflow.Rows.wrong_enter",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_wrong_enter"
@@ -4601,11 +4323,6 @@
       "name": "Workflow.Rows.wrong_enterReady",
       "module": "Cores.Workflow.Rows.StartsExact",
       "test": "TestLean_Rows_StartsExact_Rows_wrong_enterReady"
-    },
-    {
-      "name": "Workflow.Rows.wrong_holdsStart",
-      "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_wrong_holdsStart"
     },
     {
       "name": "Workflow.Rows.wrong_owe",
@@ -4623,24 +4340,9 @@
       "test": "TestLean_Rows_StartsExact_Rows_wrong_waitAgent"
     },
     {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
-    },
-    {
       "name": "Workflow.Faults.ReviewReturnExactRefused.copy_heads",
       "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
       "test": "TestLean_Faults_ReviewReturnExactRefused_copy_heads"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.heldOwe_of_ne",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_heldOwe_of_ne"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.isStart_held",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_isStart_held"
     },
     {
       "name": "Workflow.Faults.ReviewReturnExactRefused.meets_r3_of",
@@ -4671,11 +4373,6 @@
       "name": "Workflow.Faults.ReviewReturnExactRefused.strayMoots_kind",
       "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
       "test": "TestLean_Faults_ReviewReturnExactRefused_strayMoots_kind"
-    },
-    {
-      "name": "Workflow.Faults.ReviewReturnExactRefused.wrong_held",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_wrong_held"
     },
     {
       "name": "Workflow.Faults.ReviewReturnRefused2.getElem?_getD",
@@ -5073,11 +4770,6 @@
       "test": "TestLean_StaleEntry_stale_entry_attestation_refused"
     },
     {
-      "name": "Workflow.StaleEntry.stale_entry_children_refused",
-      "module": "Cores.Workflow.StartAgentStep",
-      "test": "TestLean_StaleEntry_stale_entry_children_refused"
-    },
-    {
       "name": "Workflow.StaleEntry.stale_entry_running_reowes",
       "module": "Cores.Workflow.StartAgentStep",
       "test": "TestLean_StaleEntry_stale_entry_running_reowes"
@@ -5386,6 +5078,51 @@
       "name": "Workflow.Faults.OnMainOutside.facts",
       "module": "Cores.Workflow.Faults.OnMainOutside",
       "test": "TestLean_Faults_OnMainOutside_facts"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.run_of_fact",
+      "module": "Cores.Workflow.NoObsoleteHold",
+      "test": "TestLean_NoObsoleteHold_run_of_fact"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.fact_keeps_of",
+      "module": "Cores.Workflow.NoObsoleteHoldCompose",
+      "test": "TestLean_NoObsoleteHold_fact_keeps_of"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.settle_leaves",
+      "module": "Cores.Workflow.NoObsoleteHoldSettle",
+      "test": "TestLean_NoObsoleteHold_settle_leaves"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.Hand.hand_on_leaves",
+      "module": "Cores.Workflow.NoObsoleteHoldHand",
+      "test": "TestLean_NoObsoleteHold_Hand_hand_on_leaves"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.Hand.close_act_keeps",
+      "module": "Cores.Workflow.NoObsoleteHoldHand",
+      "test": "TestLean_NoObsoleteHold_Hand_close_act_keeps"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.contract_kept",
+      "module": "Cores.Workflow.NoObsoleteHoldContract",
+      "test": "TestLean_NoObsoleteHold_contract_kept"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.pull_move_stands",
+      "module": "Cores.Workflow.NoObsoleteHoldContractReport",
+      "test": "TestLean_NoObsoleteHold_pull_move_stands"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "module": "Cores.Workflow.NoObsoleteHoldProof",
+      "test": "TestLean_NoObsoleteHold_fact_keeps_no_obsolete_hold"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.run_keeps_no_obsolete_hold",
+      "module": "Cores.Workflow.NoObsoleteHoldProof",
+      "test": "TestLean_NoObsoleteHold_run_keeps_no_obsolete_hold"
     }
   ],
   "faults": [
@@ -5719,22 +5456,14 @@
       "test": "TestLean_Faults_RunEndOwnEnds_refutes"
     },
     {
-      "id": "settle-release-first",
+      "id": "c5-join-keeps-owed",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.SettleReleaseFirst",
-      "refutes": "Workflow.settle_passes",
-      "witness": "Workflow.Faults.SettleReleaseFirst.refutes",
-      "test": "TestLean_Faults_SettleReleaseFirst_refutes"
-    },
-    {
-      "id": "c5-release-keeps-owed",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
+      "module": "Cores.Workflow.Faults.JoinKeepsOwed",
       "refutes": "Workflow.settle_run_end_owes",
-      "witness": "Workflow.Faults.ReleaseKeepsOwed.refutes",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes",
-      "valid": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
-      "valid_test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
+      "witness": "Workflow.Faults.JoinKeepsOwed.refutes",
+      "test": "TestLean_Faults_JoinKeepsOwed_refutes",
+      "valid": "Workflow.Faults.JoinKeepsOwed.control",
+      "valid_test": "TestLean_Faults_JoinKeepsOwed_control"
     },
     {
       "id": "await-agent-retakes",
@@ -6807,16 +6536,6 @@
       "valid_test": "TestLean_Faults_ReviewReturnExactRefused_strayMoot_meets_r3"
     },
     {
-      "id": "mr-review-return-children-instead",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
-      "refutes": "Workflow.Rows.ReturnRule.return_whole",
-      "witness": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_refused",
-      "test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_refused",
-      "valid": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3",
-      "valid_test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
-    },
-    {
       "id": "mr-review-return-wrong-starts",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ReviewReturnRefused",
@@ -7105,6 +6824,96 @@
       "test": "TestLean_Faults_OnMainOutside_refutes",
       "valid": "Workflow.Faults.OnMainOutside.controls",
       "valid_test": "TestLean_Faults_OnMainOutside_controls"
+    },
+    {
+      "id": "hold-linger",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldLinger",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldLinger.refutes",
+      "test": "TestLean_Faults_HoldLinger_refutes",
+      "valid": "Workflow.Faults.HoldLinger.control",
+      "valid_test": "TestLean_Faults_HoldLinger_control"
+    },
+    {
+      "id": "hold-retro-children",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldRetroChildren",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldRetroChildren.refutes",
+      "test": "TestLean_Faults_HoldRetroChildren_refutes",
+      "valid": "Workflow.Faults.HoldRetroChildren.control",
+      "valid_test": "TestLean_Faults_HoldRetroChildren_control"
+    },
+    {
+      "id": "hold-resting-roots",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldRestingRoots",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldRestingRoots.refutes",
+      "test": "TestLean_Faults_HoldRestingRoots_refutes",
+      "valid": "Workflow.Faults.HoldRestingRoots.control",
+      "valid_test": "TestLean_Faults_HoldRestingRoots_control"
+    },
+    {
+      "id": "hold-await-children",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldAwaitChildren",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldAwaitChildren.refutes",
+      "test": "TestLean_Faults_HoldAwaitChildren_refutes",
+      "valid": "Workflow.Faults.HoldAwaitChildren.control",
+      "valid_test": "TestLean_Faults_HoldAwaitChildren_control"
+    },
+    {
+      "id": "hold-agent-children",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldAgentChildren",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldAgentChildren.refutes",
+      "test": "TestLean_Faults_HoldAgentChildren_refutes",
+      "valid": "Workflow.Faults.HoldAgentChildren.control",
+      "valid_test": "TestLean_Faults_HoldAgentChildren_control"
+    },
+    {
+      "id": "hold-tree-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldTreeWaits",
+      "refutes": "Workflow.NoObsoleteHold.run_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldTreeWaits.refutes",
+      "test": "TestLean_Faults_HoldTreeWaits_refutes",
+      "valid": "Workflow.Faults.HoldTreeWaits.control",
+      "valid_test": "TestLean_Faults_HoldTreeWaits_control"
+    },
+    {
+      "id": "hold-held-state",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldHeldState",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.HoldHeldState.refutes",
+      "test": "TestLean_Faults_HoldHeldState_refutes",
+      "valid": "Workflow.Faults.HoldHeldState.control",
+      "valid_test": "TestLean_Faults_HoldHeldState_control"
+    },
+    {
+      "id": "current-no-place",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CurrentNoPlace",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.CurrentNoPlace.refutes",
+      "test": "TestLean_Faults_CurrentNoPlace_refutes",
+      "valid": "Workflow.Faults.CurrentNoPlace.control",
+      "valid_test": "TestLean_Faults_CurrentNoPlace_control"
+    },
+    {
+      "id": "current-no-place-placed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CurrentNoPlace",
+      "refutes": "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+      "witness": "Workflow.Faults.CurrentNoPlace.refutes_placed",
+      "test": "TestLean_Faults_CurrentNoPlace_refutes_placed",
+      "valid": "Workflow.Faults.CurrentNoPlace.control_placed",
+      "valid_test": "TestLean_Faults_CurrentNoPlace_control_placed"
     }
   ]
 }

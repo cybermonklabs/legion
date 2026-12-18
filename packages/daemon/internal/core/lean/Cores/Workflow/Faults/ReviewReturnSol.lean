@@ -105,7 +105,7 @@ theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e)
     · subst l
       simp only [List.getLast?_singleton, Option.some.injEq] at hl
       subst e
-      simp [duplicateStarts, isStart, hk, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+      simp [duplicateStarts, isStart, hk, EffectEndStep, EffectOweTask, EffectAwaitAgent]
     · have htail : l.getLast? = some e := by simpa only [List.getLast?_cons_of_ne_nil hnil] using hl
       have hi := ih htail
       have hne : duplicateStarts l ≠ [] := by

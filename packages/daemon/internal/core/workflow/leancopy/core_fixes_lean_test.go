@@ -20,8 +20,8 @@ func retroLine() []workflow.LineStep {
 }
 
 // retroState is task a at testing, its retro next on the implementer's agent, which task m holds
-// while busy; told is a's record of retro holds already told.
-func retroState(busy bool, told []string) workflow.State {
+// while busy.
+func retroState(busy bool) workflow.State {
 	other := workflow.TaskDone
 	if busy {
 		other = workflow.TaskRunning
@@ -30,7 +30,7 @@ func retroState(busy bool, told []string) workflow.State {
 		Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect",
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
 		Tasks: []workflow.Task{
-			{ID: "a", Line: retroLine(), At: 3, State: workflow.TaskRunning, RetroHeldTold: told},
+			{ID: "a", Line: retroLine(), At: 3, State: workflow.TaskRunning},
 			{ID: "m", At: 1, State: other, Line: []workflow.LineStep{
 				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/implementer", Implements: true}}},
 		},
@@ -55,11 +55,11 @@ func testerPass() workflow.Report {
 		Session: "s-tester"}
 }
 
-// The copy follows LEGION's three busy-agent and attestation core fixes (co-b2-core baed7c92):
-// a busy retro's re-entry holds for a child that opened while it waited; a retro started after its
-// agent frees starts with its told record emptied; a failing report on a task waiting for
-// attestation ends the wait. Each case runs Go and the copy over the same events from the same
-// state and compares the whole state and effects after each event.
+// The copy follows LEGION's busy-agent and attestation core fixes (co-b2-core baed7c92), as LEGION's
+// decision of 2026-12-17 22:45Z (INFRA-6532) left them with no hold for open children and no record of
+// retro holds told: a busy retro waits for its agent and is owed once the agent frees; a failing report
+// on a task waiting for attestation ends the wait. Each case runs Go and the copy over the same events
+// from the same state and compares the whole state and effects after each event.
 func TestCoreFixesAgreeWithLean(t *testing.T) {
 	requireLean(t)
 	type run struct {
@@ -95,26 +95,13 @@ func TestCoreFixesAgreeWithLean(t *testing.T) {
 		Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Body: "{}", Write: workflow.WriteWritten,
 		Record: "rec", Version: 1, Session: "s"}
 	cases := map[string]run{
-		"busy_retro_reentry_holds_for_open_child": {
-			start:  retroState(true, nil),
-			events: []workflow.Event{workflow.NewReport(200, testerPass()), workflow.NewAgentAvailable(300, 3)},
-			between: func(s *workflow.State) {
-				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-9", Status: "todo"}}
-				s.Tasks[1].State = workflow.TaskDone
-			},
-			check: func(t *testing.T, s workflow.State, effects []workflow.Effect) {
-				if owesRetro(effects) || s.Tasks[0].State != workflow.TaskHeldForChildren {
-					t.Fatalf("task a = %+v, effects %+v: want the retro held for the open child", s.Tasks[0], effects)
-				}
-			},
-		},
-		"busy_retro_start_empties_told_record": {
-			start:   retroState(true, []string{"SIGNOFF_CHILD_OPEN"}),
+		"busy_retro_waits_then_is_owed": {
+			start:   retroState(true),
 			events:  []workflow.Event{workflow.NewReport(200, testerPass()), workflow.NewAgentAvailable(300, 3)},
 			between: func(s *workflow.State) { s.Tasks[1].State = workflow.TaskDone },
 			check: func(t *testing.T, s workflow.State, effects []workflow.Effect) {
-				if !owesRetro(effects) || len(s.Tasks[0].RetroHeldTold) != 0 {
-					t.Fatalf("task a = %+v, effects %+v: want the retro owed with no holds told", s.Tasks[0], effects)
+				if !owesRetro(effects) {
+					t.Fatalf("task a = %+v, effects %+v: want the retro owed", s.Tasks[0], effects)
 				}
 			},
 		},

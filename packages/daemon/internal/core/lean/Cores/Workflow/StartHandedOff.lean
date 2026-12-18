@@ -32,21 +32,21 @@ def free : State := { Witness.at_ 2 with runningAgentsKnown := true }
 
 /-- The same, with another task's claim running under the same agent (`i`). -/
 def busy : State :=
-  { free with runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i", childrenHeld := false }] }
+  { free with runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i" }] }
 
 /-- Task `a`'s own open run at place 2 is stored under an agent-named claim (`legacy`), as a run admitted before
 the upgrade that moved a cross-role step onto its own role's claim keeps it, while `a`'s line now names the claim
 `i`; task `z` runs under `legacy`. The start of `a` runs as `legacy`, so that agent is busy. -/
 def storedClaim : State :=
   { free with runningAgents :=
-      [{ task := "a", place := 2, agent := "", claimAgent := "legacy", childrenHeld := false },
-       { task := "z", place := 1, agent := "", claimAgent := "legacy", childrenHeld := false }] }
+      [{ task := "a", place := 2, agent := "", claimAgent := "legacy" },
+       { task := "z", place := 1, agent := "", claimAgent := "legacy" }] }
 
 /-- The control: the same record without `a`'s own running step, so the start runs as its line names it (`i`) and
 `z`'s `legacy` holds nothing of it. -/
 def lineClaim : State :=
   { free with runningAgents :=
-      [{ task := "z", place := 1, agent := "", claimAgent := "legacy", childrenHeld := false }] }
+      [{ task := "z", place := 1, agent := "", claimAgent := "legacy" }] }
 
 /-- A free hand-off starts at once: one `owe_task` carrying the handed start, marked as coming from the agent's
 wait, with its step obligation; no wait is opened and the task waits for nothing. -/

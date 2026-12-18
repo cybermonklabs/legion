@@ -4,8 +4,9 @@ import Cores.Workflow.SettleAttest
 # ReviewReportRefused: the reviewer's `badInput`, refuted by clause 23 of `valid_report_advances`
 
 The review of the report path built `badInput`: on a failed step of a task that implements nothing, whose failed input
-passed and is not done, it returns the input as the copy does, then gives the returned input a hold (awaiting its
-children, waiting for its agent), other needs, and moves every owed start to place 99 under another role and claim.
+passed and is not done, it returns the input as the copy does, then gives the returned input a hold (waiting for its
+agent), other needs, and moves every owed start to place 99 under another role and claim. The review's plant also put
+the input in `awaiting_children`, a state LEGION's decision of 2026-12-17 22:45Z removed; the plant keeps the rest.
 
 `badInput` below is `Workflow.step` except at `returnInputsCase` and its tester's fail of `d` (`inputsFailReport`),
 where it makes that change to the copy's answer. Clause 23 (`ReturnsInputs`) refuses it: the answer is the settle of a
@@ -30,11 +31,11 @@ def wrongEffect (e : Effect) : Effect :=
     { e with owe := { e.owe with place := 99, role := "wrong-role", claim := "wrong-claim" } }
   else e
 
-/-- The copy's answer, with the returned input `a` (index 0) held for its children, waiting for its agent and needing
-another task, and every owed start moved. -/
+/-- The copy's answer, with the returned input `a` (index 0) waiting for its agent and needing another task, and every
+owed start moved. -/
 def badOut : State × List Effect :=
   let o := step returnInputsCase ev
-  let a := { o.1.tasks.getD 0 default with state := TaskAwaitingChildren, wait := WaitAgent, needs := ["unrelated"] }
+  let a := { o.1.tasks.getD 0 default with wait := WaitAgent, needs := ["unrelated"] }
   ({ o.1 with tasks := o.1.tasks.set 0 a }, o.2.map wrongEffect)
 
 def badInput (s : State) (e : Event) : State × List Effect :=
@@ -55,33 +56,25 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
     EntryKept T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKept T' X → EntryKept T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [getD_set_self hi]; exact hX
-  have hwait : EntryKept T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
-  have hbusy : EntryKept T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inr rfl⟩
-  have hverify :
-      EntryKept T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
+  have hwait : EntryKept T' T' := ⟨rfl, rfl, Or.inl rfl⟩
+  have hbusy : EntryKept T' { T' with wait := WaitAgent } := ⟨rfl, rfl, Or.inr rfl⟩
+  have hverify : EntryKept T' { T' with state := TaskVerifying } := ⟨rfl, rfl, Or.inl rfl⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+  obtain ⟨h3, h4, h5, h6, h7⟩ := h
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · rw [hout (h3 ha)]; exact hw _ hwait
+  · refine by_prop (h4 ha)
+      (fun hb => And.intro (h5 ha hb) (And.intro (h6 ha hb) (h7 ha hb)))
+      (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
+      (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
 
 /-- The control: `d`'s tester fails `a` on an attesting plan, a valid fail of no late review whose one failed input
 `a` passed, the case clause 23 reads; the copy returns `a` to its implementation at place 1 with its
@@ -97,7 +90,7 @@ theorem bad_input_facts :
     ((step returnInputsCase ev).1.tasks.getD 0 default).«at» = 1 ∧
     ((step returnInputsCase ev).1.tasks.getD 0 default).needs = (returnInputsCase.tasks.getD 0 default).needs ∧
     (badOut.1.tasks.getD 0 default).needs = ["unrelated"] ∧
-    (badOut.1.tasks.getD 0 default).state = TaskAwaitingChildren ∧
+    (badOut.1.tasks.getD 0 default).wait = WaitAgent ∧
     badOut ≠ step returnInputsCase ev := by
   decide +kernel
 

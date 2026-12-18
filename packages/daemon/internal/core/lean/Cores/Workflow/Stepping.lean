@@ -16,12 +16,6 @@ where Go returns it. Where Go indexes a line itself (`t.Line[i-1]`), the copy re
 
 namespace Workflow
 
-/-! ## The constants of `tree.go` that `standing` reads -/
-
-def AwaitingChildren : Phase := "awaiting_children"
-def TaskHeldForChildren : TaskState := "held_for_children"
-def TaskAwaitingChildren : TaskState := "awaiting_children"
-
 /-! ## Sorted lists -/
 
 /--
@@ -149,18 +143,14 @@ def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+/-- Go's `standing`: the phase the task stands at. No task stands held or awaiting its children: LEGION's decision of
+2026-12-17 22:45Z removed the states `held`, `held_for_children` and `awaiting_children` (INFRA-3570 R29, R42). -/
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
     if ok then step.phase else Admitted
-  else if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
-  else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else Done
-
-def stoodAt (t : Task) : Phase :=
-  let (step, ok) := stepAt t t.«at»
-  if ok && t.state == TaskHeldForChildren then step.phase else standing t
 
 def runsAt (tasks : List Task) (p : Phase) (role : String) : Bool := Id.run do
   for t in tasks do
@@ -173,7 +163,7 @@ def workingRoles (tasks : List Task) (p : Phase) : List String := Id.run do
   let mut roles : List String := []
   for u in tasks do
     let (step, ok) := stepAt u u.«at»
-    if ok && (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then
+    if ok && u.state == TaskRunning && step.phase == p then
       roles := roles ++ [step.role]
   return roles
 
@@ -241,10 +231,10 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 /-! ## The phase a report is of -/
 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
-  claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
+  claim != "" && row.completed == 0 && entry.given
 
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
-  let «at» := stoodAt t
+  let «at» := standing t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
@@ -300,10 +290,6 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
       latest := some run
   if let some run := latest then
     return run.task
-  for t in s.tasks do
-    let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
-      return t.id
   if r.ownClaim then
     for t in s.tasks do
       if t.line.any (fun step => step.phase == Merging) then

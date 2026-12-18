@@ -430,11 +430,12 @@ func (g *wfGen) start() daemon.WorkflowState {
 
 // issue draws one issue: each task stands at a place it climbed to, each place's role entered once on
 // the way, the step it stands at owed most of the time, and now and then a task of an earlier place
-// still owed, which the next entry of that place withdraws.
+// still owed, which the next entry of that place withdraws. It draws no hold LEGION removed from the
+// workflow copy on 2026-12-17 (INFRA-6532): no lingering tree and no held task.
 func (g *wfGen) issue(key string) workflow.State {
 	r := g.r
 	s := workflow.State{Issue: key, Tree: "LEG-1", Generation: 1 + r.Int64N(2), Owner: wfOwners[r.IntN(len(wfOwners))],
-		Lingers: r.IntN(16) == 0, Attests: r.IntN(3) == 0}
+		Attests: r.IntN(3) == 0}
 	switch r.IntN(8) {
 	case 0:
 	case 1:
@@ -487,10 +488,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		if cur.Given && r.IntN(4) != 0 {
 			owe(cur)
 		}
-		switch r.IntN(10) {
-		case 0:
-			t.State = workflow.TaskHeld
-		case 1:
+		if r.IntN(10) == 0 {
 			t.State = workflow.TaskPassed
 		}
 		if line[t.At-1].Phase == workflow.Reviewing {

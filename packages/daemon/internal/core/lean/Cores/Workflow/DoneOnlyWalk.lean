@@ -200,12 +200,6 @@ theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsDone a x) :
-    KeepsDone a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsDone.mk h rfl rfl rfl
-
 theorem KeepsDone.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsDone a x) :
     KeepsDone a (removeAgentWait x i) :=
   KeepsDone.mk h rfl rfl rfl
@@ -577,31 +571,6 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
     KeepsDone a (stuckRound x t row before r) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
-
-theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kd_step
-  all_goals first
-    | exact TaskOK.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
-
-theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' kd_step
-  all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
-
-theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n) := by
-  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
-  show KeepsDoneP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' kd_step
-  all_goals first
-    | exact hti
-    | exact TaskOK.congr hti rfl rfl
-
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
@@ -623,13 +592,13 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kd_step
   all_goals exact ht
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task (`holdRetro`,
+`awaitChildren`), so the premise on the entered task left with them. -/
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} (h : KeepsDone a x) : KeepsDone a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
   repeat' kd_step
-  all_goals first
-    | (guard_target =ₛ EnterOK a t; exact ht)
-    | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
+  all_goals exact KeepsDone.fresh_id (KeepsDone.forgetRunningAgent h) t.id
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
@@ -760,7 +729,7 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
         { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
       KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
     exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-      (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+      (KeepsDone.enter hput))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsDone a p) :
@@ -772,7 +741,7 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
     KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-    (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+    (KeepsDone.enter hput))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
@@ -823,17 +792,6 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl
-
-theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kd_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterOK.notDone (KeepsDone.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
 
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) := by

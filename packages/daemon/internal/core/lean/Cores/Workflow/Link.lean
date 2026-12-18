@@ -44,7 +44,9 @@ def recordedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   (decode (α := Event) b).map fun e =>
     ((step s e).1, ⟨(Wire.put (e.kind == EventReport && recorded s e.report) []).toArray⟩)
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. The numbers 25, 26 and 27 named
+`ChildrenWait`, `OpenChild` and `RestingRoot`, which left the copy with the obsolete holds (LEGION's decision of
+2026-12-17 22:45Z); no type takes them, so the other numbers stay as they were. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -73,9 +75,6 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 22 => marked ReviewDecision b
   | 23 => marked DeferredStuck b
   | 24 => marked StuckTold b
-  | 25 => marked ChildrenWait b
-  | 26 => marked OpenChild b
-  | 27 => marked RestingRoot b
   | 28 => marked Input b
   | 29 => marked ReviewRead b
   | 30 => marked AttestationRead b

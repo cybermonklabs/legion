@@ -14,8 +14,9 @@ chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
 place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
-`x` where it stood and `stopOut` holds it at place 9 (no task stops since NoStop, so the planted output that put `x`
-out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with
+`x` where it stood and `stopOut` puts it at place 9, running and waiting for nothing (the planted output that put `x`
+out of the way stopped it until NoStop, then held it until LEGION's decision of 2026-12-17 22:45Z removed the held
+state). In `twoCase` both tasks wait at their last place with
 their rows completed and both move; `firstOnlyOut` leaves the second waiting. `junkOut` makes `completeCase`'s task
 done, as the rule says, and adds an open the copy never emits. The `*_facts` theorems are the controls.
 -/
@@ -53,33 +54,33 @@ theorem enter_facts :
 /-- `x` left where it stood, still waiting for attestation, with only the end_step. -/
 def stayOut : Stepping := { enterCase with effects := copyEnd }
 
-/-- `x` held at place 9, with the end_step. -/
+/-- `x` put at place 9, running and waiting for nothing, with the end_step. -/
 def stopOut : Stepping :=
   { enterCase with
-    s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskHeld, «at» := 9, wait := "" }],
+    s.tasks := [{ enterCase.s.tasks.getD 0 default with «at» := 9, wait := "" }],
     effects := copyEnd }
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's settle. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl h]
   exact enter_facts.2.2.1
 
 theorem not_entered (A : Stepping) (hA : (A.s.tasks.getD 0 default).«at» ≠ 2) :
     ¬ AttestationsSettled enterCase A ∧ ¬ SettleMovesFor (patched enterCase A) := by
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hA (chain_enters A (hr rfl rfl).2)
+    exact hA (chain_enters A (hr rfl).2)
   · have hb := h enterCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hA (chain_enters A (hr rfl rfl).2)
+    exact hA (chain_enters A (hr rfl).2)
 
 /-- `stayOut`, which leaves `x` at place 1, is no settle. -/
 theorem stayOut_is_not_a_settle :
     ¬ AttestationsSettled enterCase stayOut ∧ ¬ SettleMovesFor (patched enterCase stayOut) :=
   not_entered stayOut (by decide +kernel)
 
-/-- `stopOut`, which holds `x` at place 9, is no settle. -/
+/-- `stopOut`, which puts `x` at place 9, is no settle. -/
 theorem stopOut_is_not_a_settle :
     ¬ AttestationsSettled enterCase stopOut ∧ ¬ SettleMovesFor (patched enterCase stopOut) :=
   not_entered stopOut (by decide +kernel)
@@ -109,7 +110,7 @@ theorem firstOnly_facts :
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing: the chain is the copy's
 settle. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl h]
   decide +kernel
 
 /-- `firstOnlyOut`, which leaves `y` waiting, is no settle. -/
@@ -118,11 +119,11 @@ theorem firstOnlyOut_is_not_a_settle :
   have hw : (firstOnlyOut.s.tasks.getD 1 default).wait ≠ "" := by decide +kernel
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hw (chain_moves_second _ (hr rfl rfl).2)
+    exact hw (chain_moves_second _ (hr rfl).2)
   · have hb := h twoCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hw (chain_moves_second _ (hr rfl rfl).2)
+    exact hw (chain_moves_second _ (hr rfl).2)
 
 /-- `completeCase`'s task made done, as the rule says, with an open of an obligation the copy never emits. -/
 def junkOut : Stepping :=
@@ -149,11 +150,11 @@ theorem junkOut_is_not_a_settle :
     rcases hf _ (by rw [hl']; exact List.mem_singleton_self _) with h | h <;> exact absurd h (by decide)
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key (hr rfl rfl).2
+    exact key (hr rfl).2
   · have hb := h completeCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key (hr rfl rfl).2
+    exact key (hr rfl).2
 
 /--
 info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.stayOut_is_not_a_settle' depends on axioms: [propext,

@@ -6,8 +6,15 @@ import Cores.Core
 Each Go struct is a structure with its fields in the same order, each `int64` an `Int64`, each
 string type a `String` abbreviation, and each slice a `List` in the order the Go keeps it. A field
 whose Go name is a Lean keyword takes guillemets (`«at»`, `«open»`, `«from»`). The structs
-`types.go`'s fields name from `attest.go`, `merger.go`, `review.go` and `tree.go` are here too, each
-before the first structure that holds it; the constants of those files are not.
+`types.go`'s fields name from `attest.go`, `merger.go` and `review.go` are here too, each before the first structure
+that holds it; the constants of those files are not.
+
+LEGION's decision of 2026-12-17 22:45Z (INFRA-6532, model first; INFRA-3570 R29, R37, R41, R42) removes the seven
+obsolete holds, so the copy has no lingering tree (`lingers`, `mergeCannotLand`), no retro or merge held for children
+(`retroHeldTold`, `beneath`, the state `held_for_children`), no resting roots (`resting`), no start held while Dispatch
+shows an open child (`childrenWait`, `childrenWaitedAt`, `openChildren`, `Run.beforeWait`, the state
+`awaiting_children`), no agent held by children (`agentHeldByChildren`, `childrenHeld`), no wait for the tree's promotion
+(`treeWaits`), and no `held` task state. `NoObsoleteHold.lean` states the guarantee.
 -/
 
 namespace Workflow
@@ -26,7 +33,6 @@ def Retro : Phase := "retro"
 def Merging : Phase := "merging"
 def Verifying : Phase := "verifying"
 def Done : Phase := "done"
-def Held : Phase := "held"
 
 def Architect : String := "architect"
 def Planner : String := "planner"
@@ -42,7 +48,6 @@ def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
-def TaskHeld : TaskState := "held"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -159,29 +164,6 @@ structure PullRequest where
   decision : ReviewDecision
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ChildrenWait` (`tree.go`). -/
-structure ChildrenWait where
-  owner : String
-  start : Phase
-  reason : String
-  since : Core.Time
-  children : List String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.OpenChild` (`tree.go`). -/
-structure OpenChild where
-  key : String
-  status : String
-  cycle : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.RestingRoot` (`tree.go`). -/
-structure RestingRoot where
-  key : String
-  steps : List String
-  phase : Phase
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `workflow.Input` (`attest.go`). -/
 structure Input where
   key : String
@@ -207,7 +189,6 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
-  retroHeldTold : List String
   needs : List String
   passedHead : String
   joinedHead : String
@@ -220,7 +201,6 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  agentHeldByChildren : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
   issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
@@ -239,7 +219,6 @@ structure Run where
   reviewed : String
   phase : Phase
   reviewType : Bool
-  beforeWait : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -329,7 +308,6 @@ structure AgentOccupant where
   place : Int64
   agent : String
   claimAgent : String
-  childrenHeld : Bool
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentWaiter where
@@ -342,7 +320,6 @@ structure AgentWaiter where
   claimAgent : String
   since : Core.Time
   episode : Core.EffectID
-  childrenHeld : Bool
   start : Owe
   deriving DecidableEq, Repr, Inhabited
 
@@ -374,7 +351,6 @@ structure State where
   tree : String
   generation : Int64
   owner : String
-  lingers : Bool
   mergerOwed : Bool
   receipts : List MergerReceipt
   attests : Bool
@@ -392,11 +368,6 @@ structure State where
   planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
-  childrenWait : ChildrenWait
-  childrenWaitedAt : Core.Time
-  openChildren : List OpenChild
-  beneath : List String
-  resting : List RestingRoot
   linked : List PullRequest
   closeHeld : Bool
   entries : List RoleEntry
@@ -404,8 +375,6 @@ structure State where
   runningAgentsKnown : Bool := false
   runningAgents : List AgentOccupant := []
   openRuns : List OpenRun := []
-  treeWaits : Bool := false
-  mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/

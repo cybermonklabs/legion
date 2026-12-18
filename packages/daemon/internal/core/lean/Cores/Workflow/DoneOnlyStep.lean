@@ -320,6 +320,23 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step)
 
+/-- The task `agentAvailable` reloads after it clears a released start's wait: written at the index its id finds and
+read back there, entered as `EnterOK` reads it. Stated on `putTask` itself: read through `EnterOK.fresh`, the read
+would make unification find a stepping whose tasks are the written list, which unfolds the list write. -/
+theorem EnterOK.put_fresh {a y z : Stepping} {T : Task} (hy : KeepsDone a y) (hz : KeepsDone a z) (id : String)
+    (hsh : shape T = shape (y.s.tasks.getD (taskIndex z.s.tasks id).1 default))
+    (hst : T.state = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).state) :
+    EnterOK a ((putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default) := by
+  by_cases hlt : (taskIndex z.s.tasks id).1 < y.s.tasks.length
+  · have hg : (putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default = T := by
+      simp [putTask, List.getD_eq_getElem?_getD, hlt]
+    rw [hg]
+    exact EnterOK.congr (EnterOK.fresh hy hz id) hsh hst
+  · have hg : putTask y.s.tasks (taskIndex z.s.tasks id).1 T = y.s.tasks :=
+      List.set_eq_of_length_le (Nat.le_of_not_gt hlt)
+    rw [hg]
+    exact EnterOK.fresh hy hz id
+
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -330,7 +347,7 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact doneOut_same hN []
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
-         repeat' kd_step)
+         repeat' (first | refine EnterOK.put_fresh ?_ ?_ _ rfl rfl | kd_step))
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
 three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
@@ -369,7 +386,7 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
+      (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

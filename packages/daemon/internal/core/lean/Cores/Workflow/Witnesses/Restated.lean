@@ -14,29 +14,6 @@ open Workflow
 def lineStep (phase role claim : String) (impl : Bool := false) : LineStep :=
   { (default : LineStep) with phase, role, claim, implements := impl }
 
-/-! ## A live retro hold keeps its told record and every obligation -/
-
-def holdTask : Task := { (default : Task) with
-  id := "a", «at» := 1, state := TaskRunning, retroHeldTold := ["SIGNOFF_CHILD_OPEN"],
-  line := [lineStep Merging Merger "m"] }
-
-def holdState : State := { (default : State) with
-  tasks := [holdTask],
-  pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true },
-  openChildren := [{ (default : OpenChild) with key := "L-8", status := "todo" }],
-  owed := [{ (default : Owed) with task := "x", effect := 9 }] }
-
-def holdStepping : Stepping := { s := holdState, effects := [], «at» := 0 }
-
-/-- The retro hold's reset applies only when no hold applies: a hold that still applies keeps its told
-record, withdraws nothing, and only tells. -/
-theorem live_hold_keeps_record_and_obligations :
-    let out := holdsStart holdStepping holdTask false default { (default : Notice) with kind := "phase-finished" }
-    out.1 = true ∧
-    (out.2.s.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] ∧
-    out.2.s.owed = holdState.owed ∧ out.2.effects.map (·.kind) = [EffectNotice] := by
-  decide +kernel
-
 /-! ## A held attesting pass ends its reporting run's step -/
 
 def gatedRun (place : Int64) (role claim : String) : Run :=
@@ -128,10 +105,10 @@ theorem row_falls_back_to_latest_run :
     (Case.row rowState rowReport).task = "b" ∧ (Case.row rowState rowReport).place = 1 := by
   decide +kernel
 
-/-! ## A retro that waits for its agent (`busy_entry_told_record_test.go`, `busy_reentry_hold_test.go`) -/
+/-! ## A retro that waits for its agent (`busy_entry_told_record_test.go`) -/
 
 def busyRetroTask : Task := { (default : Task) with
-  id := "a", «at» := 2, state := TaskRunning, retroHeldTold := ["SIGNOFF_CHILD_OPEN"],
+  id := "a", «at» := 2, state := TaskRunning,
   line := [lineStep Implementing Implementer "i" true, lineStep Retro Implementer "i", lineStep Merging Merger "m"] }
 
 def busyRetroState : State := { (default : State) with
@@ -142,46 +119,31 @@ def busyRetroState : State := { (default : State) with
 def busyRetroEntered : Stepping :=
   enter { s := busyRetroState, effects := [], «at» := 100 } busyRetroTask false default "" default
 
-/-- The agent frees: task `b` is done, and with `child` open when it is given. -/
-def busyRetroFreed (children : List OpenChild) : State :=
+/-- The agent frees: task `b` is done. -/
+def busyRetroFreed : State :=
   { busyRetroEntered.s with
-    tasks := busyRetroEntered.s.tasks.set 1 { busyRetroEntered.s.tasks.getD 1 default with state := TaskDone },
-    openChildren := children }
+    tasks := busyRetroEntered.s.tasks.set 1 { busyRetroEntered.s.tasks.getD 1 default with state := TaskDone } }
 
 def agentFree : Event := { (default : Event) with kind := EventAgentAvailable, «at» := 300, agentGeneration := 3 }
 
-/-- A retro that waits for its agent starts a new run: its told record empties at the entry and stays
-empty when the agent frees and the retro is owed. -/
-theorem busy_retro_start_empties_told_record :
-    (retroHoldOf busyRetroState busyRetroTask).2 = false ∧
+/-- A retro that waits for its agent starts a new run: it waits for its agent at the entry, and the retro is owed when
+the agent frees. LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29) removed the retro held for children (hold 2)
+and with it the record of the holds its owner was told of (`retroHeldTold`), which this witness used to show emptied
+at the entry, so it now states only the wait and the start. -/
+theorem busy_retro_waits_then_is_owed :
     (busyRetroEntered.s.tasks.getD 0 default).wait = WaitAgent ∧
-    (busyRetroEntered.s.tasks.getD 0 default).retroHeldTold = [] ∧
     busyRetroEntered.effects.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
-    let next := step (busyRetroFreed []) agentFree
-    next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = true ∧
-    (next.1.tasks.getD 0 default).retroHeldTold = [] := by
+    let next := step busyRetroFreed agentFree
+    next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = true := by
   decide +kernel
 
-/-- A child that opens while the retro waits for its agent holds the retro when the agent frees, and its
-owner is told: nothing is owed. -/
-theorem busy_retro_start_holds_for_open_child :
-    let next := step (busyRetroFreed [{ (default : OpenChild) with key := "L-9", status := "todo" }]) agentFree
-    next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = false ∧
-    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeRetroHeld) = true ∧
-    (next.1.tasks.getD 0 default).state = TaskHeldForChildren := by
-  decide +kernel
-
-/-- info: 'Workflow.Witnesses.live_hold_keeps_record_and_obligations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms live_hold_keeps_record_and_obligations
 /-- info: 'Workflow.Witnesses.held_pass_ends_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_pass_ends_run
 /-- info: 'Workflow.Witnesses.late_review_reports_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms late_review_reports_step
 /-- info: 'Workflow.Witnesses.row_falls_back_to_latest_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms row_falls_back_to_latest_run
-/-- info: 'Workflow.Witnesses.busy_retro_start_empties_told_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_empties_told_record
-/-- info: 'Workflow.Witnesses.busy_retro_start_holds_for_open_child' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_holds_for_open_child
+/-- info: 'Workflow.Witnesses.busy_retro_waits_then_is_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms busy_retro_waits_then_is_owed
 
 end Workflow.Witnesses

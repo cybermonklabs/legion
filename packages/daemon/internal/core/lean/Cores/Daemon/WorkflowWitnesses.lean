@@ -114,34 +114,39 @@ theorem agent_available_routed :
     held availableRun 3 = [stepRef] := by
   decide +kernel
 
-/-- `SettlePasses.settleState`: task `a` is held for its children at its retro, place 2, with no
-hold left on the acceptance, and an open run of its own retro's place that is not the retro of no
-phase; task `c` runs at its testing place waiting for a join a re-admission carried. -/
+/-- `SettlePasses.settleState`: on a plan that attests, task `a` runs at its implementing place 1 and waits for its
+attestation, its implementer's row there completed with a pass, and an open run of that place; task `c` runs at its
+testing place waiting for a join a re-admission carried. Restated to LEGION's decision of 2026-12-17 22:45Z
+(INFRA-6532; INFRA-3570 R29): `a` was held for its children at its retro, which no task is any longer; it now reaches
+its retro by the attestation settle's move instead of by the release. -/
 def settleState : State := { (default : State) with
-  issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4,
+  issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4, attests := true,
   tasks := [
     { (default : Task) with
-      id := "a", «at» := 2, state := TaskHeldForChildren,
+      id := "a", «at» := 1, state := TaskRunning, wait := WaitAttestation,
       line := [
         { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
         { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }] },
     { (default : Task) with
       id := "c", «at» := 1, state := TaskRunning, wait := WaitJoin, joinUnqueued := true, joinAttempt := 2,
       line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "t" }] }],
+  rows := [{ (default : Row) with task := "a", place := 1, role := Implementer, completed := 1, verdict := VerdictPass }],
   openRuns := [
-    { generation := 3, task := "a", place := 2, role := Implementer, claim := "i", entry := 1, retroOpen := false }] }
+    { generation := 3, task := "a", place := 1, role := Implementer, claim := "i", entry := 1, retroOpen := false }] }
 
 def settling : WorkflowState := ⟨Table.empty, [settleState]⟩
 def settle : WorkflowEvent := workflowCoreEvent "L-7" (NewSettle 300)
 
-/-- A settle that passes a step on: the core ends the step, owes the next one, opens it and joins;
-the step passes on the end, the owe and the join, and the table makes the `step` obligation. -/
+/-- A settle that passes a step on: the core owes the next step, opens it, tells the phase finished, ends the step and
+joins; the step passes on the owe, the notice, the end and the join, and the table makes the `step` obligation.
+Restated to LEGION's decision of 2026-12-17 22:45Z: the step is passed on by the attestation settle's move, not by the
+release of a task held for its children, so the owe and its open come before the end and the notice is the move's. -/
 theorem settle_routed :
     routedKinds (stepWorkflow defaultLimits settling settle).2 =
-      [(partWorkflow, EffectEndStep), (partWorkflow, EffectOweTask), (partTable, "ask_point"),
-       (partTable, "ask_point"), (partTable, "ask_point"), (partWorkflow, EffectJoin)] ∧
+      [(partWorkflow, EffectOweTask), (partTable, "ask_point"), (partTable, "ask_point"), (partTable, "ask_point"),
+       (partWorkflow, EffectNotice), (partWorkflow, EffectEndStep), (partWorkflow, EffectJoin)] ∧
     (stepWorkflow defaultLimits settling settle).1.table.entries.map (·.id) =
-      [⟨ObligationStep, "L-7/a/2/implementer/1", 6⟩] := by
+      [⟨ObligationStep, "L-7/a/2/implementer/1", 5⟩] := by
   decide +kernel
 
 /-- Task `a` owed its implementer step, whose run of generation 2 generation 3 finds over, with the

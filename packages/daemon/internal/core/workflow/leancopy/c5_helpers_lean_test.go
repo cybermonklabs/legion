@@ -16,7 +16,7 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.Ok.enterReady", "Workflow.Pending.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
 	"Workflow.start_open_coverage", "Workflow.start_close_coverage",
 	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
-	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
+	"Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
 	"Workflow.Ok.mootAgentWait", "Workflow.staleWait_iff")
 
 var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -59,7 +59,6 @@ func TestLean_C5Reach_report_takenAt(t *testing.T) {
 var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",
 	"Workflow.Witnesses.ReturnSettle.return_ends_wait")
 
-func TestLean_holdsStart_task(t *testing.T) { c5Helpers.Check(t, "Workflow.holdsStart_task") }
 func TestLean_invalidAgentWait_found(t *testing.T) {
 	c5Helpers.Check(t, "Workflow.invalidAgentWait_found")
 }
