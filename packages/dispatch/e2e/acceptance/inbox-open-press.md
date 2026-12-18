@@ -161,6 +161,9 @@ An unanchored document comment has no block to place and uses the completed thre
 The 30-second instrument bound on waiting for placement is not a product placement deadline.
 The candidate's missing or over-bound completed-result mark, or a placement still unsettled at that bound, is recorded as an explicit candidate failure, never as a missing capture.
 A base whose result never settles supplies no expected result and fails its recording.
+An open whose read fails, or whose row names what its document lacks (the `settles on the base's outcome` rows), may settle on no result: on a fall-back, a drawn document or a body of the pane's own words, by the same rule otherwise.
+It never settles while a document stands in the pane undrawn: that document's first sync comes over its socket, which no read of `/api/` counts, and its own marks, such as its block reference counts, draw before its editor does.
+The held-sync rows hold that socket's frames from the server: for 800 ms, where the missing-block rows must settle on the fall-back; never released, where neither build settles within the bound; and in a candidate until its mark, where the early stage must be recorded at the mark and the placement after the sync.
 
 The `<kind>: at <layout> width the open shows the first unread reply and the comment's mark before the reader acts` rows open the `spec-comment` and `document-comment` threads at three widths: `desktop` (1280 x 720, the column beside the list), `intermediate` (1024 x 768, the reading view in place of the list) and `phone` (390 x 844).
 Each waits for placement to settle under the rule above, with no action after the row's press, then records `<kind>/anchored-open/<layout>`: the top and bottom of the pane's scroller, of the comment's mark (the spans the document draws for the comment's `anchor.mark_id`), of the root and of the first reply drawn unread.
