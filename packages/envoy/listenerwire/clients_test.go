@@ -22,7 +22,8 @@ import (
 // The listener's Go clients encode every request body and decode every answer with a type this
 // package declares, and copy none, whole or in part: the broker's wake, Dispatch's client, the
 // load-test rigs' listener client and the refill rig, the delivery probe, and the daemon's
-// publisher and controller probe, which is another module and so is read by its own directory. A
+// publisher, controller probe and agent registry writer (the agent registry mirror's writes,
+// internal/registrywrite), which are another module and so are read by their own directory. A
 // type with the same fields, a map and an anonymous struct are each a finding. Each module is a
 // subtest of its own and they run in parallel: each loads its own export data with a `go` command
 // of its own (wirecheck.Check), the two share no state but the Go build cache, which serves two
@@ -35,7 +36,7 @@ func TestListenerClientsUseListenerwire(t *testing.T) {
 		pkgs   []string
 	}{
 		{module: "the envoy module", dir: "..", pkgs: []string{"./internal/cipher/wake", "./internal/dispatch/envoy", "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig", "./cmd/envoy-probe/probe"}},
-		{module: "the daemon module", dir: "../../daemon", pkgs: []string{"./internal/notify", "./internal/controller"}},
+		{module: "the daemon module", dir: "../../daemon", pkgs: []string{"./internal/notify", "./internal/controller", "./internal/registrywrite"}},
 	} {
 		t.Run(clients.module, func(t *testing.T) {
 			t.Parallel()

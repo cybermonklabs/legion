@@ -4151,7 +4151,10 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 		// Whether the test's NATS user holds the session consumers' calls, asked of the server
 		// at each call: the harness opens no session delivery, whose answer main.go wires. A rig
 		// that opens one sets its answer instead (crashRig).
-		consumerGrant: answeredBy(func(ctx context.Context) bool { return client.ProbeConsumerCalls(ctx) == nil }),
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
 	}
 	// The role lane's forwards run on the role forwarder, as main.go wires them: it is the one
 	// path those messages take. It is wired last, from the configuration above, so a test that

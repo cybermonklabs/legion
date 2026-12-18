@@ -16,7 +16,9 @@ def ci_run_targets():
     # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
-    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
+    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
+    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
+    # the step's timeout-minutes.
     harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
@@ -28,6 +30,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
+            "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
@@ -123,10 +126,11 @@ def ci_run_targets():
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
-    # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
-    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
-    # lists the fixture's test files with the go on PATH.
+    # 1 to 5 through wrappers (the plugin-pack part among them, and parts of other builds and run
+    # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
+    # block comment and a raw string write, a test after a string's escaped backslash and a rune's
+    # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
+    # go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -242,14 +246,21 @@ def ci_run_targets():
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
-    # with each test job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, and the
+    # gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
+            "gh-read.sh",
             "workflow_expressions.py",
             "//:github_workflows",
         ],
@@ -269,6 +280,24 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
         ],
     )
 

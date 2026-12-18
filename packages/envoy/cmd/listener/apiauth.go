@@ -616,10 +616,10 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 // direct callers with no credential, or on a token they share, would serve that whole network as
 // well; behind it the broker token, bound to one session's key, is the one credential that says
 // which session is calling. It records the refusal as recordProxyRefusal does, under the reason
-// no_broker_token.
+// no_broker_token, and counts a registration's under its cause, proxied_without_broker_token.
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.recordProxyRefusal(r, path, "no_broker_token")
-	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+	a.refusals.writeError(w, r, refusedProxiedWithoutBrokerToken, http.StatusUnauthorized, proxiedNeedsBrokerToken)
 }
 
 // recordProxyRefusal counts one request from a trusted proxy that the listener refused for want of
