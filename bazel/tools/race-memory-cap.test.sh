@@ -135,10 +135,17 @@ done
 
 echo "case: TERM"
 # The wrapper in a session of its own, as deadline.sh's timeout runs a test in a group of its own,
-# so the TERM to that group reaches the sampler and the test and not this harness.
+# so the TERM to that group reaches the sampler and the test and not this harness. in-session
+# writes the session's id, its own pid, before it becomes with-tools.sh.
+cat > "$work/in-session" <<'SH'
+#!/usr/bin/env bash
+echo "$$" > "$1"
+shift
+exec bash "$@"
+SH
 setsid env TEST_SRCDIR="$runfiles" LEGION_WRAPPED_TEST=_main/late \
   LEGION_RACE_MEMORY=_main/bazel/tools/race_memory.py RACE_MEM_LIMIT_KB=8388608 \
-  bash -c 'echo "$$" > "$0"; exec bash "$1"' "$work/term.group" "$runfiles/_main/bazel/tools/with-tools.sh" \
+  bash "$work/in-session" "$work/term.group" "$runfiles/_main/bazel/tools/with-tools.sh" \
   > "$work/term.out" 2>&1 &
 session=$!
 for _ in $(seq 300); do
