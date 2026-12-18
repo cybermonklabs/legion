@@ -38,11 +38,12 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The index upkeep's shared-memory refusal row (index_upkeep_test.go), whose parallel build's
-# segment only a server that keeps its dynamic shared memory in /dev/shm refuses:
-# dispatch_posix_dsm_test runs it on that server.
+# The index upkeep's shared-memory rows (index_upkeep_test.go), whose parallel build's segment only
+# a server that keeps its dynamic shared memory in /dev/shm refuses: dispatch_posix_dsm_test runs
+# them on that server.
 # keep
 POSIX_DSM = [
+    "TestACycleCopyWhoseBuildSegmentTheServerCannotHoldIsAPrerequisiteFailure",
     "TestIndexUpkeepRetriesARebuildWhoseSharedMemoryIsRefused",
 ]
 
