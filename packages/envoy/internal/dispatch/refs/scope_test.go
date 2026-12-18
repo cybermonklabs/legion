@@ -239,6 +239,13 @@ func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 // (asks k, comments c, messages m, artifacts s). An expression that lost its row to such an
 // alias would answer one source's scope for another, or fail on more than one row, where a
 // statement asked about one source at a time could not tell the difference.
+//
+// The scopes a comment list reads in one pass over its rows (CommentScopes) are ScopeOf's too:
+// each stored comment's body, listed beside every other so a walk passes listed comments, and a
+// block of every source quoted by a comment listed beside them and by one listed alone, so a
+// walk reads each comment from comments. Each reader is read twice, with the fixture's nodes
+// reserved and once every node is its project's again, since CommentScopes tests no reader's
+// predicate where the store reserves no node a scope reads.
 func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -359,6 +366,12 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	privateCommentNestedReply := replyToOf(t, tx, privateCommentReply)
 	anchoredUnderPrivate := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: notes, replyTo: privateComment})
 	reserveForAuthor(t, tx, "comment", privateComment)
+	privateReply := replyToOf(t, tx, issueComment)
+	privateReplyReply := replyToOf(t, tx, privateReply)
+	reserveForAuthor(t, tx, "comment", privateReply)
+	privateAnchored := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: notes})
+	privateAnchoredReply := replyToOf(t, tx, privateAnchored)
+	reserveForAuthor(t, tx, "comment", privateAnchored)
 	secretComment := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: secret, replyTo: anchoredComment})
 	secretCommentReply := replyToOf(t, tx, secretComment)
 	secretBlockAsk := insertScopeBlockAsk(t, tx, issue, secret, "q2")
@@ -437,6 +450,10 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"a comment reserved for its author", Target{"comment", privateComment}, spec, true},
 		{"a reply to a comment reserved for its author", Target{"comment", privateCommentReply}, spec, true},
 		{"a reply two below a comment reserved for its author", Target{"comment", privateCommentNestedReply}, spec, true},
+		{"a reply reserved for its author", Target{"comment", privateReply}, spec, true},
+		{"a reply to a reply reserved for its author", Target{"comment", privateReplyReply}, spec, true},
+		{"an anchored comment reserved for its author", Target{"comment", privateAnchored}, notes, true},
+		{"a reply to an anchored comment reserved for its author", Target{"comment", privateAnchoredReply}, notes, true},
 		{"an anchored reply to a comment reserved for its author", Target{"comment", anchoredUnderPrivate}, notes, false},
 		{"the version of a document reserved for its author", Target{"artifact", secret}, secret, false},
 		{"a reply anchored to a document reserved for its author, in a thread anchored to another", Target{"comment", secretComment}, secret, true},
@@ -509,7 +526,161 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		from unnest($1::uuid[]) as ` + alias + `(id)`
 	}
 
-	for _, reader := range []struct {
+	// stored is every comment of the fixture a row holds, as a read of comments holds it, its
+	// anchor decoded as api's scanComment decodes it (model.DecodeAnchor); quoting is, for each
+	// source of the fixture, a comment no row holds that quotes a block of that source. A list
+	// read binds such rows as CommentScopeArgs makes them, and CommentScopes answers each
+	// comment's body and quoted block from them.
+	var stored []model.Comment
+	rows, err := tx.Query(ctx, `
+		select id::text, issue_key, artifact_id::text, anchor, ask_id::text, reply_to::text, replies_to_block
+		from comments where id = any($1::uuid[]) order by id`, idsOfKind["comment"])
+	if err != nil {
+		t.Fatalf("read the fixture's comments: %v", err)
+	}
+	for rows.Next() {
+		var comment model.Comment
+		var anchor []byte
+		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &anchor, &comment.AskID, &comment.ReplyTo, &comment.RepliesToBlock); err != nil {
+			t.Fatalf("read a fixture comment: %v", err)
+		}
+		if len(anchor) > 0 {
+			comment.Anchor = &model.Anchor{}
+			if err := model.DecodeAnchor(anchor, comment.Anchor); err != nil {
+				t.Fatalf("decode the anchor of comment %s: %v", comment.ID, err)
+			}
+		}
+		stored = append(stored, comment)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the fixture's comments: %v", err)
+	}
+	quotingOf := func(sources []Target) ([]model.Comment, map[Target]string) {
+		quoting := make([]model.Comment, len(sources))
+		quoter := make(map[Target]string, len(sources))
+		for index, source := range sources {
+			block := source.Kind + "/" + source.ID + "#b1"
+			quoting[index] = model.Comment{ID: fmt.Sprintf("00000000-0000-4000-9000-%012d", index), RepliesToBlock: &block}
+			quoter[source] = quoting[index].ID
+		}
+		return quoting, quoter
+	}
+	sources := make([]Target, len(shapes))
+	for index, shape := range shapes {
+		sources[index] = shape.Target
+	}
+	quoting, quoter := quotingOf(sources)
+	listedStatement := `select scoped.id::text, scoped.body_scope, scoped.block_scope from ` + CommentScopes(1, `$8`) + ` scoped`
+	// listed answers CommentScopes over comments for the reader credential names: each comment's
+	// body scope and quoted block's scope by its id, "" for null. It fails unless it answers each
+	// distinct comment once.
+	listed := func(t *testing.T, what string, credential any, comments []model.Comment) (body, block map[string]string) {
+		t.Helper()
+		rows, err := tx.Query(ctx, listedStatement, append(CommentScopeArgs(comments), credential)...)
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		defer rows.Close()
+		body, block = map[string]string{}, map[string]string{}
+		for rows.Next() {
+			var id string
+			var bodyScope, blockScope *string
+			if err := rows.Scan(&id, &bodyScope, &blockScope); err != nil {
+				t.Fatalf("read a row of %s: %v", what, err)
+			}
+			if _, twice := body[id]; twice {
+				t.Errorf("%s answers comment %s twice", what, id)
+			}
+			body[id], block[id] = "", ""
+			if bodyScope != nil {
+				body[id] = *bodyScope
+			}
+			if blockScope != nil {
+				block[id] = *blockScope
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		distinct := map[string]bool{}
+		for _, comment := range comments {
+			distinct[comment.ID] = true
+		}
+		if len(body) != len(distinct) {
+			t.Errorf("%s answered %d rows for %d distinct comments", what, len(body), len(distinct))
+		}
+		return body, block
+	}
+
+	// agree holds every column to ScopeOf for who, and ScopeOf to want of each shape.
+	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string) {
+		t.Helper()
+		credential := VisibilityArg(who)
+		mixed := map[Target]string{}
+		answered(t, mixed, "the list of every kind", everyKind, kinds, ids, credential)
+		single := map[Target]string{}
+		for kind, ids := range idsOfKind {
+			statement := ofKind(kind)
+			args := []any{ids}
+			// A document version's scope and a kind with none test nothing of the reader,
+			// and Postgres refuses a parameter that no part of a statement reads.
+			if strings.Contains(statement, `$2`) {
+				args = append(args, credential)
+			}
+			answered(t, single, "the list of the kind "+kind, statement, args...)
+		}
+		for _, column := range []struct {
+			name   string
+			scopes map[Target]string
+		}{
+			{"ScopeColumnByKind", mixed},
+			{"ScopeColumn", single},
+		} {
+			if len(column.scopes) != len(shapes) {
+				t.Errorf("%s answered %d rows for the %d sources of the fixture", column.name, len(column.scopes), len(shapes))
+			}
+		}
+		// The list holds every stored comment, the first of them twice, so each comment a
+		// comment's scope is read through is a comment of the list, and every quoting comment,
+		// whose block's holder is then a comment of the list too. Quoting alone, every comment is
+		// one no listed comment is, read from comments.
+		body, block := listed(t, "CommentScopes of the stored comments and the quoting ones", credential,
+			slices.Concat(stored, stored[:1], quoting))
+		_, alone := listed(t, "CommentScopes of the quoting comments alone", credential, quoting)
+		for _, shape := range shapes {
+			reference := scalar(t, who, shape.Target)
+			if expected := want(shape.scope, shape.reserved); reference != expected {
+				t.Errorf("ScopeOf answers %q for %s; want %q, or the fixture decides nothing", reference, shape.name, expected)
+			}
+			if got := mixed[shape.Target]; got != reference {
+				t.Errorf("ScopeColumnByKind answers %q for %s; ScopeOf answers %q", got, shape.name, reference)
+			}
+			if got := single[shape.Target]; got != reference {
+				t.Errorf("ScopeColumn answers %q for %s; ScopeOf answers %q", got, shape.name, reference)
+			}
+			if got, held := body[shape.ID]; shape.Kind == "comment" && shape.ID != missing && (!held || got != reference) {
+				t.Errorf("CommentScopes answers %q for the body of %s (listed %t); ScopeOf answers %q", got, shape.name, held, reference)
+			}
+			if got := block[quoter[shape.Target]]; got != reference {
+				t.Errorf("CommentScopes answers %q for a block of %s quoted beside it; ScopeOf answers %q", got, shape.name, reference)
+			}
+			if got := alone[quoter[shape.Target]]; got != reference {
+				t.Errorf("CommentScopes answers %q for a block of %s quoted alone; ScopeOf answers %q", got, shape.name, reference)
+			}
+		}
+	}
+	// anyReserved reads whether the store holds a node a scope reads that is not project, which
+	// decides whether CommentScopes tests a reader's predicates at all.
+	anyReserved := func(t *testing.T) bool {
+		t.Helper()
+		var held bool
+		if err := tx.QueryRow(ctx, `select `+anyScopeNodeReserved()).Scan(&held); err != nil {
+			t.Fatalf("read whether a scoped node is reserved: %v", err)
+		}
+		return held
+	}
+	readers := []struct {
 		name string
 		who  model.Actor
 		// author is true of the reader the fixture's reserved nodes are reserved for.
@@ -518,49 +689,32 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"the author", privateAuthor, true},
 		{"another person", privateReader, false},
 		{"every reader", model.Actor{}, false},
-	} {
+	}
+	if !anyReserved(t) {
+		t.Fatal("the fixture reserves nodes and the store holds none reserved, so no reader's predicate is tested")
+	}
+	for _, reader := range readers {
 		t.Run(reader.name, func(t *testing.T) {
-			credential := VisibilityArg(reader.who)
-			mixed := map[Target]string{}
-			answered(t, mixed, "the list of every kind", everyKind, kinds, ids, credential)
-			single := map[Target]string{}
-			for kind, ids := range idsOfKind {
-				statement := ofKind(kind)
-				args := []any{ids}
-				// A document version's scope and a kind with none test nothing of the reader,
-				// and Postgres refuses a parameter that no part of a statement reads.
-				if strings.Contains(statement, `$2`) {
-					args = append(args, credential)
+			agree(t, reader.who, func(scope string, reserved bool) string {
+				if reserved && !reader.author {
+					return ""
 				}
-				answered(t, single, "the list of the kind "+kind, statement, args...)
-			}
-			for _, column := range []struct {
-				name   string
-				scopes map[Target]string
-			}{
-				{"ScopeColumnByKind", mixed},
-				{"ScopeColumn", single},
-			} {
-				if len(column.scopes) != len(shapes) {
-					t.Errorf("%s answered %d rows for the %d sources of the fixture", column.name, len(column.scopes), len(shapes))
-				}
-			}
-			for _, shape := range shapes {
-				want := shape.scope
-				if shape.reserved && !reader.author {
-					want = ""
-				}
-				reference := scalar(t, reader.who, shape.Target)
-				if reference != want {
-					t.Errorf("ScopeOf answers %q for %s; want %q, or the fixture decides nothing", reference, shape.name, want)
-				}
-				if got := mixed[shape.Target]; got != reference {
-					t.Errorf("ScopeColumnByKind answers %q for %s; ScopeOf answers %q", got, shape.name, reference)
-				}
-				if got := single[shape.Target]; got != reference {
-					t.Errorf("ScopeColumn answers %q for %s; ScopeOf answers %q", got, shape.name, reference)
-				}
-			}
+				return scope
+			})
+		})
+	}
+	// Once no node is reserved, every reader may see every node, and is answered the scope the
+	// author was: the reads that skip the reader's predicates where nothing is reserved
+	// (CommentScopes) answer what those predicates would.
+	if _, err := tx.Exec(ctx, `update graph_nodes set visibility = $1 where visibility <> $1`, graphstore.VisibilityProject); err != nil {
+		t.Fatalf("give every node back to its project: %v", err)
+	}
+	if anyReserved(t) {
+		t.Fatal("the store still holds a reserved node of a kind a scope reads")
+	}
+	for _, reader := range readers {
+		t.Run(reader.name+" once nothing is reserved", func(t *testing.T) {
+			agree(t, reader.who, func(scope string, _ bool) string { return scope })
 		})
 	}
 
@@ -580,6 +734,13 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		answered(t, scopes, "the list of ids held as text", `
 		select source.kind, source.id, `+ScopeColumnByKind(`source.kind`, store.CastableUUID(`source.id`), `$3`)+`
 		from unnest($1::text[], $2::text[]) as source(kind, id)`, kinds, ids, VisibilityArg(model.Actor{}))
+		// A block's node names its holder as text too (replyBlockHolder).
+		written := make([]Target, len(spelled))
+		for index, source := range spelled {
+			written[index] = Target{"comment", source.id}
+		}
+		quoting, quoter := quotingOf(written)
+		_, blocks := listed(t, "CommentScopes of blocks whose holders are written as text", VisibilityArg(model.Actor{}), quoting)
 		for _, source := range spelled {
 			reference := scalar(t, model.Actor{}, Target{"comment", source.id})
 			if reference != source.scope {
@@ -587,6 +748,9 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			}
 			if got, read := scopes[Target{"comment", source.id}]; !read || got != reference {
 				t.Errorf("ScopeColumnByKind answers %q for the comment written %q; ScopeOf answers %q", got, source.id, reference)
+			}
+			if got := blocks[quoter[Target{"comment", source.id}]]; got != reference {
+				t.Errorf("CommentScopes answers %q for a block of the comment written %q; ScopeOf answers %q", got, source.id, reference)
 			}
 		}
 	})

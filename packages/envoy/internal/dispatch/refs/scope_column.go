@@ -10,9 +10,10 @@ import (
 // This file states the scope of a stored reference source as SQL, for the reads that answer it
 // and for the evidence a cached answer is keyed by: ScopeOf, which sends a statement of its own
 // for one source; ScopeColumn, which another read's statement carries as a column, so that a list
-// names the document of each text it returns and sends no statement more; and ScopeEvidence
-// (scope_evidence.go), every input those two read to answer any reader. What they share is here:
-// the tests a reader's scope makes (scopeVisibility), an ask's and a message's read
+// names the document of each text it returns and sends no statement more; CommentScopes
+// (comment_scopes.go), which a comment list's statement carries for all its comments at once; and
+// ScopeEvidence (scope_evidence.go), every input those read to answer any reader. What they share
+// is here: the tests a reader's scope makes (scopeVisibility), an ask's and a message's read
 // (askScopeFrom, messageScopeFrom), what one step of a comment's walk reads (commentStepJoins,
 // commentStepTests), the walk itself (commentScopeWalk), a value read for whichever kind a row's
 // source is (sourceByKind) and the item a reply's block names (replyBlockHolder).

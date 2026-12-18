@@ -25,9 +25,16 @@ var (
 // for a reply to an ask, that ask's scope (commentOwnScopeJoin). A comment naming none is in its
 // parent's scope when it is a reply in a thread, else in its issue's spec.
 var (
-	commentOwnScope     = `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
+	commentOwnScope     = commentOwnScopeOf(askScope)
 	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
 )
+
+// commentOwnScopeOf is commentOwnScope with the scope of the ask the comment replies to read as
+// the SQL expression askDocument: askScope over commentOwnScopeJoin for a comment read with its
+// ask, and the scope CommentScopes reads once for each ask its listed comments reply to.
+func commentOwnScopeOf(askDocument string) string {
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
+}
 
 // commentScopeSelect reads, of one comment (aliased c), the three things its scope is decided
 // from (scopeStep): the document it names itself, the comment it replies to, and its issue's
@@ -63,7 +70,8 @@ var messageScopeJoin = issueSpecJoin("join", "s", "m")
 // is its inverse, and the two must agree on every shape above (TestScopeOfAndScopeSourcesAgree);
 // pendingScope answers the same scope before the source's row is written, and must agree with it
 // on every shape too (TestPendingScopeAgreesWithScopeOf); ScopeColumn answers it as a column of
-// another read's statement, and must agree with it on every shape and for every reader
+// another read's statement, and CommentScopes for every comment of a list in one pass over its
+// rows, and each must agree with it on every shape and for every reader
 // (TestScopesOfAgreesWithScopeOf).
 //
 // It answers for who. An ask, a comment or a message who may not see belongs to no document, as

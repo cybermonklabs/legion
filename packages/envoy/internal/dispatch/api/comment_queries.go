@@ -748,10 +748,11 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 
 // hydrateCommentReads is hydrateCommentSideTables for a read that answers scopeFor: each comment
 // also names the document its body's `#id`s resolve against for that reader (model.TextScope,
-// refs.ScopeColumn), which the statement that reads the comments' mentions and delivery attempts
-// reads beside them (scopedCommentSideTablesQuery), so the read costs no statement and no round
-// trip more. who is the reader of each reply's block, which a kept list reads as everyReader while
-// it names the documents for its own reader.
+// refs.CommentScopes, read for all the comments at once from the rows in hand), which the
+// statement that reads the comments' mentions and delivery attempts reads beside them
+// (scopedCommentSideTablesQuery), so the read costs no statement and no round trip more. who is
+// the reader of each reply's block, which a kept list reads as everyReader while it names the
+// documents for its own reader.
 func (s *server) hydrateCommentReads(ctx context.Context, q queryer, who, scopeFor model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	comments, _, err := s.hydrateComments(ctx, q, who, &scopeFor, comments)
 	return comments, err
@@ -798,7 +799,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if scopeFor == nil {
 		rows, err = q.Query(ctx, commentSideTablesQuery, ids)
 	} else {
-		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, ids, refs.VisibilityArg(*scopeFor))
+		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, append([]any{ids, refs.VisibilityArg(*scopeFor)}, refs.CommentScopeArgs(comments)...)...)
 	}
 	if err != nil {
 		return nil, err
@@ -941,20 +942,21 @@ const commentSideTablesQuery = `
 `
 
 // commentScopeRowColumns is the select list of scopedCommentSideTablesQuery's arm of scopes, in
-// the places of commentDeliveryColumns: the id of the listed comment, aliased ids, and a typed null
-// in every other place. Like commentMentionColumns, it must list the same columns in the same
+// the places of commentDeliveryColumns: the id of the listed comment, aliased scoped, and a typed
+// null in every other place. Like commentMentionColumns, it must list the same columns in the same
 // order and types as commentDeliveryColumns.
-const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+const commentScopeRowColumns = `scoped.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
 // scopedCommentSideTablesQuery is commentSideTablesQuery for a read that names each comment's
 // documents for the reader bound at $2: its two arms, each with a null body_scope, block_scope and
-// reader_bound after its kind, and one more arm with a row for each distinct comment of $1, which
+// reader_bound after its kind, and one more arm with a row for each distinct comment listed, which
 // carries the comment's id (commentScopeRowColumns), a null kind, the scope of the comment's body
-// (refs.ScopeColumn) and of the block it answers (refs.ReplyBlockScopeColumn), each read once per
-// comment, and whether another reader may read either otherwise (refs.CommentScopesReaderBound),
-// which walks nothing where the store reserves no node a scope reads. A comment two Inbox threads
-// hold is listed twice (loadInboxAskReplyChains), so the ids are made distinct before each one's
-// scopes are read. It is a var, not a const, because refs builds the scope columns.
+// and of the block it answers, read for the whole list in one pass over the rows the read holds
+// (refs.CommentScopes, bound from $3 by refs.CommentScopeArgs), and whether another reader may
+// read either otherwise (refs.CommentScopesReaderBound), which walks nothing where the store
+// reserves no node a scope reads. A comment two Inbox threads hold is listed twice
+// (loadInboxAskReplyChains), and refs.CommentScopes answers it once. It is a var, not a const,
+// because refs builds the scope columns.
 var scopedCommentSideTablesQuery = `
 	select ` + commentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries
@@ -964,12 +966,9 @@ var scopedCommentSideTablesQuery = `
 	from comment_mentions
 	where comment_id = any($1::uuid[])
 	union all
-	select ` + commentScopeRowColumns + `, null::boolean,
-		` + refs.ScopeColumn("comment", "ids.id", "$2") + `,
-		` + refs.ReplyBlockScopeColumn("listed_comment.replies_to_block", "$2") + `,
-		` + refs.CommentScopesReaderBound("ids.id", "listed_comment.replies_to_block") + `
-	from (select distinct id from unnest($1::uuid[]) as listed_ids(id)) ids
-	left join comments listed_comment on listed_comment.id = ids.id
+	select ` + commentScopeRowColumns + `, null::boolean, scoped.body_scope, scoped.block_scope,
+		` + refs.CommentScopesReaderBound("scoped.id", "scoped.replies_to_block") + `
+	from ` + refs.CommentScopes(3, "$2") + ` scoped
 	order by comment_id, target, attempt
 `
 

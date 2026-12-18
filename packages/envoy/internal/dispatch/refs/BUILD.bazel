@@ -15,6 +15,7 @@ go_library(
         "catalogue_nodes.go",
         "closure.go",
         "comment_nodes.go",
+        "comment_scopes.go",
         "decision_nodes.go",
         "decisions_document.go",
         "documents.go",

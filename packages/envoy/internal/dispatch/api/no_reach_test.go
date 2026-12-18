@@ -1524,9 +1524,9 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // path names and that project's visibility (withinSeenDocument, artifactProject), and what the
 // caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
 var readRelations = map[string][]string{
-	// ScopeColumn and ReplyBlockScopeColumn resolve each comment's and reply-block holder's
-	// document for the reader in the existing side-table statement. They read artifacts, asks
-	// and messages for those scopes, and graph_nodes for reader visibility.
+	// CommentScopes resolves each comment's and reply-block holder's document for the reader in
+	// the existing side-table statement. It reads artifacts, asks, comments and messages for
+	// those scopes, and graph_nodes for reader visibility.
 	"GET /api/v1/comments/{id}": {"artifact_deletions", "artifacts", "asks", "comment_deliveries", "comment_mentions",
 		"comments", "doc_updates", "graph_nodes", "messages"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
