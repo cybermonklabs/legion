@@ -463,7 +463,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	var applyCut func() map[string]bool
 	reply := elementsOf("/replies")
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
-		if err := send(&first).Close(); err != nil && !blockRead.embeddingFailedWith(err) {
+		if err := send(&first).Close(); err != nil {
 			return err
 		}
 		var second pgx.Batch

@@ -78,13 +78,11 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 	return answer, nil
 }
 
-// A comment thread can ignore an embedding error if the comment has no indexed blocks.
 type queuedCommentBlocks struct {
-	id           string
-	stored       storedItemBlocks
-	item         model.GraphNode
-	embedding    map[string]string
-	embeddingErr error
+	id        string
+	stored    storedItemBlocks
+	item      model.GraphNode
+	embedding map[string]string
 }
 
 func queueCommentBlocks(b *pgx.Batch, who model.Actor, id string) *queuedCommentBlocks {
@@ -96,12 +94,8 @@ func queueCommentBlocks(b *pgx.Batch, who model.Actor, id string) *queuedComment
 		return err
 	})
 	refs.QueueCommentNode(b, who, id, &read.item)
-	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding, &read.embeddingErr)
+	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding)
 	return read
-}
-
-func (read *queuedCommentBlocks) embeddingFailedWith(err error) bool {
-	return read != nil && errors.Is(err, read.embeddingErr)
 }
 
 func (read *queuedCommentBlocks) answer() (*model.ItemBlocks, error) {
@@ -113,9 +107,6 @@ func (read *queuedCommentBlocks) answer() (*model.ItemBlocks, error) {
 		return nil, err
 	}
 	if answer.Indexed {
-		if read.embeddingErr != nil {
-			return nil, read.embeddingErr
-		}
 		applyBlockEmbeddings(answer.Blocks, read.embedding)
 	}
 	return &answer, nil

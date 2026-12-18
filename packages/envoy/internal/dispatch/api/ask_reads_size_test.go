@@ -368,7 +368,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 	q := capture.loads[0]
 	b.stage(call, "refs.loadCommentNodes", q.SQL, q.Args...)
 	var batch pgx.Batch
-	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(id), nil, nil)
+	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(id), nil)
 	embedding := batch.QueuedQueries[0]
 	b.stage(call, "refs.BlockEmbeddingStatesQuery", embedding.SQL, embedding.Arguments...)
 }

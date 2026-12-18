@@ -36,7 +36,7 @@ func TestEveryNodeKindLoadsAlikeInOneTrip(t *testing.T) {
 	}
 
 	sent := &storetest.SentStatements{}
-	pool := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1)).Pool
+	pool := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), sentStoreWithoutPing).Pool
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -304,7 +304,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	asks.QueueFollowers(&batch, missingReadID, nil)
 	add("asks.FollowersQuery", batch.QueuedQueries[batch.Len()-1].SQL)
 	kind := refs.ItemComment
-	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(missingReadID), nil, nil)
+	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(missingReadID), nil)
 	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
 	ctxs := []context.Context{t.Context()}
 	if !cut.Time().IsZero() {

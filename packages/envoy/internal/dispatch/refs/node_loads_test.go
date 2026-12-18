@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,12 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// sentStoreWithoutPing keeps pgx from pinging a pooled connection that sat idle over a second
+// before it hands the connection out: the ping is an exchange of its own, and these tests count
+// exchanges.
+var sentStoreWithoutPing storetest.SentStoreOption = func(config *pgxpool.Config) {
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+}
+
 func TestEveryNodeKindLoadsInTheOneBatch(t *testing.T) {
 	t.Parallel()
 	database, edges := nodeLoadFixture(t)
 	ctx := WithResultNodes(t.Context())
 	recorder := &storetest.SentStatements{}
-	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1)).Pool
+	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1), sentStoreWithoutPing).Pool
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +218,7 @@ func TestALensNamesItsParentAsItsParentsLoaderAnswersIt(t *testing.T) {
 	}
 
 	recorder := &storetest.SentStatements{}
-	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1)).Pool
+	pool := storetest.SentStore(t, database, recorder, storetest.SentStoreWithMaxConns(1), sentStoreWithoutPing).Pool
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
