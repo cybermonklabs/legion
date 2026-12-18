@@ -52,12 +52,25 @@ if [ -d /pgmem ]; then
   done) > "$out/pgmem.tsv" &
   sampler=$!
 fi
+# The WAL the Job's shared server writes, for R3's clone-strategy record: every 2 s its WAL position
+# in bytes, so measure/wal.py reads the WAL over the test steps and over each binary's window. A
+# target's own server's WAL is read from its log's checkpoint lines (test.outputs, copied below).
+wal_sampler=
+if PGPASSWORD=ci psql -h 127.0.0.1 -U postgres -Atqc 'select 1' > /dev/null 2>&1; then
+  (while :; do
+    PGPASSWORD=ci psql -h 127.0.0.1 -U postgres -AtqF $'\t' -c \
+      "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint" 2> /dev/null
+    sleep 2
+  done) > "$out/wal.tsv" &
+  wal_sampler=$!
+fi
 status=0
 "${bazel[@]}" test --config=ci --nocache_test_results --local_resources=cpu="$cpus" --keep_going \
   --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
   "$@" 2>&1 | tee "$out/bazel.log" || status=${PIPESTATUS[0]}
 echo "tests ended $(date -u +%FT%T.%3NZ) bazel exit $status" | tee -a "$out/run.txt"
 [ -z "$sampler" ] || kill "$sampler"
+[ -z "$wal_sampler" ] || kill "$wal_sampler"
 
 testlogs=$("${bazel[@]}" info --config=ci bazel-testlogs)
 for label in "$@"; do
@@ -66,6 +79,9 @@ for label in "$@"; do
   mkdir -p "$out/testlogs/$package"
   for f in test.log test.xml; do
     [ -f "$testlogs/$package/$f" ] && cp "$testlogs/$package/$f" "$out/testlogs/$package/$f"
+  done
+  for f in "$testlogs/$package"/test.outputs/*; do
+    [ -f "$f" ] && cp "$f" "$out/testlogs/$package/"
   done
 done
 exit "$status"
