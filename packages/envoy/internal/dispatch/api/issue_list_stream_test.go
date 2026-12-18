@@ -1870,6 +1870,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "own", name: "own", target: "/api/v1/issues?advances=" + prioID + "&own=true", wantStream: true},
 		{key: "moved", name: "moved", target: "/api/v1/issues?moved=true&status=backlog", wantStream: true},
 		{key: "open", name: "open", target: "/api/v1/issues?open=true", wantStream: true},
+		{key: "order", name: "order=rank", target: "/api/v1/issues?order=rank", wantStream: true},
 		{key: "route_status", name: "route_status=unknown", target: "/api/v1/issues?project=INV&route_status=unknown", wantStream: true, listenerDown: true},
 		{key: "", name: "route_status=live (judged, buffered)", target: "/api/v1/issues?project=INV&route_status=live", wantStream: false},
 		{key: "", name: "route_status=holder_unresponsive (judged, buffered)", target: "/api/v1/issues?project=INV&route_status=holder_unresponsive", wantStream: false},
