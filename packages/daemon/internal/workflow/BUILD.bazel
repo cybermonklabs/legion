@@ -255,6 +255,7 @@ go_test(
         "facts_of_a_task_test.go",
         "finished_member_handover_test.go",
         "first_message_wake_test.go",
+        "first_start_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
         "forward_read_test.go",
