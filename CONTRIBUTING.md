@@ -6,7 +6,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 ## Pull requests and merging
 
 - Write the pull request's title as a conventional commit subject:
-  `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
+  `main` takes squash merges, and the title becomes the commit's subject.
+  They come through GitHub's merge queue while `main`'s rules (`gh api repos/cybermonklabs/legion/rules/branches/main`) hold a `merge_queue` rule, and from Dispatch's merge bot while they require the check `merge-bot`.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`, once an approving review stands on it (below).
@@ -18,7 +19,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A pull request's test jobs run only on a head that asks to merge: one where an approving review stands, as GitHub reads the ruleset's required review, and the merge window does not hold the pull request.
   Before that, each push runs `gate`, `targets` and `pr-title`, and the run posts no `ci-ok`: its job is named `ci-ok (not tested: needs an approving review at this head)` (or `ci-ok (not tested: a draft)`), and main's required `ci-ok` reads "Expected", which neither a merge nor the queue accepts.
   An approval re-runs the head's run (`.github/workflows/ci-approved.yaml`), which then tests it; the repository keeps an approval through later pushes, so each later push, a merge of `main` among them, tests at once.
-  So check each push yourself with the commands of the jobs it reaches, and review a head on its diff and those checks: CI's tests report one run after the approval, and the merge queue still needs them green.
+  So check each push yourself with the commands of the jobs it reaches, and review a head on its diff and those checks: CI's tests report one run after the approval, and a merge still needs them green.
   [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
@@ -38,11 +39,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- An approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
+- While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
   GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
   After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
+
+- While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests in groups and merges each pull request of a passed group itself, and no agent merges one.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
