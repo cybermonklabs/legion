@@ -16,11 +16,10 @@ import (
 // with what was pending then, and is then held until Release, before it returns to the watcher.
 // Once released, a watch hands over its updates up to its scan's end (the nil entry) and holds
 // every later one until LetThrough: a record stored in the window is one of those, so a read that
-// completed at its scan's end would follow its bucket without it. It holds the two watches a
-// bus.KeyValue makes on its handle: Watch, which serves bus.KeyValue.WatchKeys, read by a kvwatch
-// watcher of every key; and WatchFiltered, which serves bus.KeyValue.WatchFilteredKeys and
-// kvwatch.ScanFilteredKeys, read by a kvwatch watcher of some of the bucket's keys
-// (kvwatch.WithKeys). Every other call, WatchAll among them, goes to the handle it wraps as it is.
+// completed at its scan's end would follow its bucket without it. It holds the watch a kvwatch
+// watcher makes (kvwatch's watch, bus.KeyValue.WatchKeys, which calls Watch), whether it watches
+// every key or some of them (kvwatch.WithKeys). Every other call, WatchAll among them, goes to the
+// handle it wraps as it is.
 type WindowWatch struct {
 	jetstream.KeyValue
 	made, released, through            chan struct{}
@@ -57,15 +56,6 @@ func (k *WindowWatch) LetThrough() {
 // Watch is the handle's Watch, held in the read's window (WindowWatch).
 func (k *WindowWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return k.hold(ctx, watcher)
-}
-
-// WatchFiltered is the handle's WatchFiltered, held in the read's window (WindowWatch).
-func (k *WindowWatch) WatchFiltered(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	watcher, err := k.KeyValue.WatchFiltered(ctx, keys, opts...)
 	if err != nil {
 		return nil, err
 	}

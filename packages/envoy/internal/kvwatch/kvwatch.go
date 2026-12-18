@@ -78,6 +78,15 @@ type Cache interface {
 	CompleteRead(read Read)
 }
 
+// ScanEnd is a Cache that is told when the current read's scan has ended, its whole snapshot
+// delivered: a record Apply takes after EndScan, and before CompleteRead, was stored while the
+// read waited for its consumer to deliver the newest record of its keys (completeRead), a write
+// made during the read and not one its scan found. It is called as the other hooks are, and only
+// for a scan that ended at its nil; a scan the idle wait ended completes nothing.
+type ScanEnd interface {
+	EndScan(read Read)
+}
+
 // Read names one read of the bucket: the watcher generation that reads it, as the cache sees it.
 type Read struct {
 	// Epoch counts the bucket's incarnations the watcher has read: it moves only when a watch
@@ -238,14 +247,14 @@ type Watcher struct {
 	bound time.Duration
 	// applied is the highest stream sequence the current read has applied since its watch
 	// installed: the highest Entry.Revision the current watcher handed to Cache.Apply
-	// (applyCurrent), and the read's own LastSeq once it completed (completeRead). Every install
+	// (applyCurrent), and the read's own LastSeq once it completed (finishRead). Every install
 	// starts it again at 0, so only the current read's own progress counts: a record the replaced
-	// watcher delivered past this read's stream read is one the read can sweep until the current
-	// watcher delivers it again, and a recreated bucket's stream numbers from 1. A replaced
-	// generation's deliveries and completion are dropped after the install (applyCurrent,
-	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
-	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
-	// nothing.
+	// watcher delivered past this read's stream read counts only once the current watcher delivers
+	// it again, which a read waits for before it completes (completeRead), and a recreated bucket's
+	// stream numbers from 1. A replaced generation's deliveries and completion are dropped after
+	// the install (applyCurrent, completes). appliedChanged is created when a WaitCaughtUp waiter
+	// blocks, and closed and cleared whenever applied moves or a read installs, so steady-state
+	// Apply calls allocate nothing.
 	applied        uint64
 	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
@@ -747,7 +756,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			// delivered every record of its keys stored up to settle, or a later record of its key.
 			if entry.Revision >= settle {
 				settle = 0
-				w.finishRead(generation, read)
+				w.finishWaitedRead(generation, read)
 			}
 		}
 	}
@@ -775,6 +784,7 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if timedOut {
 		w.readAgainLater(generation, timedOutCause)
 	} else {
+		w.tellScanEnded(generation, read)
 		settle = w.completeRead(generation, read, idle)
 	}
 	if w.current(generation) {
@@ -888,126 +898,6 @@ func (w *Watcher) clearIdleArm() {
 	}
 	w.idleTimer.Stop()
 	w.idleTimer = nil
-}
-
-// completeRead completes generation's read, whose scan delivered every record. While the read may
-// complete, it first reads the bucket's stream, outside the locks (confirmStream): nats.go's ordered
-// consumer can move onto a bucket recreated during the scan and end the scan with records of two
-// streams, so a read is complete only of the stream it was installed on. Another stream, or none,
-// stops the copy following and completes nothing, and the new bucket is read again; a stream read
-// that fails completes nothing and is read again (readAgainLater), as a timed-out scan is.
-//
-// Then it reads the newest record of its keys the bucket holds (settleFor), which the read must
-// hold before it completes: a record stored after the watch made its consumer, and before the
-// scan's nil, is delivered after that nil, so a read that completed at the nil would follow its
-// bucket without it, and serve a list that leaves out a session another listener registered while
-// this one's read began. When the consumer has not yet delivered that record, completeRead arms the
-// scan's idle wait on idle and returns its sequence, and consume completes the read once its
-// consumer delivers a record at or past it (finishRead), or reads the bucket again when the
-// consumer delivers nothing for the idle timeout. Otherwise it completes the read now and returns
-// 0. A read of that record that fails completes nothing and is read again.
-func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
-	w.mu.RLock()
-	completes := w.completes(generation)
-	w.mu.RUnlock()
-	if completes {
-		switch w.confirmStream(generation) {
-		case streamReplaced:
-			return 0
-		case streamUnread:
-			w.readAgainLater(generation, unconfirmedCause)
-			return 0
-		}
-		settle, err := w.settleFor(read)
-		if err != nil {
-			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
-				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
-			w.readAgainLater(generation, unconfirmedCause)
-			return 0
-		}
-		w.mu.Lock()
-		if w.completes(generation) && settle > w.applied {
-			w.armIdle(w.scanIdle, idle)
-			w.mu.Unlock()
-			return settle
-		}
-		w.mu.Unlock()
-	}
-	w.finishRead(generation, read)
-	return 0
-}
-
-// settleFor is the stream sequence read must have applied a record at or past before it
-// completes: the newest record the bucket's stream holds of the keys the watcher watches, read from
-// the stream's leader once the scan has ended (bus.KeyValue.LastRevisionFromLeader). Not the
-// stream's LastSeq: a record of a key a watcher of some keys (WithKeys) does not watch is never
-// delivered to it, and the message at LastSeq may be gone, expired or purged (kvchunk's marker
-// purge), which no consumer delivers either. A sequence the read's own stream read already reached
-// (read.LastSeq) is 0: the watch made its consumer after that read, so the scan delivered every
-// record stored up to it, or a later record of its key.
-func (w *Watcher) settleFor(read Read) (uint64, error) {
-	w.mu.RLock()
-	kv := w.kv
-	w.mu.RUnlock()
-	newest, err := kv.LastRevisionFromLeader(context.Background(), w.keys)
-	if err != nil || newest <= read.LastSeq {
-		return 0, err
-	}
-	return newest, nil
-}
-
-// finishRead completes generation's read once nothing it waits for remains (completeRead). Under
-// applyMu, so no other hook runs between the check and the state write, it checks the read may
-// still complete (completes), has the cache sweep what the read did not find (CompleteRead), and
-// only then records that the copy follows its bucket, so expiry that waits on following resumes
-// only after the sweep. A recreate found, or a disconnect, between the sweep and the state write
-// skips the write: the read did deliver every record of the stream it read, so its sweep stands,
-// and the copy stays not following until the next read. A read that completes arms the
-// generation's scheduled read (WithScheduledRead), so its wait counts from this completion, and
-// starts the re-read backoff again (WithRereadBackoff).
-func (w *Watcher) finishRead(generation uint64, read Read) {
-	w.applyMu.Lock()
-	defer w.applyMu.Unlock()
-	w.mu.Lock()
-	completes := w.completes(generation)
-	if generation == w.generation {
-		w.clearIdleArm()
-	}
-	// The read stays under way across CompleteRead: that call is the cache's own work, it is made
-	// with mu released, and a reader asking in between would otherwise find a copy that neither
-	// follows its bucket nor is being read - a copy NeedsRead reports, and the listener's
-	// self-health check rebuilds (cmd/listener/main.go, errCacheNeedsRead), while nothing at all
-	// is wrong with it. A read that cannot complete ends here instead, and clears it now.
-	if !completes && generation == w.generation {
-		w.reading = false
-	}
-	w.mu.Unlock()
-	if !completes {
-		return
-	}
-	w.cache.CompleteRead(read)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if generation == w.generation {
-		w.reading = false
-	}
-	if w.completes(generation) {
-		w.following = true
-		w.completedOnce = true
-		w.staleSince = time.Time{}
-		w.advanceApplied(read.Epoch, read.LastSeq)
-		w.rereads = 0
-		w.armScheduledRead(generation)
-		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
-		w.wakeComplete()
-	}
-}
-
-// completes reports, under mu, whether generation's read may complete: it is still the current
-// one, the watcher is not stopped, no terminal error is recorded (its own end, or a recreate Check
-// found), and no disconnect came since its watch began.
-func (w *Watcher) completes(generation uint64) bool {
-	return generation == w.generation && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
 }
 
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it

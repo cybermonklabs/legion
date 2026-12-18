@@ -401,15 +401,27 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	return kv.entryOf(key, message), nil
 }
 
+// LastRevisionReads is a legacy KV handle that answers LastRevisionFromLeader itself, as
+// LeaderReads answers NewestFromLeader: a test's stand-in for a read the leader does not answer.
+type LastRevisionReads interface {
+	LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error)
+}
+
 // LastRevisionFromLeader is the stream sequence of the newest message the bucket's stream holds on
 // a key keys matches (a pattern of keys, as kvwatch.WithKeys names one, wildcards allowed), read
 // from the stream's leader with a stream message get of last_by_subj, as NewestFromLeader reads one
-// key's; 0 where no key it matches holds a message. Refusals, errors and ctx are GetFromLeader's.
+// key's; 0 where no key it matches holds a message. It makes no RefusesRead check: keys is a
+// pattern, which names no one key a refusal could be judged for. A read the grant refuses draws no
+// answer and fails at the read's bound, named a refusal (refusedAfter); the bound, errors and ctx
+// are leaderMessage's. A legacy handle that implements LastRevisionReads answers it instead.
 //
-// A kvwatch watcher of some of the bucket's keys reads it once its scan has ended, for the newest
-// record its consumer must deliver before its read completes (kvwatch's settleFor): the stream's
-// LastSeq may be a key it does not watch, which its consumer never delivers.
+// A kvwatch watcher reads it once its scan has ended, for the newest record its consumer must
+// deliver before its read completes (kvwatch's settleFor): the stream's LastSeq may be a key a
+// watcher of some keys does not watch, which its consumer never delivers.
 func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	if reads, ok := kv.legacy.(LastRevisionReads); ok {
+		return reads.LastRevisionFromLeader(ctx, keys)
+	}
 	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
 	})

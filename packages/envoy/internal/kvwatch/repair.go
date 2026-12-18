@@ -26,6 +26,9 @@ const (
 	// unsettledCause is a read whose consumer delivered nothing for the scan idle timeout while
 	// it waited for the records stored while its scan ran (completeRead).
 	unsettledCause = "a read that did not reach the records stored while it scanned"
+	// newestUnreadCause is a read whose read of the newest record of its keys, from the stream's
+	// leader once its scan ended, failed (completeRead, settleFor).
+	newestUnreadCause = "a read that could not read the newest record of its keys"
 	// scheduledCause is the read a completed read arms (WithScheduledRead, armScheduledRead).
 	scheduledCause = "a scheduled read"
 )
