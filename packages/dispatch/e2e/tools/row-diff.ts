@@ -1,4 +1,5 @@
-/** `bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>]`:
+/** `bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>]
+ *  [--base-commit <sha>]`:
  *  no browser row is lost between two runs of the suite.
  *
  *  - `--base`: the merged Playwright JSON report of the run before the change (`bunx playwright
@@ -23,13 +24,18 @@
  *    not a stubbed one (`stubProjectNames`, e2e/configurations.ts).
  *
  *  A key of `e2e/row-moves.ts` is read as the row identity it names, so a hand-written key that
- *  lost the space after an empty case matches its row; a key that is no identity exits 2. A move
- *  to a DOM or a Go test counts as moved without this tool looking for that test.
+ *  lost the space after an empty case matches its row; a key that is no identity exits 2. A key
+ *  the change adds (one that `e2e/row-moves.ts` at `--base-commit`, by default this checkout's
+ *  merge base with origin/main, lacks) must name a row of the base report, or the tool exits 2:
+ *  such a key moved nothing. A key that neither report holds is named on stderr. A move to a DOM
+ *  or a Go test counts as moved without this tool looking for that test.
  *
  *  Exit 0 when neither holds; 1 when one does, naming each row; 2 when a report or the row map
  *  could not be read, or read as empty, which prints UNKNOWN and what could not be read: a diff
  *  over nothing would otherwise pass. */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { stubProjectNames } from "../configurations";
@@ -43,10 +49,11 @@ import {
 } from "./row-identity";
 
 const usage =
-  "usage: bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>]\n" +
+  "usage: bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>] [--base-commit <sha>]\n" +
   "  --base     the merged Playwright JSON report of the run before the change\n" +
   "  --head     the merged Playwright JSON report of the run at the head\n" +
-  "  --row-map  a row map bun e2e/tools/row-map.ts printed (default: run it in this checkout)";
+  "  --row-map  a row map bun e2e/tools/row-map.ts printed (default: run it in this checkout)\n" +
+  "  --base-commit  the commit whose e2e/row-moves.ts the change starts from (default: the merge base with origin/main)";
 
 export interface MovedTableRow {
   /** From `packages/dispatch`: `e2e/x.stub.e2e.ts`. */
@@ -70,6 +77,9 @@ export interface RowDiff {
   readonly deleted: number;
   readonly lost: readonly Finding[];
   readonly stillReal: readonly Finding[];
+  /** Keys of `e2e/row-moves.ts` that name no row of either report: a typo, or a move older than
+   *  both runs. Named, not failed: an old move stays in the file for the still-real check. */
+  readonly unmatchedMoves: readonly string[];
 }
 
 /** The rows of the row map's first table, "The rows that moved": its file and row columns. */
@@ -140,12 +150,25 @@ export function diffRows(input: {
   readonly base: readonly ReportRow[];
   readonly head: readonly ReportRow[];
   readonly moves: Readonly<Record<string, RowMove>>;
+  /** `e2e/row-moves.ts` at the base commit: a key the change adds must name a base row, so a key
+   *  that lost part of its title is refused; a key carried over from the base may name a row
+   *  older than both runs. Without it no key is checked so. */
+  readonly baseMoves?: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
   readonly stubProjects: readonly string[];
 }): RowDiff {
   const moves = normalMoves(input.moves);
   const base = byIdentity(input.base);
   const head = byIdentity(input.head);
+  if (input.baseMoves !== undefined) {
+    const carried = normalMoves(input.baseMoves);
+    const strays = [...moves.keys()].filter((id) => !carried.has(id) && !base.has(id));
+    if (strays.length > 0) {
+      throw new Error(
+        `UNKNOWN: e2e/row-moves.ts adds ${strays.length} key${strays.length === 1 ? "" : "s"} that name${strays.length === 1 ? "s" : ""} no row of the base report, so what ${strays.length === 1 ? "it moves is" : "they move is"} not known: ${strays.sort().join(", ")}`
+      );
+    }
+  }
   const lost: Finding[] = [];
   let kept = 0;
   let moved = 0;
@@ -206,6 +229,7 @@ export function diffRows(input: {
     lost: lost.sort(byId),
     moved,
     stillReal: stillReal.sort(byId),
+    unmatchedMoves: [...moves.keys()].filter((id) => !base.has(id) && !head.has(id)).sort(),
   };
 }
 
@@ -251,21 +275,60 @@ function rowMapText(path: string | undefined): { text: string; source: string } 
   return { source: "bun e2e/tools/row-map.ts", text: map.stdout.toString() };
 }
 
-function readArguments(): { base: string; head: string; rowMap?: string } {
+function readArguments(): { base: string; head: string; rowMap?: string; baseCommit?: string } {
   try {
     const { values } = parseArgs({
       options: {
         base: { type: "string" },
+        "base-commit": { type: "string" },
         head: { type: "string" },
         "row-map": { type: "string" },
       },
       strict: true,
     });
     if (values.base === undefined || values.head === undefined) throw new Error(usage);
-    return { base: values.base, head: values.head, rowMap: values["row-map"] };
+    return {
+      base: values.base,
+      baseCommit: values["base-commit"],
+      head: values.head,
+      rowMap: values["row-map"],
+    };
   } catch {
     console.error(usage);
     process.exit(2);
+  }
+}
+
+/** `e2e/row-moves.ts` as the base commit has it (default: this checkout's merge base with
+ *  origin/main), so the keys the change adds can be told from the ones it carries over; none
+ *  where the base holds no such file. */
+async function baseRowMoves(
+  commit: string | undefined
+): Promise<Readonly<Record<string, RowMove>>> {
+  const git = (...args: string[]) =>
+    Bun.spawnSync(["git", ...args], { cwd: import.meta.dir, stderr: "pipe", stdout: "pipe" });
+  const base = commit ?? git("merge-base", "HEAD", "origin/main").stdout.toString().trim();
+  if (base === "") {
+    console.error(
+      "UNKNOWN: no merge base with origin/main, so the keys this change adds to e2e/row-moves.ts are not known: name one with --base-commit"
+    );
+    process.exit(2);
+  }
+  const shown = git("show", `${base}:packages/dispatch/e2e/row-moves.ts`);
+  if (shown.exitCode !== 0) {
+    if (git("cat-file", "-e", `${base}^{commit}`).exitCode === 0) return {};
+    console.error(
+      `UNKNOWN: ${base} is no commit of this checkout: ${shown.stderr.toString().trim()}`
+    );
+    process.exit(2);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "row-diff-"));
+  try {
+    writeFileSync(join(dir, "row-moves.ts"), shown.stdout);
+    // The base commit's file exists only at run time, so no static import can name it.
+    return (await import(join(dir, "row-moves.ts"))).rowMoves;
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
   }
 }
 
@@ -284,10 +347,22 @@ if (import.meta.main) {
   }
   let diff: RowDiff;
   try {
-    diff = diffRows({ base, head, movedTable, moves: rowMoves, stubProjects: stubProjectNames });
+    diff = diffRows({
+      base,
+      baseMoves: await baseRowMoves(args.baseCommit),
+      head,
+      movedTable,
+      moves: rowMoves,
+      stubProjects: stubProjectNames,
+    });
   } catch (error) {
     console.error((error as Error).message);
     process.exit(2);
+  }
+  if (diff.unmatchedMoves.length > 0) {
+    console.error(
+      `e2e/row-moves.ts names ${diff.unmatchedMoves.length} rows that neither report holds (a typo, or a move older than both runs):\n  ${diff.unmatchedMoves.join("\n  ")}`
+    );
   }
   if (diff.lost.length > 0) {
     console.log(

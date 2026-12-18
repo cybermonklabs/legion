@@ -1641,9 +1641,14 @@ function measure(options: Options, output: Output): number {
           .filter((name) => name.endsWith(".zip"))
           .sort()
       : [];
-    // With no report, a record's blob reports are where its rows are read from.
+    // A record with no blob report is a target that ran no row the tool can read (a group whose
+    // server never started writes test.xml and no blob): its rows would count 0, so the figures
+    // are UNKNOWN, with a report or without.
     if (zips.length === 0)
-      findings.note(`${record.label} left no blob report in ${dir}`, options.report === undefined);
+      findings.note(
+        `UNKNOWN: ${record.label} left no blob report in ${dir}, so its rows are not known`,
+        true
+      );
     for (const zip of zips) blobAttempts.push(...readBlob(join(dir, zip), record));
   }
 

@@ -204,6 +204,25 @@ describe("the row diff", () => {
     expect(trimmed.stillReal.map((row) => row.id)).toEqual([railEntry]);
   });
 
+  // A key that lost its title's " @pr" names no row: the change's own key must name a base row,
+  // while a key the base already carried may name a row older than both runs.
+  test("a key the change adds must name a base row; a key carried from the base need not", () => {
+    const typo = pipeline("the Pipeline page shows each stage's timing and the failing jobs");
+    const added = { ...moves, [typo]: { kind: "go" as const, test: "TestTiming" } };
+    expect(() =>
+      diffRows({ base, baseMoves: moves, head, moves: added, movedTable, stubProjects })
+    ).toThrow(`UNKNOWN: e2e/row-moves.ts adds 1 key that names no row of the base report`);
+    const carried = diffRows({
+      base,
+      baseMoves: added,
+      head,
+      moves: added,
+      movedTable,
+      stubProjects,
+    });
+    expect(carried.unmatchedMoves).toEqual([typo]);
+  });
+
   test("a row-moves key that is no row identity, or two keys of one row, are refused", () => {
     expect(() =>
       diffRows({

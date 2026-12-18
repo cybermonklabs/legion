@@ -34,9 +34,10 @@
  *     report gives (every attempt but a skipped one), a failed one included. A control's or a
  *     change's Job has the deadline `--change-deadline` (default 14400 s, a Spot pod's). A
  *     selected test tagged `leg-prepare:dispatch-host` needs the host's Docker, which the pod
- *     lacks: the pod leaves it out and names it (unrunnable.txt), and the replay prints it UNKNOWN
- *     by name in each change and set, in no figure (the lane leaves it out too), and never counts
- *     it toward the stop after 10 UNKNOWN changes.
+ *     lacks: the pod leaves it out and names it (unrunnable.txt), and the lane leaves it out. A
+ *     change that selected one has no result for it, so the change is UNKNOWN for its set's
+ *     figures, the target named, and the set partial; the run never counts it toward its stop
+ *     after 10 UNKNOWN changes. A control resolves over the targets the pod runs.
  *
  *  Per change it prints the selected, reused and executed targets, the executed row-seconds, and
  *  which targets the patch adds or takes away (for a revert: the change's added targets, absent
@@ -418,7 +419,10 @@ export function judgeControl(result: ChangeResult, expected: ControlExpectation)
               !(expected.executed as readonly string[]).includes(label)
           ),
         ];
-  if (executed.length === 0) {
+  // The control's own expectation, before the targets that execute whenever they are selected:
+  // with none of its own, only those would run, and the control would pass whatever the edit
+  // reached.
+  if (executed.length === 0 || (expected.executed !== "all" && expected.executed.length === 0)) {
     reasons.push("expects no executed target, so it shows nothing");
     return reasons;
   }
@@ -449,13 +453,16 @@ export interface SetSummary {
   readonly forward: number;
   readonly changesWithAddedOrDeletedTargets: number;
   readonly targetsWithNoRows: number;
-  /** The tests the pod cannot run that the resolved changes selected, and how many changes did. */
+  /** The tests the pod cannot run that the changes selected, and how many changes did: each such
+   *  change is UNKNOWN in `unknown`, since a selected target has no result of its own. */
   readonly unrunnable: readonly string[];
   readonly changesWithUnrunnable: number;
 }
 
 /** Each set's figures over the outcomes it has, in the order of `planned` (each set's planned
- *  count). `laneSeconds` is one whole lane's row-seconds. */
+ *  count). `laneSeconds` is one whole lane's row-seconds. A change that selected a target the pod
+ *  cannot run has no result for that target, so it is UNKNOWN for these figures, by name, and in
+ *  no sum; the run does not count it toward its stop after 10 UNKNOWN changes. */
 export function summarize(
   outcomes: readonly Outcome[],
   planned: Readonly<Record<string, number>>,
@@ -463,7 +470,14 @@ export function summarize(
 ): SetSummary[] {
   return Object.entries(planned).map(([set, count]) => {
     const mine = outcomes.filter((outcome) => outcome.change.set === set);
-    const resolved = mine.flatMap(({ result }) => (result.kind === "resolved" ? [result] : []));
+    const partial = mine.flatMap(({ change, result }) =>
+      result.kind === "resolved" && result.unrunnable !== undefined
+        ? [{ change, unrunnable: result.unrunnable }]
+        : []
+    );
+    const resolved = mine.flatMap(({ result }) =>
+      result.kind === "resolved" && result.unrunnable === undefined ? [result] : []
+    );
     const executedSeconds = resolved.reduce((sum, result) => sum + result.executedSeconds, 0);
     return {
       changesWithAddedOrDeletedTargets: resolved.filter(
@@ -480,15 +494,18 @@ export function summarize(
       revert: mine.filter((outcome) => outcome.mode === "revert").length,
       set,
       targetsWithNoRows: resolved.reduce((sum, result) => sum + result.noRows.length, 0),
-      unrunnable: [...new Set(resolved.flatMap((result) => result.unrunnable ?? []))].sort(),
-      changesWithUnrunnable: resolved.filter((result) => result.unrunnable !== undefined).length,
-      unknown: mine.flatMap(({ change, result }) =>
-        result.kind === "unknown" ? [{ cause: result.cause, sha: change.sha }] : []
-      ),
-      // A change whose only selected targets the pod cannot run ran no row, and is no zero-row.
-      zeroRow: resolved.filter(
-        (result) => result.executed.length === 0 && result.unrunnable === undefined
-      ).length,
+      unrunnable: [...new Set(partial.flatMap(({ unrunnable }) => unrunnable))].sort(),
+      changesWithUnrunnable: partial.length,
+      unknown: [
+        ...mine.flatMap(({ change, result }) =>
+          result.kind === "unknown" ? [{ cause: result.cause, sha: change.sha }] : []
+        ),
+        ...partial.map(({ change, unrunnable }) => ({
+          cause: `selected ${unrunnable.length} target${unrunnable.length === 1 ? "" : "s"} the pod cannot run (each needs the host's Docker), so its cost is unknown: ${unrunnable.join(" ")}`,
+          sha: change.sha,
+        })),
+      ],
+      zeroRow: resolved.filter((result) => result.executed.length === 0).length,
     };
   });
 }

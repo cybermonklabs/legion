@@ -569,6 +569,35 @@ test("a retried row whose attempts share their seed calls and first page is one 
   expect(status).toBe(0);
 });
 
+// A group whose server never started writes test.xml and no blob report: with the report missing
+// its rows too, the tool would count that target as 0 and meet every budget.
+test("a record with no blob report makes the figures UNKNOWN, with a report or without", () => {
+  const noBlob = records((copy) =>
+    rmSync(join(recordOf(copy, 2, "e2e_full_shard_2"), "test.outputs", "blob-report"), {
+      recursive: true,
+    })
+  );
+  const partial = reportWith((whole) => ({
+    ...whole,
+    suites: whole.suites.filter((suite) => (suite as { title: string }).title !== "c.stub.e2e.ts"),
+  }));
+  for (const extra of [["--report", partial], []]) {
+    const { err, status } = run([
+      "--population",
+      population,
+      "--records",
+      noBlob,
+      ...extra,
+      "--budget",
+      "18",
+    ]);
+    expect(err.join("\n")).toContain(
+      `UNKNOWN: ${shard2} left no blob report in ${join(recordOf(noBlob, 2, "e2e_full_shard_2"), "test.outputs", "blob-report")}, so its rows are not known`
+    );
+    expect({ extra, status }).toEqual({ extra, status: 2 });
+  }
+});
+
 // A merged report built from fewer blob reports than the run left (a leg whose artifact did not
 // upload) gives row-seconds that are too low, so a budget over it cannot be met.
 test("a report that lacks rows the records' blob reports hold exits 2 and meets no budget", () => {

@@ -337,10 +337,13 @@ describe("the content-edit controls", () => {
     ).toEqual([`did not select ${stub101}`]);
   });
 
-  test("an expectation of no executed target can never fail, so it fails", () => {
+  test("an expectation of no executed target can never fail, so it fails, though targets the cache cannot serve ran", () => {
     expect(judgeControl(result(all, []), { executed: [], selected: all })).toEqual([
       "expects no executed target, so it shows nothing",
     ]);
+    expect(
+      judgeControl(result(all, [stub101]), { executed: [], selected: all, unreusable: [stub101] })
+    ).toEqual(["expects no executed target, so it shows nothing"]);
   });
 
   test("the e2e/test.ts edit executes every selected target", () => {
@@ -1045,8 +1048,17 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       expect(ran.stdout).toContain(
         "  UNKNOWN in 1 changes, in no figure, since the pod cannot run them: e2e_pull_request_shard_101"
       );
-      expect(ran.stdout).toContain("set last100: complete");
-      expect(ran.code).toBe(0);
+      // The change that selected it has no result for it: UNKNOWN for the set, never zero cost.
+      expect(ran.stdout).toContain(
+        "set last100: planned 2, resolved 1 (2 replayed as a revert, 0 applied forward), UNKNOWN 1, zero-row 0, executed row-seconds 22.0, executed share 100.0%"
+      );
+      expect(ran.stdout).toMatch(
+        / {2}UNKNOWN [0-9a-f]{12}: selected 1 target the pod cannot run \(each needs the host's Docker\), so its cost is unknown: \/\/packages\/dispatch:e2e_pull_request_shard_101\n/
+      );
+      expect(ran.stdout).toContain(
+        "set last100: partial: diagnostic only, not an acceptance figure"
+      );
+      expect(ran.code).toBe(1);
     },
     rowLimit("generation")
   );
