@@ -641,7 +641,8 @@ until_true 10 "the holder's child" test -s "$work/zombie.pid"
 zombie=$(<"$work/zombie.pid")
 echo "pids $holder $zombie"
 state_of() { local s=; { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || :; s=\${s##*) }; printf '%s' "\${s%% *}"; }
-until_true 10 "the holder's child to end unreaped" test "$(state_of "$zombie")" = Z
+is_zombie() { [ "$(state_of "$1")" = Z ]; }
+until_true 10 "the holder's child to end unreaped" is_zombie "$zombie"
 [ -r "/proc/$zombie/environ" ] && echo "zombie environ readable" || echo "zombie environ unreadable"
 mkdir "$work/proc"
 ln -s "/proc/$holder" "$work/proc/$holder"
