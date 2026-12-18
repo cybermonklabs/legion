@@ -450,6 +450,16 @@ func (t *classedTx) Prepare(context.Context, string, string) (*pgconn.StatementD
 func (t *classedTx) Conn() *pgx.Conn                { panic(t.refuse("Tx.Conn")) }
 func (t *classedTx) LargeObjects() pgx.LargeObjects { panic(t.refuse("Tx.LargeObjects")) }
 
+// BackendPID answers the server process of tx's connection, for code that names its backend
+// to Postgres (pg_stat_activity, pg_locks). It hands out only the number, never the
+// connection, so the type's refusal of Conn stands. At a cut it refuses as Conn does.
+func BackendPID(tx pgx.Tx) uint32 {
+	if t, ok := tx.(*classedTx); ok && !t.state.atCut {
+		return t.inner.Conn().PgConn().PID()
+	}
+	return tx.Conn().PgConn().PID()
+}
+
 // InnerConnForTest gives a test fixture the connection hidden by the transaction type.
 // Only tests and test helpers may call it. It deliberately does not unwrap a cut.
 func InnerConnForTest(tx pgx.Tx) *pgx.Conn {
