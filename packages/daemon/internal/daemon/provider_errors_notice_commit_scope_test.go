@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -31,7 +31,7 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -227,7 +227,7 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}

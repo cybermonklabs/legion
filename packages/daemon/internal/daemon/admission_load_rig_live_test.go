@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -817,7 +818,7 @@ func (r *loadRig) seedBootWork() {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
 	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -910,7 +911,7 @@ func (r *loadRig) openDatabase() {
 		t.Fatal(err)
 	}
 	direct := r.dsnFor(r.in.adminDSN, "")
-	st, err := store.Open(ctx, direct)
+	st, err := testpg.OpenStore(ctx, direct)
 	if err != nil {
 		t.Fatalf("open the arm's database: %v", err)
 	}
@@ -1043,7 +1044,7 @@ func (r *loadRig) seedRecords() {
 	if err := os.MkdirAll(filepath.Join(r.stateDir, "prompts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

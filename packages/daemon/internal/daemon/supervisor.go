@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var _ api.Supervisor = (*supervisor)(nil)
@@ -612,42 +612,17 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 }
 
 // countLateFinal settles pending counts after the launch key's final totals are kept
-// (supervision.finalKept), in a transaction under the fact lock, bounded by keepFinalBound.
-// If that transaction fails, a later count pass or boot retries from stored finals.
-//
-// It takes the pool's fact turn before it begins the transaction, as every fact does
-// (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
-// so a connection taken before the turn would be held for the whole wait on the lock, and a burst
-// of ended launches — a pod's roles released, a pause — would hold every connection of the pool
-// behind one long fact, the cycle poolguard.ErrNestedAcquire and FactTurn describe, and each count
-// would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
-// pool: at most one count waits on the lock holding a connection. The launch's final write is
-// already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
-// the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
-// count is retried the next time a final is kept or counted.
+// (supervision.finalKept), in a transaction under the project barrier held exclusive, bounded by
+// keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
 func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
 	defer cancel()
-	notCounted := func(err error) {
+	if err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "count a late final", treelock.Exclusive(), s.finalKept); err != nil {
 		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
 			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
-	}
-	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
-	if err != nil {
-		notCounted(err)
-		return
-	}
-	defer turn()
-	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		return s.finalKept(ctx, tx)
-	}); err != nil {
-		notCounted(err)
 	}
 }
 
@@ -790,7 +765,7 @@ func (s *supervisor) supervised() []*supervise.Machine {
 // for the readers that must not wait on a Create: every read of a claim through the outbox's
 // supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
 // readTotals), and the pump's read of a launch's profile (keepFinal). Create holds mu across the
-// store's AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding
+// store's AdmitClaim, which waits on the project barrier (store.TransactScoped), so a reader holding
 // that lock and waiting on mu would wait on a Create that waits on it, which nothing in
 // PostgreSQL can see or break. A reader outside a fact's transaction would wait out the Create's
 // store write. A claim whose Create has not added its machine yet is not found, as it was not

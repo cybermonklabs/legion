@@ -38,7 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -619,7 +619,7 @@ func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfigurat
 // work to the lifecycle its tree has. A leg that resumes keeps the one the leg before it opened.
 func (r *controllerExchangeRun) openTree(l *controllerExchangeLeg, project string) {
 	r.t.Helper()
-	st, err := store.Open(context.Background(), l.dsn)
+	st, err := testpg.OpenStore(context.Background(), l.dsn)
 	if err != nil {
 		r.t.Fatalf("open the configuration's store: %v", err)
 	}

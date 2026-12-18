@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The daemon's side of a parent waiting on its open Dispatch children (dispatch://INFRA-3320 R11,
@@ -61,7 +61,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 
 		// The restart.
-		restartedStore, err := store.Open(ctx, pool.Config().ConnString())
+		restartedStore, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatalf("open a new store on the database: %v", err)
 		}

@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -375,7 +376,7 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 	} else if err != nil {
 		t.Fatalf("read the stream ENVOY_NOTIFICATIONS of the run's NATS: %v", err)
 	}
-	if p.st, err = store.Open(ctx, cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)

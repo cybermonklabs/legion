@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
+// A refused hand-over's finish takes the lock every fact applies under (the project barrier)
 // because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
 // settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
 // so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued
@@ -197,8 +198,8 @@ func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = fact.Rollback(context.Background()) })
-	if err := intake.SerializeFacts(context.Background(), fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	return fact
 }

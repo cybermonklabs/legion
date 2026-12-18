@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -47,7 +48,7 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.
@@ -133,7 +134,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			// A controller notice is published only to a registered controller session that holds
 			// the controller's role live (the outbox's controllerHolds), as in
 			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
