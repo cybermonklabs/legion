@@ -92,6 +92,9 @@ type handoverStandIn struct {
 	foreign        int
 	// failAfterForeign fails the first queue read after another token's entry, once.
 	failAfterForeign bool
+	// foreignAtEnd has another token's pull request enter the queue once the rollback's queue
+	// first reads empty, so it stands at the cleanup.
+	foreignAtEnd bool
 }
 
 type standInPull struct {
@@ -582,8 +585,14 @@ func (s *handoverStandIn) graphql(w http.ResponseWriter, by string, body map[str
 		if s.foreignAtPause && s.foreign == 0 && len(s.queue) == 2 {
 			s.foreign = s.openForeign()
 		}
+		shown := s.readQueue()
+		// With foreignAtEnd it enters once a read after the rollback's write leaves the queue empty;
+		// the next read, the cleanup's, shows it.
+		if s.foreignAtEnd && s.foreign == 0 && s.rulesetWrites >= 3 && len(s.queue) == 0 {
+			s.foreign = s.openForeign()
+		}
 		nodes := []any{}
-		for i, e := range s.readQueue() {
+		for i, e := range shown {
 			node := map[string]any{"position": i + 1, "pullRequest": map[string]any{"number": e.Number}}
 			if e.Group != "" {
 				node["headCommit"] = map[string]any{"oid": e.Group}
@@ -852,6 +861,18 @@ func TestHandoverWaitsForAnotherTokensEntry(t *testing.T) {
 		return step.Kind == "queue" && slices.Contains(numbers(step.Queue), s.foreign)
 	}) {
 		t.Errorf("no queue read of the run shows another token's entry #%d", s.foreign)
+	}
+}
+
+// Another token's entry still queued when a run that passed cleans up is left alone, and the run
+// still passes: cleanup removes only the run's own entries.
+// Not parallel: runHandoverAgainst sets the tokens.
+func TestHandoverPassesWithAnotherTokensEntryAtTheEnd(t *testing.T) {
+	s := newHandoverStandIn(t)
+	s.foreignAtEnd = true
+	code, live, _, _, _ := runHandoverAgainst(t, s)
+	if code != 0 || s.foreign == 0 || !slices.Equal(s.queue, []int{s.foreign}) {
+		t.Fatalf("exit %d with %v queued, want PASS with another token's #%d left queued: %s", code, s.queue, s.foreign, live)
 	}
 }
 
