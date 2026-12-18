@@ -67,6 +67,8 @@ const leftServerPort = 5432
 // lacks the test's uid, so where it is missing the command names it postgres through the image's
 // nss_wrapper, as the image's own entrypoint does (docker_init_database_dir in
 // docker-entrypoint.sh).
+// A measurement branch only, never merged: log_checkpoints=on adds each checkpoint with its cause to
+// the log the test already writes.
 const postgresStart = `set -e
 if ! getent passwd "$(id -u)" >/dev/null; then
 	for wrapper in /usr/lib/*/libnss_wrapper.so; do
@@ -81,7 +83,7 @@ fi
 initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
 exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server -c fsync=off -c full_page_writes=off \
 	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
+	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error -c log_checkpoints=on`
 
 // The PgBouncer entries of a pooled run (startLeftPool), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:

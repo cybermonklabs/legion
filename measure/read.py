@@ -99,7 +99,12 @@ def parse_time(stamp):
 
 
 def entries(path):
-    """(time, pid, db, app, level, message) of each prefixed entry, continuation lines joined."""
+    """(time, pid, db, app, level, message) of each prefixed entry, continuation lines joined. A
+    .json log is a jsonlog (the ompsessions servers' own log), one record a line; an ERROR record's
+    statement field becomes the STATEMENT entry a text log writes after it."""
+    if path.suffix == ".json":
+        yield from json_entries(path)
+        return
     current = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -112,6 +117,19 @@ def entries(path):
                 current[5] += "\n" + line.rstrip("\n")
     if current:
         yield current
+
+
+def json_entries(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            head = [r.get("timestamp", "")[:23], str(r.get("pid", "")), r.get("dbname") or "", r.get("application_name") or ""]
+            yield head + [r.get("error_severity", "LOG"), r.get("message", "")]
+            if r.get("error_severity") == "ERROR" and r.get("statement"):
+                yield head + ["STATEMENT", r["statement"]]
 
 
 def durations(path):
@@ -493,7 +511,8 @@ def main():
             row.tests = test_events(test_log, str(rel.parent))
         except (OSError, subprocess.CalledProcessError) as err:
             row.tests = f"not read: {err}"
-        own += [(row, log) for log in sorted(test_log.parent.glob("test.outputs/**/postgres-*.log"))]
+        own += [(row, log) for pattern in ("test.outputs/**/postgres-*.log", "test.outputs/**/postgres-*.json")
+                for log in sorted(test_log.parent.glob(pattern))]
     servers = []
     for row, log in own:
         summary, _ = read_log(log, Own(row), shapes, True)
