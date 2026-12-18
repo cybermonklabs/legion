@@ -246,14 +246,21 @@ def ci_run_targets():
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
-    # with each test job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, and the
+    # gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
+            "gh-read.sh",
             "workflow_expressions.py",
             "//:github_workflows",
         ],
@@ -273,6 +280,24 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
         ],
     )
 
