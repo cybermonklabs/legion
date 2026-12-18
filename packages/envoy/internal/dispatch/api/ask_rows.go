@@ -300,12 +300,25 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
+	counts, err := refs.BacklinkCounts(ctx, q, who, countReads(who), "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
 	if err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
 	return nil
+}
+
+// countReads is the projects a backlink count read for who is held to (refs.BacklinkCounts): the
+// projects who's request reads (model.Actor.Viewer), which each read of asks or of an issue that a
+// caller is shown sets (readerViewing), and every project for a reader that carries none: the
+// server's own reads, and an event's payload (attachAskEventFields), which every reader of the
+// event shares, the issue's event feed through one kept answer (listAnswers), so its counts are
+// no one reader's.
+func countReads(who model.Actor) model.Viewer {
+	if who.Viewer == nil {
+		return *model.ServerViewer
+	}
+	return *who.Viewer
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
@@ -358,7 +371,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	err := refs.QueueBacklinkCounts(ctx, b, who, countReads(who), "ask", askIDs, refs.AskBacklinkExclusions, counts)
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
 		applyAskBacklinkCounts(asks, counts)

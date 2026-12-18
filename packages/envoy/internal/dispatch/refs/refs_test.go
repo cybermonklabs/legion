@@ -690,7 +690,7 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 		t.Errorf("OPS-1 backlinks = %#v; want an empty list", unknownOnly)
 	}
 
-	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, nil)
+	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, nil)
 	if err != nil {
 		t.Errorf("count issue backlinks: %v", err)
 	} else if want := map[string]int{"CORE-1": 1}; !reflect.DeepEqual(counts, want) {
@@ -698,13 +698,13 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	}
 	// Every ask read passes AskBacklinkExclusions, so this is the count each ask card and the
 	// Inbox show: the comment's mention stays and the unknown-kind row stays out.
-	askCounts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, AskBacklinkExclusions)
+	askCounts, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, AskBacklinkExclusions)
 	if err != nil {
 		t.Errorf("count issue backlinks with the ask exclusions: %v", err)
 	} else if want := map[string]int{"CORE-1": 1}; !reflect.DeepEqual(askCounts, want) {
 		t.Errorf("issue backlink counts with the ask exclusions = %v; want %v", askCounts, want)
 	}
-	excluded, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, []string{"mentions"})
+	excluded, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, []string{"mentions"})
 	if err != nil {
 		t.Errorf("count issue backlinks excluding mentions: %v", err)
 	} else if len(excluded) != 0 {

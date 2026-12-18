@@ -423,7 +423,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			}
 		}
 		for _, node := range counted {
-			counts, err := refs.BacklinkCounts(ctx, rig.database.Pool, reads.actor, node.kind, []string{node.id}, nil)
+			counts, err := refs.BacklinkCounts(ctx, rig.database.Pool, reads.actor, *model.ServerViewer, node.kind, []string{node.id}, nil)
 			if err != nil {
 				t.Fatalf("%s: count the backlinks of %s: %v", reads.name, node.name, err)
 			}

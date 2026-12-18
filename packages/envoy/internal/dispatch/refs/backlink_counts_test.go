@@ -633,7 +633,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				ids = append(ids, fixture.commentBlock)
 			}
 			for _, exclusions := range backlinkExclusionCases(toKind) {
-				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
+				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, *model.ServerViewer, toKind, ids, exclusions)
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
@@ -654,7 +654,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	// subtest's failure can skip them, and their own t.Fatalf skips no subtest, since the
 	// testing package releases a parent's parallel subtests when its function ends by FailNow as
 	// it does when it returns.
-	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
+	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, *model.ServerViewer, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
 	if err != nil {
 		t.Fatalf("count the block-held issues' backlinks: %v", err)
 	}
@@ -670,7 +670,7 @@ func TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	if _, err := BacklinkCounts(ctx, database.Pool, model.Actor{}, "pull_request", []string{"x"}, nil); err == nil {
+	if _, err := BacklinkCounts(ctx, database.Pool, model.Actor{}, *model.ServerViewer, "pull_request", []string{"x"}, nil); err == nil {
 		t.Fatal("counting the backlinks of a node kind with no declared arms answered without an error")
 	}
 	for _, kind := range nodeKinds {

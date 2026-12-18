@@ -1092,6 +1092,11 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	who, err = s.readerViewing(r, who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if page != nil {
 		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
 		if err != nil {
@@ -1191,7 +1196,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	// The ask read is the one caller that serialises the count; the write paths load the row
 	// only to check its owner and answer from their own re-read, so they do not pay for it. The
 	// same goes for the part ids of its options and of its answer, and its part revision.
-	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
+	counter, err := s.readerViewing(r, who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, counter, []*model.Ask{&ask}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -268,7 +268,7 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		t.Errorf("the lens on the finding stands on %v, want the finding as a lens_block", got)
 	}
 	for login, want := range map[string][]string{"alice": {onFinding.Address, hiddenLens.Address}, "bob": {onFinding.Address}} {
-		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login},
+		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login}, *model.ServerViewer,
 			graphstore.KindLensBlock, []string{finding.ID}, nil)
 		if err != nil {
 			t.Fatalf("count the finding's backlinks as %s: %v", login, err)

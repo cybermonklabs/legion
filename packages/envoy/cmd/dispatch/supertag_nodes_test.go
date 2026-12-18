@@ -1262,7 +1262,7 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 	if err != nil {
 		t.Fatalf("%s: read the edges in at %s: %v", stage, requirement, err)
 	}
-	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "block", []string{requirement}, nil)
+	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, *model.ServerViewer, "block", []string{requirement}, nil)
 	if err != nil {
 		t.Fatalf("%s: count the backlinks of %s: %v", stage, requirement, err)
 	}

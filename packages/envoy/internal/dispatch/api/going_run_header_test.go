@@ -152,7 +152,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		kept.issueCount = decodeBody[struct {
 			ReferencedByCount int `json:"referenced_by_count"`
 		}](t, issueRead).ReferencedByCount
-		counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: login}, graphstore.KindPerson, []string{alice}, nil)
+		counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: login}, *model.ServerViewer, graphstore.KindPerson, []string{alice}, nil)
 		if err != nil {
 			t.Fatalf("count the backlinks of alice's person node as %s: %v", login, err)
 		}

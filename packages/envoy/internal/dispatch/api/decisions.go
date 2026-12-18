@@ -74,7 +74,12 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if specFound {
-		if answer.OpenQuestions, err = s.specOpenQuestions(r.Context(), who, key, spec.ID, reader); err != nil {
+		viewing, err := s.readerViewing(r, who)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if answer.OpenQuestions, err = s.specOpenQuestions(r.Context(), viewing, key, spec.ID, reader); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

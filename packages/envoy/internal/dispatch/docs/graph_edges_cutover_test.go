@@ -823,7 +823,7 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 	counts := make(map[string]map[string]int, len(kinds))
 	for _, kind := range kinds {
 		ids := backlinkTargets(t, database, kind)
-		count, err := refs.BacklinkCounts(context.Background(), database.Pool, model.Actor{}, kind, ids, nil)
+		count, err := refs.BacklinkCounts(context.Background(), database.Pool, model.Actor{}, *model.ServerViewer, kind, ids, nil)
 		if err != nil {
 			t.Fatalf("%s: count %s backlinks: %v", stage, kind, err)
 		}

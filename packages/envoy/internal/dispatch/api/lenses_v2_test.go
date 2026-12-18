@@ -141,7 +141,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
-			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, kind, []string{id}, nil)
+			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, *model.ServerViewer, kind, []string{id}, nil)
 			if err != nil || counts[id] < 1 {
 				t.Errorf("the backlink count of %s is %v (%v), want the lens on it counted", row.on, counts, err)
 			}

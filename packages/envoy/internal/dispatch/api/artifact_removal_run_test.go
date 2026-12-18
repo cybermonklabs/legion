@@ -46,7 +46,7 @@ func (r runDocumentRig) intoRun(t *testing.T, what string) []string {
 	if err != nil {
 		t.Fatalf("%s: read alice's ?to= of her run: %v", what, err)
 	}
-	counts, err := refs.BacklinkCounts(ctx, r.database.Pool, runDocumentAuthor, graphstore.KindInteraction, []string{r.run}, nil)
+	counts, err := refs.BacklinkCounts(ctx, r.database.Pool, runDocumentAuthor, *model.ServerViewer, graphstore.KindInteraction, []string{r.run}, nil)
 	if err != nil {
 		t.Fatalf("%s: count the run's backlinks as alice: %v", what, err)
 	}

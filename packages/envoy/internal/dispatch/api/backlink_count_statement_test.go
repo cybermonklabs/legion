@@ -56,7 +56,7 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 			subject := fmt.Sprintf("%s's count of %s %v", reader.ID, count.kind, count.ids)
 			counted := func(ctx context.Context) map[string]int {
 				t.Helper()
-				counts, err := refs.BacklinkCounts(ctx, database.Pool, reader, count.kind, count.ids, count.excluded)
+				counts, err := refs.BacklinkCounts(ctx, database.Pool, reader, *model.ServerViewer, count.kind, count.ids, count.excluded)
 				if err != nil {
 					t.Fatalf("%s: %v", subject, err)
 				}

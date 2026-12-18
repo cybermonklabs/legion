@@ -331,9 +331,14 @@ func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 // read of one ask (single) alone, and the thread where include asks for it, read with the rows'
 // texts through one reader, so the texts are one query and one store. It reads them as who, the
 // caller's credential as a read of the graph takes it (actingReader, requestReader), which its
-// caller resolves rather than this.
+// caller resolves rather than this, and counts the backlinks the projects of r's caller show it
+// (readerViewing).
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
+	counter, err := s.readerViewing(r, who)
+	if err != nil {
+		return err
+	}
+	if err := s.prepareAsksV2(ctx, counter, rows, single); err != nil {
 		return err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -538,9 +543,15 @@ type writtenAskV2 struct {
 }
 
 // newWrittenAskV2 is the writtenAskV2 of a /api/v2 request that answers an ask, read as the
-// request's caller.
-func (s *server) newWrittenAskV2(r *http.Request) *writtenAskV2 {
-	return &writtenAskV2{server: s, reader: s.requestReader(r)}
+// request's caller with the projects it reads (readerViewing), read here, before the write's
+// transaction opens. It writes a refusal itself and answers false.
+func (s *server) newWrittenAskV2(w http.ResponseWriter, r *http.Request) (*writtenAskV2, bool) {
+	reader, err := s.readerViewing(r, s.requestReader(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return &writtenAskV2{server: s, reader: reader}, true
 }
 
 // readBack reads the rows of the ask id names on q: the write's transaction, or the pool for
@@ -833,7 +844,10 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
 	switch {
 	case input.AskedOf != nil && reword:
@@ -877,7 +891,10 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
 		actor, ok := s.actingPerson(w, r)
@@ -1092,7 +1109,10 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack)
 	if !ok {
 		return

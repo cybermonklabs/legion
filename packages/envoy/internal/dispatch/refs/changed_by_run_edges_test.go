@@ -99,7 +99,7 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 	if want := []string{"artifact/" + document, "issue/" + issue}; !slices.Equal(into, want) {
 		t.Errorf("alice's ?to= of her run lists the changed_by_run edges from %v, want %v: the document by its uuid, and the issue", into, want)
 	}
-	counts, err := BacklinkCounts(ctx, database.Pool, alice, graphstore.KindInteraction, []string{run}, nil)
+	counts, err := BacklinkCounts(ctx, database.Pool, alice, *model.ServerViewer, graphstore.KindInteraction, []string{run}, nil)
 	if err != nil {
 		t.Fatalf("count the run's backlinks as alice: %v", err)
 	}

@@ -143,7 +143,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 
 	// The two views differ: everyReader counts no backlink of the ask, and alice, the comment's
 	// author, counts its mention.
-	if counted, err := refs.BacklinkCounts(ctx, database.Pool, everyReader, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
+	if counted, err := refs.BacklinkCounts(ctx, database.Pool, everyReader, *model.ServerViewer, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
 		t.Fatalf("count the ask's backlinks as everyReader: %v", err)
 	} else if counted[ask] != 0 {
 		t.Fatalf("everyReader counts %d backlink of the ask, want 0: the one comment citing it is reserved for alice", counted[ask])

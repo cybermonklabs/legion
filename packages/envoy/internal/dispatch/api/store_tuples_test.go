@@ -228,7 +228,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	// A kind the map does not declare gets no count at all: the count refuses it rather than
 	// answering the mention arms alone, which would be a count silently low.
-	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
+	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, *model.ServerViewer,
 		"supertag", []string{"block"}, nil); err == nil {
 		t.Errorf("a backlink count of the undeclared kind supertag answered %v and no refusal", counts)
 	}

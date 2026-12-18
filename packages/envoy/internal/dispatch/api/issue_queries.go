@@ -2069,7 +2069,12 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
+	counter, err := s.readerViewing(r, who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.readIssue(r.Context(), counter, r.PathValue("key"), trees, counted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2354,7 +2359,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		// or hash operation, not a bound on the whole read.
 		first.Queue(`set local plan_cache_mode = force_custom_plan`)
 		first.Queue(`set local work_mem = '8MB'`)
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(ctx, first, who, countReads(who), "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}

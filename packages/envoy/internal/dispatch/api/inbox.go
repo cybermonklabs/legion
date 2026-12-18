@@ -230,8 +230,13 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	counter, err := s.readerViewing(r, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
+	applyAskDetails := queueAskReadDetails(r.Context(), batch, counter, askPointers)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {

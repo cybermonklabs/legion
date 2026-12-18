@@ -81,7 +81,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 
 	reader := model.Actor{Kind: "user", ID: "alice"}
-	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)
+	counts, err := BacklinkCounts(ctx, database.Pool, reader, *model.ServerViewer, "issue", []string{"COST-1"}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("the issue's count = %d; the seed's 3,000 blocks cite it once each, and their documents' own mentions are held", counts["COST-1"])
 	}
 
-	statement, args, err := backlinkCountStatement(ctx, reader, "issue", []string{"COST-1"}, nil)
+	statement, args, err := backlinkCountStatement(ctx, reader, *model.ServerViewer, "issue", []string{"COST-1"}, nil)
 	if err != nil {
 		t.Fatalf("build the issue's count: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	}
 
 	reader := model.Actor{Kind: "user", ID: "alice"}
-	counts, err := BacklinkCounts(ctx, connection, reader, "ask", asks, AskBacklinkExclusions)
+	counts, err := BacklinkCounts(ctx, connection, reader, *model.ServerViewer, "ask", asks, AskBacklinkExclusions)
 	if err != nil {
 		t.Fatalf("count the asks' backlinks: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		t.Fatalf("the asks' counts = %v; want %v: three blocks mention the first ask and two the second's first part", counts, want)
 	}
 
-	statement, args, err := backlinkCountStatement(ctx, reader, "ask", asks, AskBacklinkExclusions)
+	statement, args, err := backlinkCountStatement(ctx, reader, *model.ServerViewer, "ask", asks, AskBacklinkExclusions)
 	if err != nil {
 		t.Fatalf("build the asks' count: %v", err)
 	}

@@ -230,6 +230,24 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 	return lazy.viewer, lazy.err
 }
 
+// readerViewing is who carrying the projects the caller of r reads now (model.Actor.Viewer), read
+// once for r (withRequestViewer, requestViewer): the reader a read that counts the reference graph
+// counts for (countReads), so that no count it answers holds an edge of a project the caller does
+// not read. It is read before the read's own transaction opens, since a pool read inside one is
+// refused (poolguard.ErrNestedAcquire).
+func (s *server) readerViewing(r *http.Request, who model.Actor) (model.Actor, error) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return who, err
+	}
+	viewer, err := s.requestViewer(withRequestViewer(r.Context(), caller))
+	if err != nil {
+		return who, err
+	}
+	who.Viewer = &viewer
+	return who, nil
+}
+
 // requestReader is the credential actingReader resolves, for a helper that holds the request
 // behind a gate that already admitted it and writes no refusal of its own: a credential that does
 // not resolve reads as the zero actor, which proves no author and so reads no author-private node.

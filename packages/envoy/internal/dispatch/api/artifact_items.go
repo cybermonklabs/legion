@@ -28,6 +28,11 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	who, err = s.readerViewing(r, who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

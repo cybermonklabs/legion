@@ -737,7 +737,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
-	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
+	counter, err := s.readerViewing(r, s.requestReader(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	parts, err := s.readIssueParts(r.Context(), counter, key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
