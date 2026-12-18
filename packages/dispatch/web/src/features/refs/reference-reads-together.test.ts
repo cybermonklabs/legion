@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import { type QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
@@ -9,7 +9,7 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
 import { DispatchQueryClient, QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import { owesRefresh, refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import {
   fullBatches,
   type ReadMember,
@@ -153,10 +153,11 @@ test("a first read does not take a sibling's answer that an event's refresh stil
     refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
     held.release();
     await refetch;
-    // The read begun before the event landed and cleared the stale mark; the refresh it owes
-    // waits for the scheduler's interval.
+    // The read begun before the event landed answered without paying the refresh it owes, so the
+    // scheduler keeps the thread stale until a read begun after the event answers.
     const beforeTheEvent = client.getQueryData(thread.queryKey);
-    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(true);
+    expect(owesRefresh(client, { queryHash: hashKey(thread.queryKey) })).toBe(true);
     const answer = client.fetchQuery(target);
     await afterTheLoadersTurn();
     held.release();
@@ -179,10 +180,11 @@ test("a first read does not take a sibling's answer while the refresh an event m
     held.release();
     await refetch;
     await until("the refresh the event owed the thread is sent", () => held.sent.length === 3);
-    // The scheduler forgave the debt as it sent that read, and the body from before the event is
-    // still the thread's, with no stale mark.
+    // The scheduler forgave the debt as it sent that read, which pays it once it answers; until
+    // then the body from before the event is still the thread's, and so is its stale mark.
     const beforeTheEvent = client.getQueryData(thread.queryKey);
-    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(true);
+    expect(owesRefresh(client, { queryHash: hashKey(thread.queryKey) })).toBe(false);
     const answer = client.fetchQuery(target);
     await afterTheLoadersTurn();
     held.release();
