@@ -24,13 +24,15 @@
 #
 # The senders. TestOneRecord sends through the direct sender (telemetrytest.Direct): it builds each
 # message with its route's own function (Dispatch's outbox envelope, the listener's message
-# envelope or GitHub envelopes, or a stored body) and publishes it with no Nats-Msg-Id.
-# TestOneRecordThroughTheListener (cmd/listener) sends each case whose every publish takes a
-# listener route through the real listener on the store's NATS: a daemon's message through POST
-# /v1/messages/publish as the daemon's publisher sends it, and a GitHub delivery through the signed
-# webhook, each read back from the stream. It logs a case of another route as having no listener
-# route, and adds its own controls of the routes: the daemon's dedupe key stored twice, GitHub's
-# redelivery stored once, an idempotency_key stored once, and a topic no stream captures refused.
+# envelope, GitHub envelopes, the CI lane's workflow_job envelope or marker, or a stored body) and
+# publishes it with no Nats-Msg-Id. TestOneRecordThroughTheListener (cmd/listener) sends each case
+# whose every publish takes a listener route through the real listener on the store's NATS, with
+# ENVOY_CI_LANE on: a daemon's message through POST /v1/messages/publish as the daemon's publisher
+# sends it, and a GitHub delivery, a workflow_job one included, through the signed webhook, each
+# read back from its stream. It logs a case of another route as having no listener route, and
+# adds its own controls of the routes: the daemon's dedupe key stored twice, GitHub's redelivery
+# stored once, a workflow_job redelivery within the CI stream's 2-minute window stored once and
+# after it twice, an idempotency_key stored once, and a topic no stream captures refused.
 # A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
 # `runs`.
 #
