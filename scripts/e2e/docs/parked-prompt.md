@@ -2,7 +2,7 @@
 
 - `parked-prompt.sh`
 
-  the prompt an agent parks behind a run of its own, kept by the whole daemon `legion start` boots as the task's held prompt (dispatch://INFRA-7662), over a PostgreSQL the caller names and a `nats-server` of the run's own, the architect's agent a raw shim of the driver's own on the daemon's worker stream, which answers no prompt by itself and carries a delivery as the real shim's dedupe does:
+  the prompt an agent parks behind a run of its own, kept by the whole daemon `legion start` boots as the task's held prompt (dispatch://INFRA-7662), over a PostgreSQL the caller names and a `nats-server` of the run's own, the architect's agent a raw shim of the driver's own on the daemon's worker stream, which answers no prompt by itself and passes every frame through the real shim's delivery dedupe:
   while the send of the pending operator's task has no answer, and while the prompt is held, a newer operator's task is refused `409` behind it, and the log holds the held line and no lost line;
   the held prompt's own turn settles the task as served, charged nothing, and the hold ends with the end `result`;
   a prompt whose turn never starts is not sent again at the end of the agent's own run; once the daemon's `get_state` question has been answered not streaming, the claim counts one failed send, and the task goes again under the same delivery id only at the next sweep;
@@ -43,7 +43,7 @@ Each fixture is a project of its own whose root stands in `accepting`, with the 
 The pending task and the newer task are operator's tasks (`POST /legion/v1/operator/claims/{token}/deliver`) to that claim, so no adoption of the working copy and no `get_state` go before their send, and the only `get_state` a step sees is the daemon's question at the end of the wait for a held prompt's turn.
 The agent is a raw shim of the driver's own on the daemon's worker stream.
 It answers the protocol negotiation and `get_state` as the real shim and Oh My Pi do, and it never answers a prompt by itself: each step decides each answer.
-It carries a delivery as the real shim's dedupe does (`internal/shimwire/dedupe.go`): a second prompt frame of a delivery it holds unanswered is not handed to the agent, and the answer the agent gives the first is given to the second too, so a daemon that sends the task again after a lost send still shows one prompt reaching the agent.
+Every prompt frame of the daemon's goes through the real shim's delivery dedupe (`shimwire.Dedupe.DaemonFrame`, `internal/shimwire/dedupe.go`), and every frame the stand-in agent writes through its `AgentFrame`, as `internal/shim`'s serve and pump pass them: a second prompt frame of a delivery the shim holds unanswered is not handed to the agent, and the agent's answer to the first is given to the second too, so a daemon that sends the task again after a lost send still shows one prompt reaching the agent.
 The driver reads the daemon's lines by their text and takes no constant of `internal/supervise`.
 Steps 1 to 5 share a setup that asserts nothing: the pending task's prompt reaches the shim, which starts a run of its own at once (`agent_start`, which names no delivery) and gives the prompt no answer.
 

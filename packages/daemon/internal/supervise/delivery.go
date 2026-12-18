@@ -3931,14 +3931,12 @@ func restoredShimCopy(c Claim) shimCopy {
 //
 // Every prompt of the task carries its one id (Delivery), and the shim lets one of them reach Oh
 // My Pi until Oh My Pi answers it (shimwire's Dedupe), so the task has one prompt outstanding at
-// most. A send whose wait ran out while a held prompt of the task is outstanding is that prompt
-// again: the held prompt takes the send's request (PromptRefused.Request), the one a late refusal
-// of it then names, since the stream keeps its connection's last unanswered prompt (stream's
-// Conn.request), and stays a compaction's hold only where both sends were. A send whose wait ran
-// out while an acknowledged prompt of the task is outstanding leaves that prompt as it is: Oh My
-// Pi admitted it, which a held prompt cannot prove, and its result settles the task. The release
-// remembers the held prompt's request so that a late refusal of it is never taken for a refusal of
-// a later send (releaseHold, releasedPrompts).
+// most. No send of the task is in flight while a held prompt is outstanding (sendPending), so the
+// send this keeps is the only one of its hold. A send whose wait ran out while an acknowledged
+// prompt of the task is outstanding leaves that prompt as it is: Oh My Pi admitted it, which a held
+// prompt cannot prove, and its result settles the task. The held prompt keeps the send's request
+// (PromptRefused.Request), which a late refusal of it names, and which the release remembers so
+// that such a refusal is never taken for a refusal of a later send (releaseHold, releasedPrompts).
 //
 // It arms nothing and writes nothing: refused writes the take-back of the confirmation after it,
 // where it took one back, and arms the wait for the held prompt's turn where the claim is in no
@@ -3946,14 +3944,10 @@ func restoredShimCopy(c Claim) shimCopy {
 // in the rebuild (giveBackHeld, holdEndRebuild).
 func (m *Machine) keepHeldPrompt(r PromptRefused, compaction bool) {
 	p := m.claim.Pending
-	switch o := m.outstanding; {
-	case o == nil || o.id != p.ID:
-		m.outstanding = &awaitedPrompt{id: p.ID, held: true, request: r.Request, compaction: compaction}
-	case o.held:
-		o.request, o.compaction = r.Request, o.compaction && compaction
-	default:
+	if o := m.outstanding; o != nil && !o.held {
 		return
 	}
+	m.outstanding = &awaitedPrompt{id: p.ID, held: true, request: r.Request, compaction: compaction}
 	m.log.Info(heldPromptLine, "delivery", p.ID, "error", r.Err, "compaction", compaction)
 }
 

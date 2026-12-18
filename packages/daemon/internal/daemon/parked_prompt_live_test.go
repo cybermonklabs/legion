@@ -447,20 +447,21 @@ func (r *parkedLive) noCharge(f *parkedFixture) {
 // parkedShim is the architect's agent as the step plays it over the worker stream: the registered
 // session (liveSession), whether the agent is in a run or a turn, which its answer to get_state
 // says, every prompt and get_state frame that reached the connection with the moment it came
-// (frames), the delivery it carries as the real shim's dedupe carries one (carried), and each
-// prompt the dedupe handed to the agent (agent, and toAgent for the step to read).
+// (frames), the real shim's delivery dedupe between the daemon and the agent (dedupe, as
+// internal/shim's serve and pump hold one), and each prompt the dedupe handed to the agent (agent,
+// and toAgent for the step to read).
 type parkedShim struct {
 	*liveSession
 	f       *parkedFixture
 	toAgent chan shimwire.Prompt
+	dedupe  shimwire.Dedupe
 	mu      sync.Mutex
 	inRun   bool
 	// hungUp is set once the step closed the connection itself, so an answer that then fails to
 	// write is no failure.
-	hungUp  bool
-	frames  []parkedFrame
-	carried *parkedDelivery
-	agent   []shimwire.Prompt
+	hungUp bool
+	frames []parkedFrame
+	agent  []shimwire.Prompt
 }
 
 // parkedFrame is one frame of the daemon's that reached the connection: a prompt, or get_state.
@@ -468,15 +469,6 @@ type parkedFrame struct {
 	prompt   shimwire.Prompt
 	getState bool
 	at       time.Time
-}
-
-// parkedDelivery is the delivery the shim carries (shimwire.Dedupe's delivery): its id, every
-// request id the daemon asked for it under, and the agent's answer, nil while it gave none. A
-// refusal ends the delivery, as it does in the dedupe.
-type parkedDelivery struct {
-	id       string
-	requests []string
-	answer   *shimwire.Response
 }
 
 // agent registers the architect's launched claim and plays its agent (register, listen), reports
@@ -496,9 +488,10 @@ func (f *parkedFixture) agent() *parkedShim {
 
 // listen reads every frame the daemon sends the connection until it closes or the step ends it
 // (shim.serve): it answers the protocol negotiation and get_state as the real shim and Oh My Pi
-// answer them, records each prompt and get_state frame, and hands a prompt to the agent where the
-// dedupe does (carry). An answer that fails to write fails the step unless the daemon has begun to
-// stop or the step closed the connection.
+// answer them, records each prompt and get_state frame, and passes each prompt through the shim's
+// dedupe (shimwire.Dedupe.DaemonFrame), which hands it to the agent or answers it itself. An
+// answer that fails to write fails the step unless the daemon has begun to stop or the step closed
+// the connection.
 func (a *parkedShim) listen() {
 	sh, d := a.sh, a.f.d
 	reply := func(frame shimwire.Frame) {
@@ -527,13 +520,19 @@ func (a *parkedShim) listen() {
 				data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 				reply(shimwire.Response{ID: got.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 			case shimwire.Prompt:
-				forward, replies := a.carry(got)
+				a.mu.Lock()
+				a.frames = append(a.frames, parkedFrame{prompt: got, at: time.Now()})
+				a.mu.Unlock()
+				forward, replies := a.dedupe.DaemonFrame(got)
 				for _, answer := range replies {
 					reply(answer)
 				}
 				if !forward {
 					continue
 				}
+				a.mu.Lock()
+				a.agent = append(a.agent, got)
+				a.mu.Unlock()
 				select {
 				case a.toAgent <- got:
 				case <-sh.stopping:
@@ -544,66 +543,26 @@ func (a *parkedShim) listen() {
 	})
 }
 
-// carry is the real shim's dedupe of a prompt frame (shimwire.Dedupe.DaemonFrame), with the frame
-// recorded first: a delivery the shim does not carry is carried from now on and handed to the
-// agent; a second frame of the one it carries is not, and where the agent answered the first it
-// is answered the same at once, as the dedupe answers a retry of an acknowledged delivery.
-func (a *parkedShim) carry(prompt shimwire.Prompt) (bool, []shimwire.Frame) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.frames = append(a.frames, parkedFrame{prompt: prompt, at: time.Now()})
-	if a.carried == nil || a.carried.id != prompt.DeliveryID {
-		a.carried = &parkedDelivery{id: prompt.DeliveryID, requests: []string{prompt.ID}}
-		a.agent = append(a.agent, prompt)
-		return true, nil
-	}
-	if !slices.Contains(a.carried.requests, prompt.ID) {
-		a.carried.requests = append(a.carried.requests, prompt.ID)
-	}
-	if a.carried.answer == nil {
-		return false, nil
-	}
-	again := *a.carried.answer
-	again.ID = prompt.ID
-	return false, []shimwire.Frame{again}
-}
-
-// answer is the agent's answer to a prompt it was handed: it goes to that request and, as the
-// dedupe fans Oh My Pi's one answer out, to every other request of the delivery the shim carries.
-// A success is kept for a later frame of the delivery; a refusal ends the delivery.
-func (a *parkedShim) answer(response shimwire.Response) {
-	a.mu.Lock()
-	var others []string
-	if a.carried != nil && slices.Contains(a.carried.requests, response.ID) {
-		for _, id := range a.carried.requests {
-			if id != response.ID {
-				others = append(others, id)
-			}
-		}
-		if response.Success {
-			kept := response
-			a.carried.answer = &kept
-		} else {
-			a.carried = nil
-		}
-	}
-	a.mu.Unlock()
-	a.sh.send(response)
-	for _, id := range others {
-		again := response
-		again.ID = id
+// emit is a frame the agent writes on its way to the daemon, through the shim's dedupe
+// (shimwire.Dedupe.AgentFrame), as the shim's pump writes the process's frames: the frame itself,
+// then what the dedupe owes after it, Oh My Pi's one answer fanned out to every other request of
+// the delivery it carries.
+func (a *parkedShim) emit(frame shimwire.Frame) {
+	owed := a.dedupe.AgentFrame(frame)
+	a.sh.send(frame)
+	for _, again := range owed {
 		a.sh.send(again)
 	}
 }
 
 // ack is Oh My Pi acknowledging prompt: its admission.
 func (a *parkedShim) ack(prompt shimwire.Prompt) {
-	a.answer(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	a.emit(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 }
 
 // busy is Oh My Pi refusing prompt because it is busy (busyAnswer: session_busy).
 func (a *parkedShim) busy(prompt shimwire.Prompt) {
-	a.answer(busyAnswer(prompt))
+	a.emit(busyAnswer(prompt))
 }
 
 // startRun is the agent beginning a run, a turn of its own or a prompt's: agent_start, which names
@@ -614,7 +573,7 @@ func (a *parkedShim) startRun() time.Time {
 	a.inRun = true
 	a.mu.Unlock()
 	at := time.Now()
-	a.sh.send(shimwire.AgentStart{})
+	a.emit(shimwire.AgentStart{})
 	return at
 }
 
@@ -625,7 +584,7 @@ func (a *parkedShim) endRun() time.Time {
 	a.inRun = false
 	a.mu.Unlock()
 	at := time.Now()
-	a.sh.send(shimwire.AgentEnd{})
+	a.emit(shimwire.AgentEnd{})
 	return at
 }
 
@@ -636,7 +595,7 @@ func (a *parkedShim) endTurn(prompt shimwire.Prompt) time.Time {
 		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
 	}
 	at := a.endRun()
-	a.sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	a.emit(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	return at
 }
 
@@ -1004,6 +963,15 @@ func (r *parkedLive) lostConnection() {
 	f.awaitSendEnd(task)
 	held, lost := f.sendEnds(task.DeliveryID)
 	view := f.claimView()
+	if lost > 0 {
+		// The send's end writes the lost line before the claim write that counts the failed send,
+		// and the view reads what the decision published at its end, so the view waits for that
+		// write, as step 2's does.
+		testwait.Holds(parkedRecordWithin, 25*time.Millisecond, func() bool {
+			view = f.claimView()
+			return sendFailures(view.Pending) > 0
+		})
+	}
 	r.note("the send ended: the log holds %s and %s for delivery %s; the claim is %s holding %s, %d failed sends",
 		lineCount(lost, "lost line"), lineCount(held, "held line"), task.DeliveryID, view.State, pendingOf(view.Pending, task.DeliveryID), sendFailures(view.Pending))
 	if lost != 1 || held != 0 || sendFailures(view.Pending) != 1 {
