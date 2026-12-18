@@ -54,7 +54,7 @@ import {
   secondaryButtonText,
 } from "../../../theme/shell-classes";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "../conversation";
-import { type AgentTranscriptPage, readAgentStreamTranscriptPage } from "../useAgentStream";
+import { type AgentHistoryPage, readAgentHistoryPage } from "../stream-reads";
 import { SessionTurnParts } from "./turn-parts";
 
 const ROLE_LABELS = {
@@ -95,9 +95,9 @@ export function SubagentTranscript({
   sessionId: string;
 }): ReactNode {
   const pages = useInfiniteQuery({
-    getNextPageParam: (page: AgentTranscriptPage) => page.earlier,
+    getNextPageParam: (page: AgentHistoryPage) => page.earlier,
     initialPageParam: cursor,
-    queryFn: ({ pageParam, signal }) => readAgentStreamTranscriptPage(sessionId, pageParam, signal),
+    queryFn: ({ pageParam, signal }) => readAgentHistoryPage(sessionId, pageParam, signal),
     queryKey: ["agent-stream-transcript", sessionId, cursor],
     retry: false,
   });

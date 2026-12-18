@@ -14,9 +14,10 @@ import { textMutedOnCanvas } from "../../../theme/classes";
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
-import { callQuestion } from "../native-question";
+import { callQuestions, type QuestionForm } from "../native-question";
 import { CodeDiff } from "./code-diff";
 import { SubagentList } from "./subagent-list";
+import { TaskCard } from "./task-card";
 import { TerminalBlock } from "./terminal-block";
 import { TodoList } from "./todo-list";
 import { TOOL_STATUS_WORDS, ToolFallback, ToolFallbackResult } from "./tool-fallback";
@@ -108,6 +109,22 @@ export function ToolRun({
   );
 }
 
+/** What a capped list says of the items its publisher left out. */
+function LeftOut({
+  count,
+  item,
+}: {
+  count: number | undefined;
+  item: readonly [one: string, many: string];
+}): ReactNode {
+  if (count === undefined || count === 0) return null;
+  return (
+    <p className={`text-xs ${textMutedOnCanvas}`}>
+      {count} more {count === 1 ? item[0] : item[1]} left out
+    </p>
+  );
+}
+
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
   return (
     <>
@@ -115,27 +132,36 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc pl-6">
           {question.choices.map((choice, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a choice has no id and may repeat another's words; the question's list never changes order.
             <li key={index}>{choice}</li>
           ))}
         </ul>
       )}
+      <LeftOut count={question.omitted} item={["choice", "choices"]} />
+    </>
+  );
+}
+
+/** A form's questions, in its order, and how many more its publisher left out. */
+function FormWords({ form }: { form: QuestionForm }): ReactNode {
+  return (
+    <>
+      {form.questions.map((question, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a question has no id and may repeat another's words; the form's list never changes order.
+        <QuestionWords key={index} question={question} />
+      ))}
+      <LeftOut count={form.omitted} item={["question", "questions"]} />
     </>
   );
 }
 
 /** A question that waits for the person in the session's own terminal, and how to answer it
  *  from here. `titled` where the call's header does not already say it is a question. */
-function QuestionNotice({
-  question,
-  titled,
-}: {
-  question: AgentStreamQuestion;
-  titled: boolean;
-}): ReactNode {
+function QuestionNotice({ form, titled }: { form: QuestionForm; titled: boolean }): ReactNode {
   return (
     <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
       {titled ? <p className="text-xs font-semibold">Question from the agent</p> : null}
-      <QuestionWords question={question} />
+      <FormWords form={form} />
       <p className={`text-xs ${textSecondaryOnCanvas}`}>
         Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>. If
         this question stays here after your message is sent, the form is still open, and the agent
@@ -148,49 +174,34 @@ function QuestionNotice({
 interface CallProps {
   readonly argsText: string;
   readonly artifact: AgentToolArtifact;
+  readonly title: string | undefined;
   readonly toolCallId: string;
 }
 
-/** A `question` call, or an older Oh My Pi plugin's `ask` call, which sends no kind: while it
- *  waits, the question stands under the header; once answered it is the generic call, its
- *  question one press away where its view holds one. */
-function QuestionCall({
-  call,
-  label,
-  toolName,
-  waiting,
-}: {
-  call: CallProps;
-  label: string;
-  toolName: string;
-  waiting: boolean;
-}): ReactNode {
+/** A call that puts a question to the person (`AgentToolArtifact.question`): while it waits, the
+ *  form stands under the header; once answered it is the generic call, its form one press away
+ *  where it holds one. */
+function QuestionCall({ call, label }: { call: CallProps; label: string }): ReactNode {
   const { argsText, artifact } = call;
-  const { kind, view } = artifact;
-  const kinded = kind === "question";
+  const { view } = artifact;
+  const byName = artifact.question?.byName === true;
+  const waiting = artifact.question?.waiting === true;
   // An older plugin's form is read from its arguments only while it waits, as before kinds.
-  const question = useMemo(
-    () =>
-      kinded || waiting
-        ? callQuestion({ argsText, artifact: { kind, view }, toolName })
-        : undefined,
-    [argsText, kind, kinded, toolName, view, waiting]
+  const form = useMemo(
+    () => (!byName || waiting ? callQuestions({ argsText, byName, view }) : undefined),
+    [argsText, byName, view, waiting]
   );
   return (
     <ToolFallback
       {...call}
       body={
         <>
-          {question === undefined || waiting ? null : <QuestionWords question={question} />}
+          {form === undefined || waiting ? null : <FormWords form={form} />}
           <ToolFallbackResult output={artifact.output} />
         </>
       }
       label={label}
-      notice={
-        waiting && question !== undefined ? (
-          <QuestionNotice question={question} titled={!kinded} />
-        ) : null
-      }
+      notice={waiting && form !== undefined ? <QuestionNotice form={form} titled={byName} /> : null}
     />
   );
 }
@@ -224,11 +235,7 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
       {diff?.files.map((file) => (
         <CodeDiff file={file} key={file.path} />
       ))}
-      {diff?.omitted === undefined ? null : (
-        <p className={`text-xs ${textMutedOnCanvas}`}>
-          {diff.omitted} more diff {diff.omitted === 1 ? "line" : "lines"} left out
-        </p>
-      )}
+      <LeftOut count={diff?.omitted} item={["diff line", "diff lines"]} />
       {diff === undefined || artifact.isError ? (
         <ToolFallbackResult output={artifact.output} />
       ) : null}
@@ -236,26 +243,27 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
   );
 }
 
-/** What a subagent call asked for, where no subagent of it is known yet, and what it answered. */
+/** What a subagent call asked for, where no subagent of it is known yet, each task in the task
+ *  card's pending state, with how many tasks its publisher left out, and what it answered. */
 function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
-  const tasks =
+  const view =
     artifact.subagents === undefined && artifact.view?.kind === "subagent"
-      ? artifact.view.tasks
-      : [];
+      ? artifact.view
+      : undefined;
   return (
     <>
-      {tasks.length === 0 ? null : (
-        <ul className="flex flex-col gap-1 text-xs">
-          {tasks.map((task, index) => (
-            <li key={index}>
-              {task.title}
-              {task.agent === undefined ? null : (
-                <span className={textMutedOnCanvas}> · {task.agent}</span>
-              )}
-            </li>
+      {view === undefined || view.tasks.length === 0 ? null : (
+        <div className="flex w-full flex-col gap-2" data-slot="subagent-list">
+          {view.tasks.map((task, index) => (
+            <TaskCard
+              // biome-ignore lint/suspicious/noArrayIndexKey: a task the call asked for has no id until its runtime starts a child for it, and the call's list never changes order.
+              key={index}
+              subagent={{ ...task, state: "pending" }}
+            />
           ))}
-        </ul>
+        </div>
       )}
+      <LeftOut count={view?.omitted} item={["task", "tasks"]} />
       <ToolFallbackResult output={artifact.output} />
     </>
   );
@@ -265,8 +273,10 @@ function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode 
  * One call, drawn by its kind (`AgentToolArtifact.kind`), never by its tool's name: the terminal
  * for execute, the diff for edit, the to-do card for plan, the subagents' task cards for
  * subagent, the question for question, and the generic tool view for every other kind and for a
- * call with none. The one name read is `ask`, an older Oh My Pi plugin's question, which sends no
- * kind.
+ * call with none. Its header names the kind and then the call's title, or its tool's name where
+ * an older publisher sent no title; a call with no kind is headed by its tool's name. The one
+ * name read for what to draw is `ask`, an older Oh My Pi plugin's question, which sends no kind
+ * (`AgentToolArtifact.question`).
  */
 export function ToolPart({
   argsText,
@@ -275,10 +285,16 @@ export function ToolPart({
   toolName,
 }: Pick<ToolCallMessagePartProps, "argsText" | "artifact" | "toolCallId" | "toolName">): ReactNode {
   const artifact = artifactOf(raw);
-  const streaming = useAuiState((state) => state.message.status?.type === "running");
-  const call: CallProps = { argsText, artifact, toolCallId };
-  const waiting =
-    !streaming && (artifact.status === "pending" || artifact.status === "in_progress");
+  const title = artifact.kind === undefined ? artifact.title : (artifact.title ?? toolName);
+  const call: CallProps = { argsText, artifact, title, toolCallId };
+  if (artifact.question !== undefined) {
+    return (
+      <QuestionCall
+        call={call}
+        label={artifact.kind === undefined ? toolName : KIND_WORDS[artifact.kind]}
+      />
+    );
+  }
   switch (artifact.kind) {
     case "execute":
       return (
@@ -313,29 +329,19 @@ export function ToolPart({
         <ToolFallback
           {...call}
           after={
-            artifact.subagents === undefined ? null : (
-              <SubagentList subagents={artifact.subagents} />
-            )
+            <>
+              {artifact.subagents === undefined ? null : (
+                <SubagentList subagents={artifact.subagents} />
+              )}
+              <LeftOut count={artifact.subagentsOmitted} item={["subagent", "subagents"]} />
+            </>
           }
           body={<SubagentBody artifact={artifact} />}
           label={KIND_WORDS.subagent}
         />
       );
-    case "question":
-      return (
-        <QuestionCall
-          call={call}
-          label={KIND_WORDS.question}
-          toolName={toolName}
-          waiting={waiting}
-        />
-      );
     case undefined:
-      return toolName === "ask" ? (
-        <QuestionCall call={call} label={toolName} toolName={toolName} waiting={waiting} />
-      ) : (
-        <ToolFallback {...call} label={toolName} />
-      );
+      return <ToolFallback {...call} label={toolName} />;
     default:
       return <ToolFallback {...call} label={KIND_WORDS[artifact.kind]} />;
   }

@@ -36,10 +36,9 @@ type PlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
 type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
 type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>;
 
-/** The parts page's session, the one beside it in the split view, and the older viewer's. */
+/** The parts page's session, and the one beside it in the split view. */
 export const PARTS_SESSION_ID = "01a0e2a6-0000-7000-8000-000000000601";
 export const BESIDE_SESSION_ID = "01a0e2a6-0000-7000-8000-000000000602";
-export const OLDER_VIEWER_SESSION_ID = "01a0e2a6-0000-7000-8000-000000000603";
 
 /** The kinds in the contract's order (`AGENT_STREAM_TOOL_KINDS`), spelt here for the reason the
  *  file's head gives. */

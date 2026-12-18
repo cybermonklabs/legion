@@ -5,9 +5,10 @@
  * It draws an `AgentStreamImage`, whose bytes the session answers piece by piece on the history
  * request for the image's cursor, in place of a part's own `image` URL: while the pieces come it
  * draws the element's generating box, and an image past `AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES`, or
- * of no image type, is drawn as its type and size alone and never read. The element's zoom
- * overlay, actions, source and content-filter branches, which Dispatch does not draw, are
- * dropped; its marks are inline SVG and its classes Dispatch's theme tokens.
+ * of no image type, is drawn as its type and size alone and never read. A message's images end
+ * with how many more its publisher left out. The element's zoom overlay, actions, source and
+ * content-filter branches, which Dispatch does not draw, are dropped; its marks are inline SVG
+ * and its classes Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -46,7 +47,7 @@ import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault, dangerText, surfaceMutedBg } from "../../../theme/shell-classes";
 import { formatArtifactBytes } from "../../artifacts/ArtifactHeader";
 import type { AgentImagesData } from "../conversation";
-import { readAgentStreamImage } from "../useAgentStream";
+import { readAgentStreamImage } from "../stream-reads";
 import { AgentReadsContext } from "./agent-reads";
 
 function ImageMark({ crossed = false }: { crossed?: boolean }): ReactNode {
@@ -215,17 +216,28 @@ export function AgentImage({ image }: { image: AgentStreamImage }): ReactNode {
   return <ShownImage image={image} sessionId={sessionId} />;
 }
 
-export function AgentImages({ images }: { images: readonly AgentStreamImage[] }): ReactNode {
+export function AgentImages({
+  images,
+  omitted,
+}: {
+  images: readonly AgentStreamImage[];
+  omitted?: number | undefined;
+}): ReactNode {
   return (
     <div className="mt-1 flex flex-wrap gap-2" data-slot="images">
       {images.map((image) => (
         <AgentImage image={image} key={image.cursor} />
       ))}
+      {omitted === undefined || omitted === 0 ? null : (
+        <p className={`w-full text-xs ${textMutedOnCanvas}`}>
+          {omitted} more {omitted === 1 ? "image" : "images"} left out
+        </p>
+      )}
     </div>
   );
 }
 
 /** A message's images, as the `agent-images` data part `toThreadMessages` makes of them. */
 export const ImagesPart: DataMessagePartComponent<AgentImagesData> = ({ data }) => (
-  <AgentImages images={data.images} />
+  <AgentImages images={data.images} omitted={data.omitted} />
 );

@@ -1,4 +1,5 @@
 import type { AgentStreamMessage } from "@legion/contracts";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 
 import {
   type AgentConversation,
@@ -107,7 +108,12 @@ export interface AgentHistory {
   readonly beforeReplay: readonly AgentStreamMessage[] | undefined;
   readonly gaps: readonly HistoryGap[];
   readonly loadingGap: PageableGap | PageablePendingGap | undefined;
+  /** Every page read, a line's and the top control's: what the follow hook keeps the reader's
+   *  place across. */
   readonly pages: number;
+  /** The pages the top control, "Load earlier turns", read: only those let the thread window its
+   *  turns (`windowsThread`), so a session as it opens is never windowed. */
+  readonly earlierPages: number;
   /** An empty replay can leave a gap before the next new streamed or fetched turn. */
   readonly pendingGap: PendingGap | undefined;
   /**
@@ -179,6 +185,7 @@ interface HistoryTranscript {
 
 export const EMPTY_HISTORY: AgentHistory = {
   beforeReplay: undefined,
+  earlierPages: 0,
   gaps: [],
   loadingGap: undefined,
   pages: 0,
@@ -293,7 +300,9 @@ interface RecordCoverage {
 /**
  * A replay or page is a run of journal records in host order: each record follows the one before
  * it, and a page's last record precedes the record after its cursor (`following`). State frames
- * hold no journal position.
+ * hold no journal position, so one this build cannot read, a newer publisher's `plan` or
+ * `subagents`, is passed over by its kind before it is read rather than taken for an unreadable
+ * record.
  */
 function recordCoverage(
   frames: readonly unknown[],
@@ -309,6 +318,8 @@ function recordCoverage(
   let ids: Set<string> | undefined;
   let lastResultAt: number | undefined;
   for (const value of frames) {
+    const kind = typeof value === "object" && value !== null && "kind" in value && value.kind;
+    if (AGENT_STREAM_STATE_FRAMES.some((state) => state === kind)) continue;
     const frame = readRenderableFrame(value);
     if (frame === undefined) {
       // Do not infer an edge across an unreadable record.
@@ -1076,6 +1087,7 @@ export function acceptHistoryPage(
     conversation: merged,
     history: {
       ...history,
+      earlierPages: read.kind === "top" ? history.earlierPages + 1 : history.earlierPages,
       gaps: filled,
       loadingGap: undefined,
       pages: history.pages + 1,

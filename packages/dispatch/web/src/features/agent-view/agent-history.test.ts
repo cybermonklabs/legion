@@ -307,6 +307,8 @@ test("a fetched turn does not anchor the gap before the next streamed turn", () 
     2
   );
   expect(anchorPendingGap(paged.history, paged.conversation).gaps).toEqual([]);
+  // A press of "Load earlier turns" read this page, so the thread may window its turns.
+  expect(paged.history.earlierPages).toBe(1);
   const live = applyFrame(paged.conversation, turn(5));
   expect(anchorPendingGap(paged.history, live).gaps).toMatchObject([
     { before: "tail", kind: "gap", newer: { id: "t5" }, older: { id: "t2" } },
@@ -356,7 +358,10 @@ test("a cursorless replay leaves an earlier pageable gap's cursor intact", () =>
     newer: { id: "t3" },
   });
   expect(partial.history.gaps[1]).toBe(next.history.gaps[1]);
+  // A line's read counts as a page the follow hook keeps the reader's place across, never as one
+  // that "Load earlier turns" read: it lets the thread window no turn.
   expect(partial.history.pages).toBe(1);
+  expect(partial.history.earlierPages).toBe(0);
   expect(partial.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t3", "t4", "t8"]);
 });
 
@@ -1155,4 +1160,22 @@ test("case 1b: a reconnect replay that starts lower still draws the line a20 to 
       older: { id: "a20" },
     },
   ]);
+});
+
+// A state frame holds no journal position, and a newer publisher's `plan` or `subagents` frame
+// this build cannot read is no unreadable record: the records on either side of it stay proved
+// adjacent.
+test("a state frame this build cannot read between two records leaves them proved adjacent", () => {
+  const unreadablePlan = { kind: "plan", plan: { entries: "newer" }, seq: 2, v: 1 };
+  const unreadableSubagents = { kind: "subagents", seq: 3, subagents: [{ id: 7 }], v: 1 };
+  const replayed = acceptHistoryReplay(
+    empty,
+    [turn(1), unreadablePlan, unreadableSubagents, turn(4)],
+    null,
+    1,
+    true,
+    undefined
+  );
+  expect(replayed.history.predecessors).toEqual({ "m:t4": "m:t1" });
+  expect(replayed.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t4"]);
 });

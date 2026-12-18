@@ -20,6 +20,7 @@ import {
 import {
   AGENT_STREAM_TOOL_LIMITS,
   readAgentStreamImages,
+  readAgentStreamOmitted,
   readAgentStreamPlan,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
@@ -174,13 +175,15 @@ function renderableMessage(value: unknown): AgentStreamMessage | undefined {
   }
   if (!Array.isArray(message.parts)) return undefined;
   const parts = message.parts.flatMap((part) => renderablePart(part, message.role) ?? []);
-  const { eventKind: kind, images: _images, ...rest } = message;
+  const { eventKind: kind, images: _images, imagesOmitted: omitted, ...rest } = message;
   const images = readAgentStreamImages(message.images);
+  const imagesOmitted = readAgentStreamOmitted(omitted);
   const eventKind = readAgentStreamEventKind(kind);
   return {
     ...rest,
     parts,
     ...(images === undefined ? {} : { images }),
+    ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
     ...(eventKind === undefined ? {} : { eventKind }),
   };
 }
@@ -199,6 +202,7 @@ function renderableResult(value: unknown): AgentStreamToolResult | undefined {
   const status = readAgentStreamToolStatus(result.status);
   const view = readAgentStreamToolResultView(result.view);
   const images = readAgentStreamImages(result.images);
+  const imagesOmitted = readAgentStreamOmitted(result.imagesOmitted);
   const { endedAt } = result;
   return {
     at: result.at,
@@ -210,6 +214,7 @@ function renderableResult(value: unknown): AgentStreamToolResult | undefined {
     ...(typeof endedAt === "number" && Number.isFinite(endedAt) ? { endedAt } : {}),
     ...(view === undefined ? {} : { view }),
     ...(images === undefined ? {} : { images }),
+    ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
   };
 }
 
@@ -281,9 +286,16 @@ export function readRenderableFrame(value: unknown): RenderableFrame | undefined
     }
     case "subagents": {
       const subagents = readAgentStreamSubagents(frame.subagents);
+      const omitted = readAgentStreamOmitted(frame.omitted);
       return subagents === undefined || !Number.isSafeInteger(frame.seq)
         ? undefined
-        : { kind: "subagents", seq: frame.seq, subagents, v: frame.v };
+        : {
+            kind: "subagents",
+            seq: frame.seq,
+            subagents,
+            v: frame.v,
+            ...(omitted === undefined ? {} : { omitted }),
+          };
     }
     case "message": {
       const message = renderableMessage(frame.message);

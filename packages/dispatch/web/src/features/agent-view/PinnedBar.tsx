@@ -1,4 +1,4 @@
-import type { AgentStreamPlan, AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts";
+import type { AgentStreamPlan, AgentStreamSubagent } from "@legion/contracts";
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -12,37 +12,22 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SUBAGENT_STATE_WORDS, subagentEnded } from "./parts/task-card";
 import { SubagentTranscript } from "./parts/task-transcript";
 import { PLAN_STATUS_WORDS, TodoList } from "./parts/todo-list";
+import {
+  currentPlanEntry,
+  planProgress,
+  planStaysPinned,
+  runningLeftOut,
+  runningSubagents,
+  SUBAGENT_STATE_WORDS,
+} from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 /** The live view's own width from which the pinned plan names its current entry, as Zed's bar
  *  does. Below it, as in a split view's narrowest pane, the entry's words are what a line cuts
  *  first, so the plan reads as a count, as Paseo's task pill does. */
 export const PINNED_BAR_WIDE_PX = 768;
-
-/** Whether `plan` stays pinned above the composer: while an entry is pending, in progress or
- *  blocked. Once every entry is completed or abandoned, or the list is empty, it stays only as
- *  the card in its turn. */
-export function planStaysPinned(plan: AgentStreamPlan | undefined): plan is AgentStreamPlan {
-  return (
-    plan?.entries.some(
-      (entry) =>
-        entry.status === "pending" || entry.status === "in_progress" || entry.status === "blocked"
-    ) === true
-  );
-}
-
-/** The entry the plan works on now: the first in progress, else the first blocked, else the
- *  first pending. */
-export function currentPlanEntry(plan: AgentStreamPlan): AgentStreamPlanEntry | undefined {
-  return (
-    plan.entries.find((entry) => entry.status === "in_progress") ??
-    plan.entries.find((entry) => entry.status === "blocked") ??
-    plan.entries.find((entry) => entry.status === "pending")
-  );
-}
 
 /** The width the bar is drawn at, which is the live view's own: the bar spans the view. */
 function useDrawnWidth(ref: RefObject<HTMLElement | null>): number {
@@ -65,8 +50,7 @@ function PinnedPlan({ plan, wide }: { plan: AgentStreamPlan; wide: boolean }): R
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const current = currentPlanEntry(plan);
-  const counted = plan.entries.filter((entry) => entry.status !== "abandoned");
-  const done = counted.filter((entry) => entry.status === "completed").length;
+  const { counted, done } = planProgress(plan);
   const currentWords =
     current === undefined
       ? undefined
@@ -75,8 +59,8 @@ function PinnedPlan({ plan, wide }: { plan: AgentStreamPlan; wide: boolean }): R
         : `${current.content} (${PLAN_STATUS_WORDS[current.status]})`;
   const summary =
     wide && currentWords !== undefined
-      ? `Current: ${currentWords} · ${counted.length - done} left`
-      : `${done} of ${counted.length} done`;
+      ? `Current: ${currentWords} · ${counted - done} left`
+      : `${done} of ${counted} done`;
   return (
     <div data-testid="agent-pinned-plan">
       <button
@@ -146,10 +130,12 @@ function SubagentEntry({
 }
 
 function PinnedSubagents({
+  leftOut,
   loading,
   onSelect,
   running,
 }: {
+  leftOut: number;
   loading: string | undefined;
   onSelect: (subagent: AgentStreamSubagent) => void;
   running: readonly AgentStreamSubagent[];
@@ -157,7 +143,7 @@ function PinnedSubagents({
   const [open, setOpen] = useState(false);
   const listId = useId();
   const [only] = running;
-  if (running.length === 1 && only !== undefined) {
+  if (running.length === 1 && only !== undefined && leftOut === 0) {
     return (
       <div data-testid="agent-pinned-subagents">
         <SubagentEntry loading={loading === only.id} onSelect={onSelect} subagent={only} />
@@ -173,7 +159,9 @@ function PinnedSubagents({
         onClick={() => setOpen(!open)}
         type="button"
       >
-        <TruncatedText className="min-w-0 flex-1">{running.length} subagents running</TruncatedText>
+        <TruncatedText className="min-w-0 flex-1">
+          {running.length} {running.length === 1 ? "subagent" : "subagents"} running
+        </TruncatedText>
         <span className={`shrink-0 ${disclosureButtonText}`}>
           <ChevronIcon expanded={open} />
         </span>
@@ -189,6 +177,11 @@ function PinnedSubagents({
               />
             </li>
           ))}
+          {leftOut === 0 ? null : (
+            <li className={`py-2 text-xs ${textMutedOnCanvas}`}>
+              {leftOut} more {leftOut === 1 ? "subagent" : "subagents"} left out
+            </li>
+          )}
         </ul>
       ) : null}
     </div>
@@ -197,7 +190,8 @@ function PinnedSubagents({
 
 /**
  * The bar above the composer: the session's current plan while it has an entry open, and the
- * subagents still running, as Paseo's rail holds a task and a subagent together. Its form follows
+ * subagents still running, as Paseo's rail holds a task and a subagent together, with how many
+ * running ones the session's list may have left out (`runningLeftOut`). Its form follows
  * the live view's own width (`PINNED_BAR_WIDE_PX`), not the screen's, since a split view's pane
  * can be as narrow as a phone. Selecting a subagent hands it to `onSelect`, which scrolls to its
  * task card or loads the earlier turns that hold its call (`loading` names the subagent that
@@ -211,6 +205,7 @@ export function PinnedBar({
   plan,
   sessionId,
   subagents,
+  subagentsOmitted,
   transcriptOf,
 }: {
   loading: string | undefined;
@@ -219,11 +214,14 @@ export function PinnedBar({
   plan: AgentStreamPlan | undefined;
   sessionId: string;
   subagents: readonly AgentStreamSubagent[] | undefined;
+  /** The children the session's `subagents` frame left out. */
+  subagentsOmitted?: number | undefined;
   transcriptOf: string | undefined;
 }): ReactNode {
   const bar = useRef<HTMLDivElement>(null);
   const wide = useDrawnWidth(bar) >= PINNED_BAR_WIDE_PX;
-  const running = subagents?.filter((subagent) => !subagentEnded(subagent.state)) ?? [];
+  const running = runningSubagents(subagents);
+  const leftOut = runningLeftOut(subagents ?? [], subagentsOmitted);
   const opened =
     transcriptOf === undefined
       ? undefined
@@ -241,7 +239,12 @@ export function PinnedBar({
     >
       {planStaysPinned(plan) ? <PinnedPlan plan={plan} wide={wide} /> : null}
       {running.length === 0 ? null : (
-        <PinnedSubagents loading={loading} onSelect={onSelect} running={running} />
+        <PinnedSubagents
+          leftOut={leftOut}
+          loading={loading}
+          onSelect={onSelect}
+          running={running}
+        />
       )}
       {opened === undefined ? null : (
         <div className="flex flex-col gap-1 pb-2" data-subagent-id={opened.id}>

@@ -13,16 +13,17 @@ import type {
   AgentStreamToolResultView,
   AgentStreamToolStatus,
   AgentStreamTurnFrame,
+  ShellCommandReport,
 } from "@legion/contracts";
 import {
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
-  completedShellOutput,
   dispatchEventBody,
   isAgentStreamEventId,
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
   readAgentStreamDeliveredMessage,
+  readShellCommandReport,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -99,12 +100,17 @@ function clearConversation(state: AgentConversation, fence: number): AgentConver
   return { ...cleared, applied: { ...cleared.applied, conversation: fence } };
 }
 
-/** A new chain replaces older turns but keeps frames that arrived after its boundary. */
+/** A new chain replaces older turns, its to-do list and its subagents, but keeps frames that
+ *  arrived after its boundary. */
 export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
-  const { historyMessages: _earlier, ...header } = state;
+  const { historyMessages: _earlier, plan, subagents, ...header } = state;
+  // The session's commands, settings and context outlive a chain; its messages, results, to-do
+  // list and subagents do not.
   const applied = Object.fromEntries(
     Object.entries(state.applied).filter(
-      ([key, seq]) => seq > boundary || (!key.startsWith("m:") && !key.startsWith("t:"))
+      ([key, seq]) =>
+        seq > boundary ||
+        !(key.startsWith("m:") || key.startsWith("t:") || key === "plan" || key === "subagents")
     )
   );
   return {
@@ -114,6 +120,8 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
     results: Object.fromEntries(
       Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
     ),
+    ...(plan !== undefined && plan.seq > boundary ? { plan } : {}),
+    ...(subagents !== undefined && subagents.seq > boundary ? { subagents } : {}),
   };
 }
 
@@ -396,6 +404,8 @@ export const AGENT_IMAGES_PART = "agent-images";
 
 export interface AgentImagesData {
   readonly images: readonly AgentStreamImage[];
+  /** The images past the publisher's cap, left out. */
+  readonly omitted?: number;
 }
 
 /** What a tool call's renderers read, from its part, its result and the conversation's slots: the
@@ -413,9 +423,18 @@ export interface AgentToolArtifact {
   readonly output?: string;
   readonly isError: boolean;
   readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
   /** The subagents the call started, from the conversation's `subagents` slot: those that name
    *  the call, then those its result lists that name another. */
   readonly subagents?: readonly AgentStreamSubagent[];
+  /** The children its result lists that the view was not sent: those the `subagents` slot does
+   *  not hold, and those the result itself left out. */
+  readonly subagentsOmitted?: number;
+  /** Set on a call that puts a question to the person: a `question` call, or an older Oh My Pi
+   *  plugin's `ask` call (`byName`), which sends no kind and is the one call the view knows by its
+   *  tool's name. `waiting` while it waits for the person: its status is pending or in progress
+   *  in a turn that no longer streams. */
+  readonly question?: { readonly byName: boolean; readonly waiting: boolean };
 }
 
 /** The `args` every tool call goes to the library with: assistant-ui parses `argsText` into
@@ -440,11 +459,14 @@ function toolArtifact(
   part: ToolCallPart,
   result: AgentStreamToolResult | undefined,
   turnEnded: boolean,
-  subagents: readonly AgentStreamSubagent[] | undefined
+  streaming: boolean,
+  children: CallSubagents | undefined
 ): AgentToolArtifact {
+  const status = callStatus(part, result, turnEnded);
+  const byName = part.kind === undefined && part.toolName === "ask";
   return {
     isError: result?.isError ?? false,
-    status: callStatus(part, result, turnEnded),
+    status,
     ...(part.kind === undefined ? {} : { kind: part.kind }),
     ...(part.title === undefined ? {} : { title: part.title }),
     ...(part.startedAt === undefined ? {} : { startedAt: part.startedAt }),
@@ -453,25 +475,49 @@ function toolArtifact(
     ...(result?.endedAt === undefined ? {} : { endedAt: result.endedAt }),
     ...(result?.view === undefined ? {} : { resultView: result.view }),
     ...(result?.images === undefined ? {} : { images: result.images }),
-    ...(subagents === undefined || subagents.length === 0 ? {} : { subagents }),
+    ...(result?.imagesOmitted === undefined ? {} : { imagesOmitted: result.imagesOmitted }),
+    ...(children === undefined || children.subagents.length === 0
+      ? {}
+      : { subagents: children.subagents }),
+    ...(children === undefined || children.omitted === 0
+      ? {}
+      : { subagentsOmitted: children.omitted }),
+    ...(part.kind === "question" || byName
+      ? {
+          question: {
+            byName,
+            waiting: !streaming && (status === "pending" || status === "in_progress"),
+          },
+        }
+      : {}),
   };
 }
 
+interface CallSubagents {
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted: number;
+}
+
 /** The subagents of the call `toolCallId`: those that name it, then those `result` lists by id
- *  that name another call. */
+ *  that name another call, and how many it lists that the slot does not hold or the result left
+ *  out. Undefined where the session sent no `subagents` slot, whose children the view never
+ *  draws. */
 function callSubagents(
   toolCallId: string,
   result: AgentStreamToolResult | undefined,
   slot: readonly AgentStreamSubagent[] | undefined
-): readonly AgentStreamSubagent[] | undefined {
+): CallSubagents | undefined {
   if (slot === undefined) return undefined;
-  const listed = result?.view?.kind === "subagent" ? new Set(result.view.children) : undefined;
   const own = slot.filter((child) => child.toolCallId === toolCallId);
-  const others =
-    listed === undefined
-      ? []
-      : slot.filter((child) => child.toolCallId !== toolCallId && listed.has(child.id));
-  return others.length === 0 ? own : [...own, ...others];
+  if (result?.view?.kind !== "subagent") return { omitted: 0, subagents: own };
+  const listed = new Set(result.view.children);
+  const others = slot.filter((child) => child.toolCallId !== toolCallId && listed.has(child.id));
+  const held = new Set(slot.map((child) => child.id));
+  const missing = result.view.children.filter((id) => !held.has(id)).length;
+  return {
+    omitted: missing + (result.view.omitted ?? 0),
+    subagents: others.length === 0 ? own : [...own, ...others],
+  };
 }
 
 /** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
@@ -561,10 +607,23 @@ function laterTurns(messages: readonly AgentStreamMessage[]): boolean[] {
   return later;
 }
 
+/** The images part of a message that holds images or counts some it left out. */
+function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
+  const images = message.images ?? [];
+  const omitted = message.imagesOmitted ?? 0;
+  if (images.length === 0 && omitted === 0) return undefined;
+  return {
+    data: { images, ...(omitted === 0 ? {} : { omitted }) } satisfies AgentImagesData,
+    name: AGENT_IMAGES_PART,
+    type: "data" as const,
+  };
+}
+
 /**
  * The conversation as assistant-ui renders it: a tool call carries what its renderers read in its
  * `artifact` (`AgentToolArtifact`), a runtime event or an Envoy card is one `agent-event` data
- * part (`AgentEventData`), and a message's images are one `agent-images` data part after the rest.
+ * part (`AgentEventData`), and a message's images are one `agent-images` data part after the rest,
+ * in place of the placeholder text part the publisher writes for each of them for older viewers.
  *
  * A user message emits text and those data parts and nothing else. assistant-ui throws on any other
  * part type there ("Unsupported user message part type: reasoning"), and that throw happens where
@@ -579,55 +638,59 @@ export function toThreadMessages(
   const noTurnRuns = state.turn?.running === false;
   const later = laterTurns(state.messages);
   const slot = state.subagents?.subagents;
-  return state.messages.map((message, index) => ({
-    content: [
-      ...(eventParts(message) ??
-        message.parts.flatMap<ThreadPart>((part) => {
-          if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-          if (message.role !== "assistant") return [];
-          if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-          const result = state.results[part.toolCallId];
-          const children = callSubagents(part.toolCallId, result, slot);
-          return [
-            {
-              args: NO_ARGS,
-              argsText: part.argsText,
-              artifact: toolArtifact(part, result, noTurnRuns || later[index] === true, children),
-              toolCallId: part.toolCallId,
-              toolName: part.toolName,
-              type: "tool-call" as const,
-            },
-          ];
-        })),
-      ...(message.images === undefined || message.images.length === 0
-        ? []
-        : [
-            {
-              data: { images: message.images } satisfies AgentImagesData,
-              name: AGENT_IMAGES_PART,
-              type: "data" as const,
-            },
-          ]),
-    ],
-    createdAt: new Date(message.at),
-    id: message.id,
-    role: message.role,
-    stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
-    // A status belongs to an assistant message alone: assistant-ui refuses one on a user
-    // message, and a whole page would fail to render rather than one turn.
-    ...(message.role === "assistant"
-      ? {
-          status: message.streaming
-            ? ({ type: "running" } as const)
-            : ({ reason: "stop", type: "complete" } as const),
-        }
-      : {}),
-    // The model that produced this assistant turn, read back by AgentThread's renderer
-    // (LEGION-548); absent when the publishing host reported none.
-    ...(message.role === "assistant" && message.model !== undefined
-      ? { metadata: dispatchMetadata({ model: message.model }) }
-      : {}),
-  }));
+  return state.messages.map((message, index) => {
+    const images = imagesPart(message);
+    return {
+      content: [
+        ...(eventParts(message) ??
+          message.parts.flatMap<ThreadPart>((part) => {
+            if (part.type === "text") {
+              return images !== undefined && part.text === PICTURE_PLACEHOLDER
+                ? []
+                : [{ text: part.text, type: "text" as const }];
+            }
+            if (message.role !== "assistant") return [];
+            if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+            const result = state.results[part.toolCallId];
+            return [
+              {
+                args: NO_ARGS,
+                argsText: part.argsText,
+                artifact: toolArtifact(
+                  part,
+                  result,
+                  noTurnRuns || later[index] === true,
+                  message.streaming === true,
+                  callSubagents(part.toolCallId, result, slot)
+                ),
+                toolCallId: part.toolCallId,
+                toolName: part.toolName,
+                type: "tool-call" as const,
+              },
+            ];
+          })),
+        ...(images === undefined ? [] : [images]),
+      ],
+      createdAt: new Date(message.at),
+      id: message.id,
+      role: message.role,
+      stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
+      // A status belongs to an assistant message alone: assistant-ui refuses one on a user
+      // message, and a whole page would fail to render rather than one turn.
+      ...(message.role === "assistant"
+        ? {
+            status: message.streaming
+              ? ({ type: "running" } as const)
+              : ({ reason: "stop", type: "complete" } as const),
+          }
+        : {}),
+      // The model that produced this assistant turn, read back by AgentThread's renderer;
+      // absent when the publishing host reported none.
+      ...(message.role === "assistant" && message.model !== undefined
+        ? { metadata: dispatchMetadata({ model: message.model }) }
+        : {}),
+    };
+  });
 }
 
 /** The turn each tool call stands in, by call id: the key (`messageKey`) of the message whose
@@ -860,9 +923,12 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
 
 /** True for the exact body, or for the server's own cut of a body longer than an event carries
  *  (`dispatchEventBody`), which a card holds where its session could not read the body whole; the
- *  parsed output for a completed shell report; or undefined. */
-export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  const report = completedShellOutput(turn.text, body);
+ *  report for a completed shell report; or undefined. */
+export function matchTurnBody(
+  turn: DispatchTurn,
+  body: string
+): true | ShellCommandReport | undefined {
+  const report = readShellCommandReport(turn.text, body);
   if (report !== undefined) return report;
   if (turnSaysBody(turn, body)) return true;
   const carried = dispatchEventBody(body);

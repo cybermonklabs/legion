@@ -43,6 +43,7 @@ import type { ReactNode } from "react";
 
 import { inlineWarningText, textMutedOnCanvas } from "../../../theme/classes";
 import { textPrimaryOnCanvas } from "../../../theme/shell-classes";
+import { planProgress } from "../plan-subagents";
 
 /** An entry's status as the list says it. */
 export const PLAN_STATUS_WORDS: Readonly<Record<AgentStreamPlanStatus, string>> = {
@@ -128,8 +129,7 @@ function phaseRuns(entries: readonly AgentStreamPlanEntry[]): PhaseRun[] {
  *  (an abandoned one is not counted), and each entry with its status in words, under its phase
  *  where it has one. */
 export function TodoList({ plan, title }: { plan: AgentStreamPlan; title?: string }): ReactNode {
-  const counted = plan.entries.filter((entry) => entry.status !== "abandoned");
-  const done = counted.filter((entry) => entry.status === "completed").length;
+  const { counted, done } = planProgress(plan);
   return (
     <div className="flex w-full flex-col gap-2" data-slot="todo-list" data-testid="agent-todo-list">
       <div className="flex items-start justify-between gap-3">
@@ -137,15 +137,18 @@ export function TodoList({ plan, title }: { plan: AgentStreamPlan; title?: strin
           <span className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{title}</span>
         )}
         <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
-          {done} of {counted.length} done
+          {done} of {counted} done
         </span>
       </div>
       <ul className="flex flex-col gap-1">
         {phaseRuns(plan.entries).map((run, index) =>
+          // An entry is keyed by the id its runtime keeps for it (Claude Code's task id); Oh My
+          // Pi and Codex keep none, and send the whole list each time, so their entries and runs
+          // are keyed by their place in it.
           "entry" in run ? (
             <TodoItem entry={run.entry} key={run.entry.id ?? index} />
           ) : (
-            <li className="flex flex-col gap-1" key={index}>
+            <li className="flex flex-col gap-1" key={run.entries[0]?.id ?? index}>
               <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{run.phase}</span>
               <ul className="flex flex-col gap-1">
                 {run.entries.map((entry, at) => (

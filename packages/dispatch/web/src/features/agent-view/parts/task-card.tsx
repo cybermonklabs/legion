@@ -8,7 +8,8 @@
  * now while it runs, its last calls (the summary Happy shows of a child) and its own to-do list;
  * its final words fold behind the shared fold control, and its own rows, where its runtime
  * records them, open behind another (`AgentReads.Transcript`), read a page at a time in place of
- * the element's nested messages. The element's actions, its approval branch
+ * the element's nested messages. A task a call asked for before any child of it is known draws in
+ * the element's pending state, with no child's id. The element's actions, its approval branch
  * (`capabilities.answerToolCall`), its group of cards and its state icons, which Dispatch does
  * not draw, are dropped; its classes are Dispatch's theme tokens.
  *
@@ -37,7 +38,7 @@
  * SOFTWARE.
  */
 
-import type { AgentStreamSubagent, AgentStreamSubagentState } from "@legion/contracts";
+import { type AgentStreamSubagent, agentStreamSubagentEnded } from "@legion/contracts";
 import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
@@ -50,27 +51,18 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { AgentReadsContext } from "./agent-reads";
 import { formatDuration } from "./duration";
 import { KindIcon } from "./kind-icon";
 import { TodoList } from "./todo-list";
 import { TOOL_STATUS_WORDS } from "./tool-fallback";
 
-/** A subagent's state as its card says it. */
-export const SUBAGENT_STATE_WORDS: Readonly<Record<AgentStreamSubagentState, string>> = {
-  completed: "completed",
-  failed: "failed",
-  incomplete: "incomplete",
-  pending: "pending",
-  running: "running",
-};
+/** What a card draws: a known child, or a task a call asked for, which no child id names yet. */
+export type TaskCardSubject = Pick<AgentStreamSubagent, "state" | "title"> &
+  Partial<Omit<AgentStreamSubagent, "state" | "title">>;
 
-/** Whether a subagent has stopped, by its runtime's records. */
-export function subagentEnded(state: AgentStreamSubagentState): boolean {
-  return state === "completed" || state === "failed" || state === "incomplete";
-}
-
-export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): ReactNode {
+export function TaskCard({ subagent }: { subagent: TaskCardSubject }): ReactNode {
   const { activity, agent, endedAt, outcome, plan, recentCalls, startedAt, state, title } =
     subagent;
   const [open, setOpen] = useState(false);
@@ -78,7 +70,7 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
   const reads = useContext(AgentReadsContext);
   const [rowsShown, setRowsShown] = useState(false);
   const rowsId = useId();
-  const ended = subagentEnded(state);
+  const ended = agentStreamSubagentEnded(state);
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
   return (
     <div
@@ -119,7 +111,11 @@ export function TaskCard({ subagent }: { subagent: AgentStreamSubagent }): React
       {recentCalls === undefined || recentCalls.length === 0 ? null : (
         <ul className="flex flex-col gap-1">
           {recentCalls.map((call, index) => (
-            <li className={`flex items-center gap-2 text-xs ${textMutedOnCanvas}`} key={index}>
+            <li
+              className={`flex items-center gap-2 text-xs ${textMutedOnCanvas}`}
+              // biome-ignore lint/suspicious/noArrayIndexKey: a child's last calls carry no call id (`AgentStreamSubagentCall`), and may repeat one another's title.
+              key={index}
+            >
               <KindIcon kind={call.kind} />
               <TruncatedText className="min-w-0 flex-1">
                 {call.title ?? call.toolName}

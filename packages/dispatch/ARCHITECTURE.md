@@ -41,8 +41,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
-- An agent's live view: each part is assistant-ui's element, copied into `features/agent-view/parts/` with its source address, commit and licence, so the view keeps the standard library's behaviour.
+- An agent's live view: `features/agent-view/parts/` holds assistant-ui's elements, each copied with its source address, commit and licence so the view keeps the standard library's behaviour, beside Dispatch's own modules that hand them a call's fields by its kind.
   A part reads only the structured fields a publisher sends (`@legion/contracts`, `agent-stream-tools.ts`) and never parses a call's raw arguments, which show only behind its raw toggle, so a call from an older publisher, which sends none of those fields, draws the generic box.
+  The one exception is an older Oh My Pi plugin's `ask` call, which sends no kind: while it waits, its question is read from its arguments (`native-question.ts`).
+  A message Dispatch stores, a reply the session sent through it or a message to the session, draws through one data part, its stored body under its sender line, so a row keeps its body when a read names its author; a held Send and the mark of a message a Stop withdrew exist only in Dispatch.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.

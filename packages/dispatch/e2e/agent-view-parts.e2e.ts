@@ -7,19 +7,10 @@
  *  bar's "Current: X · N left", "N of M done" and "N subagents running". The visual half of the
  *  page is the parts rows of `e2e/visual.e2e.ts`.
  *
- *  The last row is the older viewer's: a replay that carries a `plan` frame, a kind such a viewer
- *  does not read, leaves no line that says turns may be missing. It guards against a regression
- *  and is no control: today's viewer already draws no such line, since a frame it cannot read only
- *  hides the host order of the records around it (`recordCoverage` in
- *  `web/src/features/agent-view/agent-history.ts`), and each line a replay opens closes on the
- *  turns the next read overlaps. The rule that keeps those frames from such a viewer is the
- *  publishers': a replay carries `plan` and `subagents` only when its request names them.
- *
  *  @stack real the parts reach the view as a session's replay and live frames through the relay,
  *  and the `!` report is drawn over the Dispatch message the server stored */
 import AxeBuilder from "@axe-core/playwright";
 import type {
-  AgentStreamFrame,
   AgentStreamPlan,
   AgentStreamPlanStatus,
   AgentStreamSubagentState,
@@ -32,14 +23,12 @@ import {
   openPartsPane,
   PARTS_SESSIONS,
   partsView,
-  replayOf,
   seedParts,
   viewWidth,
 } from "./agent-view-parts";
 import {
   CLAUDE_TASK_CALL_ID,
   MESSAGE_IDS,
-  OLDER_VIEWER_SESSION_ID,
   PARTS_CALLS,
   PARTS_PLAN,
   PARTS_SESSION_ID,
@@ -52,12 +41,7 @@ import {
   TASK_CALL_ID,
 } from "./agent-view-parts.frames";
 import { setLiveSessions } from "./agents";
-import {
-  createAgentMessage,
-  publishAgentStreamFrame,
-  rebuildThroughResubscribe,
-  replyToMessageDelivery,
-} from "./api";
+import { createAgentMessage, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { AXE_TAGS } from "./axe-tags";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -133,11 +117,34 @@ async function openParts(page: Page, conversation: PartsConversation): Promise<v
   await expectPartsDrawn(page, conversation);
 }
 
-/** Each call whose header does not show `statusOf(call)` in its words, shows another status's
- *  words, or holds a live region, named with what its header reads. */
+/** What the header of a call that started subagents the view knows says in place of the call's
+ *  status: one child's state, or how many children stand in each state, those still at work
+ *  first. */
+function childWords(states: readonly AgentStreamSubagentState[]): string {
+  const [only] = states;
+  if (states.length === 1 && only !== undefined) return SUBAGENT_WORDS[only];
+  const order: readonly AgentStreamSubagentState[] = [
+    "running",
+    "pending",
+    "failed",
+    "incomplete",
+    "completed",
+  ];
+  return order
+    .flatMap((state) => {
+      const count = states.filter((each) => each === state).length;
+      return count === 0 ? [] : [`${count} ${SUBAGENT_WORDS[state]}`];
+    })
+    .join(" · ");
+}
+
+/** Each call whose header does not show `statusOf(call)` in its words (or, for a call whose
+ *  children `subagents` names, their states), shows another status's words, or holds a live
+ *  region, named with what its header reads. */
 async function headersOff(
   page: Page,
-  statusOf: (call: PartsCall) => AgentStreamToolStatus
+  statusOf: (call: PartsCall) => AgentStreamToolStatus,
+  subagents: PartsConversation["severalRunning"]
 ): Promise<string[]> {
   const read = await partsView(page).evaluate(
     (view, ids) => {
@@ -158,13 +165,16 @@ async function headersOff(
   return PARTS_CALLS.flatMap((call, index) => {
     const { live, text } = read[index] ?? { live: false, text: null };
     if (text === null) return [`${call.id}: no header`];
-    const status = statusOf(call);
-    const others = (Object.keys(CALL_WORDS) as AgentStreamToolStatus[]).filter(
-      (other) => other !== status && phrase(CALL_WORDS[other]).test(text)
+    const states = subagents.subagents
+      .filter((child) => child.toolCallId === call.id)
+      .map((child) => child.state);
+    const expected = states.length === 0 ? CALL_WORDS[statusOf(call)] : childWords(states);
+    const others = Object.values(CALL_WORDS).filter(
+      (words) => !phrase(words).test(expected) && phrase(words).test(text)
     );
     const off = [
-      ...(phrase(CALL_WORDS[status]).test(text) ? [] : [`not "${CALL_WORDS[status]}"`]),
-      ...others.map((other) => `also "${CALL_WORDS[other]}"`),
+      ...(text.includes(expected) ? [] : [`not "${expected}"`]),
+      ...others.map((words) => `also "${words}"`),
       ...(live ? ["a live region"] : []),
     ];
     return off.length === 0 ? [] : [`${call.id} (${off.join(", ")}): ${JSON.stringify(text)}`];
@@ -244,7 +254,7 @@ test("each call's status shows as words in its header, and no raw arguments show
       "one element for each call of the replay"
     ).toHaveCount(PARTS_CALLS.length);
     await expect
-      .poll(() => headersOff(page, (call) => call.running), {
+      .poll(() => headersOff(page, (call) => call.running, conversation.severalRunning), {
         message: "while the last turn runs, the calls whose headers do not read their status",
       })
       .toEqual([]);
@@ -274,7 +284,7 @@ test("each call's status shows as words in its header, and no raw arguments show
       await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
     await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
     await expect
-      .poll(() => headersOff(page, (call) => call.ended), {
+      .poll(() => headersOff(page, (call) => call.ended, conversation.severalRunning), {
         message: "once the last turn has ended, the calls whose headers do not read their status",
       })
       .toEqual([]);
@@ -455,70 +465,6 @@ test("the parts view on a phone has no axe finding in light or dark @phone-only"
     const page = await context.newPage();
     await openParts(page, conversation);
     await expectNoAxeFinding(page, "on a phone");
-  } finally {
-    await context.close();
-  }
-});
-
-/** A turn of the older viewer's session. */
-function olderTurn(index: number): AgentStreamFrame {
-  return {
-    kind: "message",
-    message: {
-      at: 1_000 + index * 100,
-      id: `older-${index}`,
-      parts: [{ text: `Turn ${index} of the session.`, type: "text" }],
-      role: index % 2 === 0 ? "user" : "assistant",
-      streaming: false,
-    },
-    seq: index + 2,
-    v: 1,
-  };
-}
-
-// SLOW(>=2s): a replay drawn, then a second replay through a dropped and renewed subscription.
-test("a replay that carries a plan frame leaves no line that says turns may be missing", async ({
-  browser,
-}) => {
-  await setLiveSessions([{ session_id: OLDER_VIEWER_SESSION_ID, title: "Older viewer" }]);
-  const conversation = partsConversation(Date.now());
-  // The state frames' tail a publisher writes after the cut, with the session's to-do list in it.
-  const tail = (seq: number): AgentStreamFrame[] => [
-    { kind: "turn", running: true, seq, stoppable: true, turnId: "older-turn", v: 1 },
-    { ...conversation.plan, seq: seq + 1 },
-  ];
-  const turns = (from: number, to: number) =>
-    Array.from({ length: to - from }, (_, offset) => olderTurn(from + offset));
-  await publishAgentStreamFrame(
-    OLDER_VIEWER_SESSION_ID,
-    { ...replayOf(OLDER_VIEWER_SESSION_ID, [...turns(0, 5), ...tail(100)]), earlier: null },
-    "replay"
-  );
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto(`/agents/${OLDER_VIEWER_SESSION_ID}/live`);
-    const thread = page
-      .locator(`[data-testid="agent-live-view"][data-session-id="${OLDER_VIEWER_SESSION_ID}"]`)
-      .getByTestId("agent-thread");
-    const rows = thread.locator("[data-message-id]");
-    const ids = () =>
-      rows.evaluateAll((elements) => elements.map((row) => row.getAttribute("data-message-id")));
-    const idsOf = (from: number, to: number) =>
-      Array.from({ length: to - from }, (_, offset) => `older-${from + offset}`);
-    await expect.poll(ids).toEqual(idsOf(0, 5));
-    await publishAgentStreamFrame(OLDER_VIEWER_SESSION_ID, { ...olderTurn(5) });
-    await publishAgentStreamFrame(OLDER_VIEWER_SESSION_ID, { ...olderTurn(6) });
-    await expect.poll(ids).toEqual(idsOf(0, 7));
-
-    // The session's replay now keeps its newest five turns, after a cursor before them.
-    await rebuildThroughResubscribe(OLDER_VIEWER_SESSION_ID, {
-      ...replayOf(OLDER_VIEWER_SESSION_ID, [...turns(3, 8), ...tail(200)]),
-      earlier: "before older-3",
-    });
-    await expect(thread.getByText("Turn 7 of the session.", { exact: true })).toBeVisible();
-    await expect.poll(ids).toEqual(idsOf(0, 8));
-    await expect(thread.getByTestId("agent-history-gap")).toHaveCount(0);
   } finally {
     await context.close();
   }

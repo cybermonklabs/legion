@@ -27,11 +27,13 @@ function Bar({
   onSelect = () => {},
   plan,
   subagents,
+  subagentsOmitted,
 }: {
   loading?: string;
   onSelect?: (subagent: AgentStreamSubagent) => void;
   plan?: AgentStreamPlan;
   subagents?: readonly AgentStreamSubagent[];
+  subagentsOmitted?: number;
 }) {
   return (
     <PinnedBar
@@ -41,6 +43,7 @@ function Bar({
       plan={plan}
       sessionId="session-1"
       subagents={subagents}
+      subagentsOmitted={subagentsOmitted}
       transcriptOf={undefined}
     />
   );
@@ -189,4 +192,32 @@ test("several running subagents show as N subagents running, which opens to the 
   expect(loading).toHaveAttribute("aria-busy", "true");
   expect(loading).toHaveTextContent("Loading earlier turns…");
   expect(loading).not.toHaveTextContent("Reading report.md");
+});
+
+// A `subagents` frame past its cap leaves out stopped children before any that runs, so the bar's
+// list of running children is short only when the frame holds nothing but running ones.
+test("the running list counts the children a frame of running children left out, and not those a frame that still holds a stopped child left out", async () => {
+  const user = userEvent.setup();
+  const running = [subagent("ChronicPerch"), subagent("DefiniteSparrow")];
+  const view = render(<Bar subagents={running} subagentsOmitted={3} />);
+  const bar = screen.getByTestId("agent-pinned-subagents");
+  await user.click(within(bar).getByRole("button", { name: "2 subagents running" }));
+  expect(bar).toHaveTextContent("3 more subagents left out");
+
+  view.rerender(
+    <Bar
+      subagents={[...running, subagent("Reviewer", { state: "completed" })]}
+      subagentsOmitted={3}
+    />
+  );
+  expect(screen.getByTestId("agent-pinned-subagents")).not.toHaveTextContent("left out");
+});
+
+test("one running child of a frame that left out others opens to its line and the count", async () => {
+  const user = userEvent.setup();
+  render(<Bar subagents={[subagent("ChronicPerch")]} subagentsOmitted={1} />);
+  const bar = screen.getByTestId("agent-pinned-subagents");
+  await user.click(within(bar).getByRole("button", { name: "1 subagent running" }));
+  expect(bar.querySelector('[data-subagent-id="ChronicPerch"]')).not.toBeNull();
+  expect(bar).toHaveTextContent("1 more subagent left out");
 });

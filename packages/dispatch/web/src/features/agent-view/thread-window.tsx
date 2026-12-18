@@ -17,11 +17,12 @@ import type { LivePlace } from "./live-views";
 
 /**
  * Whether the thread draws only the turns around the reader: once "Load earlier turns" has added
- * pages and the view holds more than one replay of turns. A session as it opens is never
- * windowed, so the browser's find reaches every turn of it.
+ * pages (`earlierPages`, which a line's own reads do not count) and the view holds more than one
+ * replay of turns. A session as it opens is never windowed, so the browser's find reaches every
+ * turn of it.
  */
-export function windowsThread(turns: number, historyPages: number): boolean {
-  return historyPages > 0 && turns > AGENT_STREAM_LIMITS.historyMessages;
+export function windowsThread(turns: number, earlierPages: number): boolean {
+  return earlierPages > 0 && turns > AGENT_STREAM_LIMITS.historyMessages;
 }
 
 /** The height a turn not yet drawn is held at until it is drawn and measured. */

@@ -193,25 +193,31 @@ const ANSI_TONES: Partial<Record<AnsiColor, string>> = {
   96: linkText,
 };
 
-/** A line's runs, each in its tone; a line with no escape is its own text. */
+/** A line's runs, each in its tone, keyed by where its text starts among the line's printed
+ *  characters; a line with no escape is its own text. */
 function AnsiLine({ line }: { line: string }): ReactNode {
   const segments = parseAnsi(line);
   const [only] = segments;
   if (only !== undefined && segments.length === 1) {
     if (only.color === undefined && !only.bold && !only.dim) return only.text;
   }
-  return segments.map((segment, index) => (
-    <span
-      className={[
-        segment.color === undefined ? "" : (ANSI_TONES[segment.color] ?? ""),
-        segment.bold ? "font-semibold" : "",
-        segment.dim ? "opacity-60" : "",
-      ].join(" ")}
-      key={index}
-    >
-      {segment.text}
-    </span>
-  ));
+  let printed = 0;
+  return segments.map((segment) => {
+    const start = printed;
+    printed += segment.text.length;
+    return (
+      <span
+        className={[
+          segment.color === undefined ? "" : (ANSI_TONES[segment.color] ?? ""),
+          segment.bold ? "font-semibold" : "",
+          segment.dim ? "opacity-60" : "",
+        ].join(" ")}
+        key={start}
+      >
+        {segment.text}
+      </span>
+    );
+  });
 }
 
 /** The lines a block shows before its fold. */
@@ -266,6 +272,7 @@ export function TerminalBlock({
         <pre className="px-3 pt-2 break-words whitespace-pre-wrap" id={outputId}>
           <code>
             {shown.map((line, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a line of output has no id but its number, and lines repeat one another's text.
               <Fragment key={index}>
                 {index === 0 ? null : "\n"}
                 <AnsiLine line={line} />
@@ -286,6 +293,7 @@ export function TerminalBlock({
         </div>
       ) : null}
       {notes.map((note, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a note is a sentence of the session's report with no id, in the report's fixed order.
         <p className="px-3 pt-2 break-words whitespace-pre-wrap" key={index}>
           {note}
         </p>

@@ -2,12 +2,15 @@
  *  Codex host publishes for a rollout that holds one entry of each kind it reads
  *  (`packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json`, which
  *  `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` holds the host to), and every
- *  row the page must draw is read off those frames rather than written out here.
+ *  row of the first case is read off those frames rather than written out here.
  *  `CODEX_BROWSER_HOST_FRAMES` names instead the evidence a run of that test wrote of what its
  *  host published (`CODEX_KIND_FRAME_EVIDENCE`), such as a merge base's host, and the row then
  *  hands the page those frames, still holding it to the committed file's rows (`hostFrames`).
- *  @stack real the row streams a session's frames to an open live view one at a time over the
- *  relay, then answers the view's replay with the same frames after a reload */
+ *  The second case writes what it expects here: a call with no title named by its tool, and a
+ *  turn tagged with a stored message under that message's author.
+ *  @stack real the first case streams a session's frames to an open live view one at a time over
+ *  the relay, then answers the view's replay with the same frames after a reload; the second
+ *  stores a message from another person and answers the view's replay with frames that name it */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -16,6 +19,8 @@ import {
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamPart,
+  type AgentStreamSubagent,
+  type AgentStreamSubagentState,
   type AgentStreamToolKind,
   type AgentStreamToolResult,
   type AgentStreamToolStatus,
@@ -24,7 +29,7 @@ import {
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
+import { createAgentMessage, publishAgentStreamFrame } from "./api";
 import { isLiveSocket } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { settledState, settledValue } from "./settled";
@@ -46,8 +51,9 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("ut
 const EVENT_ID_PREFIX = "e:";
 
 /** What a tool call's header says, word for word: what each kind of call is called (`KIND_WORDS`
- *  in `web/src/features/agent-view/parts/tool-parts.tsx`) and each status (`TOOL_STATUS_WORDS` in
- *  `parts/tool-fallback.tsx`), and what its raw arguments box says of none. */
+ *  in `web/src/features/agent-view/parts/tool-parts.tsx`), each status (`TOOL_STATUS_WORDS` in
+ *  `parts/tool-fallback.tsx`) and each state of a child the call started (`SUBAGENT_STATE_WORDS`
+ *  in `plan-subagents.ts`), and what its raw arguments box says of none. */
 const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
   edit: "Edit",
   execute: "Run",
@@ -65,6 +71,13 @@ const STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> = {
   in_progress: "in progress",
   incomplete: "incomplete",
   pending: "pending",
+};
+const SUBAGENT_WORDS: Readonly<Record<AgentStreamSubagentState, string>> = {
+  completed: "completed",
+  failed: "failed",
+  incomplete: "incomplete",
+  pending: "pending",
+  running: "running",
 };
 const NO_ARGUMENTS = "(no arguments)";
 
@@ -162,20 +175,56 @@ function drawsOwnView(call: ToolCallPart, result: AgentStreamToolResult | undefi
   }
 }
 
+/** What the header of a call that started subagents the view knows says in place of the call's
+ *  status: one child's state, or how many children stand in each state, those still at work
+ *  first. */
+function childWords(states: readonly AgentStreamSubagentState[]): string {
+  const [only] = states;
+  if (states.length === 1 && only !== undefined) return SUBAGENT_WORDS[only];
+  return (["running", "pending", "failed", "incomplete", "completed"] as const)
+    .flatMap((state) => {
+      const count = states.filter((each) => each === state).length;
+      return count === 0 ? [] : [`${count} ${SUBAGENT_WORDS[state]}`];
+    })
+    .join(" · ");
+}
+
+/** The states of the children of `call` that the session's newest `subagents` frame names:
+ *  those it starts, then those its result lists that another call started. */
+function childStates(
+  call: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  subagents: readonly AgentStreamSubagent[] | undefined
+): AgentStreamSubagentState[] {
+  if (subagents === undefined) return [];
+  const listed = new Set(result?.view?.kind === "subagent" ? result.view.children : []);
+  return [
+    ...subagents.filter((child) => child.toolCallId === call.toolCallId),
+    ...subagents.filter((child) => child.toolCallId !== call.toolCallId && listed.has(child.id)),
+  ].map((child) => child.state);
+}
+
 function toolCard(
   call: ToolCallPart,
   result: AgentStreamToolResult | undefined,
-  turnEnded: boolean
+  turnEnded: boolean,
+  subagents: readonly AgentStreamSubagent[] | undefined
 ): ToolCard {
-  const status = STATUS_WORDS[callStatus(call, result, turnEnded)];
+  const children = childStates(call, result, subagents);
+  const status =
+    children.length === 0
+      ? STATUS_WORDS[callStatus(call, result, turnEnded)]
+      : childWords(children);
   const ran = call.startedAt === undefined || result?.endedAt === undefined ? [] : [RUN_TIME];
   const output = result === undefined || result.output === "" ? null : result.output;
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
+    // What the call is, then its title, or its tool's name where its frame carries none; a call
+    // of no kind is named by its tool alone.
     header: collapse(
       [
         call.kind === undefined ? call.toolName : KIND_WORDS[call.kind],
-        call.title ?? "",
+        call.kind === undefined ? (call.title ?? "") : (call.title ?? call.toolName),
         status,
         ...ran,
       ].join(" ")
@@ -196,7 +245,8 @@ function toolCard(
 function expectedOf(
   message: AgentStreamMessage,
   results: ReadonlyMap<string, AgentStreamToolResult>,
-  turnEnded: boolean
+  turnEnded: boolean,
+  subagents: readonly AgentStreamSubagent[] | undefined
 ): Expected {
   if (message.role === "assistant") {
     const calls = message.parts.flatMap((part) => (part.type === "tool-call" ? [part] : []));
@@ -214,7 +264,9 @@ function expectedOf(
         kind: "agent-message-assistant",
         model: message.model ?? null,
         reasoning,
-        tools: calls.map((call) => toolCard(call, results.get(call.toolCallId), turnEnded)),
+        tools: calls.map((call) =>
+          toolCard(call, results.get(call.toolCallId), turnEnded, subagents)
+        ),
         words: collapse(texts(message.parts).join("\n")),
       },
     };
@@ -251,16 +303,18 @@ function expectedOf(
 }
 
 /** The rows the thread must hold once `frames` are in, in order: one per message, where its
- *  first frame put it and as its last frame says, each tool call with the result naming it. A
- *  person's turn after a message ends the turn that message is in, and the session's report that
- *  no turn runs ends every one. */
+ *  first frame put it and as its last frame says, each tool call with the result naming it and
+ *  the children the newest `subagents` frame names for it. A person's turn after a message ends
+ *  the turn that message is in, and the session's report that no turn runs ends every one. */
 function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
   const messages = new Map<string, AgentStreamMessage>();
   const results = new Map<string, AgentStreamToolResult>();
+  let subagents: readonly AgentStreamSubagent[] | undefined;
   let turnRuns = true;
   for (const frame of frames) {
     if (frame.kind === "message") messages.set(frame.message.id, frame.message);
     if (frame.kind === "tool-result") results.set(frame.result.toolCallId, frame.result);
+    if (frame.kind === "subagents") subagents = frame.subagents;
     if (frame.kind === "turn") turnRuns = frame.running;
   }
   const ordered = [...messages.values()];
@@ -271,7 +325,9 @@ function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
     const message = ordered[index];
     if (message?.role === "user" && !message.id.startsWith(EVENT_ID_PREFIX)) personAfter = true;
   }
-  return ordered.map((message, index) => expectedOf(message, results, ended[index] === true));
+  return ordered.map((message, index) =>
+    expectedOf(message, results, ended[index] === true, subagents)
+  );
 }
 
 /** The id of the row `frame` changes: its message, or the turn holding the call its result
@@ -734,6 +790,93 @@ test("a Codex session's live view shows each kind of its conversation under its 
     );
     for (const expected of all) await expectRow(view, expected, "after a reload");
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+/** The committed frame of `id`'s message, from the host's frames this file reads: its last. */
+function committedMessage(id: string): Extract<AgentStreamFrame, { kind: "message" }> {
+  const frame = [...FRAMES]
+    .reverse()
+    .find((each) => each.kind === "message" && each.message.id === id);
+  if (frame?.kind !== "message") throw new Error(`the committed frames hold no message ${id}`);
+  return frame;
+}
+
+/** The committed frame of the result of the call `toolCallId`: its last. */
+function committedResult(toolCallId: string): Extract<AgentStreamFrame, { kind: "tool-result" }> {
+  const frame = [...FRAMES]
+    .reverse()
+    .find((each) => each.kind === "tool-result" && each.result.toolCallId === toolCallId);
+  if (frame?.kind !== "tool-result") throw new Error(`no committed result of ${toolCallId}`);
+  return frame;
+}
+
+// What this row expects is written here, not read off the frames it hands the page: a call whose
+// frame carries no title, as an older publisher's does, is named by its tool after its kind's word,
+// and a turn the session took of a Dispatch message bob wrote stands under bob as its sender.
+// SLOW(>=2s): a message stored and delivered through the API, then a page load that reads the
+// stored thread and draws the replay.
+test("a Codex call with no title shows its tool's name, and a Codex turn tagged with a stored message shows that message's author", async ({
+  browser,
+}) => {
+  const codex: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/codex",
+    last_seen: Date.now() - 5_000,
+    machine_id: "codex-host",
+    roles: [],
+    session_id: "01a0e0c1-0000-7000-8000-00000000c0df",
+    title: "Codex",
+  };
+  await setLiveSessions([codex]);
+  const words = "Idle Dispatch words";
+  const stored = await createAgentMessage(
+    codex.session_id,
+    { body: words, delivery: "steer" },
+    { login: "bob" }
+  );
+  const asked = committedMessage("context-remaining");
+  const untitled: AgentStreamFrame = {
+    ...asked,
+    message: {
+      ...asked.message,
+      parts: asked.message.parts.map((part) => {
+        if (part.type !== "tool-call" || part.toolCallId !== "context-remaining-call") return part;
+        const { title: _title, ...older } = part;
+        return older;
+      }),
+    },
+  };
+  const tagged = committedMessage("idle-dispatch");
+  const frames: AgentStreamFrame[] = [
+    untitled,
+    committedResult("context-remaining-call"),
+    { ...tagged, message: { ...tagged.message, dispatchMessageId: stored.id } },
+  ];
+  await publishAgentStreamFrame(
+    codex.session_id,
+    { frames, session_id: codex.session_id, v: 1 },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${codex.session_id}/live`);
+    const view = frontLiveView(page);
+    const header = view
+      .locator('[data-tool-call-id="context-remaining-call"]')
+      .getByTestId("agent-tool-header");
+    await expect(header.locator(":scope > span").nth(0)).toHaveText("Tool");
+    await expect(header.locator(":scope > span").nth(1)).toHaveText("get_context_remaining");
+
+    const row = view.locator(`[data-message-id="dispatch:${stored.id}"]`);
+    await expect(row).toHaveAttribute("data-testid", "agent-message-other");
+    await expect(row.getByTestId("agent-event-source")).toContainText("bob");
+    await expect(row).toContainText(words);
+    await expect(view.getByText(words, { exact: true })).toHaveCount(1);
   } finally {
     await context.close();
   }

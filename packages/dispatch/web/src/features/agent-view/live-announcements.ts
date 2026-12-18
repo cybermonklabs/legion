@@ -1,13 +1,13 @@
-import type {
-  AgentStreamPlan,
-  AgentStreamSubagent,
-  AgentStreamSubagentState,
-  AgentStreamTurnFrame,
+import {
+  type AgentStreamPlan,
+  type AgentStreamSubagent,
+  type AgentStreamSubagentState,
+  type AgentStreamTurnFrame,
+  agentStreamSubagentEnded,
 } from "@legion/contracts";
 import { useEffect, useRef, useState } from "react";
 
-import { currentPlanEntry, planStaysPinned } from "./PinnedBar";
-import { subagentEnded } from "./parts/task-card";
+import { currentPlanEntry, planStaysPinned } from "./plan-subagents";
 
 /** What the view's live region watches: the pinned plan, the subagents, the turn and the calls
  *  of a question that waits for the person. A call's status is not among them: it is text in the
@@ -60,7 +60,7 @@ function announcements(before: Seen | undefined, watched: Watched, asked: Set<st
     for (const subagent of watched.subagents ?? []) {
       const was = before.states.get(subagent.id);
       const words = ENDED_WORDS[subagent.state];
-      if (words !== undefined && was !== undefined && !subagentEnded(was)) {
+      if (words !== undefined && was !== undefined && !agentStreamSubagentEnded(was)) {
         lines.push(`Subagent ${subagent.title} ${words}.`);
       }
     }

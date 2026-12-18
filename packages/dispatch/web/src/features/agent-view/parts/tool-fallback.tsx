@@ -3,11 +3,12 @@
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/tool-fallback.aui.tsx
  * Its root, trigger, content, arguments and result are kept; the approval and interrupt parts,
- * which no Dispatch session sends, are dropped. The trigger reads the call's kind, title, status
- * and times from the call's `AgentToolArtifact` rather than from the library's part status, its
- * status is words rather than an icon, it is as tall as the shared fold control, the result's
- * images draw under the body, the arguments sit behind a raw toggle, the icons are inline SVG
- * and the classes are Dispatch's theme tokens.
+ * which no Dispatch session sends, are dropped. The trigger reads the call's kind, status and
+ * times from the call's `AgentToolArtifact` rather than from the library's part status, and the
+ * states of the subagents the call started in place of its own status, its status is words rather
+ * than an icon, it is as tall as the shared fold control, the result's images draw under the body,
+ * the arguments sit behind a raw toggle, the icons are inline SVG and the classes are Dispatch's
+ * theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -34,7 +35,11 @@
  * SOFTWARE.
  */
 
-import type { AgentStreamToolKind, AgentStreamToolStatus } from "@legion/contracts";
+import type {
+  AgentStreamSubagent,
+  AgentStreamToolKind,
+  AgentStreamToolStatus,
+} from "@legion/contracts";
 import { type ReactNode, useId, useState } from "react";
 
 import { ChevronIcon, DisclosureToggle } from "../../../components/DisclosureToggle";
@@ -53,6 +58,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { AgentToolArtifact } from "../conversation";
+import { SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { formatDuration } from "./duration";
 import { AgentImages } from "./image";
 import { KindIcon } from "./kind-icon";
@@ -101,24 +107,43 @@ function ToolFallbackRoot({
   );
 }
 
+/** The order a call's subagents' states are counted in: those still at work first. */
+const CHILD_STATE_ORDER = ["running", "pending", "failed", "incomplete", "completed"] as const;
+
+/** How the subagents a call started stand, in words: one child's state, or how many stand in
+ *  each state. The call's own status says only that it handed the work on. */
+function childStates(subagents: readonly AgentStreamSubagent[]): string {
+  const [only] = subagents;
+  if (subagents.length === 1 && only !== undefined) return SUBAGENT_STATE_WORDS[only.state];
+  return CHILD_STATE_ORDER.flatMap((state) => {
+    const count = subagents.filter((subagent) => subagent.state === state).length;
+    return count === 0 ? [] : [`${count} ${SUBAGENT_STATE_WORDS[state]}`];
+  }).join(" · ");
+}
+
 /** The call's header and its fold: the kind's glyph, what the call is, its one-line title, its
- *  status in words and, once it ended, how long it ran. The status is plain text: a live region
- *  per call would read the whole thread aloud as it streams. */
+ *  status in words, or its subagents' states where it started any that the view knows, and, once
+ *  it ended, how long it ran. The status is plain text: a live region per call would read the
+ *  whole thread aloud as it streams. */
 function ToolFallbackTrigger({
   artifact,
   controls,
   label,
   onToggle,
   open,
+  title,
 }: {
   artifact: AgentToolArtifact;
   controls: string | undefined;
   label: string;
   onToggle: () => void;
   open: boolean;
+  title: string | undefined;
 }): ReactNode {
-  const { endedAt, startedAt, status, title } = artifact;
+  const { endedAt, startedAt, status, subagents } = artifact;
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
+  const childFailed = subagents?.some((subagent) => subagent.state === "failed") === true;
+  const failed = subagents === undefined ? status === "failed" : childFailed;
   return (
     <button
       aria-controls={controls}
@@ -135,8 +160,8 @@ function ToolFallbackTrigger({
       <TruncatedText className="min-w-0 flex-1" title={title}>
         {title}
       </TruncatedText>{" "}
-      <span className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}>
-        {TOOL_STATUS_WORDS[status]}
+      <span className={`shrink-0 ${failed ? dangerText : textMutedOnCanvas}`}>
+        {subagents === undefined ? TOOL_STATUS_WORDS[status] : childStates(subagents)}
       </span>
       {ran === undefined ? null : (
         <>
@@ -203,9 +228,10 @@ export function ToolFallbackResult({ output }: { output: string | undefined }): 
 
 /**
  * One call drawn as the generic tool view: its header, and, once the reader opens it, `body`
- * (what the tool answered, by default) and the raw toggle. `notice` stands under the header
- * whether the call is open or not; `after` stands under the whole call. A call whose `body` is
- * its point, as a to-do list is, opens by default; the reader's press wins once they make one.
+ * (what the tool answered, by default) and the raw toggle. `title` is the header's one line after
+ * `label`. `notice` stands under the header whether the call is open or not; `after` stands under
+ * the whole call. A call whose `body` is its point, as a to-do list is, opens by default; the
+ * reader's press wins once they make one.
  */
 export function ToolFallback({
   after,
@@ -215,6 +241,7 @@ export function ToolFallback({
   defaultOpen = false,
   label,
   notice,
+  title,
   toolCallId,
 }: {
   after?: ReactNode;
@@ -224,11 +251,13 @@ export function ToolFallback({
   defaultOpen?: boolean;
   label: string;
   notice?: ReactNode;
+  title: string | undefined;
   toolCallId: string;
 }): ReactNode {
   const [pressed, setPressed] = useState<boolean>();
   const contentId = useId();
   const open = pressed ?? defaultOpen;
+  const { images = [], imagesOmitted } = artifact;
   return (
     <ToolFallbackRoot kind={artifact.kind} status={artifact.status} toolCallId={toolCallId}>
       <ToolFallbackTrigger
@@ -237,12 +266,15 @@ export function ToolFallback({
         label={label}
         onToggle={() => setPressed(!open)}
         open={open}
+        title={title}
       />
       {notice}
       {open ? (
         <ToolFallbackContent id={contentId}>
           {body ?? <ToolFallbackResult output={artifact.output} />}
-          {artifact.images === undefined ? null : <AgentImages images={artifact.images} />}
+          {images.length === 0 && imagesOmitted === undefined ? null : (
+            <AgentImages images={images} omitted={imagesOmitted} />
+          )}
           <ToolFallbackArgs argsText={argsText} />
         </ToolFallbackContent>
       ) : null}

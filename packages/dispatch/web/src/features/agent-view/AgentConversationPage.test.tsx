@@ -1627,7 +1627,8 @@ test("a stored message read keeps the same user turn that the replay already dre
   const attributed = await thread.findByTestId("agent-message-other");
   expect(attributed).toBe(row);
   expect(attributed).toHaveAttribute("data-message-id", "dispatch:m1");
-  expect(within(attributed).getByText("alice")).toBeInTheDocument();
+  // The stored message's part draws its author as the sender line above its stored body.
+  expect(within(attributed).getByTestId("agent-event-source")).toHaveTextContent("alice");
   expect(thread.queryByTestId("agent-message-user")).toBeNull();
   expect(thread.getByText(body)).toBe(text);
 });
@@ -1787,7 +1788,12 @@ test("a shell command's report takes over the person's own message rather than d
   const own = within(thread).getAllByTestId("agent-message-user");
   expect(own).toHaveLength(1);
   expect(own[0].textContent).toContain("!cat missing.txt");
-  expect(own[0].textContent).toContain("The command ended with exit status 1.");
+  // The terminal block draws the `$` line and the exit badge from the session's report, never
+  // the report's own sentence for the exit status.
+  const terminal = within(own[0]).getByTestId("agent-terminal");
+  expect(terminal).toHaveTextContent("$ cat missing.txt");
+  expect(terminal).toHaveTextContent("exit 1");
+  expect(own[0].textContent).not.toContain("The command ended with exit status 1.");
   expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
   // Theirs, not the session's: the reply carrying the same report is not a turn of its own.
   expect(within(thread).queryAllByTestId("agent-dispatch-reply")).toHaveLength(0);
@@ -1907,7 +1913,7 @@ test("a stored shell command keeps its row through a live report and then the st
 test("a stored shell command report stays in its command row when replay arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
-  const ending = "The command ended with exit status 1.";
+  const ending = "exit 1";
   const followUp = "Try again from the project directory.";
   const differentOutput = "Output from a different shell report.";
   const report = message("report", SHELL_REPORT, {
@@ -1945,7 +1951,7 @@ test("a stored shell command report stays in its command row when replay arrives
   const reply = thread.getByTestId("agent-dispatch-reply");
   expect(row).toHaveAttribute("data-message-id", "dispatch:command");
   expect(fence).not.toBeNull();
-  expect(reply).toHaveTextContent("Reply via Dispatch");
+  expect(within(reply).getByTestId("agent-event-source").textContent).toBe("Reply via Dispatch");
   expect(reply).toHaveTextContent(followUp);
   expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 
@@ -2147,7 +2153,7 @@ test("a shell command replay without a matching stored report leaves other repli
 
   const thread = within(await screen.findByTestId("agent-thread"));
   const own = within(await thread.findByTestId("agent-message-user"));
-  await own.findByText("The command ended with exit status 1.");
+  await own.findByText("exit 1");
   expect(thread.getAllByTestId("agent-dispatch-reply").map((row) => row.textContent)).toEqual([
     expect.stringContaining(comment),
     expect.stringContaining(nestedResult),
@@ -2299,12 +2305,20 @@ test("a person's message that is a bracketed word with a picture shows once", as
   });
 
   const thread = await screen.findByTestId("agent-thread");
-  await within(thread).findByText("[image]");
-  expect(
-    within(thread)
-      .getAllByTestId("agent-message-user")
-      .map((node) => node.textContent)
-  ).toEqual(["[ack][image]"]);
+  // One row, at the take, drawing the stored message: the person's `[ack]` and the picture their
+  // body embeds, which the stream named `[image]`.
+  const [row] = await waitFor(() => {
+    const rows = within(thread).getAllByTestId("agent-message-user");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.querySelector("[data-dispatch-picture]")).not.toBeNull();
+    return rows;
+  });
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(row?.textContent).toContain("[ack]");
+  expect(row?.textContent).not.toContain("[image]");
+  expect(row?.querySelector("[data-dispatch-picture]")?.getAttribute("data-dispatch-picture")).toBe(
+    picture
+  );
 });
 
 /** A person's message that embeds a picture, as the session streams it back: the text the row
@@ -2363,9 +2377,20 @@ test("a person's message embedding a picture shows once, with or without the mar
   });
 
   const thread = await screen.findByTestId("agent-thread");
-  await waitFor(() => expect(within(thread).getAllByText("[image]")).toHaveLength(2));
-  // Two messages, two rows: each is the streamed one, which is the row carrying `[image]`.
-  expect(within(thread).getAllByTestId("agent-message-user")).toHaveLength(2);
+  // Two messages, two rows: each at its take, drawing the stored message with its picture in
+  // place of the stream's `[image]`.
+  const rows = await waitFor(() => {
+    const drawn = within(thread).getAllByTestId("agent-message-user");
+    expect(drawn.map((row) => row.querySelectorAll("[data-dispatch-picture]").length)).toEqual([
+      1, 1,
+    ]);
+    return drawn;
+  });
+  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
+    "dispatch:m1",
+    "dispatch:m2",
+  ]);
+  expect(within(thread).queryAllByText("[image]")).toHaveLength(0);
 });
 
 // Send is the terminal's Enter: the default wherever the session takes a steer. A session that

@@ -99,7 +99,12 @@ import {
   type AgentEventKind,
   type AgentToolArtifact,
 } from "./conversation";
-import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import {
+  DISPATCH_MESSAGE_PART,
+  type DispatchMessageData,
+  readDispatchMarks,
+  turnKey,
+} from "./dispatch-marks";
 import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { PinnedBar } from "./PinnedBar";
@@ -145,24 +150,6 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
-/** A module constant, as `EVENT_PARTS` is: a person's words, the output of their `!command` in
- *  the row that holds its line, and the images their message holds. */
-const PERSON_PARTS = {
-  data: { by_name: { [AGENT_IMAGES_PART]: ImagesPart, [SHELL_OUTPUT_PART]: ShellOutputPart } },
-  Text: MarkdownText,
-};
-
-/** A turn's own text, or the deleted line in its place once its author withdrew the Dispatch
- *  message behind it: what `PostBody` is for a surface that renders a body itself, for the three
- *  turns here whose text assistant-ui's own parts render. */
-function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
-  return deleted === null ? (
-    <MessagePrimitive.Parts components={PERSON_PARTS} />
-  ) : (
-    <DeletedBody deleted={deleted} />
-  );
-}
-
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
 
@@ -190,6 +177,10 @@ function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): Reac
   );
 }
 
+/** The sender line of a message delivered to the agent: a delivered event's card's, and that of
+ *  a message Dispatch holds (`StoredMessagePart`). */
+const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`;
+
 /** A message delivered to the agent, or a runtime notice (`AgentEventData`): its sender, and its
  *  body, which folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS`
  *  characters. A delivered message reads as a card, a notice as a muted line. */
@@ -204,7 +195,11 @@ function FoldedEvent({ data: { body, code, kind, source } }: { data: AgentEventD
     <>
       <ReferenceHostIs host="diff">
         <p
-          className={`mb-1 text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${delivered ? `font-semibold ${textSecondaryOnCanvas}` : "font-medium"}`}
+          className={
+            delivered
+              ? SENDER_LINE
+              : "mb-1 text-xs font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
+          }
           data-testid="agent-event-source"
         >
           <EventWords cut={false} markdown={source} />
@@ -288,11 +283,15 @@ const EVENT_PARTS = {
   data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: ImagesPart } },
 };
 
+/** The card a message delivered to the agent is drawn in: an Envoy card's event row, and a row
+ *  Dispatch's stored message draws under its sender, which keeps its own gap above. */
+const DELIVERED_CARD = `min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`;
+
 /** Each kind of event row's frame: a delivered message is a card, a notice a muted line, and a
  *  compaction's divider draws its own rule. */
 const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
   compaction: "mt-4 min-w-0",
-  delivered: `mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`,
+  delivered: `mt-4 ${DELIVERED_CARD}`,
   notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
 };
 
@@ -306,6 +305,71 @@ function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): R
     >
       <MessagePrimitive.Parts components={EVENT_PARTS} />
     </div>
+  );
+}
+
+/** The status a stored body draws with: Dispatch's copy of a message is whole. */
+const STORED = { type: "complete" } as const;
+
+/** A message Dispatch holds, drawn as it stored it (`DispatchMessageData`): the delivered event's
+ *  sender line, where the message has a sender to name, which is the session's own reply through
+ *  Dispatch or an author other than the viewer, with the marks its author's corrections left,
+ *  then the stored body as Markdown, or the deleted line in its place. The body keeps its place
+ *  whether a sender line stands above it or not, so a row keeps its drawn body as a read names
+ *  its author or stops naming it. */
+const StoredMessagePart: DataMessagePartComponent<DispatchMessageData> = ({
+  data: { body, deleted, edited, sender },
+}) => (
+  <>
+    {sender === undefined ? null : (
+      <p className={SENDER_LINE} data-testid="agent-event-source">
+        {"reply" in sender ? (
+          "Reply via Dispatch"
+        ) : (
+          <>
+            <AgentName actor={sender.actor} inline />
+            {sender.issue === undefined ? null : ` · ${sender.issue}`}
+          </>
+        )}
+        <EditedMark at={edited} deleted={deleted ?? null} />
+      </p>
+    )}
+    {deleted === undefined ? (
+      <MarkdownText status={STORED} text={body} type="text" />
+    ) : (
+      <DeletedBody deleted={deleted} />
+    )}
+  </>
+);
+
+/** A module constant, as `EVENT_PARTS` is: a person's words, or the stored message, the output of
+ *  their `!command` in the row that holds its line, and the images their message holds. */
+const PERSON_PARTS = {
+  data: {
+    by_name: {
+      [AGENT_IMAGES_PART]: ImagesPart,
+      [DISPATCH_MESSAGE_PART]: StoredMessagePart,
+      [SHELL_OUTPUT_PART]: ShellOutputPart,
+    },
+  },
+  Text: MarkdownText,
+};
+
+/** A row's parts, or the deleted line in their place once its author withdrew the Dispatch
+ *  message behind it: what `PostBody` is for a surface that renders a body itself. A row that
+ *  draws the stored message (`StoredMessagePart`) draws its deleted line there, under its
+ *  sender. */
+function CorrectedParts(): ReactNode {
+  const { deleted } = useCorrection();
+  const stored = useAuiState((state) =>
+    state.message.content.some(
+      (part) => part.type === "data" && part.name === DISPATCH_MESSAGE_PART
+    )
+  );
+  return stored || deleted === null ? (
+    <MessagePrimitive.Parts components={PERSON_PARTS} />
+  ) : (
+    <DeletedBody deleted={deleted} />
   );
 }
 
@@ -369,19 +433,11 @@ function UserMessage(): ReactNode {
 
 function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
-  // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
-  // never styled as the viewer's own. Both are text a person or an agent wrote (a broadcast, a
-  // targeted message, a reply), so both render as Markdown, as the session's own turns do.
-  // Two selectors, for the reason `AssistantMessage` gives: the `author` mark is a new object on
-  // every rebuild of the transcript (each streamed frame), but its `actor` is the stored message's
-  // own author, which keeps its identity across frames, and its `issue` is a string.
-  const actor = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.actor
+  // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
+  // event's card, under the sender line its stored part draws, never styled as the viewer's own.
+  const other = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).author !== undefined
   );
-  const issue = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
-  );
-  const { deleted, edited } = useCorrection();
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
@@ -389,18 +445,18 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
   const held = heldSendRowKey !== undefined;
-  const testId = actor === undefined ? "agent-message-user" : "agent-message-other";
+  const testId = other ? "agent-message-other" : "agent-message-user";
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
   const withdrawn =
     withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
-  // subtree, and change only the alignment, bubble style and byline.
+  // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
     <div
-      className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
-      data-agent-turn={actor === undefined ? "user" : undefined}
+      className={other ? "mt-4" : "mt-4 flex flex-col items-end gap-1"}
+      data-agent-turn={other ? undefined : "user"}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
       // A held row is not yet saved, whatever stored message it names (`browser-timings.ts`).
@@ -409,17 +465,14 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
       {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
+        className={
+          other
+            ? DELIVERED_CARD
+            : `max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`
+        }
       >
         {held ? <PendingSendLabel /> : null}
-        {actor === undefined ? null : (
-          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-            <AgentName actor={actor} inline />
-            {issue === undefined ? null : ` · ${issue}`}
-            <EditedMark at={edited} deleted={deleted} />
-          </p>
-        )}
-        <CorrectedParts deleted={deleted} />
+        <CorrectedParts />
         {withdrawn}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
@@ -445,20 +498,13 @@ function AssistantMessage(): ReactNode {
   // that calls a tool shows the call's own status in its header; this is the mark every other
   // turn has, including one that writes nothing but prose.
   const running = useAuiState((state) => state.message.status?.type === "running");
-  const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
   if (fromDispatch) {
     return (
-      <div
-        className={`mt-4 rounded-xl border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-dispatch-reply"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          Reply via Dispatch
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
+      <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply">
+        <div className={DELIVERED_CARD}>
+          <CorrectedParts />
+        </div>
       </div>
     );
   }
@@ -1063,6 +1109,7 @@ export function AgentThread({
   composer,
   contentIds,
   earlierIds,
+  earlierPages,
   earlierTurns,
   empty,
   firstScreenReady,
@@ -1086,6 +1133,7 @@ export function AgentThread({
   stop,
   storedPending,
   subagents,
+  subagentsOmitted,
   submittedAt,
   turn,
 }: {
@@ -1104,6 +1152,9 @@ export function AgentThread({
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
   earlierIds?: ReadonlySet<string> | undefined;
+  /** The pages "Load earlier turns" read: only once it has read one may the thread window its
+   *  turns (`windowsThread`). */
+  earlierPages?: number | undefined;
   earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** The empty transcript is real content only after the relay answers. */
@@ -1116,6 +1167,8 @@ export function AgentThread({
   /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
    *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
+  /** Every page read, a line's or the top control's, whose turns the follow hook keeps the
+   *  reader's place across. */
   historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
@@ -1149,6 +1202,8 @@ export function AgentThread({
   storedPending?: boolean;
   /** The subagents the session started, from its newest `subagents` frame. */
   subagents?: readonly AgentStreamSubagent[] | undefined;
+  /** The children that frame left out. */
+  subagentsOmitted?: number | undefined;
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
   submittedAt?: RefObject<Event | undefined>;
   /** The session's newest report of whether a turn runs. */
@@ -1247,20 +1302,16 @@ export function AgentThread({
     placeInView(shown, { block: "center" });
     setTarget(null);
   });
-  // The calls of a question waiting for the person, one string so the selector compares by value.
+  // The calls of a question waiting for the person (`AgentToolArtifact.question`), one string so
+  // the selector compares by value.
   const asking = useAuiState((state) => {
     const ids: string[] = [];
     for (const message of state.thread.messages) {
-      if (message.role !== "assistant" || message.status?.type === "running") continue;
+      if (message.role !== "assistant") continue;
       for (const part of message.content) {
         if (part.type !== "tool-call") continue;
         const artifact = part.artifact as AgentToolArtifact | undefined;
-        const question =
-          artifact?.kind === "question" ||
-          (artifact?.kind === undefined && part.toolName === "ask");
-        if (question && (artifact?.status === "pending" || artifact?.status === "in_progress")) {
-          ids.push(part.toolCallId);
-        }
+        if (artifact?.question?.waiting === true) ids.push(part.toolCallId);
       }
     }
     return ids.join("\n");
@@ -1272,7 +1323,7 @@ export function AgentThread({
     [sessionId]
   );
   const windowed = useAuiState((state) =>
-    windowsThread(state.thread.messages.length, historyPages ?? 0)
+    windowsThread(state.thread.messages.length, earlierPages ?? 0)
   );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
@@ -1475,6 +1526,7 @@ export function AgentThread({
             plan={plan}
             sessionId={sessionId}
             subagents={subagents}
+            subagentsOmitted={subagentsOmitted}
             transcriptOf={transcriptOf}
           />
         </ErrorBoundary>

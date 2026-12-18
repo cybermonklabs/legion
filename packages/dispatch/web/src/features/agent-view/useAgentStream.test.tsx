@@ -959,6 +959,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
             ? { disabled: true, kind: "waiting" }
             : { kind: "unavailable" },
         gaps: [],
+        earlierPages: 0,
         pages: 0,
       });
       expect(result.current.status).toBe("live");
@@ -1007,6 +1008,7 @@ test.each([undefined, true])(
       expect(result.current.history).toEqual({
         control: { disabled: true, kind: "waiting" },
         gaps: [],
+        earlierPages: 0,
         pages: 0,
       });
       expect(result.current.status).toBe("live");
@@ -1115,13 +1117,23 @@ test.each(["press first", "replay first"])(
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
         Array.from({ length: 40 }, (_, index) => `t${index + 1}`)
       );
-      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+      expect(result.current.history).toEqual({
+        control: undefined,
+        earlierPages: 1,
+        gaps: [],
+        pages: 1,
+      });
 
       liveFrame(socket, PLANNER, turn("t41", 41, 41));
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
         Array.from({ length: 41 }, (_, index) => `t${index + 1}`)
       );
-      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+      expect(result.current.history).toEqual({
+        control: undefined,
+        earlierPages: 1,
+        gaps: [],
+        pages: 1,
+      });
     } finally {
       read.mockRestore();
     }
@@ -1186,7 +1198,12 @@ test("a turn received before the missing first replay stays on the older side of
       "t5",
       "t6",
     ]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1409,6 +1426,7 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
     expect(result.current.history).toEqual({
       control: { kind: "unavailable" },
       gaps: [],
+      earlierPages: 0,
       pages: 0,
     });
 
@@ -1427,6 +1445,7 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
     expect(result.current.history).toEqual({
       control: { kind: "unavailable" },
       gaps: [{ beforeMessageId: "new start", kind: "unavailable" }],
+      earlierPages: 0,
       pages: 0,
     });
     expect(read.mock.calls.map((call) => call[1])).toEqual(["probe", "probe"]);
@@ -1504,7 +1523,12 @@ test("a failed native restore leaves a pageable gap before the first new live tu
     } satisfies Partial<AgentStreamReplay>;
     replay(second, PLANNER, failedRestore);
     replay(second, PLANNER, failedRestore);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
     expect(read).not.toHaveBeenCalled();
 
     const live = turn("t5", 5, 5);
@@ -1541,7 +1565,12 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       });
     });
     expect(read.mock.calls.map((call) => call[1])).toEqual(["tail", "restored tail", "before t6"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 2,
+    });
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
       "t1",
       "t2",
@@ -1640,7 +1669,12 @@ test("a same-session notice clears turns and results, cancels a pending page, an
     expect(read.mock.calls[0]?.[2].aborted).toBe(true);
     expect(result.current.conversation.messages).toEqual([]);
     expect(result.current.conversation.results).toEqual({});
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
 
     replay(socket, PLANNER, {
       conversation: notice,
@@ -1661,7 +1695,12 @@ test("a same-session notice clears turns and results, cancels a pending page, an
       "new history",
       "new tail",
     ]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 1,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1801,7 +1840,12 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
       "before r1",
     ]);
     expect(ids()).toEqual(["t1", "t2", "t3"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 5 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 5,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1865,7 +1909,12 @@ test("an expired top press resubscribes despite an inline gap and the replay res
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
       frames.map(({ message }) => message.id)
     );
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1928,7 +1977,12 @@ test("a relay ended frame stops the read and drops what the connection proved", 
     responder(socket, PLANNER, true);
     // The view opens during the tool batch, before U is published.
     replay(socket, PLANNER, { earlier: null, frames: [u10, a20, ...toolResults(1, 39)] });
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
 
     ended();
     resubscribed();
@@ -1960,7 +2014,12 @@ test("a relay ended frame stops the read and drops what the connection proved", 
       delivered.resolve(historyPage("before:a20", [a20, steered, ...toolResults(1, 21)]))
     );
     expect(ids()).toEqual(["u10", "a20", "U", "a100"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }

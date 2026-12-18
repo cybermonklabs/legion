@@ -81,6 +81,7 @@ function Harness({
   Pick<
     ThreadProps,
     | "announceAs"
+    | "earlierPages"
     | "earlierTurns"
     | "historyPages"
     | "initialPlace"
@@ -534,10 +535,14 @@ test("a call of each kind draws its element, under a header that says its status
       ])}
     />
   );
-  const ids = ["read", "edit", "search", "execute", "fetch", "other", "plan", "subagent"];
+  const ids = ["read", "edit", "search", "execute", "fetch", "other", "plan"];
   for (const id of [...ids, "question", "older"]) {
     expect(within(headerOf(id)).getByText("completed")).toBeTruthy();
   }
+  // The subagent call handed its work on: its header says how its child stands, never the call's
+  // own "completed" beside a child that still runs.
+  expect(within(headerOf("subagent")).getByText("running")).toBeTruthy();
+  expect(headerOf("subagent")).not.toHaveTextContent("completed");
   expect(headerOf("question")).toHaveTextContent("Question from the agent");
   expect(headerOf("older")).toHaveTextContent("lsp");
 
@@ -562,13 +567,137 @@ test("a call of each kind draws its element, under a header that says its status
   expect(terminal).toHaveTextContent("exit 0");
   const diff = within(callOf("edit")).getByTestId("agent-diff");
   expect(diff).toHaveTextContent("report.md");
-  expect(within(diff).getByText("Letters: 10")).toBeTruthy();
+  // The line's changed word is a run of its own (`CodeDiff`'s word marks), so the line is read
+  // whole.
+  expect(diff.querySelector('[data-kind="added"]')?.textContent).toBe("+added: Letters: 10");
   expect(within(callOf("question")).getByText("Which format?")).toBeTruthy();
   expect(
     within(callOf("question"))
       .getAllByRole("listitem")
       .map((item) => item.textContent)
   ).toEqual(["Markdown", "Plain text"]);
+});
+
+/** The header's two leading spans: what the call is, and its one line after that. */
+function headerWords(toolCallId: string): [string, string] {
+  const [name, title] = [...headerOf(toolCallId).querySelectorAll(":scope > span")];
+  return [name?.textContent ?? "", title?.textContent ?? ""];
+}
+
+// Every call is named in its header: a newer publisher sends a title for each, and an older one's
+// frame of a kind it sent no title for still shows its tool's name after the kind's word.
+test("a call's header names its kind, then its title, or its tool's name where its frame carries no title", () => {
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [
+          callPart("titled", { kind: "other", title: "Searching tools", toolName: "ToolSearch" }),
+          callPart("untitled", { kind: "other", toolName: "mcp__legion__envoy_subscribe" }),
+          callPart("child", { kind: "subagent", toolName: "wait_agent" }),
+          callPart("kindless", { toolName: "lsp" }),
+        ]),
+      ])}
+    />
+  );
+  expect(headerWords("titled")).toEqual(["Tool", "Searching tools"]);
+  expect(headerWords("untitled")).toEqual(["Tool", "mcp__legion__envoy_subscribe"]);
+  expect(headerWords("child")).toEqual(["Subagents", "wait_agent"]);
+  expect(headerWords("kindless")).toEqual(["lsp", ""]);
+});
+
+test("a subagent call's header counts its children by state, and marks one that failed", () => {
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Two children" })]),
+        resultFrame(2, "task", "Started 3"),
+        {
+          kind: "subagents",
+          seq: 3,
+          subagents: [
+            subagent("A", "task"),
+            subagent("B", "task", { state: "completed" }),
+            subagent("C", "task", { state: "failed" }),
+          ],
+          v: 1,
+        },
+      ])}
+    />
+  );
+  const header = headerOf("task");
+  expect(header).toHaveTextContent("1 running · 1 failed · 1 completed");
+  expect(callOf("task")).toHaveAttribute("data-status", "completed");
+});
+
+// Before any child of a subagent call is known, what it asked for draws as task cards in their
+// pending state, as the task-card element draws a task not yet started.
+test("a subagent call's requested tasks are pending task cards until a child is known, with the tasks left out counted", async () => {
+  const user = userEvent.setup();
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [
+          callPart("task", {
+            kind: "subagent",
+            view: {
+              kind: "subagent",
+              omitted: 2,
+              tasks: [{ agent: "explore", title: "Read the logs" }, { title: "Count the files" }],
+            },
+          }),
+        ]),
+      ])}
+    />
+  );
+  await user.click(headerOf("task"));
+  const cards = within(callOf("task")).getAllByTestId("agent-task-card");
+  expect(cards.map((card) => card.getAttribute("data-state"))).toEqual(["pending", "pending"]);
+  expect(cards.map((card) => card.hasAttribute("data-subagent-id"))).toEqual([false, false]);
+  expect(cards[0]).toHaveTextContent("Read the logs");
+  expect(cards[0]).toHaveTextContent("explore");
+  expect(callOf("task")).toHaveTextContent("2 more tasks left out");
+});
+
+test("a capped list says how many it left out: a form's questions and choices, a call's children and a result's images", async () => {
+  const user = userEvent.setup();
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [
+          callPart("question", {
+            kind: "question",
+            view: {
+              kind: "question",
+              more: [{ choices: ["Yes", "No"], question: "Keep the old proofs?" }],
+              omitted: 1,
+              question: { choices: ["Markdown"], omitted: 49, question: "Which format?" },
+            },
+          }),
+          callPart("task", { kind: "subagent" }),
+          callPart("shot", { kind: "other" }),
+        ]),
+        resultFrame(2, "question", "Answered"),
+        resultFrame(3, "task", "Started", {
+          view: { children: ["Child", "Gone"], kind: "subagent", omitted: 1 },
+        }),
+        resultFrame(4, "shot", "Saved", {
+          // Of no image type, so it is drawn as its type and size and never read.
+          images: [{ bytes: 10, cursor: "img-1", mimeType: "text/plain" }],
+          imagesOmitted: 4,
+        }),
+        { kind: "subagents", seq: 5, subagents: [subagent("Child", "task")], v: 1 },
+      ])}
+    />
+  );
+  expect(callOf("task")).toHaveTextContent("2 more subagents left out");
+  await user.click(headerOf("question"));
+  await user.click(headerOf("shot"));
+  const question = callOf("question");
+  expect(question).toHaveTextContent("Which format?");
+  expect(question).toHaveTextContent("49 more choices left out");
+  expect(question).toHaveTextContent("Keep the old proofs?");
+  expect(question).toHaveTextContent("1 more question left out");
+  expect(callOf("shot")).toHaveTextContent("4 more images left out");
 });
 
 test.each([
@@ -1360,11 +1489,16 @@ test("a thread is drawn whole as it opens and at one replay of turns after a pag
     const view = render(<Harness messages={opening} />);
     await waitFor(() => expect(drawnTurns().drawn).toHaveLength(201));
 
-    view.rerender(<Harness historyPages={1} messages={threadOf(turns(200))} />);
+    view.rerender(<Harness earlierPages={1} historyPages={1} messages={threadOf(turns(200))} />);
     await waitFor(() => expect(drawnTurns().all).toHaveLength(200));
     expect(drawnTurns().drawn).toHaveLength(200);
 
-    view.rerender(<Harness historyPages={1} messages={opening} />);
+    // A line's own reads add pages but no press of "Load earlier turns": the thread stays whole.
+    view.rerender(<Harness earlierPages={0} historyPages={3} messages={opening} />);
+    await waitFor(() => expect(drawnTurns().all).toHaveLength(201));
+    expect(drawnTurns().drawn).toHaveLength(201);
+
+    view.rerender(<Harness earlierPages={1} historyPages={4} messages={opening} />);
     await waitFor(() => expect(drawnTurns().drawn.length).toBeLessThan(201));
     const { all, drawn } = drawnTurns();
     expect(all).toEqual(opening.map((message) => message.id));
@@ -1386,6 +1520,7 @@ test("a windowed thread keeps the reader's turn drawn and where the reader had i
   try {
     const view = render(
       <Harness
+        earlierPages={1}
         historyPages={1}
         initialPlace={place}
         messages={threadOf(turns(250, 50))}
@@ -1398,6 +1533,7 @@ test("a windowed thread keeps the reader's turn drawn and where the reader had i
 
     view.rerender(
       <Harness
+        earlierPages={2}
         historyPages={2}
         initialPlace={place}
         messages={threadOf(turns(300))}
@@ -1439,6 +1575,7 @@ test("the first render of a windowed thread draws the turn the reader is on, nev
   try {
     render(
       <Harness
+        earlierPages={1}
         historyPages={1}
         initialPlace={{ id: "t150", top: 0 }}
         messages={threadOf(turns(250, 50))}

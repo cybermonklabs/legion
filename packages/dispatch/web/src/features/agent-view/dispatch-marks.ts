@@ -48,6 +48,22 @@ export function dispatchMetadata(marks: DispatchMarks): { custom: Record<string,
   return { custom: { ...marks } };
 }
 
+/** The name of the data part a message Dispatch holds becomes in the row that draws it
+ *  (`DispatchMessageData`), and the words of a turn tagged with a Dispatch message before a read
+ *  says whose they are, so the row keeps its drawn body when that read comes or goes. */
+export const DISPATCH_MESSAGE_PART = "dispatch-message";
+
+/** A stored message as its row draws it: its stored body, under a sender line that names the
+ *  session's own reply through Dispatch (`reply`) or an author other than the viewer, with the
+ *  marks its author's corrections left on it. A turn no read has named yet carries its own words
+ *  and no sender. */
+export interface DispatchMessageData {
+  readonly body: string;
+  readonly sender?: { readonly reply: true } | DispatchAuthor;
+  readonly deleted?: PostDeletion;
+  readonly edited?: string;
+}
+
 const AUTHOR_KINDS: Record<Actor["kind"], true> = { session: true, system: true, user: true };
 
 /** The `author` mark, when it has the shape `dispatchMetadata` wrote. It is returned as the

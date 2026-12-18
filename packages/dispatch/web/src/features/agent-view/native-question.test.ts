@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { callQuestion, readNativeQuestion } from "./native-question";
+import { callQuestions, readNativeQuestion } from "./native-question";
 
 // What Oh My Pi's terminal draws for an `ask` form is what the live view must show: its parser
 // (packages/tui/src/html-form/parse.ts at the `.omp-pin` tag) skips only some elements by tag
@@ -42,33 +42,31 @@ describe("readNativeQuestion shows the words the terminal draws", () => {
   });
 });
 
-// A call's question comes from its `question` view; only an older Oh My Pi plugin's `ask`, which
-// sends no kind, is read from its arguments, and no other call's arguments are read at all.
-describe("callQuestion", () => {
+// A call's form comes from its `question` view, every question of it in order; only an older Oh My
+// Pi plugin's `ask` (`byName`, which `toThreadMessages` sets) is read from its arguments, and no
+// other call's arguments are read at all.
+describe("callQuestions", () => {
   const form = args(`<form><p>Two lemma orders remain.</p>${fields}</form>`);
 
-  test("a question call's view is its question", () => {
+  test("a question call's view is its form: its first question, the later ones and the count left out", () => {
     const question = { choices: ["Size first", "Depth first"], question: "Which order?" };
+    const later = { choices: ["Yes", "No"], omitted: 3, question: "Keep the old proofs?" };
     expect(
-      callQuestion({
+      callQuestions({
         argsText: form,
-        artifact: { kind: "question", view: { kind: "question", question } },
-        toolName: "ask",
+        byName: false,
+        view: { kind: "question", more: [later], omitted: 2, question },
       })
-    ).toEqual(question);
+    ).toEqual({ omitted: 2, questions: [question, later] });
   });
 
   test("an older plugin's ask call is read from its form, choices among its words", () => {
-    expect(callQuestion({ argsText: form, artifact: {}, toolName: "ask" })).toEqual({
-      choices: [],
-      question: drawn.join("\n"),
+    expect(callQuestions({ argsText: form, byName: true, view: undefined })).toEqual({
+      questions: [{ choices: [], question: drawn.join("\n") }],
     });
   });
 
-  test("a kinded call with no question view, and a call of another name, have none", () => {
-    expect(callQuestion({ argsText: form, artifact: { kind: "other" }, toolName: "ask" })).toBe(
-      undefined
-    );
-    expect(callQuestion({ argsText: form, artifact: {}, toolName: "read" })).toBe(undefined);
+  test("a call with no question view that is no older ask has none", () => {
+    expect(callQuestions({ argsText: form, byName: false, view: undefined })).toBe(undefined);
   });
 });
