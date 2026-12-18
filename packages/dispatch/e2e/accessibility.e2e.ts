@@ -12,7 +12,7 @@
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
-import { expectNoSeedWrites, seedOncePerBlock, watchSeedWrites } from "./block-seed";
+import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
 import { expectTimeout } from "./expect-timeout";
 import {
   listedRequests,
@@ -25,7 +25,6 @@ import {
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
-import { isSeededReadMark } from "./visual-guard";
 
 /** WCAG 2.0 and 2.1, levels A and AA: the tags the plan names, and the ones a reviewer of this
  *  dashboard is held to. Axe's best-practice rules are not in it, since a best practice is not a
@@ -45,13 +44,13 @@ type Impact = "critical" | "serious" | "moderate" | "minor";
  *  both: an entry whose route this process scanned, and which nothing matched, is stale, and a
  *  stale entry would hide the regression it once accepted.
  *
- *  The check is a hook and not a final row because no row can see the run. The rows are one block
- *  seeded once (below), which the shard job places as one group (e2e/shard-split.ts) and one
- *  worker runs in order, but a row that fails ends that worker and the rows after it run in a new
- *  one: a final row would sit in one process and judge entries whose routes another process ran.
- *  `afterAll` runs once in each worker, after the rows that worker ran, which is exactly the set
- *  it can judge - and judging only the routes this process scanned is what keeps a worker that
- *  ran none of an entry's route from failing for it. */
+ *  The check is a hook and not a final row because no row can see the run. Most rows are in four
+ *  blocks seeded once (below), each of which the shard job places as one group
+ *  (e2e/shard-split.ts) and one worker runs in order, but a row that fails ends that worker and
+ *  the rows after it run in a new one: a final row would sit in one process and judge entries
+ *  whose routes another process ran. `afterAll` runs once in each worker, after the rows that
+ *  worker ran, which is exactly the set it can judge - and judging only the routes this process
+ *  scanned is what keeps a worker that ran none of an entry's route from failing for it. */
 const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
@@ -88,12 +87,7 @@ function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): 
     // The seed's waits give up at the bound the rows' own assertions use.
     const seed = corpus?.() ?? (await seedReviewRoutes({ boundMs: expectTimeout }));
     await withAlice(browser, async (page) => {
-      const writes =
-        corpus === undefined
-          ? []
-          : watchSeedWrites(page, (method, path, body) =>
-              isSeededReadMark(method, path, body, seed.readMarks)
-            );
+      const writes = corpus === undefined ? undefined : await guardBlockSeed(page, seed.readMarks);
       await page.goto(route.path(seed));
       // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
       // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
@@ -174,25 +168,41 @@ function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): 
       // After both scans, so an entry is judged stale only against a route this process really
       // read, and a row that failed before it scanned leaves nothing behind to judge.
       scannedHere.add(route.name);
+      // Before the findings, so a row whose page wrote names the write rather than what its
+      // stopped write left on the page.
+      if (writes !== undefined) expectSeedKept(writes);
       expect(
         failures,
         "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
       ).toEqual([]);
-      expectNoSeedWrites(writes);
     });
   });
 }
 
-// Every other row reads one review corpus, seeded once for the block (`seedOncePerBlock`): the
-// seed writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and a row
-// whose page writes anything else fails, by name (`expectNoSeedWrites`), so no row scans another
-// row's write.
-test.describe(() => {
-  const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
-  for (const route of scannedRoutes) {
-    if (WRITING_ROUTES[route.name] !== true) scanRow(route, corpus);
-  }
-});
+/** How many blocks the rows that only read the corpus are dealt into: one for each of the four
+ *  workers a target of the shard lane runs (packages/dispatch/browser-groups.bzl). A block runs
+ *  in one worker, in order, so one block held the file's whole scan on one worker while the other
+ *  three started the target's next files, and those files' rows ran beside it. Dealt in order into
+ *  four blocks of at most a quarter each, the rows fill the four workers at once, as before the
+ *  blocks, when Playwright packed the rows of this file (which has an `afterAll`) into groups of
+ *  that size itself (`createTestGroups`, Playwright 1.64.1's lib/runner/index.js:2443-2450).
+ *  Each block seeds once. */
+const BLOCKS = 4;
+
+// Every other row reads one review corpus, seeded once for its block (`seedOncePerBlock`): the
+// seed writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and the
+// guard stops any other write a row's page sends, over HTTP or a socket, and fails that row by
+// name (`guardBlockSeed`, `expectSeedKept`), so no row scans another row's write.
+const readingRoutes = scannedRoutes.filter((route) => WRITING_ROUTES[route.name] !== true);
+const perBlock = Math.ceil(readingRoutes.length / BLOCKS);
+for (let block = 0; block < BLOCKS; block += 1) {
+  test.describe(() => {
+    const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
+    for (const route of readingRoutes.slice(block * perBlock, (block + 1) * perBlock)) {
+      scanRow(route, corpus);
+    }
+  });
+}
 for (const route of scannedRoutes) {
   if (WRITING_ROUTES[route.name] === true) scanRow(route, undefined);
 }

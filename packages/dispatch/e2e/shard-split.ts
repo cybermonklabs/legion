@@ -30,7 +30,7 @@
  * the legs too, it runs them in no fixed order, each such hook runs once in every worker that runs
  * a row under it, and each leg packs the rows it keeps into its own groups again.
  * e2e/accessibility.e2e.ts, whose `test.afterAll` judges the rows its own worker ran, is one file
- * of the shard lane in that shape for its rows outside the block `seedOncePerBlock` makes (the
+ * of the shard lane in that shape for its rows outside the blocks `seedOncePerBlock` makes (each
  * block runs in `default` mode, so it is one group); the files that read which main this run's
  * server is in a file-level `beforeAll` (e2e/ask-body-today.e2e.ts, and each file that calls
  * `mainOfThisRun` of e2e/dashboard-support.ts) are others, and each of those hooks too runs once

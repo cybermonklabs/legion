@@ -13,9 +13,10 @@
  *  every shape the reporter keeps together, and its test holds `groupOf`'s rules to them. The
  *  units key each row as the reporter does (`rowOf`, which `preprocess` places every row as) and
  *  the listing by its titles, so a second fixture config holds the two keys against each other
- *  in shapes where they could differ: a `describe` with no title (e2e/accessibility.e2e.ts's
- *  block is one), one inside it, and a title that holds a newline. Its reporter writes each row
- *  as `rowOf` builds it, so the keys held there are the ones `preprocess` places by.
+ *  in shapes where they could differ: a `describe` with no title (each of
+ *  e2e/accessibility.e2e.ts's blocks is one), one inside it, and a title that holds a newline. Its
+ *  reporter writes each row as `rowOf` builds it, so the keys held there are the ones `preprocess`
+ *  places by.
  *
  *  The listings of a selection run one after the other, and the two selections side by side, so
  *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to

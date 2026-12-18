@@ -18,11 +18,15 @@
  *    database the seed wrote, never a page.
  *
  *  A row that writes to the seed changes what every later row of the block reads, so a block
- *  holds only rows that write nothing to it, and each of its rows holds that it wrote nothing
- *  (`watchSeedWrites`, `expectNoSeedWrites`); a row that writes keeps a seed of its own, outside
+ *  holds only rows that write nothing to it. Each of its rows guards its page with the guard on a
+ *  shared corpus (`guardBlockSeed`; `guardCorpus`, e2e/corpus-guard.ts), which stops each write
+ *  the page sends over HTTP, a document socket or the live socket before it reaches the seed, and
+ *  fails on any it stopped (`expectSeedKept`). A row that writes keeps a seed of its own, outside
  *  any such block. */
 
+import { type CorpusWrites, guardCorpus } from "./corpus-guard";
 import { resetDatabase } from "./reset";
+import type { SeededReadMarks } from "./review-routes";
 import { expect, type Page, test } from "./test";
 
 /** Seeds once for the rows of the `describe` it is called in, and answers a reader of the seed's
@@ -49,39 +53,22 @@ export function seedOncePerBlock<T>(seed: () => Promise<T>): () => T {
   };
 }
 
-/** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
-const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
-
-/** A write the seed already holds, which a page may send again because sending it moves nothing:
- *  a read mark the seed wrote, for one. */
-export type RepeatedWrite = (method: string, path: string, body: unknown) => boolean;
-
-/** Records each write `page` sends to the API or the sign-in routes beside it from now on, but
- *  those `repeats` names. Call it before the page's first load; `expectNoSeedWrites` fails the
- *  row on any it recorded. */
-export function watchSeedWrites(page: Page, repeats: RepeatedWrite = () => false): string[] {
-  const writes: string[] = [];
-  page.on("request", (request) => {
-    if (WRITE_METHODS[request.method()] !== true) return;
-    const path = new URL(request.url()).pathname;
-    if (!path.startsWith("/api/") && !path.startsWith("/auth/")) return;
-    let body: unknown;
-    try {
-      body = request.postDataJSON();
-    } catch {
-      body = undefined;
-    }
-    if (repeats(request.method(), path, body)) return;
-    writes.push(`${request.method()} ${path}`);
-  });
-  return writes;
+/** Installs the guard on a shared corpus on `page`, before its first load, for a row of a block
+ *  seeded once: each write the page sends is stopped and recorded but a read mark exactly as
+ *  `seeded` holds it, and every live view the page subscribes passes, as it does for any reader of
+ *  the seed (the visual rows' guard passes only the views of its shot list instead). */
+export function guardBlockSeed(page: Page, seeded: SeededReadMarks): Promise<CorpusWrites> {
+  return guardCorpus(page, seeded, () => true);
 }
 
-/** Fails unless the row's page sent no write `watchSeedWrites` recorded: a row of a block seeded
- *  once writes nothing the block's later rows read. */
-export function expectNoSeedWrites(writes: readonly string[]): void {
+/** Fails unless the guard stopped no write of the row's page: a row of a block seeded once writes
+ *  nothing the block's later rows read. */
+export function expectSeedKept(writes: CorpusWrites): void {
   expect(
-    writes,
-    "the writes this row's page sent to the seed every row of its block reads (e2e/block-seed.ts)"
+    writes.stopped,
+    "the writes this row's page sent to the seed every row of its block reads, which the guard " +
+      "stopped (guardBlockSeed, e2e/block-seed.ts): a page of such a block must draw without " +
+      "writing, and a read mark it writes as it draws belongs in the seed (isSeededReadMark, " +
+      "e2e/corpus-guard.ts)"
   ).toEqual([]);
 }

@@ -164,9 +164,11 @@ rows read one issue whose seed takes about a minute: they are one serial group t
 `freshDatabase` with no reset, and the group's `beforeAll` resets the database once and then
 seeds, before the first row. A `describe` block whose rows only read one seed calls
 `seedOncePerBlock` (`e2e/block-seed.ts`), which does the same in `default` mode, so a failed row
-skips none after it, and each of its rows fails on a write its page sends to that seed
-(`expectNoSeedWrites`); `e2e/accessibility.e2e.ts`'s rows are one such block. Each row of either
-kind opens a browser context of its own.
+skips none after it. Each of its rows guards its page (`guardBlockSeed`, on the shared-corpus
+guard of `e2e/corpus-guard.ts` that the visual rows use too): a write the page sends over HTTP,
+a document socket or the live socket is stopped before it reaches the seed, and fails the row.
+`e2e/accessibility.e2e.ts` deals its reading rows into four such blocks, one for each worker of
+its target. Each row of either kind opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 

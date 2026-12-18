@@ -38,8 +38,8 @@ export interface ReviewSeed {
   readonly deliveryQuery: string;
   /** The `?at=` value the Pipeline page pins its seven days to. */
   readonly pipelineAt: string;
-  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the visual
-   *  rows' guard lets a page write again only exactly as they stand (`e2e/visual-guard.ts`). */
+  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
+   *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
 }
 
@@ -948,7 +948,7 @@ export function listedRequests(page: Page): ServerAnsweredRequests {
 }
 
 /** `listedRequests`, for a row whose page sends no write the seed does not already hold: the
- *  accessibility rows, which read a corpus seeded once for their file, repeat only the read marks
+ *  accessibility rows, which read a corpus seeded once for their block, repeat only the read marks
  *  that seed wrote (`markWhatTheShotPagesRead`) and fail on any other write
  *  (e2e/accessibility.e2e.ts). A repeated mark moves no number, so the number such a page draws
  *  is final once each read it is drawn from has answered and been drawn, with no quiet window. */
