@@ -1,3 +1,5 @@
+/** @stack real each mark is the server's record of an edit or a delete, written through the API and
+ *  then read back on four pages */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -11,10 +13,9 @@ import {
   editMessage,
   getCommentHistory,
   getMessageHistory,
-  search,
 } from "./api";
 import { marginCard, openSpec } from "./editor";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { answerEntries, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import {
   holdReadMarks,
   replyRowId,
@@ -22,6 +23,8 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -40,8 +43,8 @@ import { asUser } from "./users";
  * read one comment are read by one row. That row also reads the two posts' rows on the
  * References list of a second issue's Artifacts tab, from a message of that issue that links to
  * both. Two more hold a page open while the post's author edits it and then deletes it through
- * the API - the Inbox's thread rows and the answers page - and read the marks without a reload:
- * the event each correction appends makes the page read its list again
+ * the API - the Inbox's thread rows and Done's record of an answered ask - and read the marks
+ * without a reload: the event each correction appends makes the page read its list again
  * (`web/src/api/event-refresh.ts`). The last holds the search palette open over a
  * comment's hit while its author deletes it. Every other surface that prints a body is covered
  * by a test of its component in `web/src`, which CI runs.
@@ -52,8 +55,9 @@ import { asUser } from "./users";
  * its 150 (`e2e/__tests__/pull-request-lane.test.ts`), and the stubbed layer cannot take these
  * rows, because each writes to the server — a `PATCH` of a message, a `DELETE` of a comment —
  * and then reads the page that write produced, which is the shape a recording answers with the
- * state it recorded before the write (`AGENTS.md`, "The stubbed layer"). The spec is run on the
- * pull request itself by the role driving the issue, which is what `chk-pages` asks for.
+ * state it recorded before the write (`packages/dispatch/e2e/stub/README.md`,
+ * "The stubbed layer"). The spec is run on the pull request itself by the role driving the issue,
+ * which is what `chk-pages` asks for.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host
  * or project.
@@ -140,18 +144,18 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(replies.getByText("I will read the replay window.")).toBeVisible();
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
 
-    // A link to a corrected post prints it as the post's own turn does: the deleted comment's
-    // link says it is deleted, where its emptied body's headline drew a link with no text and no
-    // size, and the edited message's carries ` · edited` after its words.
+    // A link to a corrected post prints it as the post's own turn does, after its citation: the
+    // deleted comment's link says it is deleted, where its emptied body's headline drew a link
+    // with no text and no size, and the edited message's carries ` · edited` after its citation.
     const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`
     );
-    await expect(deletedLink).toHaveText("Deleted by alice");
+    await expect(deletedLink).toHaveText(`${issue.key} · comment by alice · Deleted by alice`);
     await expect(deletedLink).toBeVisible();
     await expect(
       citingTurn.locator(`a[data-dispatch-ref="dispatch://${issue.key}/message/${message.id}"]`)
-    ).toHaveText("Corrected: the export runs at 02:00 UTC. · edited");
+    ).toHaveText(`${issue.key} · message by ${planner.title} · edited`);
 
     // The margin card draws the comment row's own body, so this row holds two layers at once:
     // the delete clears that body on the server, and the card draws the deleted line in place
@@ -280,15 +284,13 @@ test("an open Inbox marks a thread's root edited and then deleted without a relo
   }
 });
 
-// The answers page left open while its reader edits and then deletes a reply they wrote on an ask
-// reads its rows again on each correction's event: the row marks the reply edited, then says it
-// is deleted and prints none of it, with no reload.
+// Done left open on an ask whose reader edits and then deletes a reply they wrote on it reads its
+// answers again on each correction's event: the reply's entry in the ask's record marks the reply
+// edited, then says it is deleted and prints none of it, with no reload.
 // SLOW(>=2s): an ask and a reply written, then edited and deleted through the API on top of the
 // sign-in, and each correction waited for on the open page through the live feed, which starts a
 // read's refetches at least a second apart (`MIN_REFETCH_INTERVAL_MS`).
-test("an open answers page marks a reply edited and then deleted without a reload", async ({
-  browser,
-}) => {
+test("an open Done marks a reply edited and then deleted without a reload", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Build question" });
   const ask = await createAsk(
@@ -301,8 +303,8 @@ test("an open answers page marks a reply edited and then deleted without a reloa
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto("/answers");
-    const row = page.locator(`[data-answer-row="${ask.id}"]`);
+    await openAnswered(page, ask.id);
+    const row = answerEntries(page, ask.id, "reply");
     await expect(row).toContainText("Replied: Does nightly count?");
 
     await editComment(reply.id, { body: "Does the nightly build count?" });
@@ -364,9 +366,8 @@ test("an open search palette prints none of a comment its author deletes", async
   const comment = await createComment(issue.key, {
     body: "The zarquonpalette window closes at noon.",
   });
-  await expect
-    .poll(async () => JSON.stringify(await search("zarquonpalette")), { timeout: 60_000 })
-    .toContain(comment.id);
+  // The palette finds the comment by its word, so it is searchable before the palette searches.
+  await searchable("zarquonpalette", "comment", comment.id);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -374,7 +375,7 @@ test("an open search palette prints none of a comment its author deletes", async
     await page.goto("/");
     await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
     await page.locator("body").focus();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const box = page.getByRole("combobox", { name: "Search" });
     const dialog = page.getByRole("dialog", { name: "Search" });
     await expect(box).toBeFocused();
@@ -394,7 +395,7 @@ test("an open search palette prints none of a comment its author deletes", async
     await expect(dialog).not.toContainText("window closes at noon", { timeout: 15_000 });
 
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(box).toBeFocused();
     await box.fill("zarquonpalette");
     // The reopened palette has answered before the absence is read: its "No results" line is

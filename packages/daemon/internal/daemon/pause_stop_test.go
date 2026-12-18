@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -86,6 +87,15 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 	return c
 }
 
+// standAt moves the rig's issue to at, as the workflow's moves leave it there (putOutboxIssue):
+// its task at the place of at, with the runs of its places before and the open run there.
+func (r *pauseRig) standAt(at phase.Phase) {
+	r.t.Helper()
+	issue := podIssueRecord()
+	issue.Phase = at
+	putOutboxIssue(r.t, r.pool, record.NewStore(), issue)
+}
+
 // pauseLegion pauses LEGION through the store's own transaction with the pause service's stop
 // rows, as the service's Pause does, sets the service's flag from it as the outbox's sweep does
 // (pause.Service.Refresh), and answers the pause.
@@ -149,8 +159,14 @@ type pauseStopRecord struct {
 // stops is every stop row pause holds of role's claim, oldest first.
 func (r *pauseRig) stops(pause int64, role claim.Role) []pauseStopRecord {
 	r.t.Helper()
+	return r.stopsOf(pause, mustClaimToken(r.t, pauseIssue, role))
+}
+
+// stopsOf is every stop row pause holds of the claim token, oldest first.
+func (r *pauseRig) stopsOf(pause int64, token claim.Token) []pauseStopRecord {
+	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select coalesce(ended_as, ''), launch_owed from project_pause_stops
-		where pause_id = $1 and claim = $2 order by id`, pause, string(mustClaimToken(r.t, pauseIssue, role)))
+		where pause_id = $1 and claim = $2 order by id`, pause, string(token))
 	if err != nil {
 		r.t.Fatalf("read the stops of pause %d: %v", pause, err)
 	}
@@ -311,6 +327,46 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 }
 
+// The pause's stop arms a backstop only for the step's worker (getsBackstop's RunOfClaim and
+// StepStands). Where a numbered agent works the implementer's step, stopping the role's own claim
+// arms none. Backstops are keyed by claim, so stopping or waking that non-worker cannot take the worker's row.
+// The control is arming every released claim of an open role without the worker check.
+func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleImplementer)
+	held := r.pauseLegion()
+	// The implementer's step is worked by a numbered agent `…-implementer-2`: its open run is that
+	// claim's, whose start ended the run the issue's seed opened on the role's own claim.
+	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		open, err := records.OpenRuns(ctx, tx, []string{pauseIssue})
+		if err != nil {
+			return err
+		}
+		run, works := recordtest.RunOfRole(open, pauseIssue, claim.RoleImplementer)
+		if !works {
+			return errors.New("the implementer works no open run")
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		at, place := time.Now().UTC(), run.Ref.Place()
+		_, err = records.StartRun(ctx, tx, run.Ref.Task(), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: numbered, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(numbered), Generation: 1, StartedAt: &at}
+			}})
+		return err
+	}); err != nil {
+		t.Fatalf("start the implementer's step on the numbered agent: %v", err)
+	}
+	// A stop of the role's own claim, which is not the step's worker, arms no backstop.
+	r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})
+	if got := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'`, pauseIssue); got != 0 {
+		t.Fatalf("the own claim's stop armed %d implementer backstops, want none: the worker is the numbered agent", got)
+	}
+}
+
 // A stop still owed reaches the store with a later write of the claim, which can be a claim
 // running again (supervise's putStops): the resume let its held launch out, say. The stop is
 // recorded with the claim, and nothing a stopped role is given: no held wake and no start row for
@@ -321,7 +377,7 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 func TestAStopOwedToAClaimRunningAgainRecordsTheStopAlone(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer, claim.RoleTester)
-	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester),
+	if taken, err := r.st.TakePodWake(r.ctx, "legion", pauseIssue, mustClaimToken(t, pauseIssue, claim.RoleTester), claim.RoleTester,
 		pods.WakeChecks, time.Now(), 0); err != nil || !taken {
 		t.Fatalf("take the tester's wake = %t, %v", taken, err)
 	}
@@ -512,6 +568,34 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
+// underWay runs op, a pause operation a case overlaps with a transaction of its own, under a
+// context of its own, and answers op's result on a channel the case reads once. The case's end
+// cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
+// under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
+// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
+// named failure, not a proof that no operation is left: the pool's close can still wait on one.
+func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan T, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- op(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		bound, stop := testwait.TeardownContext(t)
+		defer stop()
+		select {
+		case <-ended:
+		case <-bound.Done():
+			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
+		}
+	})
+	return done
+}
+
 // Two stops of one pod's roles that overlap after the resume run one after the other on the
 // issue's lock: the implementer's stop, still uncommitted, reads the tester live and holds no
 // pod; the tester's stop waits for it, then reads the implementer stopped and holds the pod the
@@ -533,10 +617,9 @@ func TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt(t *testing.T) 
 	if _, err := r.pauses.stopTx(r.ctx, first, r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID}, time.Now()); err != nil {
 		t.Fatalf("the implementer's stop: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- r.pauses.stopped(r.ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
-	}()
+	done := underWay(t, r.ctx, "the tester's stop", func(ctx context.Context) error {
+		return r.pauses.stopped(ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
+	})
 	testwait.Eventually(t, "the tester's stop to wait on LEGION-208's pause lock", func() bool {
 		return waitingOnThePauseLock(t, r.pool, pauseIssue)
 	})
@@ -598,11 +681,10 @@ func TestAResumeWaitsForAStopTransactionUnderWay(t *testing.T) {
 		held  []record.PauseHeldRow
 		err   error
 	}
-	done := make(chan resumed, 1)
-	go func() {
-		ended, rows, err := r.pauses.service.Resume(r.ctx, pauseOperator)
-		done <- resumed{ended, rows, err}
-	}()
+	done := underWay(t, r.ctx, "the resume", func(ctx context.Context) resumed {
+		ended, rows, err := r.pauses.service.Resume(ctx, pauseOperator)
+		return resumed{ended, rows, err}
+	})
 	testwait.Eventually(t, "the resume to wait on the pause's row", func() bool { return waitingOnARowLock(t, r.pool) })
 	select {
 	case got := <-done:
@@ -827,6 +909,50 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+// A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
+// step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
+// naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
+// queued refusal with no process to suspend (pause.go:733-735): the stop of the claim the row names
+// (`…-checker`) ends stopped in project_pause_stops, and the role's own (`…-tester`) stays open. The
+// control is pauseStop taking claim.NewToken of the role in place of ClaimOf, which ends the
+// tester's own stop and leaves the checker's.
+func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	const checker claim.Token = "legion-legion-legion-208-checker"
+	keyed := r.claim(claim.RoleTester, supervise.StateIdle)
+	keyed.Token, keyed.Session = checker, "ses-checker"
+	if err := r.st.PutClaim(r.ctx, keyed); err != nil {
+		t.Fatalf("seed the keyed claim: %v", err)
+	}
+	held := r.pauseLegion()
+	sup, _ := r.supervisor()
+	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+		t.Fatalf("create the tester's own machine: %v", err)
+	}
+	keyed.State = supervise.StateQueued
+	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+		t.Fatalf("create the keyed machine: %v", err)
+	}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	// The pause wrote the keyed claim's stop row through StopRow; run that row, not one built here.
+	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+	if err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise'
+		and payload->>'op' = 'pause_stop' and payload->>'claim' = $1`, string(checker)).Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
+		t.Fatalf("read the stop row of %s the pause wrote: %v", checker, err)
+	}
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("the pause_stop naming %s: %v", checker, err)
+	}
+	if got := r.stopsOf(held.ID, checker); len(got) != 1 || got[0].end != store.PauseStopStopped {
+		t.Fatalf("the stop of %s = %+v, want one ended stopped: the stop reached the claim its row names", checker, got)
+	}
+	if got := r.stopsOf(held.ID, mustClaimToken(t, pauseIssue, claim.RoleTester)); len(got) != 1 || got[0].end != "" {
+		t.Fatalf("the tester's own stop = %+v, want it open: the row named the checker, not the role's own", got)
+	}
+}
+
 // pauseReadThenResumed is the store as the `pause_stop` executor meets it when the resume commits
 // right after the executor has read its pause open (PauseByID): resumed runs there, before the
 // executor asks the claim's machine to stop.
@@ -981,9 +1107,60 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// A `suspend` row takes one role of a released pod over and drops that role's backstop alone
-// (decision 17): another role's backstop is all that brings that role back. An issue's close
-// still drops every backstop of the issue, since the issue's work is over.
+// A pause that stops the merger during the launch its start after the owner's sign-off raised owes
+// the role that launch, and the start row the stop writes for it is that launch carried on, so it
+// carries the sign-off's mark (record.SuperviseRequest.AfterSignOff) only while the claim's mark
+// stands (supervise.Claim.SignOffMarked). A merger whose mark ended — its launch failed, or the
+// issue left its start — one a later start row ran against, one ready since its mark, and a tester
+// with a mark of its own each get the pause's start with no mark, so no later or obsolete start
+// takes the first queue by a pause.
+func TestAPauseStopCarriesOnlyAStandingSignOffMarkOnTheLaunchItOwes(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name   string
+		role   claim.Role
+		mark   func(c *supervise.Claim)
+		marked bool
+	}{
+		{"a merger whose mark stands", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, true},
+		{"a merger whose mark ended", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow = 41, 41
+		}, false},
+		{"a merger a later start row ran against", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 42, 41, at
+		}, false},
+		{"a merger ready since its mark", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt, c.LastReady = 41, 41, at, at.Add(time.Second)
+		}, false},
+		{"a tester", claim.RoleTester, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t, tc.role)
+			held := r.pauseLegion()
+			c := r.claim(tc.role, supervise.StateSuspended)
+			tc.mark(&c)
+			r.mustStop(c, supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
+			starts := r.starts(tc.role)
+			if len(starts) != 1 || starts[0].wake != pods.WakePause || starts[0].pause != held.ID {
+				t.Fatalf("the %s's starts = %+v, want the one wake start of pause %d for the launch it is owed", tc.role, starts, held.ID)
+			}
+			marked := r.count(`select count(*) from outbox where id = $1 and coalesce((payload->>'afterSignOff')::boolean, false)`, starts[0].id) == 1
+			if marked != tc.marked {
+				t.Fatalf("the pause's start of the %s carries the sign-off's mark %t, want %t", tc.role, marked, tc.marked)
+			}
+		})
+	}
+}
+
+// A suspend takes over one claim in a released pod and drops that claim's backstop alone
+// (store.CancelPodBackstopsOf). Another claim may have no other wake. An issue's close still
+// drops every backstop of the issue, since its work is over.
 func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -991,8 +1168,8 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	releasedClaim(t, sup, claim.RoleImplementer)
 	releasedClaim(t, sup, claim.RoleArchitect)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
-		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-			values ('legion', $1, $2, now() + interval '1 hour')`, pauseIssue, string(role)); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, claim, role, due_at)
+			values ('legion', $1, $2, $3, now() + interval '1 hour')`, pauseIssue, string(mustClaimToken(t, pauseIssue, role)), string(role)); err != nil {
 			t.Fatalf("arm the %s's backstop: %v", role, err)
 		}
 	}
@@ -1066,7 +1243,7 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 //
 // The fifth control is the second kind, a task of news alone (supervise.Delivery.NewsOnly,
 // holdsUndeliveredNewsTask), which the daemon sends a claim level with its row's entry whatever
-// that claim completed (newsClaimTakes): the implementer took entry 1, its row stands on entry 1
+// that claim completed (record.NewsClaimTakes): the implementer took entry 1, its row stands on entry 1
 // and records its completion, and it holds an unconfirmed task of news alone of the issue's run
 // and phase whose send failed before any turn. Nothing sends that news again, so both writers arm
 // its backstop, though it owes its phase nothing. The same implementer gets none from either
@@ -1184,9 +1361,7 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 					role, at = c.role, c.at
 				}
 				r := newPauseRig(t, role)
-				if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(at)); err != nil {
-					t.Fatalf("move %s into %s: %v", pauseIssue, at, err)
-				}
+				r.standAt(at)
 				worker := r.claim(role, supervise.StateSuspended)
 				worker.ServedEntry = c.served
 				switch {
@@ -1224,22 +1399,31 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 	}
 }
 
-// putPhaseRow writes role's phases row of LEGION-208 standing on entry, with its completion of
-// that entry recorded where completed is set (the handoff record a completion names, as the
-// workflow records it), and leaves the issue in its phase.
+// putPhaseRow writes role's phases row now of the rig's issue (recordtest.RowNow), with its completion
+// recorded where completed is set (the handoff record a completion names, as the workflow records
+// it), stands role on entry (0 for none) where the role keeps it — the architect on that row, a
+// phase worker on the run of its step (seedEntryRun) — and leaves the issue in its phase.
 func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.pauses.records.Phases(r.ctx, tx, pauseIssue)
+		row, _, err := roleRowNowTx(r.ctx, tx, r.pauses.records, pauseIssue, role)
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, role)
-		row.Issue, row.Role, row.Claim, row.Entry = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role), entry
+		row.Issue, row.Role, row.Claim = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role)
+		if role == claim.RoleArchitect {
+			row.Entry = entry
+		}
 		if completed {
 			row.HandoffRecord, row.HandoffVersion = "implementer-completion", 1
 		}
-		return r.pauses.records.PutPhase(r.ctx, tx, row)
+		if err := r.pauses.records.PutPhase(r.ctx, tx, row); err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect && entry > 0 {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.pauses.records, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
+		}
+		return err
 	}); err != nil {
 		r.t.Fatalf("write the phases row of %s's %s: %v", pauseIssue, role, err)
 	}
@@ -1254,7 +1438,7 @@ func (r *pauseRig) markReleased(c supervise.Claim) {
 	r.putClaim(c)
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Role)}); err != nil {
+		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`, pauseIssue, string(c.Role), []string{string(c.Token)}); err != nil {
 		r.t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 	}
 }
@@ -1287,7 +1471,7 @@ func undeliveredTask(at phase.Phase, entry int64) *supervise.Delivery {
 
 // newsTask is a task of news of the approved design alone (supervise.Delivery.NewsOnly) of
 // LEGION-208's phase at and run generation, which carries no entry, as the daemon's news-only
-// start queues it for a claim level with its row's entry (newsClaimTakes): left as a send that
+// start queues it for a claim level with its row's entry (record.NewsClaimTakes): left as a send that
 // failed before any turn leaves it (undeliveredTask), or, where confirmed is set, confirmed by the
 // turn a later send started.
 func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Delivery {
@@ -1326,5 +1510,37 @@ func (r *pauseRig) declineRelease(role claim.Role) {
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {
 		r.t.Fatalf("the declines recorded of %s's release = %d, want 1", pauseIssue, n)
+	}
+}
+
+// The holder prepareSandbox hands the Sandbox runtime as its pause flag (plan.pauseFlag,
+// sandbox.Options.Paused), which the runtime's repository cache sweep reads, reads the store's
+// pause once the boot has built the daemon's pause with it (newProjectPause, daemon.run) and
+// loaded the pause's flag (supervision.start): the project running while the store holds no pause,
+// and paused, with the pause's id, once it holds one. A holder the build left unbound reads the
+// project running whatever the store holds, so the sweep would keep every cache of a paused
+// project.
+func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := outboxTreeStore(t, isolatedOutboxPool(t))
+	flag := &pauseFlag{}
+	pauses, err := newProjectPause(ctx, config.Config{Project: "LEGION"}, st, "legion", &workflowRuntime{}, stillClock{}, quietLogger(), flag)
+	if err != nil {
+		t.Fatalf("build the project's pause: %v", err)
+	}
+	if id, paused := flag.paused(); paused {
+		t.Fatalf("the runtime's pause flag reads pause %d while the store holds none, want the project running", id)
+	}
+	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+		At: time.Now(), StopRow: pause.StopRow})
+	if err != nil {
+		t.Fatalf("pause LEGION: %v", err)
+	}
+	if _, _, err := pauses.service.Load(ctx); err != nil {
+		t.Fatalf("load the pause's flag as the boot does: %v", err)
+	}
+	if id, paused := flag.paused(); !paused || id != held.ID {
+		t.Fatalf("the runtime's pause flag reads (%d, %t) once the store holds pause %d and the boot loaded it, want (%d, true)", id, paused, held.ID, held.ID)
 	}
 }

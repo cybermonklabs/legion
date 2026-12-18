@@ -10,6 +10,7 @@ import (
 	"go/types"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func TestTheBridgeWaitsOnlyOnItsClock(t *testing.T) {
 		{name: "time.Sleep taken as a value", want: "time.Sleep",
 			replaces: []replace{{"inbox.go", "func (in *inbox) close() {\n", "func (in *inbox) close() {\n\tsleep := time.Sleep\n\tsleep(6 * time.Second)\n"}}},
 		{name: "the report's http.Client given a Timeout", want: "net/http.Client's Timeout",
-			replaces: []replace{{"turnoutcome.go", "client:     &http.Client{},", "client:     &http.Client{Timeout: reportTimeout},"}}},
+			replaces: []replace{{"turnoutcome.go", "client:     &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},", "client:     &http.Client{Timeout: reportTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},"}}},
 		{name: "a read deadline set through a method value", want: "SetReadDeadline",
 			replaces: []replace{{"inbox.go", "_ = conn.SetReadDeadline(time.Now())", "setDeadline := conn.SetReadDeadline\n\t\t_ = setDeadline(time.Now().Add(6 * time.Second))"}}},
 		{name: "a second method of the wall clock's that sleeps", want: "time.Sleep",
@@ -77,7 +78,7 @@ func TestTheBridgeWaitsOnlyOnItsClock(t *testing.T) {
 				{"inbox.go", "func (in *inbox) close() {\n", "func (in *inbox) close() {\n\t_ = sleepsys.Nanosleep(&sleepsys.Timespec{Sec: 6}, nil)\n"},
 			}},
 		{name: "the report's client given a Transport with a ResponseHeaderTimeout", want: "net/http.Transport's ResponseHeaderTimeout",
-			replaces: []replace{{"turnoutcome.go", "client:     &http.Client{},", "client:     &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: reportTimeout}},"}}},
+			replaces: []replace{{"turnoutcome.go", "client:     &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},", "client:     &http.Client{Transport: tlstimeout.Transport(&http.Transport{ResponseHeaderTimeout: reportTimeout}, turnTLSTimeouts)},"}}},
 	} {
 		t.Run(plant.name, func(t *testing.T) {
 			planted := maps.Clone(sources)
@@ -97,17 +98,17 @@ func TestTheBridgeWaitsOnlyOnItsClock(t *testing.T) {
 
 // bridgeSources is the text of each non-test Go file the package builds on this platform (its
 // build constraints, build.Default.MatchFile), by its name, read from the directory the test runs
-// in, which is the package's own.
+// in, which is the package's own. It globs *.go, the only files it reads: a Go test's data holds no
+// BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func bridgeSources(t *testing.T) map[string]string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sources := map[string]string{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		if match, err := build.Default.MatchFile(".", name); err != nil {

@@ -2,13 +2,8 @@ import { useDroppable } from "@dnd-kit/core";
 import type { ReactNode } from "react";
 
 import { Pill } from "../../components/Pill";
-import {
-  borderDefault,
-  focusVisibleRing,
-  selectedCardBorder,
-  surfaceMutedBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
   type BoardColumn,
   laneColumnId,
@@ -49,9 +44,7 @@ export function CollapsedColumn({
       tabIndex={-1}
     >
       <div
-        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${borderDefault} ${surfaceMutedBg} ${
-          isOver ? selectedCardBorder : ""
-        }`}
+        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
         <Pill>{column.issues.length}</Pill>

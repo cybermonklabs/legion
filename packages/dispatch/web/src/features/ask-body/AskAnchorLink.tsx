@@ -4,18 +4,15 @@ import { Link } from "react-router-dom";
 import type { Ask } from "../../api/types";
 import {
   calloutSuccessBodyText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageLineBorder,
   pageWordsText,
   quoteAccentBorder,
   quoteBodyText,
   successQuoteAccentBorder,
   textPrimaryOnSuccessCallout,
 } from "../../theme/classes";
+import { linkHoverText, linkText, pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import type { AskPalette, TextMarks } from "./ask-text";
 
 /** The colours of the anchor's document link and of its quote by the palette the ask body's
@@ -71,7 +68,9 @@ export function AskAnchorLink({ ask }: { ask: Ask }): ReactNode {
 
 /** The document link and quoted passage that give an anchored ask its context: the document's
  *  name and its words, which a host that hands `marks` (`AskBodyProps.marks`) gets inside the
- *  mark of a value, in the palette the host hands (`TONES`). */
+ *  mark of a value, in the palette the host hands (`TONES`). Both stand in the one element marked
+ *  `data-ask-anchor`: they are the document's words, not the ask's, and the card offers no
+ *  Define over them (`useAskCardMenu`). */
 export function AskAnchorHeader({
   ask,
   inBlock,
@@ -94,7 +93,7 @@ export function AskAnchorHeader({
   }
   const tones = TONES[palette][tone];
   return (
-    <>
+    <div data-ask-anchor="">
       {artifact === undefined ? null : (
         <p
           className={
@@ -114,6 +113,6 @@ export function AskAnchorHeader({
         {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
         {anchor.quote}
       </blockquote>
-    </>
+    </div>
   );
 }

@@ -15,11 +15,11 @@ package daemon
 //
 // So each builder is pinned where it writes its row. In every case the daemon's own builder writes
 // the row, through the fact the daemon applies or the pass it runs, and the real outbox executes
-// that row against machines wired as the daemon wires its supervisor (adoptingAsTheDaemonDoes): an
-// App identity per role, and the daemon's own answer to which claim of an issue is in a turn. An
-// adoption is the fake runtime's record of it, attributed to the claim its locator names. The pod
-// update round's asks are pinned beside the fleet round
-// (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
+// that row against machines given the daemon's App identity per role and its answer to which claim
+// of an issue is in a turn, but not its background read, since these agents send no activity
+// report (adoptingWithNoBackgroundRead). An adoption is the fake runtime's record of it,
+// attributed to the claim its locator names. The pod update round's asks are pinned beside the
+// fleet round (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
 
 import (
 	"context"
@@ -65,9 +65,10 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it: the App identity and the turn answer (adoptingAsTheDaemonDoes), the phase
-// check (Deps.PhaseHolds), the root architect's two answers (Deps.RootHears, Deps.RootTask), and
-// the ready and failure facts each claim's machine reports (workflowRuntime.terminal).
+// as daemon_supervision.go wires it but for the background read: the App identity and the turn
+// answer (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
+// answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
+// reports (workflowRuntime.terminal).
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -102,10 +103,10 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	adoptingAsTheDaemonDoes(sup)
+	adoptingWithNoBackgroundRead(sup)
 	sup.OnDurableState(answers.terminal)
 	return &adoptionRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -114,9 +115,9 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			log: quietLogger(), pool: pool, dispatchProject: adoptionProject, records: records, supervisor: sup,
 			handlers: []intake.Handler{engine, admission}, trees: st, tokens: outboxTokens{}, project: "legion",
 			stateDir: t.TempDir(), now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
-			},
+			}},
 		},
 	}
 }
@@ -185,7 +186,7 @@ func (r *adoptionRig) admitClaims(claims ...supervise.Claim) {
 // with its agent's connection.
 func (r *adoptionRig) restoreClaims() {
 	r.t.Helper()
-	claims, err := r.st.Claims(r.ctx)
+	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the seeded claims: %v", err)
 	}
@@ -213,10 +214,7 @@ func (r *adoptionRig) worker(token claim.Token) *fake.Conn {
 // keyed by its id.
 func (r *adoptionRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
@@ -457,6 +455,9 @@ func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 	}
 	r.restoreClaims()
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
 	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the

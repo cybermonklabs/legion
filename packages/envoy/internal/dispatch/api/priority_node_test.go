@@ -1,5 +1,5 @@
 // priority_node_test.go drives the four routes of a priority (priorities.go) against the
-// database store/storetest's Open clones from this package's migrated template, through the
+// database store/storetest's Open clones from the server's migrated template, through the
 // handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
 //
 // What it reads, beside the writes and the refusals, is the two tables' own shape: a priority
@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,23 +157,23 @@ func TestPriorityNode(t *testing.T) {
 	duplicate := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
 		"id": "ship-the-daemon", "title": "Ship it again",
 	}, "alice")
-	if code, text := refusalOf(t, duplicate); duplicate.Code != http.StatusConflict || code != codePriorityExists {
+	if code, text := refusalOf(t, duplicate); duplicate.Code != http.StatusConflict || code != apicode.PriorityExists.V1Name() {
 		t.Fatalf("a create of an id the store holds: status=%d code=%s error=%q, want 409 %s",
-			duplicate.Code, code, text, codePriorityExists)
+			duplicate.Code, code, text, apicode.PriorityExists.V1Name())
 	}
 	blank := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
 		"id": "nameless", "title": "   ",
 	}, "alice")
-	if code, text := refusalOf(t, blank); blank.Code != http.StatusBadRequest || code != codePriorityInput {
+	if code, text := refusalOf(t, blank); blank.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 		t.Fatalf("a create with an empty title: status=%d code=%s error=%q, want 400 %s",
-			blank.Code, code, text, codePriorityInput)
+			blank.Code, code, text, apicode.PriorityInput.V1Name())
 	}
 	renamedBlank := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon", map[string]any{
 		"title": "  ",
 	}, "alice")
-	if code, text := refusalOf(t, renamedBlank); renamedBlank.Code != http.StatusBadRequest || code != codePriorityInput {
+	if code, text := refusalOf(t, renamedBlank); renamedBlank.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 		t.Fatalf("a rename to an empty title: status=%d code=%s error=%q, want 400 %s",
-			renamedBlank.Code, code, text, codePriorityInput)
+			renamedBlank.Code, code, text, apicode.PriorityInput.V1Name())
 	}
 	// An order write that names no priority: one that names neither neighbour, and one whose
 	// neighbour is an id no priority carries. Each is a move to a place the order does not have.
@@ -180,9 +182,9 @@ func TestPriorityNode(t *testing.T) {
 		"naming no priority it has": {"rank": map[string]any{"before": "no-such-priority"}},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon", body, "alice")
-		if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != codeRankInput {
+		if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.RankInput.V1Name() {
 			t.Fatalf("an order write %s: status=%d code=%s error=%q, want 400 %s",
-				name, refused.Code, code, text, codeRankInput)
+				name, refused.Code, code, text, apicode.RankInput.V1Name())
 		}
 	}
 	if got := readTestPriority(t, handler, "ship-the-daemon"); got.Rank != renamed.Rank {
@@ -241,7 +243,7 @@ func TestPriorityNode(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the shared token writing a priority: status=%d body=%s", written.Code, written.Body.String())
 	}
-	if pod := decodeBody[model.Priority](t, written); pod.MadeBy.Kind != "session" || pod.MadeBy.ID != "ses_pod_one" {
+	if pod := decodeBody[displaymodel.Priority](t, written); pod.MadeBy.Kind != "session" || pod.MadeBy.ID != "ses_pod_one" {
 		t.Fatalf("the pod's priority was recorded under %+v, want the session its body named", pod.MadeBy)
 	}
 	if order := listedPriorityIDs(t, handler); !slices.Contains(order, "hold-the-line") {
@@ -423,9 +425,9 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": keyword, "title": namedTitle}, "alice")
 	code, text := refusalOf(t, refused)
-	if refused.Code != http.StatusBadRequest || code != codePriorityInput {
+	if refused.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 		t.Fatalf("a create naming the id %q: status=%d code=%s error=%q, want 400 %s",
-			keyword, refused.Code, code, text, codePriorityInput)
+			keyword, refused.Code, code, text, apicode.PriorityInput.V1Name())
 	}
 	if !strings.Contains(text, "advances="+keyword) {
 		t.Fatalf("the refusal of the id %q says %q, want it to name the filter keyword", keyword, text)
@@ -443,7 +445,7 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a create of the title %q: status=%d body=%s, want 201 under %q", title, response.Code, response.Body.String(), id)
 		}
-		if made := decodeBody[model.Priority](t, response); made.ID != id {
+		if made := decodeBody[displaymodel.Priority](t, response); made.ID != id {
 			t.Fatalf("the title %q is written under the id %q, want %q", title, made.ID, id)
 		}
 	}
@@ -465,8 +467,8 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	refuse := func(what string, response *httptest.ResponseRecorder, bound int) {
 		t.Helper()
 		code, text := refusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != codePriorityInput {
-			t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, codePriorityInput)
+		if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+			t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, apicode.PriorityInput.V1Name())
 		}
 		if !strings.Contains(text, fmt.Sprint(bound)) {
 			t.Fatalf("%s is refused with %.300q, want it to name the bound %d", what, text, bound)
@@ -536,9 +538,9 @@ func refuseScopedCredentials(t *testing.T) {
 		"id": "one-project-only", "title": "One project only",
 	}))
 	code, text := refusalOf(t, refused)
-	if refused.Code != http.StatusForbidden || code != codeProjectScopeDeployment {
+	if refused.Code != http.StatusForbidden || code != apicode.ProjectScopeDeployment.V1Name() {
 		t.Fatalf("a priority write under a project-scoped token: status=%d code=%s error=%q, want 403 %s",
-			refused.Code, code, text, codeProjectScopeDeployment)
+			refused.Code, code, text, apicode.ProjectScopeDeployment.V1Name())
 	}
 	if !strings.Contains(text, brokerTestProject) || !strings.Contains(text, "POST /api/v1/priorities") {
 		t.Fatalf("the refusal %q names neither the project the credential covers nor the route", text)
@@ -569,33 +571,33 @@ func refuseScopedCredentials(t *testing.T) {
 
 // createTestPriority writes one priority through POST /api/v1/priorities and answers the row the
 // route hands back.
-func createTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) model.Priority {
+func createTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", body, login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create priority %v: status=%d body=%s", body["id"], response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priority](t, response)
+	return decodeBody[displaymodel.Priority](t, response)
 }
 
 // patchTestPriority writes one priority through PATCH /api/v1/priorities/{id}.
-func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) model.Priority {
+func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priority](t, response)
+	return decodeBody[displaymodel.Priority](t, response)
 }
 
 // listTestPriorities reads GET /api/v1/priorities: every live priority, in the one order.
-func listTestPriorities(t *testing.T, handler http.Handler) []model.PriorityRow {
+func listTestPriorities(t *testing.T, handler http.Handler) []displaymodel.PriorityRow {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the priorities: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response).Priorities
+	return decodeBody[displaymodel.Priorities](t, response).Priorities
 }
 
 // listedPriorityIDs is the ids of the live priorities, in the order they are drawn.
@@ -610,7 +612,7 @@ func listedPriorityIDs(t *testing.T, handler http.Handler) []string {
 }
 
 // readTestPriority answers one live priority as the listing draws it.
-func readTestPriority(t *testing.T, handler http.Handler, id string) model.Priority {
+func readTestPriority(t *testing.T, handler http.Handler, id string) displaymodel.Priority {
 	t.Helper()
 	for _, row := range listTestPriorities(t, handler) {
 		if row.ID == id {
@@ -618,7 +620,7 @@ func readTestPriority(t *testing.T, handler http.Handler, id string) model.Prior
 		}
 	}
 	t.Fatalf("no live priority %q is listed", id)
-	return model.Priority{}
+	return displaymodel.Priority{}
 }
 
 // tableColumnNames reads one table's own columns out of the catalogue, in the order the table

@@ -26,9 +26,10 @@
 # Its last two lines are `c-real: PASS|FAIL|UNKNOWN` and `live-at-both-reads: PASS|FAIL|UNKNOWN`.
 # It exits with the c-real verdict's code: 0, 1 or 2. It answers UNKNOWN, exit 2, for a harness
 # with no step to take. It answers UNKNOWN too when it could read nothing to judge. That is a
-# failed command, a line of other than 16 words, or a log with no read line. So does a log line
-# that holds the read line's message and is no JSON, and a record that names a set, answering or
-# last model whose agent the agents file lacks. The line
+# failed command, a line of fewer than 16 words, or one whose words after the 16 are neither the
+# run's commits (` at <start>..<end>`) nor the check a fix fixes (` fix of <check>`), or a log
+# with no read line. So does a log line that holds the read line's message and is no JSON, and a
+# record that names a set, answering or last model whose agent the agents file lacks. The line
 # `Experiment <experiment>: variant <variant>.` is no run, and is read only right after the
 # header, as step-records-read.sh reads it. A usage error is exit 2 too, with the usage on stderr.
 #
@@ -44,8 +45,6 @@ case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-read.sh
 . "$here/lib/dispatch-read.sh"
 
-# Each way out ends with both verdict lines. A run that could read nothing to judge is UNKNOWN for
-# both. This replaces the read_unknown of lib/dispatch-read.sh, which its reads call.
 read_unknown() {
   echo "UNKNOWN: $*"
   echo "c-real: UNKNOWN"

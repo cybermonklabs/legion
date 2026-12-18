@@ -21,17 +21,16 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-/** The name of an entry fixture: the entry's 14-digit id, `_`, its slug, `.json`. */
 const ENTRY_FIXTURE_NAME = /^[0-9]{14}_.+\.json$/;
 
-/** Where a checkout holds the daemon API fixtures, from its root. */
 const DAEMON_API_FIXTURES = join("packages", "contracts", "fixtures", "daemon-api");
 
 /** A plugin's `package.json`, as its host imports it: any manifest, which holds the contract under
- *  `legion` once a pack has written it. The index signature lets a manifest that names no `legion`
- *  pass, which a type of optional properties alone refuses. */
+ *  `legion` once a pack has written it, and for pi-legion the skill directories it ships there
+ *  (`legion.skills`, which the daemon's boot gate reads). The index signature lets a manifest that
+ *  names no `legion` pass, which a type of optional properties alone refuses. */
 export interface PluginManifest {
-  readonly legion?: { readonly daemonApiVersion?: number };
+  readonly legion?: { readonly daemonApiVersion?: number; readonly skills?: readonly string[] };
   readonly [key: string]: unknown;
 }
 
@@ -61,8 +60,6 @@ export function daemonContract(manifest: PluginManifest, from: string): number {
   );
 }
 
-/** L: the greatest number of `released-contracts.json`, which must be a list of integers in
- *  strictly ascending order, so its last. */
 function lastReleased(file: string): number {
   const released: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (
@@ -77,8 +74,6 @@ function lastReleased(file: string): number {
   return released[released.length - 1] as number;
 }
 
-/** The count of entry fixtures in `dir`, its names of the form `<14-digit id>_<slug>.json`; zero
- *  when `dir` is absent, as it is in a tree that holds no entry. */
 function entryFixtures(dir: string): number {
   if (!existsSync(dir)) return 0;
   return readdirSync(dir).filter((name) => ENTRY_FIXTURE_NAME.test(name)).length;

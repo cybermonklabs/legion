@@ -63,10 +63,10 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
   const createEditor: CreateEditor = async (root, options) => {
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (markdown) => {
+    handle.setMarkdown = (markdown, load) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
       imports.push(markdown.length);
-      setMarkdown.call(handle, markdown);
+      setMarkdown.call(handle, markdown, load);
     };
     const setReferencePicker = handle.setReferencePicker;
     handle.setReferencePicker = (picker) => {
@@ -164,6 +164,23 @@ test("the description is the documents' editor, named for it, drawn as the markd
   ).toEqual(["Every machine runs the daemon", "Nothing waits on the old build"]);
   const link = within(box).getByRole("link", { name: "the runbook" });
   expect(link.getAttribute("href")).toBe("https://example.com/rb");
+});
+
+// The coverage marks of a requirement are the Spec panel's alone: the description's editor, the
+// documents' own that `recordedEditors` records, draws a requirement it holds as the typed block's
+// own view draws it, with no slot for a mark.
+test("a requirement in the description is drawn with no slot", async () => {
+  const { editor } = described(":::requirement{#r1}\nEvery machine runs the daemon.\n:::");
+  const { handle } = await editor();
+  const requirement = await waitFor(() => {
+    const drawn = handle.view.dom.querySelector(
+      '[data-proof-block-type="requirement"][data-block-id="r1"]'
+    );
+    if (drawn === null) throw new Error("the editor drew no requirement r1");
+    return drawn;
+  });
+  expect(requirement.textContent).toContain("Every machine runs the daemon.");
+  expect(requirement.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
 });
 
 test("a selection in it offers no comment, suggestion or ask, and writes no mark", async () => {
@@ -330,6 +347,49 @@ test("the answer to an earlier write of the same text leaves Use my text's write
   expect(box.textContent).toBe("Speedruns run again. Mine. More.");
 });
 
+/** Presses Undo in the editor, as a reader's Ctrl+Z reaches it. */
+function pressUndo(handle: { view: { dom: HTMLElement } }): void {
+  act(() => {
+    handle.view.dom.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "z" })
+    );
+  });
+}
+
+// Use my text is the reader's own choice, an edit Undo takes back, where a text the server sends
+// is a load no Undo takes back.
+test("one Undo after Use my text gives back the text the editor held before it", async () => {
+  const { editor, rerender, scope } = described("Speedruns run again.");
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  expect(box.textContent).toBe("Speedruns run again. Mine.");
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Written elsewhere.");
+});
+
+test("after Use my text has landed and a newer text arrives, one Undo keeps the newer text", async () => {
+  const { answering, editor, rerender, scope } = described("Speedruns run again.");
+  const answer = answering();
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  await answer(0, "landed");
+  rerender("Speedruns run again. Mine.\n");
+  rerender("Newer, from elsewhere.");
+  await waitFor(() => expect(box.textContent).toBe("Newer, from elsewhere."));
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Newer, from elsewhere.");
+});
+
 // Another person's text the editor cannot draw arrives over the reader's unwritten change, and
 // then a second one it cannot draw either: no editor is drawn for either, and the reader's text
 // stands beside the line that says so. Use my text writes it over the text the server holds now,
@@ -475,6 +535,16 @@ test("an empty description says none is written: above the empty editor for a wr
   const reader = described("", false);
   expect(await reader.scope.findByText("No description is written.")).toBeDefined();
   expect(reader.scope.queryByRole("textbox")).toBeNull();
+});
+
+test("an empty description reveals the editor's root once the editor is built", async () => {
+  const { scope } = described("");
+  // `hidden: true` so a missing `reveal()` fails straight on the root's `display: none` rather
+  // than waiting out `findByRole`'s default visibility filter.
+  const box = await scope.findByRole("textbox", { hidden: true, name: "Description of P1" });
+  const root = box.closest<HTMLElement>(".proof-editor");
+  expect(root).not.toBeNull();
+  expect(root?.style.display).not.toBe("none");
 });
 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {

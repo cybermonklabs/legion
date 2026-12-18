@@ -22,6 +22,17 @@ import (
 // times. measureSpeedCorpus takes them only when the lane is open, so every run outside it counts
 // what it counts and times nothing.
 
+// The figures TestPrioritiesReadTimeOnTheClock holds the times to, the issue's own checks written
+// in time: the whole priorities body under two seconds and under five times the paged listing of
+// every open issue, and the summary the navigation rail draws on every page under 300 ms. The
+// counts TestPrioritiesReadSpeed holds each read's work to are fixed ceilings of their own
+// (speedBodyCustomBuffers and the rest), not these.
+const (
+	speedPrioritiesBound = 2 * time.Second
+	speedPrioritiesRatio = 5.0
+	speedPrioritySummary = 300 * time.Millisecond
+)
+
 // speedRuns is how many times each priorities operation is run and timed after its warm-up runs
 // (speedWarmups), interleaved with the other two: how many runs a load that slows one operation
 // and spares another has to reach before the least of each reads it as cost. Twenty-one was sized

@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The record of every answer the near-copy gate gives a create. Before it only a create forced
@@ -22,7 +24,8 @@ import (
 // Forced): a refused create wrote nothing anywhere, and no create kept the scores the gate read,
 // so how often the live gate refuses a create that is no copy, or lets a copy in, could not be
 // counted on the creates it actually scored. A near_copy_checks row is one answer, read back
-// through GET /api/v1/near-copy-checks and GET /api/v1/near-copy-checks/{id}.
+// through GET /api/v1/near-copy-checks and GET /api/v1/near-copy-checks/{id}, and through GET
+// /api/v2/projects/{key}/near-copy-checks and GET /api/v2/near-copy-checks/{id}.
 
 // The outcomes near_copy_checks.outcome holds, one for each state runNearCopyGate settles.
 const (
@@ -33,6 +36,9 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
+// NearCopyOutcomes are the outcomes recorded by the near-copy gate.
+var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
+
 // The reasons near_copy_checks.reason gives for a check not made: why the gate's read did not
 // answer (duplicateGateResult.NotMade), or that it found a near copy whose refusal could not be
 // recorded (nearCopyOutcome.unrecorded).
@@ -41,6 +47,9 @@ const (
 	nearCopyNotMadeFailed     = "failed"
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
+
+// NearCopyNotMadeReasons describe why a near-copy check has no result.
+var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 // The steps of the gate's read (readDuplicateCandidates), as near_copy_checks.read_stage records
 // the one a read was in when it ended (duplicateGateResult.ReadStage): taking a pool connection and
@@ -54,6 +63,9 @@ const (
 	nearCopyStageScore   = "score"
 )
 
+// NearCopyReadStages are the stages at which a near-copy read can end.
+var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
+
 // nearCopyRecordTimeout bounds the first attempt of each write recordNearCopyRefusal and
 // recordNearCopyCheck make: a refusal's row, and the row of a create after its commit. Such a row
 // is written on a context of its own, so a create whose client has gone still leaves its record,
@@ -64,10 +76,11 @@ const (
 // with it.
 const nearCopyRecordTimeout = time.Second
 
-// nearCopyChecksPageMax is the most rows one page of GET /api/v1/near-copy-checks holds, and how
-// many it holds when ?limit= is absent. A page row carries no spec (GET
-// /api/v1/near-copy-checks/{id} reads one), so its size is bounded by the title's cap and five
-// candidates, never by what a create sent.
+// nearCopyChecksPageMax is the most rows one page of GET /api/v1/near-copy-checks and of GET
+// /api/v2/projects/{key}/near-copy-checks holds, and how many it holds when ?limit= is absent. A
+// page row carries no spec (GET /api/v1/near-copy-checks/{id} and GET /api/v2/near-copy-checks/{id}
+// read one), so its size is bounded by the title's cap and five candidates, never by what a create
+// sent.
 const nearCopyChecksPageMax = 1000
 
 // nearCopyCheck is the gate's answer for one create as its near_copy_checks row records it,
@@ -153,10 +166,11 @@ func (s *server) newNearCopyRowID() string {
 }
 
 // writeNearCopyCheck writes the row of check, the gate's answer, for the create row through q, the
-// pool or the create's transaction, and errs unless the row is known to have landed. An insert
-// that answers no row found another row under its id (nearCopyCheckInsert): it landed when that
-// row is this very answer, an earlier attempt of this write that landed unseen (retryRecord says
-// how one can), and any other answer under the id is an error.
+// create's transaction or a transaction of the row's own (writeNearCopyCheckApart), and errs unless
+// the row is known to have landed. An insert that answers no row found another row under its id
+// (nearCopyCheckInsert): it landed when that row is this very answer, an earlier attempt of this
+// write that landed unseen (retryRecord says how one can), and any other answer under the id is an
+// error.
 func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopyCheckRow, check *nearCopyCheck) error {
 	if row.encodeErr != nil {
 		return row.encodeErr
@@ -189,15 +203,38 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 	return nil
 }
 
-// recordNearCopyRefusal writes the row of a refusal, check, on a bounded context of its own, and
-// reports whether it is known to have landed. createIssue answers a refusal only when it has, so
-// every refusal has its row; otherwise it lets the create in as unrecorded and writes that
-// create's row in its own transaction (writeNearCopyCheck), which replaces the refused row if the
+// writeNearCopyCheckApart writes the row of check for row in a transaction of the shared pool of its
+// own, outside every transaction of the create: a refusal's row, before the 409 it answers
+// (recordNearCopyRefusal), and the row of a create that went in, after the create's commit
+// (recordNearCopyCheck). The row is the gate's record of a create and no part of the create, so its
+// transaction takes no commit step a keyed request's context carries (store.WithoutBeforeCommit),
+// as a related-item check's rows do (insertRelatedChecks). Were a refusal's row to mark the
+// request's Idempotency-Key committed, a repeat after a crash before the 409 was kept would be
+// answered 409 KEY_COMMITTED, a create that landed and lost its answer, for a create that was
+// refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
+// answers then. A create's row follows the create's own commit, which has marked the key already.
+func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// recordNearCopyRefusal writes the row of a refusal, check, in a transaction of its own
+// (writeNearCopyCheckApart) on a bounded context of its own, and reports whether it is known to have
+// landed. createIssueFrom, the create both versions make, answers a refusal only when it has, so
+// every refusal has its row; otherwise it lets the create in as unrecorded and writes that create's
+// row in the create's transaction (writeNearCopyCheck), which replaces the refused row if the
 // refusal's insert landed after all.
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	defer cancel()
-	if err := s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check); err != nil {
+	if err := s.writeNearCopyCheckApart(ctx, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
 			"project", row.project, "id", row.id, "error", err)
 		return false
@@ -205,18 +242,18 @@ func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow
 	return true
 }
 
-// recordNearCopyCheck writes the row of a create that went in, after its commit, on a bounded
-// context of its own; a create the gate never ran for (check nil) has no row. The create is
-// written by then and its answer waits for this write, so a first attempt that cannot land in
-// nearCopyRecordTimeout for a reason a retry can cure, such as a migration's lock on a table its
-// foreign keys name, is tried once more in the background (retryRecord), and a row that still
-// cannot be written is only logged.
+// recordNearCopyCheck writes the row of a create that went in, after its commit, in a transaction of
+// its own (writeNearCopyCheckApart) on a bounded context of its own; a create the gate never ran for
+// (check nil) has no row. The create is written by then and its answer waits for this write, so a
+// first attempt that cannot land in nearCopyRecordTimeout for a reason a retry can cure, such as a
+// migration's lock on a table its foreign keys name, is tried once more in the background
+// (retryRecord), and a row that still cannot be written is only logged.
 func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) {
 	if check == nil {
 		return
 	}
-	write := func(ctx context.Context) error { return s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check) }
-	first, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	write := func(ctx context.Context) error { return s.writeNearCopyCheckApart(ctx, row, check) }
+	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	err := write(first)
 	cancel()
 	if err == nil {
@@ -227,8 +264,8 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 }
 
 // nearCopyCheckColumns are a row's columns as scanNearCopyCheck reads them, but for its spec,
-// which each query selects last: the row's own for GET /api/v1/near-copy-checks/{id}, and null for
-// a page, which carries no spec.
+// which each query selects last: the row's own for GET /api/v1/near-copy-checks/{id} and GET
+// /api/v2/near-copy-checks/{id} (readNearCopyCheck), and null for a page, which carries no spec.
 const nearCopyCheckColumns = `id::text, created_at, project_key, actor_kind, actor_id, outcome, reason,
        force, title, spec_sha256, parent_key, issue_key, candidates, refuse_score, nudge_score,
        build_commit, read_ms, read_stage`
@@ -268,23 +305,23 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		Checks:  []model.NearCopyCheck{},
 	}
 	if !projectKeyPattern.MatchString(page.Project) {
-		writeError(w, "INVALID_PROJECT", http.StatusBadRequest, projectKeyProblem("project", page.Project))
+		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", page.Project))
 		return
 	}
 	from, to, err := parseOptionalWindow(query)
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	page.From, page.To = from, to
 	limit, err := parseEventLimit(query.Get("limit"), nearCopyChecksPageMax)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var afterAt *time.Time
@@ -292,7 +329,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(query.Get("after")); raw != "" {
 		parsed, err := uuid.Parse(raw)
 		if err != nil {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("after %q is not a near-copy check id", raw))
+			writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("after %q is not a near-copy check id", raw))
 			return
 		}
 		id := parsed.String()
@@ -301,12 +338,12 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 			select created_at from near_copy_checks where id = $1::uuid and project_key = $2
 		`, id, page.Project).Scan(&at)
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest,
+			writeError(w, r, apicode.InvalidQuery,
 				fmt.Sprintf("after %s is no near-copy check of project %s", raw, page.Project))
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		afterAt, afterID = &at, &id
@@ -314,20 +351,20 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	rows, err := pool.Query(r.Context(), nearCopyChecksPageQuery,
 		page.Project, page.From, page.To, afterAt, afterID, limit+1)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var check model.NearCopyCheck
 		if err := scanNearCopyCheck(rows, &check); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		page.Checks = append(page.Checks, check)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if len(page.Checks) > limit {
@@ -344,26 +381,33 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	if !requireUUIDPath(w, r, "near_copy_check") {
+	if !requireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
 		return
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	id := r.PathValue("id")
-	var check model.NearCopyCheck
-	err = scanNearCopyCheck(pool.QueryRow(r.Context(), `
-		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
-	`, id), &check)
+	check, err := readNearCopyCheck(r.Context(), pool, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, "NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "near-copy check "+id+" not found")
+		writeError(w, r, apicode.NearCopyCheckNotFound, "near-copy check "+id+" not found")
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, check)
+}
+
+// readNearCopyCheck reads the one row of the uuid id with its spec, the row both versions' read of
+// one near-copy check answers, or pgx.ErrNoRows where no row has that id.
+func readNearCopyCheck(ctx context.Context, q queryer, id string) (model.NearCopyCheck, error) {
+	var check model.NearCopyCheck
+	err := scanNearCopyCheck(q.QueryRow(ctx, `
+		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
+	`, id), &check)
+	return check, err
 }

@@ -70,6 +70,7 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 // the request of a JetStream publish too: its silence in step 2 is no blindness, which step 3 shows
 // on two topics that still take core NATS.
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
@@ -91,7 +92,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	before := deployedStream(t, js).State.LastSeq
@@ -160,7 +161,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	}
 
 	// Step 2: nothing reached the wire, and the stream stored nothing.
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
 	if msg, err := received.NextMsg(500 * time.Millisecond); err == nil {

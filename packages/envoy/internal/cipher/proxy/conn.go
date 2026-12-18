@@ -83,6 +83,14 @@ func (c *prefixConn) Read(b []byte) (int, error) {
 // byte of a decrypted connection passes in both directions, so one wrapper bounds both: a read
 // is a byte from the command and a write is a byte on its way back to it.
 //
+// A read takes the last byte's time as it returns, the first moment its bytes are known. A write
+// takes it as it starts, before it hands its bytes on: they can reach the command, and the command
+// can act on them, before the write returns, so a time taken at that return can come after a
+// moment the command has already reached. An upgrade's 101 is such a write: a time taken at its
+// return would start a quiet joined connection's window after the command had already read the
+// 101. A write that never returns, to a command that reads nothing, is still bounded by the time
+// it started at.
+//
 // The last byte's time is an atomic store per read and per write, taken from the server's clock
 // (Options.Clock) - on the real clock no syscall and no lock, and no deadline reset - read by one
 // timer on that clock that re-arms itself for what is left of the window. So a connection moving
@@ -140,11 +148,10 @@ func (c *idleConn) Read(b []byte) (int, error) {
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if n > 0 {
+	if len(b) > 0 {
 		c.last.Store(c.clock.Now().UnixNano())
 	}
-	return n, err
+	return c.Conn.Write(b)
 }
 
 func (c *idleConn) Close() error {

@@ -1,0 +1,5 @@
+kind: Removed
+body: |-
+  `DispatchWritingBoxRow` no longer has an `issueRows` field. All reference pickers can find
+  people outside the current issue. On an issue, its collaborators still appear first.
+time: 2026-11-30T07:04:49Z

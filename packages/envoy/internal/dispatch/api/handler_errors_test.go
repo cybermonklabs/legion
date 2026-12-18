@@ -7,19 +7,29 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line closedByClient writes for a request its client closed.
-const closedByClientLine = `level=DEBUG msg="dispatch: API request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {
@@ -45,9 +55,19 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-// errorLines are every level=ERROR line a buffer holds, whoever wrote it, in order.
 func errorLines(logged *logBuffer) []string {
-	return strings.FieldsFunc(logged.Lines("level=ERROR"), func(r rune) bool { return r == '\n' })
+	return errorLinesIn(logged.String())
+}
+
+// errorLinesIn are logged's level=ERROR lines in order, whoever wrote them, without line feeds.
+func errorLinesIn(logged string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, "level=ERROR") {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return lines
 }
 
 // routeLines are the request lines a buffer holds for method and route.
@@ -60,6 +80,17 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 		}
 	}
 	return lines
+}
+
+// oneRouteLine is the one request line logged holds for method and route; any other count fails t.
+func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string {
+	t.Helper()
+	named := routeLines(t, logged, method, route)
+	if len(named) != 1 {
+		t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
+			len(named), method, route, strings.Join(accessLines(t, logged), "\n"))
+	}
+	return named[0]
 }
 
 // A search whose client closes it while its meaning statement waits, as the web bar closes each
@@ -120,8 +151,8 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
 		t.Errorf("logged %q, want one debug line for a request its client closed", closed)
 	}
-	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+codeInternal+`"`) {
-		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), codeInternal)
+	if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
+		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
 	}
 }
 
@@ -158,7 +189,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 					if test.closed {
 						closeRequest()
 					}
-					(&server{}).writeHandlerError(w, test.err)
+					(&server{}).writeHandlerError(w, r, test.err)
 				}))
 				request := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil).WithContext(ctx)
 				if encoding != "" {
@@ -174,8 +205,8 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", want)) {
 					t.Errorf("request lines %q, want one with status=%d", lines, want)
 				}
-				if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+codeInternal+`"`) {
-					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), codeInternal)
+				if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
+					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
 				}
 				closed, failures := handlerErrorLines(logged)
 				if test.fault {
@@ -307,5 +338,152 @@ func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A refusal formatted with %v loses its class but keeps the document text it quotes.
+// Reads and keyed writes log only error types, the handler's call site and the route pattern.
+func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	refused, refusal := pmdoc.Parse(":::callout{#c1 kind=\"" + address + "\" title=\"T\"}\nBody.\n:::\n")
+	if refusal == nil || !errors.Is(refusal, pmdoc.ErrSchema) || !strings.Contains(refusal.Error(), address) {
+		t.Fatalf("parse of a callout whose kind is %q: tree=%v err=%v, want a schema refusal quoting the kind", address, refused, refusal)
+	}
+	failure := fmt.Errorf("register the document: %w", fmt.Errorf("write the document's text: %v", refusal))
+	if class := docs.RefusalClass(failure); class != "" || !strings.Contains(failure.Error(), address) {
+		t.Fatalf("the formatted refusal has class %q and message %q, want no class and the address in the message", class, failure.Error())
+	}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createArtifactIssue(t, handler)
+	for _, sent := range []struct {
+		method, pattern, key, forward string
+	}{
+		{http.MethodGet, "/api/v1/whoami", "", "prefix"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-1", "prefix"},
+		{http.MethodGet, "/api/v1/whoami", "", "text refusal"},
+		{http.MethodGet, "/api/v1/whoami", "", "broker lookup"},
+		{http.MethodGet, "/api/v1/whoami", "", "query decoder"},
+		{http.MethodGet, "/api/v1/whoami", "", "status change"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-round-trip", "round trip"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-status-key", "status key"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-keyed", "keyed"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-keyed-status", "keyed status"},
+	} {
+		name := sent.method + " " + sent.pattern + ", " + sent.forward
+		t.Run(name, func(t *testing.T) {
+			logs := &logtest.Recorder{}
+			logtest.SetDefault(t, logs)
+			table := readOnlyTable()
+			index := slices.IndexFunc(table, func(route apiRoute) bool {
+				return route.Method == sent.method && route.Pattern == sent.pattern
+			})
+			if index < 0 {
+				t.Fatalf("the table has no row %s", name)
+			}
+			route := table[index]
+			var siteFunction string
+			var firstLine, lastLine int
+			route.Handler = func(w http.ResponseWriter, r *http.Request) {
+				pc, _, first, _ := runtime.Caller(0)
+				siteFunction, firstLine = path.Base(runtime.FuncForPC(pc).Name()), first
+				switch sent.forward {
+				case "prefix":
+					served.writeIDPrefixError(w, r, failure)
+				case "text refusal":
+					served.writeTextRefusal(w, r, failure)
+				case "broker lookup":
+					served.writeBrokerLookupError(w, r, failure)
+				case "query decoder":
+					served.writeV2DecodeError(w, r, failure)
+				case "status change":
+					served.writeStatusChangeRefusal(w, r, failure, nil)
+				case "round trip":
+					served.writeRoundTrip(w, r, "", failure)
+				case "status key":
+					served.refuseStatusChangeKey(w, r, failure, nil)
+				case "keyed":
+					served.refuseKeyed(w, r, keyedRoute{}, failure, nil)
+				case "keyed status":
+					served.refuseKeyed(w, r, served.statusChangeKeyedRoute(), failure, nil)
+				}
+				_, _, lastLine, _ = runtime.Caller(0)
+			}
+			alone := http.NewServeMux()
+			alone.HandleFunc(sent.method+" "+sent.pattern, served.routeHandler(route))
+			request := httptest.NewRequest(sent.method, routeProbePath(sent.pattern), strings.NewReader(routeProbeBody(route)))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", "alice")
+			if sent.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, sent.key)
+			}
+			response := httptest.NewRecorder()
+			alone.ServeHTTP(response, request)
+			if response.Code != http.StatusInternalServerError || lastLine == 0 {
+				t.Fatalf("status=%d body=%s handler ran=%v, want the handler's 500", response.Code, response.Body.String(), lastLine != 0)
+			}
+			failed := 0
+			for _, record := range logs.Records() {
+				if strings.Contains(record.Message, address) {
+					t.Errorf("a log message holds the address: %q", record.Message)
+				}
+				attributes := map[string]slog.Value{}
+				record.Attrs(func(attribute slog.Attr) bool {
+					if strings.Contains(attribute.Value.String(), address) {
+						t.Errorf("the line %q holds the address in %s: %q", record.Message, attribute.Key, attribute.Value.String())
+					}
+					attributes[attribute.Key] = attribute.Value
+					return true
+				})
+				if record.Message != "dispatch: API handler failed" {
+					continue
+				}
+				failed++
+				var types []string
+				if described := attributes["error"]; described.Kind() == slog.KindGroup {
+					for _, attribute := range described.Group() {
+						if attribute.Key == "types" {
+							types, _ = attribute.Value.Any().([]string)
+						}
+					}
+				}
+				if want := []string{"*fmt.wrapError", "*errors.errorString"}; !slices.Equal(types, want) {
+					t.Errorf("the line's error is %s, want a group whose types are %q", attributes["error"], want)
+				}
+				function, lineText, named := strings.Cut(attributes["site"].String(), ":")
+				line, err := strconv.Atoi(lineText)
+				if !named || err != nil || function != siteFunction || line <= firstLine || line >= lastLine {
+					t.Errorf("the line's site is %q, want a call inside %s between lines %d and %d", attributes["site"], siteFunction, firstLine, lastLine)
+				}
+				if got := attributes["route"].String(); got != sent.pattern {
+					t.Errorf("the line's route is %q, want %q", got, sent.pattern)
+				}
+			}
+			if failed != 1 {
+				t.Errorf("the log has %d handler-failed lines, want one", failed)
+			}
+		})
+	}
+}
+
+// The footnote read uses the stored-markdown parser and must not log the value it refuses.
+func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
+	// Not parallel: captureLog replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	logs := captureLog(t)
+	// The parser cache keys on markdown, so each run uses fresh text and reaches the log site.
+	markdown := ":::callout{#" + uuid.NewString() + " kind=\"" + address + "\"}\nBody.\n:::\n"
+	_, refusal := pmdoc.ParseRendering(markdown)
+	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {
+		t.Fatalf("parse = %v, want a refusal quoting the stored value", refusal)
+	}
+	if parsed := footnoteParseOf(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
+		t.Fatalf("the refused footnote read returned %+v, want no parsed document", parsed)
+	}
+	if logged := logs.String(); strings.Contains(logged, address) {
+		t.Errorf("the footnote read logged document text:\n%s", logged)
+	}
+	if line, want := logs.Lines("artifact=privacy-footnotes"), fmt.Sprintf("error=%q", pmdoc.ErrUnknownElement.Error()); !strings.Contains(line, want) {
+		t.Errorf("the footnote read logged %q, want its refusal class %s", line, want)
 	}
 }

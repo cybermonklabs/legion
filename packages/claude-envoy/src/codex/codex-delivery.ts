@@ -34,43 +34,30 @@ import {
  * and a sweep that fails is logged and tried again rather than ending the ones after it.
  */
 export interface CodexDeliveryOptions {
-  /** The session the `codex` process runs now, as its record names it. */
   readonly sessionId: () => string
-  /** The inbox directory of a session (`codexInboxDirectory`). */
   readonly inboxDirectory: (sessionId: string) => string
-  /** `codex queue` for the session the process runs now. */
-  readonly queue: (text: string) => Promise<void>
-  /** Told of each line the hook took into a running turn, so the live view can show it: the
-   *  transcript records a hook's text as an instruction, not as a message of the conversation. */
-  readonly taken?: (item: CodexInboxItem) => void
+  /** Refreshes turn state behind prior sweeps and returns a synchronous check that its binding
+   *  still owns that state when the delivery resumes to classify and choose its target. */
+  readonly synchronize?: () => Promise<() => boolean>
+  /** `codex queue` for the session the process runs now, handed the whole message, so that it
+   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). */
+  readonly queue: (item: CodexInboxItem) => Promise<void>
   readonly warn: (text: string) => void
-  /** How often a waiting line is looked at to see whether the hook took it. */
   readonly pollMs?: number
 }
 
 export interface CodexDelivery {
-  /** Puts `item` into the session; see above. */
   deliver(item: CodexInboxItem): Promise<void>
-  /** The transcript says a turn started. */
   turnStarted(): void
-  /** The transcript says the turn ended: anything still waiting goes to `codex queue`. */
   turnEnded(): Promise<void>
   /** The session ended (`SessionEnd`, which Codex runs when it unloads the thread,
    *  `thread_unload_delay` after it is idle with no subscriber, 60 s by default, or at exit): every
    *  write from now is refused, so its Envoy frame stays unanswered and is sent again, until
    *  `rebind` names a session that has not ended or `sessionResumed` says this one runs again. */
   sessionEnded(): void
-  /** The session that had ended runs again (`/resume`): writes are taken again. */
   sessionResumed(): Promise<void>
-  /** The process moved to another session (`/new`): no turn of it runs yet, and what waited for
-   *  the old one goes to the new one, unless the new one has already ended (`ended`). */
   rebind(ended?: boolean): Promise<void>
-  /** Whether a turn runs, as the transcript last said. */
   turnRunning(): boolean
-  /** Stops watching waiting lines; a write still waiting rejects. Resolves once every waiting line
-   *  is withdrawn or found taken: a line still being written is withdrawn once it is in place, and
-   *  a sweep already running first settles the writes of the lines it takes. No sweep starts after
-   *  this. */
   stop(): Promise<void>
 }
 
@@ -78,7 +65,6 @@ const WAITING_POLL_MS = 250
 
 interface Waiter {
   readonly directory: string
-  readonly item: CodexInboxItem
   /** Whether the line's file is in place: false when writing it failed, and the write then rejects
    *  with that failure itself. */
   readonly landed: Promise<boolean>
@@ -91,9 +77,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let running = false
   let stopped = false
   let ended = false
-  /** Every line in an inbox whose write has not resolved, by file name. */
   const waiting = new Map<string, Waiter>()
-  /** One sweep at a time, so a line is never queued twice by two sweeps. */
+  /** Sweeps and delivery reads take turns here; a new card cannot land inside an older sweep. */
   let sweeping: Promise<void> = Promise.resolve()
 
   const sweepOnce = async (): Promise<void> => {
@@ -104,7 +89,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
-          await options.queue(item.content)
+          await options.queue(item)
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -119,39 +104,62 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     // Once stop() has run, every line left is stop()'s to withdraw or find taken: a sweep that
     // queued one now would leave stop() a line it cannot withdraw and whose queueing it never saw.
     if (stopped) return sweeping
-    sweeping = sweeping.then(sweepOnce).catch((error: unknown) => {
-      options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
-    })
+    sweeping = sweeping
+      .then(async () => {
+        await check().catch((error: unknown) => options.warn(messageFor(error)))
+        // A replayed end may be followed by a newer start before this sweep gets its turn.
+        if (stopped || running || ended) return
+        await sweepOnce()
+      })
+      .catch((error: unknown) => {
+        options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
+      })
     return sweeping
   }
 
-  /** Resolves the writes whose lines the hook took. */
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue
       if (!waiting.delete(name)) continue
-      options.taken?.(waiter.item)
       waiter.resolve()
     }
   }
   const timer = setInterval(() => {
     if (waiting.size === 0) return
-    void check()
-      .then(() => (running || ended || waiting.size === 0 ? undefined : sweep()))
-      .catch((error: unknown) => options.warn(messageFor(error)))
+    void sweep()
   }, pollMs)
   timer.unref?.()
 
+  const requireOpen = (): void => {
+    if (stopped) throw new Error("the Codex session's delivery has stopped")
+    if (ended) {
+      throw new Error(
+        "the Codex session ended; the message is sent again once the session that follows starts",
+      )
+    }
+  }
+
   return {
     async deliver(item) {
-      if (stopped) throw new Error("the Codex session's delivery has stopped")
-      if (ended) {
+      requireOpen()
+      // Reserve the read's place synchronously, before it can replay an end that asks for a
+      // sweep. Older sweeps finish first; sweeps requested by the read run after classification
+      // and check whether its newest turn is still running. Do not hold this chain on the write:
+      // an end or stop must be able to take a card even while putInbox is still returning.
+      const ready = sweeping.then(() => options.synchronize?.())
+      sweeping = ready.then(
+        () => undefined,
+        () => undefined,
+      )
+      const bindingCurrent = await ready
+      requireOpen()
+      if (bindingCurrent !== undefined && !bindingCurrent()) {
         throw new Error(
-          "the Codex session ended; the message is sent again once the session that follows starts",
+          "the Codex session changed while its transcript was being read; the message is sent again",
         )
       }
       if (!running) {
-        await options.queue(item.content)
+        await options.queue(item)
         return
       }
       const directory = options.inboxDirectory(options.sessionId())
@@ -165,7 +173,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       const landed = Promise.withResolvers<boolean>()
       waiting.set(name, {
         directory,
-        item,
         landed: landed.promise,
         resolve: written.resolve,
         reject: written.reject,
@@ -186,10 +193,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     turnStarted() {
       running = true
     },
-    async turnEnded() {
+    turnEnded() {
       running = false
-      await check().catch((error: unknown) => options.warn(messageFor(error)))
-      await sweep()
+      return sweep()
     },
     sessionEnded() {
       ended = true
@@ -225,7 +231,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )
               } else {
-                if ((await takenBy(waiter.directory, name)) === "hook") options.taken?.(waiter.item)
                 waiter.resolve()
               }
             }),

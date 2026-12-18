@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { until } from "./wait";
 
 // Whether a process is still running, and the wait for it to end, for a process the test did not
 // spawn itself (a command's child, a helper a script left running), which has no `exited` to
@@ -7,7 +8,6 @@ import { existsSync, readFileSync } from "node:fs";
 // whatever adopted it to reap it (under load that reap has taken over a second), or a pid a new
 // process has taken since, which /proc tells by its start time.
 
-/** Whether this host has /proc, where a zombie and a reused pid can be told from the process. */
 const PROC = existsSync("/proc/self/stat");
 
 /** The state (`S`, `R`, `Z`...) and the start time, in clock ticks since boot, of the process with
@@ -34,7 +34,6 @@ function oneProcess(pid: number): void {
   }
 }
 
-/** Whether the process with this pid, started at `start` where that is known, is running. */
 function running(pid: number, start: string | undefined): boolean {
   try {
     process.kill(pid, 0);
@@ -47,8 +46,6 @@ function running(pid: number, start: string | undefined): boolean {
   return stat !== undefined && stat.state !== "Z" && (start === undefined || stat.start === start);
 }
 
-/** Whether the process with this pid is running: it exists and, where /proc says so, is not a
- *  zombie. Throws for a pid that names no process. */
 export function processRunning(pid: number): boolean {
   oneProcess(pid);
   return running(pid, undefined);
@@ -56,15 +53,13 @@ export function processRunning(pid: number): boolean {
 
 /**
  * Resolves once the process with this pid has ended: it is gone, a zombie, or its pid names a
- * process started since this call. It sets no bound of its own: the test's own timeout is the only
- * hang guard, so the wait says the process ended, however long a loaded machine takes to schedule
- * its end and its reap, and a process that never ends fails the test at that timeout. Rejects for a
- * pid that names no process.
+ * process started since this call. An already-ended process starts no wait. Otherwise `until`
+ * waits for that same process to end at the row's deadline, naming the pid on failure.
+ * Rejects for a pid that is not a positive integer.
  */
 export async function processEnded(pid: number): Promise<void> {
   oneProcess(pid);
   const start = PROC ? procStat(pid)?.start : undefined;
-  // The pace of the poll, not a bound: nothing announces the end of a process this one did not
-  // spawn.
-  while (running(pid, start)) await Bun.sleep(20);
+  if (!running(pid, start)) return;
+  await until(`process ${pid} to end`, () => !running(pid, start));
 }

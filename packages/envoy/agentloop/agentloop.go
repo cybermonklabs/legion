@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -37,6 +39,22 @@ func anthropicKind(kind Kind) bool {
 	return kind == AnthropicMessages || kind == AzureAnthropic
 }
 
+// refusesForcedToolUse is whether a model answers a forced tool choice (Anthropic's "any" or one
+// named tool) with a 400: Claude Opus 5.5, Sonnet 5.5, Fable 5 and Mythos 5, as Anthropic's tool
+// docs list them (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools).
+// The Anthropic provider switches such a choice to auto for Sonnet 5.5 alone.
+func refusesForcedToolUse(kind Kind, modelID string) bool {
+	if !anthropicKind(kind) {
+		return false
+	}
+	for _, family := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5", "claude-mythos-5"} {
+		if strings.Contains(modelID, family) {
+			return true
+		}
+	}
+	return false
+}
+
 // Endpoint is where a model is called and how that call is authorized. Every part of it comes
 // from the caller; this package reads nothing of it from the environment.
 type Endpoint struct {
@@ -54,8 +72,9 @@ type Endpoint struct {
 	// azure-anthropic it is called for each attempt, the one retry included, so a caller
 	// may read a key that has been rotated or mint a token scoped to the call. On
 	// azure-anthropic it is called once per model call: the Azure provider's credential
-	// middleware sets the header above this package's HTTP client, and the retry below it
-	// resends the first attempt's token.
+	// middleware sets the header above this package's HTTP client, and a retry after an
+	// outage below it resends the first attempt's token. The resend after a 401 calls it
+	// again on every kind.
 	Token func(context.Context) (string, error)
 }
 
@@ -114,6 +133,18 @@ type Bounds struct {
 	// where the caller set one; so is the call after a reply out of form that the run drops,
 	// which is then the run's last (Request.Final).
 	Calls, OutputTokens int
+}
+
+// Clock is the time a run reads and waits on: its Bounds.Time, the transport's one retry pause,
+// and the reading of a wait an endpoint names. It is the part of the module's clock
+// (internal/clock) a run needs, in the standard library's types alone, so the wall clock, the
+// module's fake (clocktest.Fake) and a caller's own clock outside the module all fit it.
+type Clock interface {
+	Now() time.Time
+	// After is a channel that receives the time once d has passed.
+	After(d time.Duration) <-chan time.Time
+	// WithTimeout is a context that ends with context.DeadlineExceeded once d has passed.
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 // Role is whose turn a message is.
@@ -209,7 +240,8 @@ type Tool struct {
 	Schema json.RawMessage
 	// Run does the tool's work and answers with what the model is told. A refusal answers
 	// isError true, with the reason as the output; a refusal goes back to the model as a
-	// tool result rather than ending the run.
+	// tool result rather than ending the run. A Run that panics is recovered and answered the
+	// same way, with an error naming the panic, and the run goes on.
 	Run func(ctx context.Context, call ToolCall) (output string, isError bool)
 }
 
@@ -241,6 +273,12 @@ type Request struct {
 	Tools []Tool
 	// Bounds are the limits of the run.
 	Bounds Bounds
+	// StreamLimit is the most bytes of one model call's response the run reads, and
+	// ReplyLimit the most bytes of the reply one call builds: its prose, its reasoning and its
+	// tool calls' arguments. A call past either is cut there, and the run ends with
+	// FaultTooLarge. Zero sets no limit.
+	StreamLimit int64
+	ReplyLimit  int
 	// FirstToolIndex is the number of tool calls an earlier run of the same work already
 	// made, so this run's first call is FirstToolIndex + 1. A fresh run leaves it zero.
 	FirstToolIndex int
@@ -272,7 +310,15 @@ type Request struct {
 	// last reply as it would with no check, its Value set and no fault, so the caller's own
 	// refusal of that value stands. A nil Check, or an AskAgain of zero, asks nothing again
 	// and changes nothing the run sends. A Check without a Final is a request the loop cannot
-	// run.
+	// run. A refusal that is a CallOneOf (errors.As) also names the tools the call answering it
+	// must call one of: that ask's first call sends a tool choice that requires one of them,
+	// naming the one where there is one, with every tool still offered, and offering those of
+	// several alone, of the ones Tools offers; unless it is the run's last call, which offers
+	// none. A model that answers a forced tool choice with a 400 (Claude Opus 5.5, Sonnet 5.5,
+	// Fable 5 and Mythos 5) is offered those tools alone with an auto choice instead, and a reply
+	// of that call that calls none of them is asked again with the same sentence, counted
+	// against AskAgain. Every later call is sent as without it. A refusal that names no tool
+	// Tools offers is sent as any other refusal is.
 	Check    func(value json.RawMessage) error
 	AskAgain int
 	// LastCall is the caller's sentence for the run's last call, the one that offers no
@@ -304,21 +350,67 @@ type Request struct {
 	// OnText is given the reply's prose as it streams, OnPartial the Final object as it is
 	// built, and OnStep every step as it finishes; a reply the run asked for again, a cut
 	// reply and the call made again after it, and a reply out of form the run drops, stream to
-	// them like any other. An error from any of them ends the run at that point and Run
-	// returns it with the Result so far. A nil callback is not called.
+	// them like any other. OnPartial is given a snapshot at each delta of a reply up to 16 KiB
+	// long, and past that each time the reply has grown by half, and none of a reply that does
+	// not start as JSON (doc.go, "The structured reply"). It is given each snapshot with the
+	// model call whose reply it is, counted from the run's first call as Result.Steps counts
+	// them, one at a time and in the order they were built, so every snapshot of a call comes
+	// before any of the next. OnStep is given a call on a goroutine of the SDK's own, which
+	// waits for none of them, so a call's last snapshots can reach OnPartial after OnStep was
+	// given that call or a later one: where a call's snapshots end is told by the call each is
+	// of. An error from any of them ends the run at that point and Run returns it with the
+	// Result so far, and so does a panic in one, which the run recovers and returns as an error
+	// naming it. A nil callback is not called.
 	OnText    func(delta string) error
-	OnPartial func(snapshot json.RawMessage) error
+	OnPartial func(call int, snapshot json.RawMessage) error
 	OnStep    func(Step) error
-	// Log takes the run's warnings, such as a call whose Final schema could not be put back in
-	// Final's order (doc.go, "The structured reply"). A nil Log logs to slog.Default().
+	// OnWait is told of each wait the run makes itself on a 429 the model service answered,
+	// before it makes that model call again (doc.go, "The retry"): it is given the moment the wait
+	// ends, Clock's now plus the wait the 429 named, or plus a second where it named none, as the
+	// wait begins, and the zero time once the wait has ended and the call is made again, or once
+	// the run's context cut the wait short. A wait of none calls it neither time, and so do a wait
+	// on any other outage status or on a transport error and a 429 the run does not wait out,
+	// whose wait Result.RetryAfter carries. It is called on the goroutine that makes the model
+	// call, one of the SDK's own, after the wait is armed, so the time it takes comes out of the
+	// wait and does not lengthen it. A panic in it ends the run with an error naming it, as a
+	// panic in OnText does. A nil OnWait is not called.
+	OnWait func(until time.Time)
+	// Log takes the warning for a call whose Final schema could not be put back in Final's order
+	// (doc.go, "The structured reply"), and no other: a 429 the model service answers is logged on
+	// slog.Default() whatever Log is. A nil Log logs to slog.Default().
 	Log *slog.Logger
+	// Clock is the time the run's waits run on: Bounds.Time, the one retry's pause, and the
+	// wait a response names, read against Clock's now. The retry also holds its pause to the
+	// run's end on Clock, since a context a clock other than the wall clock made need not
+	// report its deadline (a clocktest.Fake's does not). A nil Clock is the wall clock.
+	Clock Clock
+
+	// base is the transport the run's model calls go out through: http.DefaultTransport where
+	// nil, as every caller outside this package leaves it.
+	base http.RoundTripper
 }
+
+// CallOneOf is a Check refusal that names the tools the call answering it must call one of:
+// Sentence is what the run sends the model, as any refusal's text is, and Tools the names of
+// tools of Request.Tools, in the order they are given. It is an error whose text is Sentence.
+type CallOneOf struct {
+	Sentence string
+	Tools    []string
+}
+
+func (c CallOneOf) Error() string { return c.Sentence }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.
 type Usage struct {
 	// Input, Output, CacheWrite, CacheRead and Reasoning are the token counts the provider
 	// reported: the prompt, the reply, the prompt tokens written to and read from the
-	// provider's cache, and the reasoning tokens.
+	// provider's cache, and the reasoning tokens. Output is every token the provider generated
+	// and bills for the reply, its reasoning among them, and Reasoning the part of Output that
+	// was reasoning, however the provider counts them. On Chat Completions, OpenAI's usage counts
+	// the reasoning among completion_tokens (its total_tokens is prompt_tokens +
+	// completion_tokens), and Output is completion_tokens; a provider whose total_tokens is
+	// prompt_tokens + completion_tokens + reasoning_tokens counts it apart, and Output is
+	// completion_tokens + reasoning_tokens. A usage with no total_tokens is read as OpenAI's.
 	Input, Output, CacheWrite, CacheRead, Reasoning int
 	// CostUSD is those counts priced with Model.Price.
 	CostUSD float64
@@ -340,6 +432,11 @@ type Step struct {
 	// word for it: stop, length, content-filter, tool-calls, error or other. A reply the
 	// provider cut at its token limit reads length, whatever the provider called it.
 	Finish string
+	// Model is the model id the provider's response says served the call, which can differ
+	// from Model.ID: an Azure deployment, a gateway alias or a provider's own versioned name
+	// answers with the model behind it. A provider whose response names no model leaves the
+	// id the call asked for.
+	Model string
 	// AskedAgain is the sentence the run sent the model, as a user message, after this
 	// step's reply, when Request.Check refused the value the reply held; the next step is
 	// the reply to it. It is empty on every other step, and on every step OnStep is given,
@@ -374,6 +471,22 @@ type Result struct {
 	// Detail says what happened, for a log rather than for a wire.
 	Fault  Fault
 	Detail string
+	// Status is the HTTP error status, a 4xx or a 5xx, that the provider answered the final
+	// attempt of the run's last model call with, on a FaultProviderError or a
+	// FaultContentFilter: the status the one retry did not clear (doc.go, "The retry"). It is a
+	// number and nothing of the provider's body or the endpoint's URL, so a caller may show it
+	// where it shows no Detail, and tell a request the provider will not serve (a 400) from one
+	// it could not serve now. It is zero on every other outcome: a final attempt that got no
+	// answer (a transport error or a token that could not be read), a redirect, one the provider
+	// answered with a success whose stream then broke or carried an error, and every other fault.
+	Status int
+	// RetryAfter is the wait the provider named before the call is made again, in Retry-After
+	// or X-RateLimit-Reset (serverwait.Read), on the outage (a 408, a 429 or a 5xx) whose
+	// status a FaultProviderError's Status carries, where the run did not wait it out and make
+	// the call again itself: a wait longer than the run had time for, or one named on the
+	// refusal of the retry. It is zero on every other outcome, and where the refusal named no
+	// wait or a wait of none. A caller that makes the call again waits it first.
+	RetryAfter time.Duration
 }
 
 // Fault is why a run ended short of an answer. A caller that publishes a reason of its own maps
@@ -392,9 +505,16 @@ const (
 	FaultLength Fault = "length"
 	// FaultRefusal is the model refusing to answer.
 	FaultRefusal Fault = "refusal"
+	// FaultContentFilter is the provider's content filter refusing the call for what it holds:
+	// an error status whose body names the content filter, for a prompt the filter blocked, or
+	// a reply the provider stopped for content.
+	FaultContentFilter Fault = "content_filter"
 	// FaultMalformed is a last reply that is not exactly one object of Request.Final.
 	FaultMalformed Fault = "malformed"
 	// FaultProviderError is the provider failing: an error status that the one retry did
 	// not clear, or a stream that broke after its first byte.
 	FaultProviderError Fault = "provider_error"
+	// FaultTooLarge is a model call whose response passed Request.StreamLimit, or whose reply
+	// passed Request.ReplyLimit, and was cut there.
+	FaultTooLarge Fault = "too_large"
 )

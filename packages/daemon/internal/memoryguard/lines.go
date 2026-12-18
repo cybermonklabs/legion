@@ -1,7 +1,11 @@
 package memoryguard
 
 import (
+	"cmp"
+	"encoding/json"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -10,12 +14,13 @@ import (
 
 // The guard's log lines. Each starts with linePrefix and carries `key=value` fields: sizes in
 // bytes, times in RFC 3339 UTC, and a process's name (processName) last and quoted, so a reader
-// takes everything from `executable="` to the line's last quote whatever the name holds. No line
-// prints a process's arguments. A process the guard cannot read has its unreadLine once, settings
-// the launcher refuses their refusedLine, and a process the kill failed on its killFailedLine
-// once, so a kill that fails is never retried unseen at every reading. A stop that repeats has its
-// stoppedLine at most once in each stoppedEvery, and the line written counts in left_out the
-// stopped lines left out since the one before it (stopRise).
+// takes everything from `executable="` to the line's last quote whatever the name holds; the
+// processesLine alone names its processes in JSON instead (below). No line prints a process's
+// arguments. A process the guard cannot read has its unreadLine once, settings the launcher refuses
+// their refusedLine, and a process the kill failed on its killFailedLine once, so a kill that fails
+// is never retried unseen at every reading. A stop that repeats has its stoppedLine at most once in
+// each stoppedEvery, and the line written counts in left_out the stopped lines left out since the
+// one before it (stopRise).
 //
 // A process the guard cannot read is one whose stat, exe, ns/pid or smaps did not read (a scan's
 // unread; a missing exe or ns/pid of a process that has not ended among them), or one the kill
@@ -45,14 +50,24 @@ import (
 // guard read at the reading before that grew since that kill, which the reads again before the full
 // read end (endKnown, spec version 43), or a first kill of a reading of the wait where those sets
 // are the one reason to act and the order puts another process first (urgentFirst, spec version
-// 46), and sizes where the sizes the guard chose it by came from: the decision's for each kill of
-// the reading. Its less_parent, after sizes, is how much of its size its rank did not count
-// (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with its
-// parent's arguments, its parent being one the guard has read in this stay, its parent's size at
-// the guard's latest read of the parent, or its own size where that is less, so that size less
+// 46), or the agent rule for a role's agent, which an issue pod's guard ends where it would
+// otherwise give the rise up (ruleAgent), or the since-stop rule for a process an issue pod's guard
+// ended after it gave the rise up, at a reading 1% of the limit or more above the lowest since
+// then, as the process it may end that grew the most since the give-up, by 1% of the limit or more
+// (ruleSinceStop), or the warm-up rule for a process of the CodeGraph warm-up set that a decision
+// the order of ends ranks ended first, in one batch, before every other process it ranks
+// (ruleWarmUp), and sizes where the sizes the guard chose it by came from: the
+// decision's for each kill of the reading, the reading's own for an agent's and for one of the
+// since-stop rule.
+// Its less_parent, after sizes, is how much of its size its rank did
+// not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
+// its parent's arguments, its parent being one the guard has read in this stay, its parent's size
+// at the guard's latest read of the parent, or its own size where that is less, so that size less
 // less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
 // every other process and for a process the guest kernel killed. The line's size is always the
-// process's own.
+// process's own. An agent's ended line is still one stopped process to a reader that counts each
+// line matching `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's
+// infraPodGuardLogFilter does.
 //
 // Its new_read, after less_parent, says what the reads at the reading at the mark read of the
 // processes new to the stay, those the band read once at its last reading and those started
@@ -75,20 +90,175 @@ import (
 // band's held reads alone, one of them having grown by them, below the urgent share, every kill on
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
 // the guest kernel killed.
+//
+// Its warm_up and first, after new_read, name the decision the kill is of, which the line has no
+// field of its own for: its reading is a byte count, which two decisions can share.
+// warm_up is the whole size, in bytes, of the largest CodeGraph warm-up set among the processes
+// the decision ranked or chose from, each process at the size that decision read it at and a killed
+// process that has not exited left out (leaveOut), taken before the decision's first kill, of
+// equal sets the one whose warm-up has the lower pid, whether or not it holds the floor; `none`
+// where none of those processes is of a set (warmUpNone), as at every decision of the controller
+// pod's guard, whose classifier marks no set. It is the same on every line of the decision. first
+// is `yes` on the line of the decision's first kill sent and `no` on every other line of it
+// (firstYes, firstNo), so a reader tells two decisions at one reading apart, each with its own
+// `first=yes`. The processes line names a running warm-up as `node`, and only warm_up tells that a
+// decision passed over one. A process the guest kernel killed writes `-` for both, since no
+// decision of the guard's chose it. The two come after every field before them and before the
+// executable, so that the name stays last and the line's start is unchanged.
+//
+// The processesLine is the line of one scan of every process the pod shows, protected ones among
+// them (scanLargest), written at the guard's reading after the scan ended (takeScan), or when Run
+// returns for a scan that ended after its last reading, and one line more for each hour in which no
+// hour scan finished, right after that hour's hourLine (closeWindow).
+// Its fields: trigger, what started the scan (triggerHour and the rest, below); window, the start
+// of the hour the scan started in; at, reading and limit, the reading it started at; named, how
+// many processes its list names; rest_count and rest_bytes, the count and the sum of every other
+// process the scan read, below processesFloor or past processesMost; unread, the processes whose
+// smaps it could not read and that had not ended, and the pids whose stat it could not read;
+// left_out, the hour and band scans not started since the processesLine before it because a scan
+// was running (startScans, hour), where a kill or a stopped scan that comes then waits for the slot
+// instead and counts in none (wantScan). Its last three fields are JSON (encoding/json, compact, no
+// HTML character escaped): no_role, the `{"count":…,"bytes":…}` of every process of no role the
+// scan read; roles, an object from each role to the same over every process of that role the scan
+// read, named or not; processes, an array of `{"pid":…,"role":…,"size":…,"executable":…}`, the
+// scan's largest process first whatever its size, then each other of processesFloor or more, the
+// largest first and of equal sizes the lower pid first, processesMost in all at most. role is the
+// classifier's, JSON null for no role and never in roles, so a role named `none`, a valid role name,
+// and no role never share a total; the present lines keep their own `none` (roleName). executable
+// is processName's, at most shimwire.MemoryKillExecutableBytes, so it takes at most twice that in
+// the array and 64 of them keep the line under 40,000 bytes. The list is the line's last field, and
+// a reader parses each of those three fields as one JSON value, the list running to the line's end,
+// so a name's quotes, backslashes, commas and spaces, which processName leaves as they are, read
+// back as they are. An hourLine's processesLine is the last processesLine before it with its window
+// and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
+// finished, it is the one after it, which names no process and gives the hour's high as its reading.
+// The fields after limit are processesTail, which the guest watch's guestProcessesLine writes after
+// its own prefix and its own trigger, window, at, reading and limit, from the same fields of its
+// processes (processesFieldsOf), so a reader reads either line by one rule.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
 	settingsLine   = linePrefix + "settings act_percent=%d floor_percent=%d wait=%s interval=%s"
 	noSettingsLine = linePrefix + "off: the daemon's acknowledgement carries no settings"
 	refusedLine    = linePrefix + "settings refused: %v; nothing changes"
-	endedLine      = linePrefix + `ended pid=%d role=%s size=%d reading=%d counter=%d shmem=%d limit=%d rule=%s sizes=%s less_parent=%d new_read=%s executable="%s"`
+	endedLine      = linePrefix + `ended pid=%d role=%s size=%d reading=%d counter=%d shmem=%d limit=%d rule=%s sizes=%s less_parent=%d new_read=%s warm_up=%s first=%s executable="%s"`
 	stoppedLine    = linePrefix + "stopped for this rise reason=%s reading=%d endable=%d protected=%d unread=%d unheld=%d limit=%d left_out=%d unread_processes=%s"
 	hourLine       = linePrefix + "hour start=%s end=%s reading_high=%d reading_high_at=%s reading_low=%d counter_high=%d counter_low=%d" +
 		` largest_pid=%d largest_role=%s largest_size=%d largest_executable="%s"`
 	offLine        = linePrefix + "off reason=%s"
 	unreadLine     = linePrefix + "unread pid=%d reason=%v"
 	killFailedLine = linePrefix + "kill failed pid=%d reason=%v"
+	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d" + processesTail
+	processesTail  = " named=%d rest_count=%d rest_bytes=%d unread=%d left_out=%d no_role=%s roles=%s processes=%s"
 )
+
+// The processesLine's trigger, what started its scan: triggerHour, a new high of the hour 1% of the
+// limit above the high its last hour scan started at (hour), and an hour in which no hour scan
+// finished (closeWindow); triggerBand, the first reading of a stay at or above the band's start and
+// then one in each bandScanEvery while the stay lasts (startScans); triggerKill, the first kill of a
+// rise or of a step after a give-up that was sent, once its lines are written (decideReading);
+// triggerStopped, a stopped line the guard wrote, after its reads (stopRise). The guest watch's
+// guestProcessesLine has two of them: triggerHour beside each of its hour lines
+// (Guest.closeWindow), and triggerKill after each process the guest kernel killed, named or not
+// (Guest.writeOwed).
+const (
+	triggerHour    = "hour"
+	triggerBand    = "band"
+	triggerKill    = "kill"
+	triggerStopped = "stopped"
+)
+
+// processesFloor is the least size of a process the processesLine names beside its scan's largest,
+// 16 MiB, and processesMost the most processes it names: the processes that hold a pod's resting
+// level are of that size or more, an Oh My Pi daemon broker of about 79 MB and the test Postgres
+// and `legion` of 50 MB to 110 MB each among them, and a small process of a fan-out counts in the
+// rest; six roles of four such processes each are 24.
+const (
+	processesFloor = 16 << 20
+	processesMost  = 64
+)
+
+// processEntry is one process of the processesLine's list as its JSON gives it: Role nil for a
+// process of no role, which the JSON writes null.
+type processEntry struct {
+	PID        int     `json:"pid"`
+	Role       *string `json:"role"`
+	Size       uint64  `json:"size"`
+	Executable string  `json:"executable"`
+}
+
+// roleTotal is how many processes of a role, or of no role, a processesLine counts, and the sum of
+// their sizes.
+type roleTotal struct {
+	Count int    `json:"count"`
+	Bytes uint64 `json:"bytes"`
+}
+
+// processesFields are the fields of a processesLine that its scan's processes give: how many it
+// names, the count and the sum of the rest, and no_role, roles and processes, each as its JSON.
+type processesFields struct {
+	named, restCount    int
+	restBytes           uint64
+	noRole, roles, list string
+}
+
+// processesFieldsOf is the processesLine's fields of ps, the processes one scan read, in the order
+// rankScanned leaves them (scanLargest, and the guest watch's Guest.sizeAll): it names the first
+// whatever its size, then each other of processesFloor or more, processesMost in all at most, counts
+// every other in the rest, and sums each role over every process of ps, named or not, the processes
+// of no role apart. A scan that read none gives none named, an empty list and empty roles.
+func processesFieldsOf(ps []scannedProcess) processesFields {
+	var f processesFields
+	for f.named < len(ps) && f.named < processesMost && (f.named == 0 || ps[f.named].size >= processesFloor) {
+		f.named++
+	}
+	list := make([]processEntry, f.named)
+	for i := range list {
+		p := &ps[i]
+		list[i] = processEntry{PID: p.key.pid, Size: p.size, Executable: p.executable}
+		if p.class.Role != "" {
+			list[i].Role = &p.class.Role
+		}
+	}
+	var noRole roleTotal
+	roles := map[string]roleTotal{}
+	for i, p := range ps {
+		if i >= f.named {
+			f.restCount++
+			f.restBytes += p.size
+		}
+		if p.class.Role == "" {
+			noRole.Count++
+			noRole.Bytes += p.size
+			continue
+		}
+		total := roles[p.class.Role]
+		total.Count++
+		total.Bytes += p.size
+		roles[p.class.Role] = total
+	}
+	f.noRole, f.roles, f.list = jsonField(noRole), jsonField(roles), jsonField(list)
+	return f
+}
+
+// rankScanned puts ps in the order a processes line lists them (processesFieldsOf): the largest
+// first and of equal sizes the lower pid first, so the first is the scan's largest.
+func rankScanned(ps []scannedProcess) {
+	slices.SortFunc(ps, func(x, y scannedProcess) int {
+		return cmp.Or(cmp.Compare(y.size, x.size), cmp.Compare(x.key.pid, y.key.pid))
+	})
+}
+
+// jsonField is v as one of a line's JSON fields: compact, with no HTML character escaped, so a `<`
+// in a name stays one byte, and no newline. encoding/json fails only on a value of a kind none of
+// processesFieldsOf's holds, a channel, a function or a NaN among them.
+func jsonField(v any) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(b.String(), "\n")
+}
 
 // The two reasons a rise is given up on. A rise is given up with reasonNothingToEnd where, at the
 // reading the guard would end a process at, the processes it may end hold less than the floor
@@ -122,7 +292,8 @@ const (
 // share, the mark plus half the distance from the mark to the limit, where the guard ends every
 // process the urgent rule ends (urgentEnds): each that grew over the window and, where the decision
 // holds a process that is not new to the stay, each of the sets of the stay (endsInStay), each with
-// its line, the first naming its own tier and each other this rule (endUrgent, INFRA-3531 R1 of
+// its line, the first naming its own tier, or the warm-up rule for each of a warm-up set's batch
+// that went first (ruleWarmUp), and each other this rule (endUrgent, INFRA-3531 R1 of
 // spec versions 39, 41, 42 and 46, the last by INFRA-3368's architect's decisions of
 // 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z; `4g-latepool-4tpqx`, and `4g-r15latepool-r206`),
 // and, at the reading at the mark, those the read-on after the first kill reads up to one interval
@@ -137,15 +308,44 @@ const (
 // before the stay's first kill; its line names this rule only where the order put such a process
 // before it, and its own tier otherwise (urgentFirst, spec version 46). Where every process is new
 // to the stay, it ends the window's growers alone beside the first.
+// ruleAgent is a role's agent, the Oh My Pi process its shim started, that an issue pod's guard
+// ended where it would otherwise give the rise up: where the processes it may end held less than
+// the floor, or where the wait after a kill had passed with the reading not fallen. It is the agent
+// that grew the most since the base scan of the stay in the band, by the floor or more, of a role
+// whose newest acknowledgement carried AgentKills, one at a reading (endAgent); its sizes are the
+// reading's, and its report's cause is shimwire.MemoryKillCauseGuardAgent.
+// ruleSinceStop is a process an issue pod's guard ended after it gave the rise up, while the
+// reading stayed at or above the mark, at a reading 1% of the limit or more above the lowest since
+// the give-up, where what it may end held less than the floor: the process it may end that grew the
+// most over its size at the give-up, by 1% of the limit or more, whatever the others hold, a process
+// the give-up's table did not list by its pid and start time counting its whole size, one at a
+// reading (endSinceStop); its sizes are the reading's, and its report's cause is the guard's own.
 // ruleKernel is a process the guest kernel killed (Guest), which the kernel chose by rules of its
 // own.
+// ruleWarmUp is a process of a CodeGraph warm-up set (Class.WarmUp) that a decision the order of
+// ends ranks ended before every other process it ranks: the largest set among the decision's
+// processes whose whole sizes hold the floor between them, of equal sets the one whose warm-up has
+// the lower pid, ended in one batch, the warm-up first and the rest of the set in the decision's
+// order (sendRanked). Every kill of that batch names it, the first's among them.
 const (
 	ruleGrew          = "grew"
 	ruleNew           = "new"
 	ruleGrewSinceKill = "grew-since-kill"
 	ruleLargest       = "largest"
 	ruleUrgent        = "urgent"
+	ruleAgent         = "agent"
+	ruleSinceStop     = "since-stop"
 	ruleKernel        = "kernel"
+	ruleWarmUp        = "warm-up"
+)
+
+// The ended line's warm_up where none of the decision's processes is of a warm-up set
+// (warmUpSet.field), and its first: firstYes for the decision's first kill sent, firstNo for every
+// other kill of the decision (reportKills).
+const (
+	warmUpNone = "none"
+	firstYes   = "yes"
+	firstNo    = "no"
 )
 
 // The ended line's sizes, where the sizes the ended process was chosen by came from: sizesBand, the
@@ -184,6 +384,22 @@ const (
 // kills, the counter's total, and the pod's memory at the burst's first rise, the fields an
 // endedLine gives it (reading, counter, shmem and limit). A process whose score write failed has
 // its guestScoreFailedLine once, with the score the write would have set.
+//
+// The guestProcessesLine is the guard's processesLine with the watch's prefix, its fields in the
+// same order (processesTail, processesFieldsOf), each from one read of every process the pod
+// shows, made as it is written (Guest.writeProcesses). One comes right after each
+// guestHourLine, trigger hour, and one after each process the guest kernel killed, trigger kill:
+// after the kill's endedLine where the watch named it, and after the guestKilledUnnamedLine where
+// it did not, one for each kill that line counts, all in the order of the kills. The watch's scan
+// writes those once its own work is done, the scan whose pass wrote the kill or the first scan
+// after the wake that did (Guest.writeOwed). window is the start of the hour the line is written
+// for, the hour its hour line closes or the hour its kill's line is written in; at is the time of
+// its read, and reading and limit are the cgroup's usage and limit read then, before the
+// processes, each `-` where it does not read, as the hour line writes them. Each process's size is
+// its RssAnon plus its RssShmem, its resident anonymous and shared memory (statusSize); unread
+// counts the processes whose status did not read or lacks those lines, and the pids whose stat the
+// read could not read; left_out is 0, since each line's read is made as it is written and none is
+// left out. A watch that reads no /proc writes each line with no process.
 const (
 	guestPrefix            = "launcher: guest memory: "
 	guestStartLine         = guestPrefix + "start cgroup=%s dir=%s oom_group=%s score=%s"
@@ -195,6 +411,7 @@ const (
 	guestHourLine          = guestPrefix + "hour start=%s end=%s current=%s current_high=%s current_high_at=%s" +
 		" working_set=%s working_set_high=%s working_set_high_at=%s anon=%s file=%s inactive_file=%s shmem=%s limit=%s" +
 		" oom_kills=%s unnamed=%s raised=%s unraised=%s"
+	guestProcessesLine = guestPrefix + "processes trigger=%s window=%s at=%s reading=%s limit=%s" + processesTail
 )
 
 // roleName is a class's role as a line names it: `none` outside every role.

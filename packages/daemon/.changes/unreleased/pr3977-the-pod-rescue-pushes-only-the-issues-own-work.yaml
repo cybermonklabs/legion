@@ -11,7 +11,7 @@ body: |-
   message about a rescue is a summary that fits one Dispatch block and links an artifact with the
   full list. A shim of an older image keeps its per-pod branches. Legion's git wrapper passes every
   command that is not a push through unchanged, the shared clone sets `core.warnAmbiguousRefs`
-  false, and the leak guard's own rules skip commits that a remote-tracking ref holds, so the
+  false, and the leak guard's own rules skip commits the destination already holds, so the
   check's reads stop paying for each argument. A leak check that its bound stops now names its
   time and its bound, and the launcher's put-back starts its git and jj through the guard that
   PID 1's reaper skips, so it no longer fails with `waitid: no child processes`.

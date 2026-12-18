@@ -25,5 +25,8 @@
 -- A rollback needs nothing of it: the release before this one writes and runs both kinds, and
 -- this migration changes no column and no constraint. There is no down file: migrations here are
 -- forward-only.
+--
+-- It carries no way back: a rollback needs nothing of it, since the release before this one writes
+-- and runs both kinds.
 delete from outbox
   where kind = 'controller_notice' and payload->>'kind' in ('awaiting-person', 'unslotted');

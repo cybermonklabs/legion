@@ -410,11 +410,11 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &logBuffer{}
 			g, _, _ := launched(t, kept, log)
-			if err := g.r.setMode(g.ctx, g.sandbox(name), modeSuspended); err != nil {
+			if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 				t.Fatal(err)
 			}
 			g.eventually("the pod of the Suspended Sandbox to go", func() bool { return g.pod(name) == nil && g.r.storedPod(name) == nil })
-			apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+			apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 			var lost atomic.Bool
 			made := ""
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -660,6 +660,55 @@ func TestAWorkspaceInitsFirstThreeRestartsAreStartingAndItsFourthIsAFailure(t *t
 			}
 			if got := provisioning(pod); got == tc.dead {
 				t.Errorf("provisioning = %t while failedInit reads the pod dead %t: the two readings of %s disagree", got, tc.dead, initContainer)
+			}
+		})
+	}
+}
+
+// A pod is setting up, and so keeps its repository's cache while the project is paused
+// (settingUpFrom), until its workspace-init ends 0, dies past the restart grace, or the pod is
+// deleted: a pod whose workspace-init has no status yet, one whose workspace-init runs, and its
+// third restart are setting up; its fourth restart, a pod being deleted while its workspace-init
+// runs, and a workspace-init that ended 0 in a Running pod are not. Each of settingUp's three
+// conditions decides a row alone: the deletion mark the pod being deleted, beforeLaunchers the pod
+// that has set up, and failedInit the fourth restart.
+func TestAPodIsSettingUpUntilItsInitEndsZeroDiesOrIsDeleted(t *testing.T) {
+	t.Parallel()
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	crashLooping := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	failed := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}
+	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}
+	for _, tc := range []struct {
+		name     string
+		phase    corev1.PodPhase
+		status   *corev1.ContainerStatus
+		deleting bool
+		want     bool
+	}{
+		{name: "workspace-init with no status yet", phase: corev1.PodPending, want: true},
+		{name: "workspace-init running", phase: corev1.PodPending, status: &corev1.ContainerStatus{Name: initContainer, State: running}, want: true},
+		{name: "workspace-init's third restart", phase: corev1.PodPending,
+			status: &corev1.ContainerStatus{Name: initContainer, RestartCount: 3, State: crashLooping, LastTerminationState: failed}, want: true},
+		{name: "workspace-init's fourth restart", phase: corev1.PodPending,
+			status: &corev1.ContainerStatus{Name: initContainer, RestartCount: 4, State: crashLooping, LastTerminationState: failed}},
+		{name: "a pod being deleted while its workspace-init runs", phase: corev1.PodPending,
+			status: &corev1.ContainerStatus{Name: initContainer, State: running}, deleting: true},
+		{name: "workspace-init ended 0 in a Running pod", phase: corev1.PodRunning, status: &corev1.ContainerStatus{Name: initContainer, State: ended}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				Spec:   corev1.PodSpec{InitContainers: []corev1.Container{{Name: initContainer}}},
+				Status: corev1.PodStatus{Phase: tc.phase},
+			}
+			if tc.status != nil {
+				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{*tc.status}
+			}
+			if tc.deleting {
+				deleting := metav1.NewTime(time.Now())
+				pod.DeletionTimestamp = &deleting
+			}
+			if got := settingUp(pod); got != tc.want {
+				t.Errorf("settingUp = %t, want %t", got, tc.want)
 			}
 		})
 	}

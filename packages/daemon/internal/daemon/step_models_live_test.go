@@ -25,11 +25,6 @@ package daemon
 // What the chain reads outside its own package, which no import of this file carries. Each is a
 // program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
 // declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
-//ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
-//ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
-//ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
-//ci:reads scripts/e2e/lib/step-models-check.ts scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, is its wrapper
-//ci:reads scripts/e2e/lib/dispatch-read.sh scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, sources it to run the real dispatch CLI
 
 import (
 	"bufio"
@@ -65,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -214,7 +210,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own (late_completion_live_test.go, legionAt).
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -668,9 +664,10 @@ const (
 	stepModelsCaptureServed  = "claude-served-model"
 )
 
-// stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
+// stepModelsEvidenceEnv names the directory the run writes its evidence to. In CI the runner of
+// daemon_step_models_chain_test, step-models-chain-run.sh, sets it to a new directory of the
+// test's undeclared outputs, which the leg keeps whatever the result. Unset, as in a plain go
+// test, the run writes under its own temporary directory, so it leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
@@ -788,7 +785,8 @@ type stepModelsLive struct {
 // TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
 // captures what a real Claude Code session writes. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
+// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
+// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
@@ -999,7 +997,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1020,20 +1019,18 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
+// buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
 // checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
 // resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
 // overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 
@@ -1218,9 +1215,11 @@ func claudeStandinEnvironment(url string) []string {
 // startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
+// which the driver stands in for. Each issue's panes work where Provision puts the issue's working
+// copy, the one directory the legion tool completes a step from.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
+	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
@@ -1303,7 +1302,7 @@ type stepModelsPull struct {
 // answer is the pull request as GitHub's REST API answers it.
 func (p stepModelsPull) answer() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","merged":false,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":"clean",`+
-		`"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head)
+		`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head, liveRepo, liveRepo)
 }
 
 // serveGitHub starts the run's GitHub stand-in over each issue's pull request at its head.
@@ -1364,11 +1363,12 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
 			})
+
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
@@ -1406,11 +1406,17 @@ func (r *stepModelsLive) boot() {
 // names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
 // resolves its Claude Code launch from that environment (resolveClaude). That environment is the
 // daemon's alone, not the process's.
+//
+// The boot of a tmux deployment refuses a PATH that does not lead with its launcher directory
+// (readTmux, tmux.CheckLauncherFirst), so the environment ends with tmuxBootEnviron's PATH, which
+// outranks the process's own: a later entry of the same name is the one the daemon reads
+// (envValue).
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
 	return o
 }
 

@@ -98,8 +98,8 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 // the daemon sets back, and that the architect writes backlog first when dispatch read no longer
 // shows its move. Where Dispatch shows the child running, the architect writes backlog first. A
 // failed read gives that second reason, and the refusal stands rather than failing 502. A rerun
-// the record takes reads nothing from Dispatch. No reason names an operation the daemon no longer
-// serves.
+// the record takes writes todo at the sequence of its own reading of the child. No reason names an
+// operation the daemon no longer serves.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
@@ -165,15 +165,11 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 		if child := recordedChild(t, h, statusChild); child == nil || child.Phase != phase.Done {
 			t.Fatalf("the child after a person's backlog = %#v, want it at phase done: this case proves nothing", child)
 		}
-		statuses.reads = nil
 		recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 		}
-		if len(statuses.reads) != 0 {
-			t.Fatalf("the rerun the record took read %v from Dispatch, want nothing", statuses.reads)
-		}
-		if want := []statusWrite{{issue: statusChild, status: "todo"}}; !slices.Equal(statuses.writes, want) {
+		if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !slices.Equal(statuses.writes, want) {
 			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
 		}
 	})

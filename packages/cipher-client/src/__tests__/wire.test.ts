@@ -25,6 +25,7 @@ import type { SubjectToken, TokenSource } from "../source";
 import { type BrokerToken, BrokerTokenClient } from "../token-client";
 import { BrokerRefusedError } from "../token-errors";
 import {
+  FORM_APPROVE,
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
@@ -53,6 +54,8 @@ const TOKEN_FIELD_NAMES = {
   expiresAt: "expires_in",
   credentialId: "credential_id",
   credentialExpiresAt: "credential_expires_at",
+  scope: "scope",
+  approveRequest: "approve_request",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -348,8 +351,8 @@ function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: Stub
 }
 
 /** A token in the corpus's own names and values: `expires_in` is the seconds left, rounded, since
- *  a client reads a lifetime and holds an instant, and a credential expiry that the answer did not
- *  carry is named by nothing. */
+ *  a client reads a lifetime and holds an instant. Omit an absent credential expiry, scope or
+ *  approve request. */
 function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
   const read: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(token)) {
@@ -364,6 +367,19 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
     } else if (name === "credential_expires_at") {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
+    } else if (name === "scope" && value === "") {
+      continue;
+    } else if (name === "approve_request") {
+      const request = token.approveRequest;
+      if (request === null) continue;
+      read[name] = {
+        state: request.state,
+        ...(request.code === undefined ? {} : { code: request.code }),
+        ...(request.expiresAt === undefined ? {} : { expires_at: request.expiresAt }),
+        ...(request.verificationUri === undefined
+          ? {}
+          : { verification_uri: request.verificationUri }),
+      };
     } else {
       read[name] = value;
     }
@@ -402,13 +418,13 @@ test("the wire corpus holds this client", async () => {
         : { actor: await corpusSource(exchange.actor, broker.url) }),
       session: exchange.session,
       projects: exchange.projects,
-      // The entry's own form says whether this trade declines the launcher credential, and the
-      // scope and the cut it asks for, so the one place the corpus states them is the form it
-      // asserts.
+      // The entry's own form sets these options, so the corpus states them only in the form
+      // it asserts.
       launcherCredential:
         exchange.form[FORM_LAUNCHER_CREDENTIAL] !== FORM_LAUNCHER_CREDENTIAL_DECLINED,
       scope: exchange.form[FORM_SCOPE],
       asOf: exchange.form[FORM_AS_OF],
+      approveRequest: exchange.form[FORM_APPROVE] === "true",
       sleep: (_ms: number, signal?: AbortSignal) => {
         caller.abort();
         const { promise, resolve } = Promise.withResolvers<void>();
@@ -438,7 +454,7 @@ test("the wire corpus holds this client", async () => {
         Object.keys(got)
       );
       for (const [name, value] of Object.entries(want)) {
-        expect(String(got[name]), `${exchange.name}: the client read ${name}`).toBe(String(value));
+        expect(got[name], `${exchange.name}: the client read ${name}`).toEqual(value);
       }
       continue;
     }
@@ -461,10 +477,5 @@ test("the corpus names every field a client reads", () => {
   for (const exchange of corpus.exchanges) {
     for (const name of Object.keys(exchange.expect.token ?? {})) named.add(name);
   }
-  for (const name of Object.values(TOKEN_FIELD_NAMES)) {
-    expect(
-      named.has(name),
-      `no corpus entry names "${name}" in its expect.token, so the Go client is held to nothing about it`
-    ).toBe(true);
-  }
+  checkNames("the token fields the client reads", [...named], Object.values(TOKEN_FIELD_NAMES));
 });

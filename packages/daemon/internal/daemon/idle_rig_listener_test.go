@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,21 +21,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, built once per test
-// process (testbuild.EnvoyBinary) and run as its own process for the rig: the one component that
+// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, supplied by
+// testbuild.EnvoyBinary and run as its own process for the rig: the one component that
 // sees a message published to a role topic no live session holds and a message sent to the agent
 // subject of a session that is gone, and reports both to the daemon on notifications.legion.wake.
 //
 // It is started the way scripts/e2e/envoy-session-delivery.sh starts one — a build of this
-// checkout's cmd/listener, then PORT, ENVOY_LISTEN_HOST, ENVOY_MACHINE_ID, NATS_URLS and a HOME of
-// its own, waited on until /healthz says healthy — but on a listening socket the test holds from
-// the listener's first start until the test ends, handed to each start as ENVOY_LISTEN_FD, so no
-// other program can take the port before the first start or between a stop and the next. The rig
-// adds one other setting of its own, its agent wait (idleRigAgentWait).
+// checkout's cmd/listener, on a server fixturebuckets gave the buckets a listener copies, then
+// PORT, ENVOY_LISTEN_HOST, ENVOY_MACHINE_ID, NATS_URLS and a HOME of its own, waited on until
+// /healthz says healthy — but on a listening socket the test holds from the listener's first start
+// until the test ends, handed to each start as ENVOY_LISTEN_FD, so no other program can take the
+// port before the first start or between a stop and the next. The rig adds one other setting of its
+// own, its agent wait (idleRigAgentWait).
 type idleRigListener struct {
 	t   *testing.T
 	url string
-	// ctx bounds every request the rig makes of the listener (idleRigListenerContext).
+	// ctx bounds every request the rig makes of the listener (replyContext, cancelled when the
+	// test ends).
 	ctx context.Context
 	// socket is the test's descriptor of the listening socket on port, which each start inherits
 	// as ENVOY_LISTEN_FD.
@@ -55,27 +58,6 @@ type idleRigListener struct {
 // as the send route's report does.
 const idleRigAgentWait = 10 * time.Second
 
-// idleRigListenerSpare is how long before the test binary's deadline the rig's requests to the
-// listener end: half of testwait's margin. Every wait of the rig gives up at that margin, 30 s
-// before the deadline, and asks its question once more as it does, so a question that is a
-// request of the listener must still be answered then: a request that ended with the waits would
-// fail its parent test as a listener error from inside the wait, and the wait's own failure, which
-// names what it waited for, would never be written. Ending 15 s before the deadline still leaves
-// the failure and the cleanups time to run before Go's alarm.
-const idleRigListenerSpare = 15 * time.Second
-
-// idleRigListenerContext is the context of the rig's requests to the listener: cancelled when t
-// ends, and ending idleRigListenerSpare before the test binary's deadline, after every wait of the
-// rig has given up. Under -timeout 0 it has no deadline.
-func idleRigListenerContext(t *testing.T) context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	if deadline, bounded := t.Deadline(); bounded {
-		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-idleRigListenerSpare))
-	}
-	t.Cleanup(cancel)
-	return ctx
-}
-
 // startIdleRigListener runs a listener of machine id against natsURL until t ends, and returns it
 // once /healthz answers healthy. env is each NAME=VALUE the listener is started with beside the
 // rig's own, such as the session windows a test shortens.
@@ -90,6 +72,7 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	// The listener's HOME is also where it runs, and the only path the test writes under it is
 	// the log below.
 	home := testtmp.Dir(t, "listener.log")
@@ -142,10 +125,12 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	// Every request the rig makes of the listener carries idleRigListenerContext and no timeout of
-	// the rig's own, so a listener a loaded machine answers late is answered, and a wait that asks
-	// the listener as it gives up still has its answer.
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: idleRigListenerContext(t), socket: socket, logs: logs, cmd: cmd, port: port}
+	// Every request the rig makes of the listener carries replyContext's context and no timeout of
+	// the rig's own, so a listener a loaded machine answers late is answered, and a poll that asks
+	// the listener as it gives up, 30 s before the test binary's deadline, still has its answer.
+	replies, cancelReplies := replyContext(t)
+	t.Cleanup(cancelReplies)
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
 	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
 	// ended, so its NATS clients are gone before the test's server checks that it holds none
 	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100
@@ -190,13 +175,15 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	return l
 }
 
-// publishesOf is each "listener publish" line of the listener's log so far whose message is
-// summary: the topic the publish named and the listener's answer, as the listener logged them
-// (requestRecord, packages/envoy/cmd/listener/request_record.go).
-func (l *idleRigListener) publishesOf(summary string) []string {
+// publishesTo returns the caller records for publishes to any of topics.
+func (l *idleRigListener) publishesTo(topics ...string) []string {
 	var lines []string
-	for _, line := range strings.Split(l.log(), "\n") {
-		if strings.Contains(line, "listener publish") && strings.Contains(line, summary) {
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg   string `json:"msg"`
+			Topic string `json:"topic"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listener publish" && slices.Contains(topics, entry.Topic) {
 			lines = append(lines, line)
 		}
 	}
@@ -204,7 +191,7 @@ func (l *idleRigListener) publishesOf(summary string) []string {
 }
 
 // log is the listener's own output so far, which a test reads its request lines from
-// (idleRigNoSessionRefusals, publishesOf).
+// (idleRigNoSessionRefusals, publishesTo).
 func (l *idleRigListener) log() string {
 	read, err := os.ReadFile(l.logs)
 	if err != nil {

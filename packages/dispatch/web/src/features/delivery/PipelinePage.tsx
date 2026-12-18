@@ -19,9 +19,10 @@
 // `?at=` is the test and screenshot hook: the page forwards it to the route, which then names the
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
+import { ageText } from "@legion/contracts/elapsed-text";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
@@ -34,20 +35,27 @@ import type {
 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
+import { useAddressParams } from "../../lib/page-address";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import {
   borderDefault,
   dangerText,
   linkText,
   surfaceBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { formatDue, formatDuration, formatRate } from "./lib/format";
-import { formatAge } from "./lib/freshness";
+import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";
 import { Sparkbars } from "./Sparkbars";
 import { SpreadBars } from "./SpreadBars";
@@ -59,7 +67,7 @@ const CARD = `flex min-w-0 flex-col gap-1.5 rounded border px-3 py-2 ${surfaceBg
  *  often each ends in success, over the last seven UTC days. */
 export function PipelinePage(): ReactNode {
   useDocumentTitle("Pipeline · Dispatch");
-  const [params] = useSearchParams();
+  const params = useAddressParams();
   const at = params.get("at");
   const query = useQuery(
     deliveryPipelineQuery(at === null ? { kind: "pipeline" } : { kind: "pipeline", at })
@@ -190,49 +198,47 @@ export function PipelineView({
         {(checks.slowest_jobs ?? []).length === 0 ? (
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job has 50 timed results yet.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="mt-1 w-full max-w-6xl text-xs tabular-nums">
-              <thead className={textMutedOnCanvas}>
-                <tr>
-                  <th className="px-2 py-1 text-left font-normal">Job</th>
-                  <th className="px-2 py-1 text-right font-normal">Today median</th>
-                  <th className="px-2 py-1 text-right font-normal">Today p90</th>
-                  <th className="px-2 py-1 text-right font-normal">Today</th>
-                  <th className="px-2 py-1 text-right font-normal">7-day median</th>
-                  <th className="px-2 py-1 text-right font-normal">7-day p90</th>
-                  <th className="px-2 py-1 text-right font-normal">7 days</th>
-                  <th className="px-2 py-1 text-right font-normal">Success</th>
-                  <th className="w-40 px-2 py-1 text-left font-normal">Trend</th>
-                </tr>
-              </thead>
-              <tbody className={textSecondaryOnCanvas}>
-                {(checks.slowest_jobs ?? []).map((job) => {
-                  const today = lastDay(job);
-                  return (
-                    <tr className={`border-t ${borderDefault}`} data-job={job.name} key={job.name}>
-                      <td className="px-2 py-1">{job.name}</td>
-                      <td className="px-2 py-1 text-right font-semibold">
-                        {formatDuration(today.median_minutes)}
-                      </td>
-                      <td className="px-2 py-1 text-right">{formatDuration(today.p90_minutes)}</td>
-                      <td className={`px-2 py-1 text-right ${textMutedOnCanvas}`}>{today.n}</td>
-                      <td className="px-2 py-1 text-right font-semibold">
-                        {formatDuration(job.total.median_minutes)}
-                      </td>
-                      <td className="px-2 py-1 text-right">
-                        {formatDuration(job.total.p90_minutes)}
-                      </td>
-                      <td className={`px-2 py-1 text-right ${textMutedOnCanvas}`}>{job.total.n}</td>
-                      <td className="px-2 py-1 text-right">{formatRate(job.total.success_rate)}</td>
-                      <td className="px-2 py-1">
-                        <SpreadBars days={job.days ?? []} format={formatDuration} noun="results" />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <TableShell className="mt-1 max-w-6xl" label="PR CI: slowest jobs" size="compact">
+            <TableHead>
+              <TableHeadCell>Job</TableHeadCell>
+              <TableHeadCell align="right">Today median</TableHeadCell>
+              <TableHeadCell align="right">Today p90</TableHeadCell>
+              <TableHeadCell align="right">Today</TableHeadCell>
+              <TableHeadCell align="right">7-day median</TableHeadCell>
+              <TableHeadCell align="right">7-day p90</TableHeadCell>
+              <TableHeadCell align="right">7 days</TableHeadCell>
+              <TableHeadCell align="right">Success</TableHeadCell>
+              <TableHeadCell style={{ width: "10rem" }}>Trend</TableHeadCell>
+            </TableHead>
+            <TableBody>
+              {(checks.slowest_jobs ?? []).map((job) => {
+                const today = lastDay(job);
+                return (
+                  <TableRow data-job={job.name} key={job.name}>
+                    <TableCell>{job.name}</TableCell>
+                    <TableCell align="right" weight="semibold">
+                      {formatMinutes(today.median_minutes)}
+                    </TableCell>
+                    <TableCell align="right">{formatMinutes(today.p90_minutes)}</TableCell>
+                    <TableCell align="right" tone="muted">
+                      {today.n}
+                    </TableCell>
+                    <TableCell align="right" weight="semibold">
+                      {formatMinutes(job.total.median_minutes)}
+                    </TableCell>
+                    <TableCell align="right">{formatMinutes(job.total.p90_minutes)}</TableCell>
+                    <TableCell align="right" tone="muted">
+                      {job.total.n}
+                    </TableCell>
+                    <TableCell align="right">{formatRate(job.total.success_rate)}</TableCell>
+                    <TableCell>
+                      <SpreadBars days={job.days ?? []} format={formatMinutes} noun="results" />
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </TableShell>
         )}
       </section>
 
@@ -247,47 +253,45 @@ export function PipelineView({
         {(checks.failing_jobs ?? []).length === 0 ? (
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>No job failed in the last 24 hours.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="mt-1 w-full max-w-4xl text-xs tabular-nums">
-              <thead className={textMutedOnCanvas}>
-                <tr>
-                  <th className="px-2 py-1 text-left font-normal">Job</th>
-                  <th className="px-2 py-1 text-right font-normal">Failures</th>
-                  <th className="px-2 py-1 text-right font-normal">Of runs</th>
-                  <th className="px-2 py-1 text-right font-normal">Failure share</th>
-                  <th className="px-2 py-1 text-left font-normal">Last failure</th>
-                </tr>
-              </thead>
-              <tbody className={textSecondaryOnCanvas}>
-                {(checks.failing_jobs ?? []).map((job) => (
-                  <tr
-                    className={`border-t ${borderDefault}`}
-                    data-failing-job={job.name}
-                    key={job.name}
-                  >
-                    <td className="px-2 py-1">{job.name}</td>
-                    <td className={`px-2 py-1 text-right font-semibold ${dangerText}`}>
-                      {job.failures}
-                    </td>
-                    <td className={`px-2 py-1 text-right ${textMutedOnCanvas}`}>{job.results}</td>
-                    <td className="px-2 py-1 text-right">
-                      {formatRate(job.failures / job.results)}
-                    </td>
-                    <td className="px-2 py-1">
-                      <a
-                        className={`hover:underline ${linkText}`}
-                        href={job.last_run_url}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {formatAge(Math.max(0, (nowMs - Date.parse(job.last_failed_at)) / 1000))}
-                      </a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <TableShell
+            className="mt-1 max-w-4xl"
+            // Each row links its last failure's run.
+            holdsControls
+            label="PR CI: jobs that failed in the last 24 hours"
+            size="compact"
+          >
+            <TableHead>
+              <TableHeadCell>Job</TableHeadCell>
+              <TableHeadCell align="right">Failures</TableHeadCell>
+              <TableHeadCell align="right">Of runs</TableHeadCell>
+              <TableHeadCell align="right">Failure share</TableHeadCell>
+              <TableHeadCell>Last failure</TableHeadCell>
+            </TableHead>
+            <TableBody>
+              {(checks.failing_jobs ?? []).map((job) => (
+                <TableRow data-failing-job={job.name} key={job.name}>
+                  <TableCell>{job.name}</TableCell>
+                  <TableCell align="right" tone="danger" weight="semibold">
+                    {job.failures}
+                  </TableCell>
+                  <TableCell align="right" tone="muted">
+                    {job.results}
+                  </TableCell>
+                  <TableCell align="right">{formatRate(job.failures / job.results)}</TableCell>
+                  <TableCell>
+                    <a
+                      className={`hover:underline ${linkText}`}
+                      href={job.last_run_url}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      {ageText(nowMs - Date.parse(job.last_failed_at), "seconds")}
+                    </a>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </TableShell>
         )}
       </section>
     </>
@@ -314,12 +318,12 @@ function Figure(props: {
       <div className={`text-[11px] ${textMutedOnSurface}`}>{props.label}</div>
       <div className="flex items-baseline gap-1">
         <span className={`text-lg font-semibold ${textPrimaryOnSurface}`}>
-          {formatDuration(props.median)}
+          {formatMinutes(props.median)}
         </span>
         <span className={`text-[11px] ${textMutedOnSurface}`}>median</span>
       </div>
       <div className={`text-xs ${textSecondaryOnSurface}`}>
-        p90 {formatDuration(props.p90)} · {props.n}{" "}
+        p90 {formatMinutes(props.p90)} · {props.n}{" "}
         {props.n === 1 ? props.noun.replace(/s$/, "") : props.noun}
       </div>
     </div>
@@ -364,7 +368,7 @@ function TimingCard(props: {
           p90={timing.total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="runs" />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="runs" />
       <div className={`text-xs ${textSecondaryOnSurface}`} data-health>
         Success today <span className="font-semibold">{formatRate(today.success_rate)}</span>
         <span className={textMutedOnSurface}>
@@ -434,15 +438,15 @@ function LeadTimeCard(props: {
           p90={total.p90_minutes}
         />
       </div>
-      <SpreadBars days={timing.days ?? []} format={formatDuration} noun="PRs" target={target} />
+      <SpreadBars days={timing.days ?? []} format={formatMinutes} noun="PRs" target={target} />
       <div className={`text-xs ${textSecondaryOnSurface}`}>
         {judged === "longest" ? "Longest" : "Median"} today{" "}
         <span className="font-semibold">
-          {formatDuration(judged === "longest" ? today.max_minutes : today.median_minutes)}
+          {formatMinutes(judged === "longest" ? today.max_minutes : today.median_minutes)}
         </span>
         , 7 days{" "}
         <span className={`font-semibold ${met === false ? dangerText : ""}`}>
-          {formatDuration(judgedValue)}
+          {formatMinutes(judgedValue)}
         </span>
       </div>
       <div className={`text-[11px] ${textMutedOnSurface}`}>

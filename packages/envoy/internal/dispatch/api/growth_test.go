@@ -71,6 +71,7 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 		{"a thousand table rows", tableSpec + strings.Repeat("| x | y |\n", 4_000), "A10", strings.Repeat("| x | y |\n", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler := newTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Repeated growth", test.spec)
 			const inserts = 2
@@ -273,15 +274,20 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	}
 }
 
-// An answer is written into its ask's block, and the answer itself - its words, and the options it
-// selects, whose labels are the asker's text and render escaped, a `>` as seven bytes - is caller
-// text. Where the document has no room for it the ask still takes the answer whole, and its block
-// is written without it, saying who answered and when, so no answer grows the document past what
-// one upload may hold: one choice of a 1,000,000-character option took a 1 MB document to 8 MB,
-// and an answer of 900 KB to a document with no room for it was refused and recorded nowhere.
-func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *testing.T) {
+// An answer is held on its ask's node, and the answer itself - its
+// words, and the options it selects, whose labels are the asker's text and render escaped, a `>`
+// as seven bytes - is caller text. The text an agent reads, and uploads back, holds no answer: it
+// answers each beside the markdown, in its asks member (docs.TextWithAsks), whole, so an answer to
+// a document with no room for it is taken and kept whole, and the text stays within what one
+// upload may hold. Before: one choice of a 1,000,000-character option took a 1 MB document to
+// 8 MB, and an answer of 900 KB to a document with no room for it was refused and recorded
+// nowhere.
+// The two cases run beside each other: each has a server and a database of its own
+// (blockAskHandler), so neither reads what the other writes.
+func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *testing.T) {
 	t.Parallel()
 	t.Run("words", func(t *testing.T) {
+		t.Parallel()
 		prose := boundedAnswer()
 		handler, _ := blockAskHandler(t)
 		const asks = 3
@@ -301,16 +307,15 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *te
 		if len(text) > 1<<20 {
 			t.Fatalf("the answers left a %d-byte document, past the 1 MiB one upload may hold", len(text))
 		}
-		if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `answer="`+prose) {
-			t.Fatalf("the block of the answer the document had room for reads %.300s, want the answer", line)
-		}
-		for _, blockID := range []string{"ask-1", "ask-2"} {
-			if line := askDirective(t, text, blockID); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") {
-				t.Fatalf("the block of an answer the document had no room for reads %.300s, want who answered and when, without the answer", line)
+		shown := agentText(t, handler, issue.PrimaryArtifactID)
+		for index := range asks {
+			if !strings.Contains(shown, fmt.Sprintf(`#ask-%d state="answered" answered_by="alice" answered_at="`, index)) || strings.Count(shown, ` answer="`+prose+`"`) != asks {
+				t.Fatalf("the asks the text answers read %.600s, want each answered by alice with the whole answer", shown[strings.Index(shown, "\nasks:\n"):])
 			}
 		}
 	})
 	t.Run("a choice of an option at the ask bound", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := blockAskHandler(t)
 		// The label takes the ask bound less the question, since an upload is held to an ask's
 		// wording as a route is (validateWrittenAskBlocks). Each ">" renders escaped as seven
@@ -343,8 +348,9 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *te
 		if len(text) > 1<<20 {
 			t.Fatalf("one choice left a %d-byte document, past the 1 MiB one upload may hold", len(text))
 		}
-		if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "selected=") {
-			t.Fatalf("the block of the choice reads %.300s, want who answered and when, without the selection", line)
+		selected, _ := json.Marshal([]string{label})
+		if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#ask-0 state="answered" answered_by="alice" answered_at="`) || !strings.Contains(shown, " selected="+string(selected)+"\n") {
+			t.Fatalf("the asks the text answers read %.300s, want ask-0 answered by alice choosing the long option", shown[strings.Index(shown, "\nasks:\n"):])
 		}
 	})
 }
@@ -444,6 +450,11 @@ func literalRequest(t *testing.T, handler http.Handler, method, target string, b
 // dozens of comments, suggestions and replies of everyday length - is taken whole. Without the
 // bound, thirty-two suggestions of 900 KB were taken and one cold websocket load of their document
 // took 296 MiB.
+//
+// The refusals and ordinary use run beside each other on the one server, each on an issue of a
+// project of its own. Neither reads the other's issue or anything over the whole server - the
+// near-copy gate each create passes weighs it against its own project's issues alone - so neither
+// can see what the other writes.
 func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -452,61 +463,68 @@ func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 		fmt.Fprintf(&words, "q%02dx ", index)
 	}
 	spec := words.String() + "\n"
-	suggest := func(issue string, quote int, replacement string) *httptest.ResponseRecorder {
+	// suggest is handed the t of the case that calls it: a parallel case runs once the test's own
+	// function has returned, on a goroutine of its own, and only its own t may fail it there.
+	suggest := func(t *testing.T, issue string, quote int, replacement string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body":       "a suggestion",
 			"anchor":     map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", quote)},
 			"suggestion": map[string]string{"replace_with": replacement},
 		}, "alice")
 	}
-	refused := func(response *httptest.ResponseRecorder, want string) {
-		t.Helper()
-		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), want) {
-			t.Fatalf("status=%d body=%.500s, want 413 CAP_EXCEEDED saying %q", response.Code, response.Body.String(), want)
-		}
-	}
 
-	issue := createInteractionIssue(t, handler, "TEST", "Margin", spec)
-	stored := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	refused(suggest(issue.Key, 0, strings.Repeat("a", 300_000)), "holds at most 256 KiB (262144 bytes) of text")
-	for index := range 4 {
-		if response := suggest(issue.Key, index+1, strings.Repeat("a", 230_000)); response.Code != http.StatusCreated {
-			t.Fatalf("suggestion %d of four that fit the margin: status=%d body=%.300s", index+1, response.Code, response.Body.String())
-		}
-	}
-	refused(suggest(issue.Key, 5, strings.Repeat("a", 230_000)), "a document's margin holds at most 1 MiB (1048576 bytes)")
-	for _, read := range []string{"/text", "/blocks"} {
-		if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s after the refused suggestion: status=%d body=%.300s", read, response.Code, response.Body.String())
-		}
-	}
-	if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != stored {
-		t.Fatalf("the document after the suggestions reads %q, want it as it was, %q", text, stored)
-	}
-
-	ordinary := createInteractionIssue(t, handler, "ORD", "Ordinary margin", spec)
-	sentence := strings.Repeat("A sentence of ordinary length. ", 16)
-	for index := range 60 {
-		var response *httptest.ResponseRecorder
-		if index%3 == 0 {
-			response = suggest(ordinary.Key, index, sentence)
-		} else {
-			response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{
-				"body":   sentence,
-				"anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", index)},
-			}, "alice")
-		}
-		if response.Code != http.StatusCreated {
-			t.Fatalf("ordinary comment %d: status=%d body=%.300s", index+1, response.Code, response.Body.String())
-		}
-		if index%5 == 0 {
-			root := decodeBody[model.Comment](t, response)
-			reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{"body": sentence, "reply_to": root.ID}, "alice")
-			if reply.Code != http.StatusCreated {
-				t.Fatalf("a reply to comment %d: status=%d body=%.300s", index+1, reply.Code, reply.Body.String())
+	t.Run("a suggestion past either bound", func(t *testing.T) {
+		t.Parallel()
+		refused := func(response *httptest.ResponseRecorder, want string) {
+			t.Helper()
+			if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("status=%d body=%.500s, want 413 CAP_EXCEEDED saying %q", response.Code, response.Body.String(), want)
 			}
 		}
-	}
+		issue := createInteractionIssue(t, handler, "TEST", "Margin", spec)
+		stored := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+		refused(suggest(t, issue.Key, 0, strings.Repeat("a", 300_000)), "holds at most 256 KiB (262144 bytes) of text")
+		for index := range 4 {
+			if response := suggest(t, issue.Key, index+1, strings.Repeat("a", 230_000)); response.Code != http.StatusCreated {
+				t.Fatalf("suggestion %d of four that fit the margin: status=%d body=%.300s", index+1, response.Code, response.Body.String())
+			}
+		}
+		refused(suggest(t, issue.Key, 5, strings.Repeat("a", 230_000)), "a document's margin holds at most 1 MiB (1048576 bytes)")
+		for _, read := range []string{"/text", "/blocks"} {
+			if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("%s after the refused suggestion: status=%d body=%.300s", read, response.Code, response.Body.String())
+			}
+		}
+		if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != stored {
+			t.Fatalf("the document after the suggestions reads %q, want it as it was, %q", text, stored)
+		}
+	})
+	t.Run("ordinary use", func(t *testing.T) {
+		t.Parallel()
+		ordinary := createInteractionIssue(t, handler, "ORD", "Ordinary margin", spec)
+		sentence := strings.Repeat("A sentence of ordinary length. ", 16)
+		for index := range 60 {
+			var response *httptest.ResponseRecorder
+			if index%3 == 0 {
+				response = suggest(t, ordinary.Key, index, sentence)
+			} else {
+				response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{
+					"body":   sentence,
+					"anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", index)},
+				}, "alice")
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ordinary comment %d: status=%d body=%.300s", index+1, response.Code, response.Body.String())
+			}
+			if index%5 == 0 {
+				root := decodeBody[model.Comment](t, response)
+				reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{"body": sentence, "reply_to": root.ID}, "alice")
+				if reply.Code != http.StatusCreated {
+					t.Fatalf("a reply to comment %d: status=%d body=%.300s", index+1, reply.Code, reply.Body.String())
+				}
+			}
+		}
+	})
 }
 
 // refusedTooLarge reports whether response is a write refused as too large to store: 413
@@ -522,140 +540,6 @@ func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 		t.Fatalf("decode the refusal %.300s: %v", response.Body.String(), err)
 	}
 	return body.Code == "CAP_EXCEEDED" && strings.HasPrefix(body.Error, "document too large to store: ")
-}
-
-// An answer is stored on its ask as well as in its block, and when a deleted block returns to the
-// document settlement writes the stored answer back into it, so it is caller text in the document
-// as the answer route's is: settlement writes it back where the document has room for it, and where
-// the document would pass what one upload may hold and grow, it restores the block's state and
-// withholds the answer's text, which the ask keeps. A 75-byte insert of an answered ask's block
-// left a 225 KB document, and twenty-four answers of 900 KB, each weighed against a document their
-// deleted blocks had left small, came back in one 1,852-byte edit as a 21.6 MB document. The
-// document here has room for one answer at the bound and not for two (roomForOneAnswer).
-func TestSettlementCannotGrowADocumentPastWhatOneUploadMayHoldByRestoringAnswers(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	prose := boundedAnswer()
-	block := func(index int) string {
-		return fmt.Sprintf(":::ask{#ask-%d urgency=\"med\" multiple=\"false\"}\nQuestion %d?\n:::\n", index, index)
-	}
-	issue := createInteractionIssue(t, handler, "TEST", "Restored answers", roomForOneAnswer()+"\n\n"+block(0)+"\n"+block(1))
-	ids := make([]string, 2)
-	for index := range ids {
-		blockID := fmt.Sprintf("ask-%d", index)
-		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, fmt.Sprintf("Question %d?", index))
-		ids[index] = blockAskID(t, handler, issue.Key, blockID)
-	}
-	settled := 0
-	edit := func(op map[string]string) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{op}}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("edit %v: status=%d body=%.300s", op, response.Code, response.Body.String())
-		}
-		settled++
-		settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, fmt.Sprintf("settled-%d", settled))
-	}
-	answer := func(index int) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ids[index]+"/answer", map[string]any{"text": prose}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("answer ask-%d: status=%d body=%.300s", index, response.Code, response.Body.String())
-		}
-	}
-	// directive is ask-0's directive line as the document holds it.
-	directive := func() (string, int) {
-		t.Helper()
-		text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		for line := range strings.SplitSeq(text, "\n") {
-			if strings.HasPrefix(line, ":::ask{#ask-0 ") {
-				return line, len(text)
-			}
-		}
-		t.Fatalf("the document holds no ask-0 block:\n%.500s", text)
-		return "", 0
-	}
-
-	answer(0)
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0)})
-	if line, size := directive(); !strings.Contains(line, `state="answered"`) || !strings.Contains(line, `answer="`+prose) {
-		t.Fatalf("the returned block of an answer the %d-byte document has room for reads %.300s, want its state and its answer", size, line)
-	}
-
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	answer(1)
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0)})
-	line, size := directive()
-	if size > 1<<20 {
-		t.Fatalf("returning an answered ask's 75-byte block left a %d-byte document, past the 1 MiB one upload may hold", size)
-	}
-	if !strings.Contains(line, `state="answered"`) || !strings.Contains(line, `answered_by="alice"`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-		t.Fatalf("the returned block of an answer the document has no room for reads %.300s, want its state and who answered, without the answer's text", line)
-	}
-	if ask := readBlockAsk(t, handler, ids[0]); ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != prose {
-		t.Fatalf("the ask whose answer settlement withheld from its block = %#v, want it answered with its text", ask)
-	}
-	for _, read := range []string{"/text", "/blocks"} {
-		if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s after the withheld answer: status=%d body=%.300s", read, response.Code, response.Body.String())
-		}
-	}
-
-	edit(map[string]string{"op": "delete", "block": "ask-1"})
-	if line, size := directive(); !strings.Contains(line, `answer="`+prose) {
-		t.Fatalf("once the %d-byte document has room again, ask-0's block reads %.300s, want its answer back", size, line)
-	}
-}
-
-// Settlement weighs each answer it writes back into a returning block on its own, in document
-// order: two answers at the ask bound returned in one edit to a document with room for one leave
-// the first block with its answer and the second saying who answered and when without it, and the
-// second's answer comes back once the document has room for it. Withheld together, neither came
-// back until both fit.
-func TestSettlementGivesBackEachReturnedAnswerTheDocumentHasRoomFor(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	prose := roomForOneAnswer()
-	answerText := boundedAnswer()
-	block := func(index int) string {
-		return fmt.Sprintf(":::ask{#ask-%d urgency=\"med\" multiple=\"false\"}\nQuestion %d?\n:::\n", index, index)
-	}
-	issue := createInteractionIssue(t, handler, "TEST", "Returned answers", prose+"\n\n"+block(0)+"\n"+block(1))
-	ids := make([]string, 2)
-	for index := range ids {
-		blockID := fmt.Sprintf("ask-%d", index)
-		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, fmt.Sprintf("Question %d?", index))
-		ids[index] = blockAskID(t, handler, issue.Key, blockID)
-	}
-	settled := 0
-	edit := func(op map[string]string) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{op}}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("edit %v: status=%d body=%.300s", op, response.Code, response.Body.String())
-		}
-		settled++
-		settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, fmt.Sprintf("settled-%d", settled))
-	}
-	for index := range ids {
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ids[index]+"/answer", map[string]any{"text": answerText}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("answer ask-%d: status=%d body=%.300s", index, response.Code, response.Body.String())
-		}
-		edit(map[string]string{"op": "delete", "block": fmt.Sprintf("ask-%d", index)})
-	}
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0) + "\n" + block(1)})
-	text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	if len(text) > 1<<20 {
-		t.Fatalf("returning both blocks left a %d-byte document, past the 1 MiB one upload may hold", len(text))
-	}
-	if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `answer="`+answerText) {
-		t.Fatalf("the first returned block, whose answer the document has room for, reads %.300s, want its answer", line)
-	}
-	if line := askDirective(t, text, "ask-1"); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") {
-		t.Fatalf("the second returned block, whose answer the document has no room for beside the first, reads %.300s, want who answered and when, without the answer", line)
-	}
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	if line := askDirective(t, documentMarkdown(t, handler, issue.PrimaryArtifactID), "ask-1"); !strings.Contains(line, `answer="`+answerText) {
-		t.Fatalf("once the document has room, the second block reads %.300s, want its answer back", line)
-	}
 }
 
 // An anchor mark carries the id of whoever anchored it, which no rendering carries and every load of

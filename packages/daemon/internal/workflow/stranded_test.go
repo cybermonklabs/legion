@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,19 +19,51 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots and the queued supervise rows Stranded
-// reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the runs and the queued supervise rows
+// Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
+	runs          []record.Run
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
 	roleRunCalls  int
 	roleRunsCalls int
 }
 
-func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) { return s.issues, nil }
+// Issues is the fixture's issues as the store reads them: each has no plan rows, so one that names
+// no running steps reads the one step of its phase (record.RunningOf), at the phase and the hold
+// the test left it with.
+func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
+	issues := make([]record.Issue, len(s.issues))
+	for i, issue := range s.issues {
+		if issue.Running == nil {
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, false, nil)
+		}
+		issues[i] = issue
+	}
+	return issues, nil
+}
+
+// StoppedStep is the store's answer for the fixture's issues, none of whose tasks a stop holds: no
+// step a stop ended.
+func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, string) (record.RunningStep, bool, error) {
+	return record.RunningStep{}, false, nil
+}
+
+// OpenRuns is the fixture's open runs, read from a store by the test that gives them (a StepRef is
+// built only by a read of the store); a fixture that gives none has issues whose worker of each
+// role is the role's own claim.
+func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs, nil
+}
+
+// Runs is the latest run of each place Stranded reads its claims' steps from (record.Store.Runs):
+// each of the fixture's runs is open, and so the latest of its place, so it is OpenRuns' answer.
+func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.OpenRuns(ctx, tx, issues)
+}
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
 
@@ -66,7 +99,7 @@ func slotsOf(keys ...string) []record.Slot {
 	return slots
 }
 
-func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ string, _ claim.Role, _ uint64) (record.RoleRun, error) {
+func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ record.Issue, _ claim.Role) (record.RoleRun, error) {
 	s.roleRunCalls++
 	return s.roleRun(token), nil
 }
@@ -75,7 +108,7 @@ func (s *strandedStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []record.Role
 	s.roleRunsCalls++
 	runs := make(map[claim.Token]record.RoleRun, len(keys))
 	for _, key := range keys {
-		runs[key.Token] = s.roleRun(key.Token)
+		runs[key.Token()] = s.roleRun(key.Token())
 	}
 	return runs, nil
 }
@@ -146,12 +179,12 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 
 	resumes := []ReleasedWake{
 		// Woken a minute ago: the replacement pod is still being built.
-		{Issue: "LEGION-2", Role: string(claim.RoleTester), ClockAt: strandedNow.Add(-time.Minute)},
-		// Woken well past the bound with no turn, for both roles of LEGION-3's pod.
-		{Issue: "LEGION-3", Role: string(claim.RoleReviewer), ClockAt: strandedNow.Add(-30 * time.Minute)},
-		{Issue: "LEGION-3", Role: string(claim.RoleArchitect), ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: fresh.Token, ClockAt: strandedNow.Add(-time.Minute)},
+		// Woken well past the bound with no turn, for both claims of the stuck pod.
+		{Claim: stuck.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: architect.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
 		// The same fact already recorded by the stuck pass, whatever the wake's age reads as now.
-		{Issue: "LEGION-4", Role: string(claim.RolePlanner), ClockAt: strandedNow, Stuck: true},
+		{Claim: marked.Token, ClockAt: strandedNow, Stuck: true},
 	}
 
 	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, resumes, strandedNow)
@@ -164,8 +197,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 
 	// A wake exactly at the bound has not run out of it.
-	atTheBound := []ReleasedWake{{Issue: "LEGION-1", Role: string(claim.RoleImplementer),
-		ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
+	atTheBound := []ReleasedWake{{Claim: never.Token, ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
 	got, err = Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{never}, atTheBound, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded at the bound: %v", err)
@@ -173,6 +205,119 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	if len(got) != 0 {
 		t.Fatalf("stranded at the bound = %v, want none", names(got))
 	}
+}
+
+// Two claims of the tester's role on an issue at testing, both failed: the claim of the open run
+// of the tester's step, an agent that started as the implementer, and the tester's own claim. Only
+// the step's worker is a worker a start of the phase brings back, so only it is stranded; the other
+// works nothing.
+func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
+	issue.Running = []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: claim.RoleTester, Phase: phase.Testing}}
+	keyedToken, err := claim.NewToken("legion", "LEGION-1", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleTester, supervise.StateFailed)
+	keyed := own
+	keyed.Token = keyedToken
+	s := &strandedStore{
+		issues: []record.Issue{issue},
+		slots:  slotsOf("LEGION-1"),
+		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
+		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
+	}
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	if tokens := tokensOf(got); !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
+		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
+	}
+}
+
+// Two running tasks of the implementer's role strand their own failed agents, not the role's own
+// claim. Checking each claim's selected step as well as the report catches a reader that swaps the
+// tasks' runs: the report alone would still contain both claims after such a swap.
+func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	own := strandedClaim(t, root.Key, root.Key, claim.RoleImplementer, supervise.StateFailed)
+	implA, implB := own, own
+	implA.Token, implB.Token = agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")
+	runs := seedTwoImplementerTasks(t, pool, root, implA.Token, implB.Token, "", "")
+	issue := issueRecord(t, pool, root.Key)
+	if issue == nil || len(issue.Running) != 2 {
+		t.Fatalf("the stored issue = %+v, want both tasks' running steps", issue)
+	}
+	s := &strandedStore{
+		issues: []record.Issue{*issue},
+		slots:  slotsOf(root.Key),
+		runs:   runs,
+		claims: map[claim.Token]supervise.Claim{own.Token: own, implA.Token: implA, implB.Token: implB},
+	}
+	for _, tc := range []struct {
+		worker supervise.Claim
+		task   string
+		place  int
+	}{
+		{implA, "a", 1},
+		{implB, "b", 2},
+	} {
+		step, works, err := strandedStep(t.Context(), nil, s, *issue, tc.worker, runs, map[string]stoppedStep{})
+		if err != nil || !works || step.Task != tc.task || step.Place != stepPlace(tc.place) {
+			t.Fatalf("the stranded step of %s = %+v, works %t (%v), want task %s's step %d",
+				tc.worker.Token, step, works, err, tc.task, tc.place)
+		}
+	}
+	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	if tokens, want := tokensOf(got), []claim.Token{implA.Token, implB.Token}; !reflect.DeepEqual(tokens, want) {
+		t.Fatalf("stranded = %v, want each task's failed implementer once and no role-own claim %s: %v", tokens, own.Token, want)
+	}
+}
+
+// seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
+// implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
+// `tester implementer:impl-b`, at its step 2. It seeds an open run of each of those steps, under
+// implA and implB, whose entries name the tasks entryA and entryB, b's started a minute after a's,
+// and answers the two runs, a's first.
+func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
+	t.Helper()
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+	return []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: entryB}, stepClock.Add(time.Minute), true),
+	}
+}
+
+// strandedRuns is the open runs of key as the store reads them once its tester's step, step 2 of a
+// plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun, over key
+// recorded as strandedIssue records it).
+func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token) []record.Run {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := strandedIssue(key, key, phase.Testing)
+	issue.Generation = generation
+	seedIssue(t, pool, issue)
+	seedStepRun(t, pool, key, generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, token)
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		runs, err = record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		return err
+	})
+	if len(runs) != 1 || runs[0].Claim != token || runs[0].Role != claim.RoleTester {
+		t.Fatalf("the open runs of %s = %+v, want the tester's run under %s", key, runs, token)
+	}
+	return runs
 }
 
 // Each claim nothing will wake is named, and every claim something will still wake, or that
@@ -257,8 +402,8 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		// A finished phase's worker is started again only when its phase comes.
 		strandedClaim(t, "LEGION-1", "LEGION-1", claim.RolePlanner, supervise.StateSuspended),
 		suspendedArchitect,
-		// A failed sub-architect the operator started, and one on a child in accepting, where
-		// phase.RoleFor gives the tree's architect, not the sub-architect.
+		// A failed sub-architect the operator started, and one on a child in accepting, whose
+		// step's role on today's line (recordtest.LineRole) is the tree's architect, not the sub-architect.
 		strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-1", "LEGION-12", claim.RoleArchitect, supervise.StateFailed),
 		retro,
@@ -401,6 +546,15 @@ func names(claims []supervise.Claim) []string {
 		out[i] = c.Issue + " " + string(c.Role) + " " + string(c.State)
 	}
 	return out
+}
+
+// tokensOf is the token of each of claims, in their order.
+func tokensOf(claims []supervise.Claim) []claim.Token {
+	var tokens []claim.Token
+	for _, c := range claims {
+		tokens = append(tokens, c.Token)
+	}
+	return tokens
 }
 
 // A large fleet has hundreds of suspended claims after an operator action. Stranded reads their

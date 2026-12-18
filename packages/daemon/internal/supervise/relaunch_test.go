@@ -26,7 +26,7 @@ import (
 // wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
 // the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
 // holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetSession), which no
+// record still untold, or one the abandonment of its session told (forgetStored), which no
 // take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
@@ -69,6 +69,7 @@ func wantSaysNot(t *testing.T, prompt string, statements ...string) {
 // before it repeats it. The turn that takes that prompt tells the record, and the next task
 // carries nothing.
 func TestARelaunchSentenceGoesInFrontOfAPendingTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -127,17 +128,19 @@ func TestARelaunchSentenceGoesInFrontOfAPendingTask(t *testing.T) {
 // interrupted (EndedWork.inFrontOf). The control is a death in the task's turn, which takes the
 // task back (interrupted): the task sent again is the one that was in the turn, and is told so.
 func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testing.T) {
+	t.Parallel()
 	const (
 		task = "implement the plan"
 		next = "review it"
 	)
-	died := endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
+	died := endDied(runtime.Observation{Kind: runtime.Gone})
 	for _, tc := range []struct {
 		name, cause string
 		// letGo lets the process go in the turn of its task and brings the next process up to
 		// ready; it answers the task that process is sent first.
 		letGo       func(h *harness) string
 		interrupted bool
+		died        bool
 		// because is the sentence's statement of why the process ended, says the statement it
 		// makes of the turn cut off, and saysNot the one it must not make.
 		because, says, saysNot string
@@ -170,6 +173,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 				return task
 			},
 			interrupted: true,
+			died:        true,
 			because:     "Your process ended because " + died + ".",
 			says:        saysTaskTurn, saysNot: saysTurnCut,
 		},
@@ -186,7 +190,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 
 			want := tc.letGo(h)
 
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: cut, Turn: true, TaskTurn: true,
+			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Generation: cut, Turn: true, TaskTurn: true,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			sent, p := h.wantPrompts(2)[1], h.pending()
 			if sent.DeliveryID != p.ID || p.Task != want || p.Interrupted != tc.interrupted ||
@@ -208,6 +212,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 // take-back keeps the prefix of (rotateTaskID). The acknowledgement tells nothing; the turn that
 // takes it does, and its retirement leaves the run the claim was serving where it was.
 func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -271,11 +276,12 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended: the operator's forget of the session ends that record, told by no delivery
-// (forgetSession), and the abandoned session's sentence says that everything of the old session
+// (forgetStored), and the abandoned session's sentence says that everything of the old session
 // is gone. So the claim gets no delivery of the daemon's own at its ready, and its first task
 // carries the abandoned session's sentence and not the record's. The turn that takes that task
 // tells the abandonment and leaves the record as the forget left it.
 func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
+	t.Parallel()
 	c := queuedClaim()
 	c.Session, c.SessionFile = "ses-old", "/sessions/old.jsonl"
 	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
@@ -290,7 +296,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 
 	first := h.wantPrompts(1)[0]
 	sent := first.Message
-	if want := abandonedTask(h.claim(), true) + "implement the plan"; sent != want {
+	if want := abandonedTask(h.claim(), nil, true) + "implement the plan"; sent != want {
 		t.Fatalf("the fresh session's first task was sent as %q, want %q", sent, want)
 	}
 	if strings.Contains(sent, "Your previous process ended") || strings.Contains(sent, "Your process ended") {
@@ -304,7 +310,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 }
 
 // A claim whose record of its last let-go still tells is given a fresh session, and that session
-// is never told the record (forgetSession). The relaunch that finds its session in no store
+// is never told the record (forgetStored). The relaunch that finds its session in no store
 // forgets it in the launch itself (startFresh), after the launch let the old process go and
 // recorded what it ended; the forget marks that record told by no delivery, in memory and in the
 // store.
@@ -320,6 +326,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 // a delivery with nothing left to say: the fresh agent's ready retires it rather than send it,
 // and gives it no new one.
 func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
+	t.Parallel()
 	lost := fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: no OMP session anywhere", testToken, runtime.ErrSessionFileMissing)}
 
 	t.Run("a claim holding a task", func(t *testing.T) {
@@ -350,7 +357,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		if relaunchTask(first.DeliveryID) {
 			t.Fatalf("the fresh agent was sent %s, want its task", first.DeliveryID)
 		}
-		want := abandonedTask(h.claim(), true) + "implement the plan"
+		want := abandonedTask(h.claim(), nil, true) + "implement the plan"
 		if first.Message != want {
 			t.Fatalf("the fresh agent's first prompt is %q, want %q: the abandoned session's sentence alone in front of the task", first.Message, want)
 		}
@@ -422,6 +429,7 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 // (queueRelaunch), which holds no task, so neither sentence tells the agent to continue one
 // (abandonedTask, relaunchSentence); one holding a task sends the task behind both sentences.
 func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		task string
@@ -454,9 +462,9 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 				t.Fatalf("the claim records the abandoned session %+v, want it still to tell", h.claim().Abandoned)
 			}
 			next := h.wantPrompts(base + 1)[base]
-			want := abandonedTask(h.claim(), false) + RelaunchSentence(ended)
+			want := abandonedTask(h.claim(), nil, false) + RelaunchSentence(ended)
 			if tc.task != "" {
-				want = abandonedTask(h.claim(), false) + relaunchSentence(ended, true) + "\n\n" + tc.task
+				want = abandonedTask(h.claim(), nil, false) + relaunchSentence(ended, true) + "\n\n" + tc.task
 			}
 			if next.Message != want {
 				t.Fatalf("the next prompt is %q, want %q: the abandoned session's sentence, then the fresh process's record", next.Message, want)
@@ -483,9 +491,10 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 // leaves the claim holding nothing, so it is given the daemon's own delivery of the record and
 // sent it there, rather than leave the sentence for whatever task comes next (relaunchAfterDrop).
 func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	holds := true
-	h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +526,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	if sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
 		t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
 	}
-	if lines := h.logs.lines("the issue has left the phase this task was queued for"); len(lines) != 1 {
+	if lines := h.logs.lines("the issue has left the phase, run or entry this task was queued for"); len(lines) != 1 {
 		t.Errorf("the drop logged %q, want one line", lines)
 	}
 
@@ -528,6 +537,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 // A task a provider error took back carries its own sentence behind the record's: the agent reads
 // what ended its process, then what the provider did, then the task.
 func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	h.reportActivity("async-job")
@@ -555,6 +565,7 @@ func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 // an earlier daemon sent, confirmed after a restart — tells nothing either, and the next task
 // carries the sentence again: told twice, never not at all.
 func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
+	t.Parallel()
 	t.Run("a busy answer after the acknowledgement", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -656,6 +667,7 @@ func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 // read the notice and never the sentence, so the task the turn's end sends carries it again, and
 // the turn that takes that prompt tells it.
 func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	for _, tc := range []struct {
 		name string
@@ -740,6 +752,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 // with it. The first prompt's result is then a provider error, a model call that failed: the
 // confirmation goes, the telling with it, and the task the ladder sends again carries the sentence.
 func TestARelaunchSentenceToldByAKeptConfirmationMovesWithItsNewID(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	h, want := heldAtRelaunch(t, task)
 	h.ready()
@@ -790,13 +803,14 @@ func TestARelaunchSentenceToldByAKeptConfirmationMovesWithItsNewID(t *testing.T)
 // The same let-go before the result comes takes the telling back
 // (TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOff).
 func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		cause string
 		// end ends the task's turn and lets the process go.
 		end func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in that turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in that turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
@@ -878,6 +892,7 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 // until the let-go's record replaces it as a record of launch 2 alone, which the daemon's own
 // delivery then tells.
 func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOff(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	for _, end := range []struct {
 		name  string
@@ -890,7 +905,7 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 		// brings the claim back to send again.
 		cut, idle, resend func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in the turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in the turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			cut: func(t *testing.T, h *harness) {
 				gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
 				if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {
@@ -1024,6 +1039,7 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 // acknowledged a prompt of that delivery, its turn is the session's next, and the newer task is
 // refused as behind any untaken task, to go once that turn is over.
 func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
+	t.Parallel()
 	relaunchedHoldingNothing := func(t *testing.T) *harness {
 		t.Helper()
 		h := newHarness(t)

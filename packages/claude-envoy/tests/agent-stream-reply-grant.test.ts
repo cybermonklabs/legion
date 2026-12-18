@@ -11,7 +11,8 @@
  * The mod is a silent stand-in: the replay answer is taken from the stream's own ring, which a
  * session no mod has spoken to holds empty, and the subject it goes to is what this row is about.
  *
- * Docker-backed: the claude-envoy job runs this suite with LEGION_E2E=1 after pulling the image.
+ * Docker-backed: //packages/claude-envoy:bun_test runs this suite with LEGION_E2E=1 under the
+ * runner's Docker, in ci.yaml's test-arm64 leg.
  */
 import { afterAll, beforeAll, describe, test } from "bun:test"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
@@ -39,10 +40,8 @@ const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
 // Destructured: this package's typecheck forbids `process.env.X`.
 const { LEGION_E2E } = process.env
 
-/** A mod link no mod ever speaks on: no event, no session id move, every call refused. */
 function silentLink(): { readonly link: ModLink; readonly close: () => void } {
   const ending = Promise.withResolvers<void>()
-  // No event ever comes: the iterator's one answer is its end, once the link closes.
   const events: AsyncIterableIterator<ModEvent> = {
     next: async () => {
       await ending.promise
@@ -128,5 +127,5 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
       runner.stop()
       mod.close()
     }
-  }, 60_000)
+  })
 })

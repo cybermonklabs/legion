@@ -14,21 +14,24 @@
 //     <legion.yaml>, or with a --roles it does not know, it exits 2 with its usage. The API URL
 //     defaults to https://api.github.com, the one the daemon calls. An App whose id is not the
 //     configured app_id is refused, naming both ids, and so is an App without the write permission
-//     its role's work needs (roleWrites), which also refuses the two Apps swapped whole.
+//     its role's work needs (roleWrites). Two roles on one App are refused unless `github_apps`
+//     sets one_app_for_both_roles: true, as the daemon refuses them at boot; under it a review role
+//     the block leaves out is the implement App, as the daemon reads it.
 //
 // An App's credential is one of the two command fields, and exactly one of them, as the daemon
 // admits exactly one (internal/config, readGitHubApp):
-//   `token_command`, which lib/github-apps.sh writes for the implement role, is run as the daemon
-//     runs it (internal/appauth, runTokenCommand): `sh -c`, stdin closed, the environment less the
-//     NATS seed variables (internal/runtime, WithoutNATSSeeds) and less every inherited
-//     LEGION_GITHUB_ variable, with LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY then set by
-//     this runner alone, as the daemon sets those two and drops what it inherited under them. The
-//     one difference, which is this proof's own ask rather than the daemon's shape: both are set
-//     empty here, where a daemon mint names the owner it is minting on, because AppLogin proves
-//     the release of every installation. So a command branching on `${LEGION_GITHUB_OWNER:+…}`
-//     takes the broad branch here and the owner's branch under the daemon.
-//     Its stdout is read as the secrets broker's release, whose first installation token is the
-//     one proved.
+//   `token_command`, which lib/github-apps.sh writes for the implement role (and for both roles on
+//     its proxy route, whose release holds an airlock placeholder in place of a token), is run as
+//     the daemon runs it (internal/appauth, runTokenCommand): `sh -c`, stdin closed, the
+//     environment less the NATS seed variables (internal/runtime, WithoutNATSSeeds) and less every
+//     inherited LEGION_GITHUB_ variable, with LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY then
+//     set by this runner alone, as the daemon sets those two and drops what it inherited under
+//     them. The one difference, which is this proof's own ask rather than the daemon's shape: both
+//     are set empty here, where a daemon mint names the owner it is minting on, because AppLogin
+//     proves the release of every installation. So a command branching on
+//     `${LEGION_GITHUB_OWNER:+…}` takes the broad branch here and the owner's branch under the
+//     daemon. Its stdout is read as the secrets broker's release, whose first installation token
+//     is the one proved.
 //   `private_key_command`, which lib/github-apps.sh writes for the review role so that the daemon
 //     mints and renews that App's tokens out of its key by itself, as a reviewer pod does, is run
 //     as the daemon runs that one (internal/config, executePrivateKeyCommand): the same `sh -c`
@@ -49,13 +52,9 @@ import { writeSync } from "node:fs";
 export type AppRole = "implement" | "review";
 export type AppLogins = Partial<Record<AppRole, string>>;
 const appRoles: readonly AppRole[] = ["implement", "review"];
-/** The App permission each role's work cannot run without: the implement App pushes the issue's
- * branch, and the review App posts the tester's and architect's check runs. The implement App
- * holds `checks: read` alone, so the review role configured with it, the two swapped whole, is
- * refused here rather than hours later at the first check run. `GET /apps/<slug>` answers the
- * App's declared permissions, not one installation's granted set, so this catches a wrong App and
- * not an installation that has not accepted a permission the App has since asked for. */
-const roleWrites: Record<AppRole, string> = { implement: "contents", review: "checks" };
+/** The implement App pushes branches; the review App reviews pull requests.
+ * GET /apps/<slug> answers the App's declared permissions, not an installation's granted set. */
+const roleWrites: Record<AppRole, string> = { implement: "contents", review: "pull_requests" };
 
 /** The credential fields an App of `github_apps` may configure, in the order a message names
  * them. */
@@ -78,7 +77,9 @@ function member(value: unknown, key: string): unknown {
 }
 
 /** The Apps of `roles` that `github_apps` configures in the legion.yaml text `text`, or a throw
- * naming the role whose id is missing, or whose credential fields are neither one nor a command. */
+ * naming the role whose id is missing, or whose credential fields are neither one nor a command.
+ * Under one_app_for_both_roles a review role the block leaves out is the implement App, as the
+ * daemon reads it (internal/config, readGitHubApps). */
 export function appCredentialSources(
   text: string,
   roles: readonly AppRole[] = appRoles
@@ -87,7 +88,10 @@ export function appCredentialSources(
   if (apps === undefined || apps === null || typeof apps !== "object") {
     throw new Error("the config has no github_apps");
   }
-  const source = (role: AppRole): AppCredentialSource => {
+  const oneApp = member(apps, "one_app_for_both_roles") === true;
+  const source = (asked: AppRole): AppCredentialSource => {
+    const role =
+      asked === "review" && oneApp && member(apps, "review") === undefined ? "implement" : asked;
     const app = member(apps, role);
     const appId = member(app, "app_id");
     if (typeof appId !== "string" && typeof appId !== "number") {
@@ -143,13 +147,12 @@ const commandLimitMs = 35 * 60 * 1000;
  * eight seconds. Every time the bound is made of — the exit, the blocked time, and each re-arm
  * of its timer — is read from performance.now(), the clock no step of the wall clock moves.
  * APP_LOGINS_DRAIN_MS, a whole number of milliseconds from 1 to MAX_DRAIN_LIMIT_MS, sets another
- * bound for one run: app-logins.test.ts's drain rows run at two seconds, so each waits out two
- * rather than five. */
-export const DEFAULT_DRAIN_LIMIT_MS = 5000;
+ * bound for one run. */
+const DEFAULT_DRAIN_LIMIT_MS = 5000;
 /** The longest bound APP_LOGINS_DRAIN_MS may set: the longest delay a timer takes, 2^31 - 1 ms. A
  * longer one fires at once (Bun 1.4.4: a 2^31 ms setTimeout fired after 10 ms), so a longer
  * bound would end every drain at the exit. */
-export const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
+const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
 let drainLimitMs = DEFAULT_DRAIN_LIMIT_MS;
 /** The GitHub token forms, which a command's stderr may carry and no log or error may. */
 const tokenPattern = /(gh[opsur]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})/g;
@@ -483,7 +486,8 @@ function appJwt(key: string, appId: string, now: Date, app: string, field: strin
 /** The installation token the key-configured App `source` mints for itself, as the daemon does
  * from the key its private_key_command prints: the command's trimmed stdout signs an App JWT,
  * `GET <api>/app/installations` under that JWT names an installation of the App, and
- * `POST <api>/app/installations/<id>/access_tokens` under it mints that installation's token.
+ * `POST <api>/app/installations/<id>/access_tokens` mints a metadata-only token: both identity
+ * observations need no broader grant.
  * GitHub answers the mint `{"token":…,"expires_at":…}`, which is GitHub's own body and no broker
  * release, so nothing here reads it as one. Minting a token at all, rather than reading the
  * App's slug from `GET <api>/app` under the JWT, is deliberate: the token is what carries the
@@ -528,7 +532,7 @@ async function mintedInstallationToken(
     mint,
     `${base}/app/installations/${encodeURIComponent(String(installation))}/access_tokens`,
     jwt,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ permissions: { metadata: "read" } }) },
     "Bearer"
   );
   const token = member(minted.answer, "token");
@@ -628,21 +632,36 @@ export async function appLogin(
   return login;
 }
 
+/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, a
+ * project's switch under which one App runs both roles (internal/config, readGitHubApps). Only a
+ * YAML boolean true counts. */
+function oneAppForBothRoles(text: string): boolean {
+  return member(member(Bun.YAML.parse(text), "github_apps"), "one_app_for_both_roles") === true;
+}
+
 /** The bot logins of the Apps of `roles`, refusing a config whose two roles resolve to one App,
- * which the daemon refuses at boot too (internal/daemon, mintAtBoot). */
+ * which the daemon refuses at boot too (internal/daemon, appLoginsAtBoot), unless the config sets
+ * `one_app_for_both_roles: true`, under which the daemon takes that one login for both roles. */
 export async function appLogins(
   configPath: string,
   api: string,
   roles: readonly AppRole[] = appRoles
 ): Promise<AppLogins> {
-  const sources = appCredentialSources(await Bun.file(configPath).text(), roles);
+  const text = await Bun.file(configPath).text();
+  const sources = appCredentialSources(text, roles);
   const logins: AppLogins = {};
   for (const role of roles) {
     const source = sources[role];
     if (source !== undefined) logins[role] = await appLogin(role, source, api);
   }
-  if (logins.implement !== undefined && logins.implement === logins.review) {
-    throw new Error(`both github_apps roles are the App ${logins.review}: the workflow needs two`);
+  if (
+    logins.implement !== undefined &&
+    logins.implement === logins.review &&
+    !oneAppForBothRoles(text)
+  ) {
+    throw new Error(
+      `both github_apps roles are the App ${logins.review}: the workflow needs two, unless github_apps.one_app_for_both_roles is true`
+    );
   }
   return logins;
 }

@@ -113,35 +113,55 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * read that fails (`UNREAD_CHECK`), send no reminder. So every sentence of it is true of a role
  * that owes work.
  *
- * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the two sentences
+ * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
  * `HANDOFF_NOT_CURRENT_PHASE` when the role no longer works that phase
- * (`packages/daemon/internal/api/handoff.go`). A report on a production check is refused
- * `CHECK_NOT_OPEN` once the check is closed (`checkReport`,
- * `packages/daemon/internal/api/handoff.go`), and `CHECK_LOOK_NOT_OPEN` once the look it names
- * has ended (`checkReported`, `packages/daemon/internal/workflow/check.go`). Each of these three
- * moves nothing, and the daemon sends any next task itself, so the role does nothing more for
- * that work. The report of the retro Legion runs after a close is refused `RETRO_NOT_OPEN` once
- * its bound or a todo has ended that retro (`retroReport`,
- * `packages/daemon/internal/api/handoff.go`), and the owed answer then says that the claim owes
- * nothing (`owedBy`), so no reminder comes after that refusal.
+ * (`packages/daemon/internal/api/handoff.go`). The refusal moves nothing, and the daemon sends any
+ * next task itself, so the role does nothing more for that work.
+ *
+ * A report on a production check is refused `CHECK_NOT_OPEN` with one of two answers, and neither
+ * moves anything. The route gives them (`checkReport`, `packages/daemon/internal/api/handoff.go`),
+ * and so does the engine when the check changes between the route's read and the fact's
+ * transaction (`checkReported`, `packages/daemon/internal/workflow/check.go`). The two word each
+ * answer differently, so the reminder keys each instruction on what the answer means, not on its
+ * words. The first answer says that the issue has no open production check: no check is left to
+ * report on. The second names an open check that opened at another time than the report's
+ * `check_opened_at` (a check that a later merge opened, or a time no check opened at), and names
+ * that check's current look. That check still takes a report made from the task of its current
+ * look.
+ *
+ * A report is refused `CHECK_LOOK_NOT_OPEN` when the look id it gives is not the id of the check's
+ * current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`):
+ * a later look, or the check of a later merge, replaced the look of that id, the boot gave the look
+ * a new id and a new task, or no look has that id, as with a mistyped id, while the check is still
+ * open. How the look ended is no cause: a report of a look whose bound ended still counts until a
+ * later look replaces it (`checkReported`, `packages/daemon/internal/workflow/check.go`).
+ * The refusal moves nothing, and its answer names the current look. A task of that look whose
+ * look id is the one the report gave is one the boot replaced, so only a task of that look with
+ * another id can make the report count.
+ *
+ * The report of the retro Legion runs after a close is refused `RETRO_NOT_OPEN` once its bound or
+ * a todo has ended that retro (`retroReport`, `packages/daemon/internal/api/handoff.go`), and the
+ * owed answer then says that the claim owes nothing (`owedBy`), so no reminder comes after that
+ * refusal.
  *
  * `HANDOFF_ALREADY_RECORDED` answers a completion or a report under a key the daemon has already
  * processed (`if result.Duplicate`, `packages/daemon/internal/api/handoff.go`). For a phase's
  * completion, the daemon keeps one the workflow refused marked as processed (`ApplyFact`,
- * `packages/daemon/internal/intake/facts.go`), all but one refused for the plan's rating
- * (`Result.Unspent`), so a retry under the same key gets this answer while no completion is
- * recorded and the phase stays owed. The reminder comes only while the daemon's record holds the
- * work owed, so in a reminded turn this answer to a phase's completion always means that case,
- * and doing nothing more would leave the phase owed for ever. `ApplyFact` forgets a refused report
- * on a production check (its `(report && result.Refusal != nil) || result.Unspent` line), so for
- * a check's report this answer means that the report on that look was taken. A taken report ends
- * the look (`checkReported`, `packages/daemon/internal/workflow/check.go`), and the owed answer
- * then says that the claim owes nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so
- * "while this reminder still comes" does not occur for a check. Nor does it for the report of the
- * retro after a close: a refusal of it keeps nothing under its key (`retroReport`, and the
- * workflow's `retroReported` leaves its event unspent), and a taken one ends the retro, after which
- * the owed answer says that the claim owes nothing.
+ * `packages/daemon/internal/intake/facts.go`), except a refusal of a kind `Result.Unspent` names,
+ * which leaves the key unmarked so that a retry is judged again. So a retry of any other refusal
+ * under the same key gets this answer while no completion is recorded and the phase stays owed.
+ * The reminder comes only while the daemon's record holds the work owed, so in a reminded turn
+ * this answer to a phase's completion always means that case, and doing nothing more would leave
+ * the phase owed for ever. `ApplyFact` forgets a refused report on a production check (its
+ * `(report && result.Refusal != nil) || result.Unspent` line), so for a check's report this answer
+ * means that the report on that look was taken. A taken report ends the look (`checkReported`,
+ * `packages/daemon/internal/workflow/check.go`), and the owed answer then says that the claim owes
+ * nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so "while this reminder still comes"
+ * does not occur for a check. Nor does it for the report of the retro after a close: a refusal of
+ * it keeps nothing under its key (`retroReport`, and the workflow's `retroReported` leaves its
+ * event unspent), and a taken one ends the retro, after which the owed answer says that the claim
+ * owes nothing.
  *
  * A completion's key holds the handoff record it names (`reported`, `eventID` in
  * `answerCompletion`), and each `dispatch handoff-write` makes a record with a new id, so a new
@@ -155,9 +175,8 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * and the merger it follows a kept refusal of their completion, and for a check's report and the
  * retro after a close the case does not occur (dispatch://INFRA-2746 R4).
  *
- * The opening names the work, and the last sentence is the needle the live proofs match
- * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
+ * The opening names the work, and the last sentence is the needle the live proof matches
+ * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
  * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
  * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
  * until the bridge became pure transport. */
@@ -168,14 +187,25 @@ export function owedReminder(work: string): string {
     "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
     "person), reply with a line starting WAITING that names what you are waiting on: that buys a " +
     "quiet wait, and then this reminder comes again. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, `CHECK_NOT_OPEN` or " +
-    "`CHECK_LOOK_NOT_OPEN`, do nothing more for that work: the daemon sends you any next task " +
-    "itself. If it answers `HANDOFF_ALREADY_RECORDED` while this reminder still comes, it keeps " +
-    "the refusal of an earlier completion under that key and took none: read your record with " +
-    "the `legion` tool's `read_record` and the refusal your first completion got, write a new " +
-    "version of your handoff and complete naming it, or, if your phase writes no handoff, tell " +
-    "your architect. This reminder repeats at the end of every turn for as long as the daemon's " +
-    "record holds that work open."
+    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work: the daemon " +
+    "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
+    "answer: when the answer says that the issue has no open production check, do nothing more " +
+    "for that report, and when the answer names an open check that opened at another time than " +
+    "the `check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
+    "newest task of that check's current look, which the answer names, or, if you hold no task " +
+    "of that look, do nothing more for that report, since the daemon sends you any next task of " +
+    "the check itself. If it refuses your " +
+    "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
+    "look: if your newest task of that check's current look, which the answer names, gives a " +
+    "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
+    "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
+    "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
+    "reminder still comes, it " +
+    "keeps the refusal of an earlier completion under that key and took none: read your record " +
+    "with the `legion` tool's `read_record` and the refusal your first completion got, write a " +
+    "new version of your handoff and complete naming it, or, if your phase writes no handoff, " +
+    "tell your architect. This reminder repeats at the end of every turn for as long as the " +
+    "daemon's record holds that work open."
   );
 }
 
@@ -190,6 +220,11 @@ const TEXT_TOOL_CALL =
 export function reminderText(lastAssistantText: string, work: string): string {
   const reminder = owedReminder(work);
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
+}
+
+/** A text-shaped call still needs correction during a declared wait, without a completion ask. */
+export function quietReminderText(lastAssistantText: string): string | undefined {
+  return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
 }
 
 /**
@@ -220,9 +255,10 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // reminder. Reminding such a session at once only buys another refusal, which is what left
       // the implementer of dispatch://INFRA-264 reminded for ever; the runner arms a delayed one
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
-      // fails one at once for a refusal whose status cannot clear, or that Oh My Pi classes as
-      // OpenAI's cyber-policy refusal (`cyber_policy`, whatever the status), of a prompt's turn or
-      // of a reminder's own, which it judges from the turn-outcome report since no prompt ran it,
+      // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
+      // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
+      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
       // and never for any other refusal, however long the run: at six in a row the daemon sends
       // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
       // daemon says to whom).
@@ -320,9 +356,9 @@ export function assistantRanTool(message: unknown): boolean {
 
 /** The provider's refusal of the turn an assistant message ended, or undefined when that message
  * is not one: Oh My Pi stops such a reply with `error` and words it in `errorMessage`
- * (`AssistantMessage` in `src/omp-host.d.ts`; `packages/pi-envoy/extensions/askgate/askgate.ts`
- * reads the same pair). A refusal the host could not word still has to read as a refusal, so the
- * stop reason alone stands in for the words. Claude Code never comes here: its own `StopFailure`
+ * (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi). A refusal the
+ * host could not word still has to read as a refusal, so the stop reason alone stands in for the
+ * words. Claude Code never comes here: its own `StopFailure`
  * hook is what says a turn ended on an API error, and hands the error text with it. */
 export function assistantRefusal(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;
@@ -397,6 +433,11 @@ function lastPhaseStallData(branch: readonly unknown[]): object | undefined {
  * keeps: a file and a transcript written on every settle hold no more than the notice can use. */
 export const LAST_MESSAGE_LIMIT = 500;
 
+export interface WaitNewsReport {
+  readonly waitId: string;
+  readonly deliveryKey?: string;
+}
+
 /** What one recorded entry carries. The machine never reads `reported`, `reportKey` and
  * `lastMessage`, and each host persists them its own way — the Oh My Pi transcript entry, the
  * Claude Code state file — but they ride the same record, so a relaunch mid-run neither repeats an
@@ -410,6 +451,8 @@ export interface PhaseStallEntry {
   /** The head (`LAST_MESSAGE_LIMIT`) of what the worker said as its last turn settled; absent
    * while it has said nothing, and in a record an earlier build wrote. */
   readonly lastMessage?: string;
+  readonly waitId?: string;
+  readonly unsentNews?: readonly WaitNewsReport[];
 }
 
 /** Whether the architect has already been told about the run of reminders one record belongs to,
@@ -437,12 +480,39 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     "lastMessage" in data && typeof data.lastMessage === "string"
       ? data.lastMessage.slice(0, LAST_MESSAGE_LIMIT)
       : "";
+  const waitId =
+    "waitId" in data && typeof data.waitId === "string" && data.waitId !== ""
+      ? data.waitId
+      : undefined;
+  const unsentNews: WaitNewsReport[] = [];
+  if ("unsentNews" in data && Array.isArray(data.unsentNews)) {
+    for (const report of data.unsentNews) {
+      if (
+        typeof report !== "object" ||
+        report === null ||
+        !("waitId" in report) ||
+        typeof report.waitId !== "string" ||
+        report.waitId === ""
+      )
+        continue;
+      const deliveryKey =
+        "deliveryKey" in report && typeof report.deliveryKey === "string"
+          ? report.deliveryKey
+          : undefined;
+      unsentNews.push({
+        waitId: report.waitId,
+        ...(deliveryKey === undefined ? {} : { deliveryKey }),
+      });
+    }
+  }
   return {
     state: stall.state,
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
+    ...(waitId === undefined ? {} : { waitId }),
+    ...(unsentNews.length === 0 ? {} : { unsentNews }),
   };
 }
 

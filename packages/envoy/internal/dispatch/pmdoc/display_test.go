@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -22,8 +20,11 @@ type displayFixture struct {
 
 // displayCorpusDocuments are the documents the display read is held to: every one of
 // testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
+// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), five
+// documents of testdata/corpus - a list nested 33 deep, a mention, a reply quoting a block, a
+// typed block with an attribute the server owns, and typed blocks of every type - and three of
+// testdata/corpus that start with a byte order mark, which the read drops: before a checked task,
+// before front matter, and before a U+0000 and CR LF line endings. Their fixture is a golden of
 // what Go reads, not of what a browser reads: that the two agree is what the differential's
 // cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
@@ -38,6 +39,8 @@ func displayCorpusDocuments(t *testing.T) []string {
 	for _, name := range []string{
 		"list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
+		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
+		"byte-order-mark-before-a-nul-and-crlf-line-endings",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
@@ -327,10 +330,10 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 // node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
-	attrs := func(path string, values Attrs) {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if text, ok := values[name].(string); ok && strings.ContainsRune(text, 0) {
-				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, name, text))
+	attrs := func(path string, values []attrEntry) {
+		for _, attr := range values {
+			if text, ok := attr.value.(string); ok && strings.ContainsRune(text, 0) {
+				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, attr.name, text))
 			}
 		}
 	}
@@ -340,9 +343,9 @@ func nulsHeld(doc *Node) []string {
 		if strings.ContainsRune(node.Text, 0) {
 			held = append(held, fmt.Sprintf("%s text %q", path, node.Text))
 		}
-		attrs(path, node.Attrs)
+		attrs(path, node.Attrs.entries(node.Type, false))
 		for _, mark := range node.Marks {
-			attrs(path+" mark "+mark.Type, mark.Attrs)
+			attrs(path+" mark "+mark.Type, mark.Attrs.entries(mark.Type))
 		}
 		for _, child := range node.Children {
 			walk(child, path)

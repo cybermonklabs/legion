@@ -20,6 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
+const (
+	idleBoundParam = "idle_in_transaction_session_timeout"
+	idleBound      = 30 * time.Second
+)
+
 // storeWith is emptyStore with query written into the DSN: a database of this test's own, opened
 // through Open itself, with the pool parameters or connection settings the test needs. Open takes
 // nothing but a DSN, so the DSN is where a test says what it wants.
@@ -27,7 +32,8 @@ func storeWith(t *testing.T, query map[string]string) *Store {
 	t.Helper()
 	dsn, err := url.Parse(testdb.Database(t, "legion_store_bounds_test"))
 	if err != nil {
-		t.Fatalf("parse the test database's DSN: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's DSN does not parse")
 	}
 	values := dsn.Query()
 	for key, value := range query {

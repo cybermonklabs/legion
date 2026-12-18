@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // bothOwnersInstalled is namedTokens answering that the App is installed on both accounts of the
@@ -26,21 +27,29 @@ func (bothOwnersInstalled) InstalledOwners(context.Context, appauth.AppRole) ([]
 	return []string{"cybermonklabs", "sjawhar"}, nil
 }
 
+// claimsSjawharYgo records sjawhar/ygo for every claim, as the daemon's reader of a claim's
+// repositories does for an issue with a pull request there (appauth.ClaimRepositories): the
+// sjawhar repository the claim works beside the one the pair moved, which gives sjawhar's
+// directory a lease of its own.
+func claimsSjawharYgo(context.Context, string, legionclaim.Role) ([]ghrepo.Repository, error) {
+	return []ghrepo.Repository{ghrepo.MustParse("sjawhar/ygo")}, nil
+}
+
 // pairRoutedBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion, in a project that serves cybermonklabs/legion with the
-// pair sjawhar/legion -> cybermonklabs/legion configured and the App installed on both owners,
-// and answers its root.
+// issue is recorded on sjawhar/legion and whose claim works sjawhar/ygo too, in a project that
+// serves cybermonklabs/legion with the pair sjawhar/legion -> cybermonklabs/legion configured and
+// the App installed on both owners, and answers its root.
 func pairRoutedBundle(t *testing.T) string {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(bothOwnersInstalled{}, served, pair, nil, nil, slog.Default())
-	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
+	credential := appauth.GitHubCredential(bothOwnersInstalled{}, served, pair, nil, nil, appauth.RoleApps{}, claimsSjawharYgo, slog.Default())
+	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root := filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -103,9 +112,9 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 	routed := func(owner, name string) (string, error) { return ghroute.DirFor(root, owner, name) }
 	for _, tc := range []struct {
 		argv        []string
-		dir         string   // the owner whose directory the command runs with; "" where it is refused
-		owner, repo string   // the repository the leak guard is told the call acts on
-		refuse      []string // what the refusal names
+		dir         string
+		owner, repo string
+		refuse      []string
 	}{
 		{argv: []string{"search", "issues", "--repo", "sjawhar/legion"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
 		{argv: []string{"api", "repos/sjawhar/legion/pulls"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
@@ -148,7 +157,7 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 		Default: "sjawhar",
 		Dirs:    map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render("ghs_implement_write_sjawhar", "implement", time.Now().Add(time.Hour))},
 		Pairs:   []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	routedMissing := func(owner, name string) (string, error) { return ghroute.DirFor(missing, owner, name) }
@@ -175,7 +184,7 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 		Default: "sjawhar",
 		Dirs:    map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render("ghs_implement_write_sjawhar", "implement", time.Now().Add(time.Hour))},
 		Pairs:   []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if dir, err := ghroute.DirFor(root, "sjawhar", "legion"); err == nil {

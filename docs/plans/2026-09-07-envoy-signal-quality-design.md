@@ -1,5 +1,5 @@
 # Envoy signal quality: what agents receive, what they can trust, and what they can find
-> **Superseded during implementation:** the owner ruled mid-flight to remove `pr.<n>.check`/`pr.<n>.ci`,
+> **Superseded during implementation:** mid-flight the design changed to remove `pr.<n>.check`/`pr.<n>.ci`,
 > not add `pr.<n>.merged`/`.closed`/`workflow.….branch.…`, and to publish one settled `pr.<n>.checks` event;
 > the shipped surface is documented in `packages/envoy/AGENTS.md` and `skills/envoy/SKILL.md`.
 
@@ -8,9 +8,9 @@ absence is listed in §9 as an assumption to confirm or overturn. Nothing here i
 
 ## 1. Provenance
 
-The owner asked for the next round of Envoy improvements, named one concrete defect (GitHub events
-arrive with `summary` as a JSON string instead of structured TOON), and asked that the other agents on
-the machine contribute. 21 live top-level sessions were asked once for concrete friction; 11 replied
+The next round of Envoy improvements starts from one concrete defect (GitHub events
+arrive with `summary` as a JSON string instead of structured TOON) and from the other agents on
+the machine. 21 live top-level sessions were asked once for concrete friction; 11 replied
 within 20 minutes. Their reports are paraphrased in §2 with identifiers removed; the raw replies are in
 the coordinating session's transcript, not in this public repository.
 

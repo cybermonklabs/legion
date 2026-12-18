@@ -1,0 +1,12 @@
+# The tar-check: lines of `setpriv --reuid=1000 --regid=1000 --clear-groups openat2-enosys run sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar enosys ubuntu-enosys` on Ubuntu 26.04's stock tar 1.35+dfsg-4ubuntu0.4, captured from the evidence of https://github.com/cybermonklabs/legion/actions/runs/46685542027/job/142782768856 (scripts/e2e/tar-pin.sh at 47eb6d37e3b1, e2e.yaml workflow_dispatch)
+tar-check: ubuntu-enosys create pass
+tar-check: ubuntu-enosys extract fail
+tar-check: ubuntu-enosys create-gzip pass
+tar-check: ubuntu-enosys extract-gzip fail
+tar-check: ubuntu-enosys create-nested fail
+tar-check: ubuntu-enosys list-nested fail
+tar-check: ubuntu-enosys tree-plain fail
+tar-check: ubuntu-enosys tree-gzip fail
+tar-check: ubuntu-enosys jail-rel fail
+tar-check: ubuntu-enosys jail-abs fail
+tar-check: ubuntu-enosys FAIL

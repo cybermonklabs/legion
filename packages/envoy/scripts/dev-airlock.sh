@@ -43,6 +43,10 @@
 #     and Dispatch stands, and GCE_METADATA_HOST at the metadata stand, so a human-tier request
 #     whose key's judge tag gives the judge seconds of it is decided by the model rather than by
 #     a person.
+#     AIRLOCK_JUDGE_DISPATCH_URL, when set, points the judge at that Dispatch instead of the
+#     Dispatch stand (a local stack's, whose access log then shows each judge read and the
+#     User-Agent it names); the judge presents the stand's token either way, so such a
+#     Dispatch may refuse the read, and the line is logged all the same.
 #   - A profiles file (BROKER_PROFILES_FILE) in the kinds form and a memory store (the file
 #     BROKER_MEMORY_SECRETS_FILE names). The file's kinds say where a credential of each kind
 #     may go: stest, a stored secret bound to S; scoped, bound to S in authorization and x-key
@@ -62,10 +66,10 @@
 #     profiles are the github-app secret's own, with the github block every github-app profile
 #     carries, that narrowed secret's, and AIRLOCK_PLAIN_GITHUB, a profile with no proxy whose
 #     release is the value itself: its source is a second github-app secret of the same App with
-#     no proxy tag, since a profile takes its source's tag, a github-app secret no profile names
-#     is refused (github-app-no-profile), and the broker reads profiles at boot alone, so a
-#     check's control that needs a GitHub token released to the command finds one here rather
-#     than adding one at run time.
+#     no proxy tag, since a profile takes its source's tag, an uppercase github-app secret no
+#     profile names is refused (github-app-by-name), and the broker reads profiles at boot
+#     alone, so a check's control that needs a GitHub token released to the command finds one
+#     here rather than adding one at run time.
 #   - TWO broker processes, each with the whole BROKER_AIRLOCK_* block, both on one database and
 #     each on three ports of its own, its API, proxy and metrics ports (--one-broker starts one).
 #   - One TCP front over both brokers' API ports and one over both proxy ports
@@ -133,6 +137,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
@@ -440,7 +446,7 @@ await() {
   exit 1
 }
 
-await "dev-broker.sh" 300 "$DEV_BROKER_LOG" '^dev-broker: ready\.$' "$DEV_BROKER_PID"
+await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
 
 # --- What dev-broker.sh left behind. Its work directory is the one export this script needs by
 # name; the files under it are the ones its banner documents, and each is checked here rather
@@ -453,7 +459,11 @@ first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
 # nothing, so half an address is never read as the whole one.
 logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
 
-BASE_DIR="$(first_match 'export DEV_BROKER_DIR=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
+# The banner's exports are read from its own block of dev-broker.sh's log alone (lib/rig-banner.sh):
+# the log holds its processes' output too, and a line there that looks like an export runs nothing.
+# dev-broker.sh prints each path it exports with printf %q, and the reader decodes each value
+# without eval: a work directory under a TMPDIR with a space in its name is one word.
+BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then
   echo "dev-airlock: dev-broker.sh printed no DEV_BROKER_DIR" >&2
   exit 1
@@ -475,7 +485,7 @@ for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_F
   fi
 done
 
-APPROVER_LOGIN="$(first_match 'export AGENT_SECRETS_APPROVER=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
+APPROVER_LOGIN="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" AGENT_SECRETS_APPROVER)"
 ISSUER_URL="$(first_match 'issuer listening url=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
 if [ -z "$APPROVER_LOGIN" ] || [ -z "$ISSUER_URL" ]; then
   echo "dev-airlock: dev-broker.sh printed no approver or no issuer URL" >&2
@@ -571,6 +581,7 @@ IAM_TOKENS_URL="$(stand .iam_tokens_url)"
 MODEL_URL="$(stand '.stands.model.url')"
 MODEL_ANSWER_URL="$(stand .model_answer_url)"
 DISPATCH_URL="$(stand '.stands.dispatch.url')"
+JUDGE_DISPATCH_URL="${AIRLOCK_JUDGE_DISPATCH_URL:-$DISPATCH_URL}"
 # GCE_METADATA_HOST is a host and no scheme, so the metadata stand is named by its address.
 METADATA_URL="$(stand '.stands.metadata.url')"
 METADATA_ADDRESS="$(stand '.stands.metadata.address')"
@@ -826,7 +837,7 @@ start_broker() {
   BROKER_JUDGE_MODEL="$JUDGE_MODEL" \
   BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
   BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
-  BROKER_JUDGE_DISPATCH_URL="$DISPATCH_URL" \
+  BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
   BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
   BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
   GCE_METADATA_HOST="$METADATA_ADDRESS" \
@@ -918,24 +929,28 @@ for n in $(seq 1 "$BROKER_COUNT"); do
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
 
+# Each path an export below names is printed with printf %q, so it is one shell word for the shell
+# that sources the line, whatever TMPDIR's own name holds.
+# The last line below is DEV_AIRLOCK_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-airlock: ready.
 
   export AGENT_SECRETS_URL=$API_FRONT_URL
-  export AGENT_SECRETS_KEY_DIR=$KEY_DIR
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE
+  export AGENT_SECRETS_KEY_DIR=$(printf %q "$KEY_DIR")
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$ACCOUNT_TOKEN_FILE")
   export AIRLOCK_PROXY_URL=$PROXY_FRONT_URL
-  export AIRLOCK_DIR=$WORK_DIR
-  export AIRLOCK_CA_CERT_FILE=$TRUST_FILE
-  export PROXY_ROOT_FILE=$PROXY_ROOT_FILE
-  export PROXY_STANDS_CA_CERT_FILE=$CA_CERT_FILE
-  export PROXY_STANDS_CA_KEY_FILE=$CA_KEY_FILE
+  export AIRLOCK_DIR=$(printf %q "$WORK_DIR")
+  export AIRLOCK_CA_CERT_FILE=$(printf %q "$TRUST_FILE")
+  export PROXY_ROOT_FILE=$(printf %q "$PROXY_ROOT_FILE")
+  export PROXY_STANDS_CA_CERT_FILE=$(printf %q "$CA_CERT_FILE")
+  export PROXY_STANDS_CA_KEY_FILE=$(printf %q "$CA_KEY_FILE")
   export PROXY_CA_URL=$CA_URL
   export PROXY_CA_POOL=$CA_POOL
-  export PROXY_CLOCK_OFFSET_FILE=$CLOCK_OFFSET_FILE
-  export AIRLOCK_PROFILES_FILE=$PROFILES_FILE
-  export AIRLOCK_MEMORY_SECRETS_FILE=$MEMORY_SECRETS_FILE
+  export PROXY_CLOCK_OFFSET_FILE=$(printf %q "$CLOCK_OFFSET_FILE")
+  export AIRLOCK_PROFILES_FILE=$(printf %q "$PROFILES_FILE")
+  export AIRLOCK_MEMORY_SECRETS_FILE=$(printf %q "$MEMORY_SECRETS_FILE")
   export AIRLOCK_RECORDS_URL=$RECORDS_URL
   export AIRLOCK_S_URL=$S_URL
   export AIRLOCK_S_RECORDS=$RECORDS_URL/records/s
@@ -951,13 +966,13 @@ dev-airlock: ready.
   export AIRLOCK_AWS_URL=$AWS_URL
   export AIRLOCK_AWS_RECORDS=$RECORDS_URL/records/aws
   export AIRLOCK_AWS_KEY_ID=$AWS_KEY_ID
-  export AIRLOCK_GITHUB_APP_KEY_FILE=$GITHUB_APP_KEY_FILE
+  export AIRLOCK_GITHUB_APP_KEY_FILE=$(printf %q "$GITHUB_APP_KEY_FILE")
   export AIRLOCK_MODEL_URL=$MODEL_URL
   export AIRLOCK_MODEL_RECORDS=$RECORDS_URL/records/model
   export AIRLOCK_MODEL_ANSWER_URL=$MODEL_ANSWER_URL
   export AIRLOCK_DISPATCH_URL=$DISPATCH_URL
   export AIRLOCK_DISPATCH_RECORDS=$RECORDS_URL/records/dispatch
-  export AIRLOCK_DISPATCH_TOKEN_FILE=$JUDGE_DISPATCH_TOKEN_FILE
+  export AIRLOCK_DISPATCH_TOKEN_FILE=$(printf %q "$JUDGE_DISPATCH_TOKEN_FILE")
   export AIRLOCK_DISPATCH_OPEN_ISSUE=$DISPATCH_OPEN_ISSUE
   export AIRLOCK_DISPATCH_DONE_ISSUE=$DISPATCH_DONE_ISSUE
   export AIRLOCK_DISPATCH_ANSWERED_ASK=$DISPATCH_ANSWERED_ASK
@@ -992,8 +1007,8 @@ dev-airlock: ready.
   export AIRLOCK_APPROVER=$APPROVER_LOGIN
   export AIRLOCK_SIGNIN_URL=$ISSUER_URL
   export AIRLOCK_ENROLLMENT=$ENROLLMENT_ID
-  export DEV_BROKER_DIR=$BASE_DIR
-  export PATH=$BASE_BIN_DIR:\$PATH
+  export DEV_BROKER_DIR=$(printf %q "$BASE_DIR")
+  export PATH=$(printf %q "$BASE_BIN_DIR"):\$PATH
 
 $BROKER_BANNER
   secrets:             $DEMO_SECRET and $SCOPED_SECRET (stored, kinds stest and scoped, bound to

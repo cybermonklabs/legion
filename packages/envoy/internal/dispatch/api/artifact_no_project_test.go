@@ -99,8 +99,8 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}
 	read, err := s.loadArtifact(ctx, database.Pool, photoID)
 	wantNoProject("loadArtifact of the conversation's file", read, err, photoID)
-	read, err = s.loadArtifactByRefKey(ctx, database.Pool, photoRefKey)
-	wantNoProject("loadArtifactByRefKey of the conversation's file", read, err, photoID)
+	read, err = s.loadArtifactAtSlug(ctx, database.Pool, artifactTarget{Session: conversationSession}, "photo-png")
+	wantNoProject("loadArtifactAtSlug of the conversation's file", read, err, photoID)
 	read, err = s.findArtifactByNameOrSlug(ctx, database.Pool, artifactTarget{Session: conversationSession}, "photo.png")
 	wantNoProject("findArtifactByNameOrSlug in the conversation", read, err, photoID)
 
@@ -133,7 +133,11 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		found, err := s.runFusedSearchQuery(ctx, searchParameters{text: "zebraquill", limit: 10})
+		// runKeywordSearch is called here directly, past the route, so the drain of
+		// search_items_queue a test server's search runs first (drainSearchItemsBeforeSearch) is
+		// the test's own.
+		drainSearchItems(t, ctx, database)
+		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

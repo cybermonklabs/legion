@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "broadened": {
+      "type": "boolean"
+    },
+    "operators": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "operators",
+    "broadened"
+  ],
+  "type": "object"
+}

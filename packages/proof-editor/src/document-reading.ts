@@ -24,8 +24,6 @@
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "prosemirror-model";
 
-/** One paragraph of a reading: its whole text, with runs of whitespace collapsed, and the text of
- *  each `<em>`, `<strong>` and `<del>` in it, in document order. */
 export interface ParagraphReading {
   emphasized: string[];
   strong: string[];
@@ -34,12 +32,10 @@ export interface ParagraphReading {
 }
 
 export interface DocumentReading {
-  /** Each table's rows, as the text of their cells. */
   tables: string[][][];
   paragraphs: ParagraphReading[];
 }
 
-/** The text of every `selector` element inside `element`, in document order. */
 function texts(element: Element, selector: string): string[] {
   return [...element.querySelectorAll(selector)].map((found) => found.textContent ?? "");
 }

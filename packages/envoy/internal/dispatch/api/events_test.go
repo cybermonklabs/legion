@@ -84,7 +84,7 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 
 	eventTypes := []string{
 		"issue.created", "issue.updated", "issue.closed", "issue.reopened", "issue.claimed", "issue.released", "issue.deployed",
-		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.role_holders_changed",
 		"child.added", "child.removed", "child.status",
 		"artifact.created", "artifact.version", "artifact.human_edited", "artifact.approved", "artifact.changes_requested",
 		"ask.opened", "ask.anchor_refreshed", "ask.answered", "ask.resolved", "ask.edited", "ask.handed_back", "ask.asked_of",
@@ -93,10 +93,10 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		"comment.edited", "comment.deleted", "comment.anchor_refreshed", "suggestion.accepted", "suggestion.rejected",
 		"subscription.remove_requested", "subscription.removed",
 		"message.created", "message.answered", "message.edited", "message.deleted", "message.delivery",
-		"message.accepted", "handoff.recorded", "role.undelivered",
+		"message.accepted", "message.withdrawn", "handoff.recorded", "role.undelivered",
 		"block.repaired", "block.invalid", "result.recorded", "result.retracted",
 		"project.created", "project.updated", "settings.repo_project.updated", "settings.architecture_source.updated",
-		"settings.project_default_assignee.updated",
+		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 	}

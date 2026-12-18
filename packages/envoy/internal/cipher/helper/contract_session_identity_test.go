@@ -110,10 +110,9 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
+		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range next.Registry.List() {
-			if next.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			next.Registry.Remove(sess)
 		}
 		next.Registry.Close()
 		cancel()
@@ -271,9 +270,8 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 
 	// The sweep fires each revoke off rather than holding its own goroutine on one
 	// (SweepDormant). The test waits for every revoke the helper fired to return (waitRevokes,
-	// goRevoke), so the broker has answered the revoke before the grant is read, however long a
-	// loaded machine takes; a poll of five seconds failed here under load on main, 1 run of 12
-	// (the pull request records the runs).
+	// goCounted), so the broker has answered the revoke before the grant is read, however long a
+	// loaded machine takes.
 	next.waitRevokes(t)
 	status, body = cr.sessionReq(t, sess, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 	if status == http.StatusOK {

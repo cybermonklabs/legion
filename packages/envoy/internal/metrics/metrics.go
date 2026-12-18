@@ -90,15 +90,33 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
 	}
+	c.entry(labels).value.Add(delta)
+}
+
+// Declare creates the series of the given label set at 0 where the counter has none, and moves
+// no series that has one, so a scrape shows a series that has not risen yet as 0 rather than not
+// at all: a reader of a rate, or of a rise from the counter's start, then reads the series from
+// the moment it was declared, not from its first rise. Add creates no series for a delta of 0 or
+// less, so this is the one call that makes a series at 0. A nil counter declares nothing, as it
+// counts nothing (Add).
+func (c *Counter) Declare(labels ...[2]string) {
+	if c == nil {
+		return
+	}
+	c.entry(labels)
+}
+
+// entry is the counter's series of labels, created at 0 where it has none.
+func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
 		e = &counterEntry{formatted: labelFormat(labels)}
 		c.series[key] = e
 	}
-	c.mu.Unlock()
-	e.value.Add(delta)
+	return e
 }
 
 // ---------------------------------------------------------------------------
@@ -185,8 +203,16 @@ func (r *Registry) NewGauge(name, help string) *Gauge {
 	return g
 }
 
-// Set stores v as the current gauge value.
-func (g *Gauge) Set(v int64) { g.value.Store(v) }
+// Set stores v as the current gauge value. A nil gauge stores nothing rather than panicking, as a
+// nil Counter counts nothing (Counter.Add): a struct field a listener test leaves unset when it
+// builds a handler config by hand still runs the code under test, and a deployed binary registers
+// every gauge it names at start (cmd/listener/main.go).
+func (g *Gauge) Set(v int64) {
+	if g == nil {
+		return
+	}
+	g.value.Store(v)
+}
 
 // Inc adds 1 to the gauge.
 func (g *Gauge) Inc() { g.value.Add(1) }

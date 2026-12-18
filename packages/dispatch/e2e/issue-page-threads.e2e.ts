@@ -1,8 +1,11 @@
-/** What each thread of an issue lists under is the server's decision: which threads a person wrote
+/** @stack real
+ *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
+
+import { randomUUID } from "node:crypto";
 
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
 import type { Locator, Page, Response } from "@playwright/test";
@@ -15,19 +18,21 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
   createIssue,
   createMessage,
+  createProject,
   getAsk,
   getComment,
   getMessage,
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -38,6 +43,8 @@ import {
   openMenu,
   phase,
   presetChooser,
+  presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -56,6 +63,7 @@ import {
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -109,6 +117,7 @@ import {
   seedParties,
   seedThreads,
   showNextControl,
+  TESTER,
   THREADS,
   type ThreadRecord,
   type ThreadsSeed,
@@ -184,7 +193,7 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the names of the one control's menu items below. */
+ *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -194,10 +203,12 @@ async function viewRowNames(page: Page): Promise<string[]> {
     );
   }
   await presetChooser(page).click();
-  const names = await openMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const nameId = (item.getAttribute("aria-labelledby") ?? "").split(" ")[0] ?? "";
-      return (document.getElementById(nameId)?.textContent ?? "").trim();
+  const names = await presetMenu(page).evaluate((menu) =>
+    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
+      const choice = radio.closest("label")?.cloneNode(true);
+      if (!(choice instanceof Element)) return "";
+      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      return (choice.textContent ?? "").trim();
     })
   );
   await page.keyboard.press("Escape");
@@ -515,9 +526,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await openMenu(page)
-          .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))
@@ -574,14 +583,37 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
     // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written.
+    // the read mark is written. The mark is written once the reader has dwelt on the record's
+    // newest entry (`DWELL_MS`, `useMarkThreadRead`), a page timer the page's own clock spends, so
+    // the clock is the page's from here; the jump repeats until the mark is answered, because the
+    // timer is armed only once the observer has reported the entry's foot.
+    await page.clock.install();
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
+      let answered = false;
+      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+        (response) => {
+          answered = true;
+          return response;
+        }
+      );
       await loadThreads(page, key, newest?.id);
+      await expect(openedRecord(page).locator("[data-thread-read]").first()).toBeAttached();
+      await expect
+        .poll(
+          async () => {
+            if (!answered) await page.clock.runFor(DWELL_MS);
+            return answered;
+          },
+          {
+            intervals: [50, 50, 100, 100, 250],
+            message: `the read mark of ${row.thread_id} was not written`,
+          }
+        )
+        .toBe(true);
       await marked;
     }
     await gotoIssue(page, presetPath(key, "conversation"));
@@ -1395,7 +1427,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(
@@ -1573,7 +1605,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     await expect(refPicker(page), "@ in New thread's box opens the picker").toHaveCount(0);
 
     // Each box the writing list names under Threads: a covered one writes a comment and carries
-    // the picker, and one that writes a message carries none (R11).
+    // the picker behind every trigger, and one that writes a message carries none (R11).
     const rows = DISPATCH_WRITING_BOXES.filter((row) =>
       row.files.some((file) => file.includes("/features/issue-page/threads/"))
     );
@@ -1608,11 +1640,20 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
         ? scope.locator(row.reach)
         : scope.getByRole("textbox", { exact: true, name: row.reach });
       await expect(reached.first(), `the box ${row.box} is not where its row says`).toBeVisible();
-      await reached.first().fill("@");
-      if (row.covered) {
-        await expect(refPicker(page), `@ in the box ${row.box} opens no picker`).toBeVisible();
-      } else {
-        await expect(refPicker(page), `@ in the box ${row.box} opens the picker`).toHaveCount(0);
+      for (const trigger of ["@", "#", "[["]) {
+        await reached.first().fill(trigger);
+        if (row.covered) {
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens no picker`
+          ).toBeVisible();
+        } else {
+          await nextFrames(page);
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens the picker`
+          ).toHaveCount(0);
+        }
       }
     }
   });
@@ -2121,6 +2162,109 @@ function readKey(sent: ApiRequest): string {
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+/** Whether `sent` is a read of the states of the sessions a page draws. */
+function isStatesRead(sent: ApiRequest): boolean {
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v1/agents/states";
+}
+
+/**
+ * What every states read of a window is held to, as R6 of the spec lets a page send them, the
+ * cold load's and each opening's alike: the window reads no full agents list, and each states
+ * read names only sessions of `drawn`, those the page draws a value the registry answers for.
+ * `at` names a states read at the head of its failure.
+ */
+function expectDrawnStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  what: string,
+  at: (url: URL) => string
+) {
+  expect(
+    gets
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => url.pathname === "/api/v1/agents")
+      .map((url) => url.search),
+    `${what} reads the full agents list`
+  ).toEqual([]);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    expect(
+      url.searchParams.getAll("id").filter((id) => !drawn.includes(id)),
+      `${at(url)} names a session the page does not draw`
+    ).toEqual([]);
+  }
+}
+
+/**
+ * The states reads of a cold load, as R6 of the spec lets a page send them (the keyboard row of
+ * `issue-page-v.e2e.ts` reads them the same way), each set of ids once, in the order first sent:
+ * past what every window is held to (`expectDrawnStatesReads`), each names no role; each set
+ * holds the one before it; and the last holds every one of `drawn`.
+ */
+function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
+  const urls = gets.filter(isStatesRead).map((sent) => new URL(sent.path, "http://dispatch"));
+  const same = (set: readonly string[], ids: readonly string[]) =>
+    set.length === ids.length && set.every((id) => ids.includes(id));
+  const sets: string[][] = [];
+  for (const url of urls) {
+    const ids = url.searchParams.getAll("id");
+    if (!sets.some((set) => same(set, ids))) sets.push(ids);
+  }
+  const named = (index: number, ids: readonly string[]) =>
+    `${what}: states read ${index + 1} (${ids.join(", ")})`;
+  // A read is named by its set of ids, at the place that set was first sent in.
+  expectDrawnStatesReads(gets, drawn, what, (url) => {
+    const ids = url.searchParams.getAll("id");
+    return named(
+      sets.findIndex((set) => same(set, ids)),
+      ids
+    );
+  });
+  for (const url of urls) {
+    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
+  }
+  expect(sets.length, `${what} reads no states of the sessions it draws`).toBeGreaterThan(0);
+  sets.forEach((ids, index) => {
+    expect(
+      (sets[index - 1] ?? []).filter((id) => !ids.includes(id)),
+      `${named(index, ids)} leaves out an id of the read before it`
+    ).toEqual([]);
+  });
+  expect(
+    drawn.filter((id) => !(sets.at(-1) ?? []).includes(id)),
+    `${what}: the last states read leaves out a session the page draws`
+  ).toEqual([]);
+}
+
+/**
+ * The states reads of a window in which a row opens, as R6 of the spec lets a page send them. The
+ * list stays drawn, so past what every window is held to (`expectDrawnStatesReads`), each read
+ * names every session of `drawn`, and no role but `roles`, those the opened record draws a value
+ * the registry answers for. A read that leaves out a session the list still draws is a read of a
+ * smaller set that the page then reads whole again.
+ */
+function expectOpeningStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  roles: readonly string[],
+  what: string
+) {
+  const at = (url: URL) => `${what}: a states read (${url.search})`;
+  expectDrawnStatesReads(gets, drawn, what, at);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    const ids = url.searchParams.getAll("id");
+    expect(
+      drawn.filter((id) => !ids.includes(id)),
+      `${at(url)} leaves out a session the list still draws`
+    ).toEqual([]);
+    expect(
+      url.searchParams.getAll("role").filter((role) => !roles.includes(role)),
+      `${at(url)} names a role the page does not draw`
+    ).toEqual([]);
+  }
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
 // settles, and two rows opened, each read until its read mark is answered.
 test("opening Threads sends six reads and none for each row", async ({ browser }) => {
@@ -2144,7 +2288,13 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     await loadThreads(cold, key);
     await expectRowsDrawn(cold, "a cold load of /threads");
     await expectLoadSettled(reads);
-    const gets = reads.requests.filter((sent) => sent.method === "GET");
+    const all = reads.requests.filter((sent) => sent.method === "GET");
+    // The page may read the states of the sessions it draws a registry value for (R6 of the
+    // spec), judged apart; every other read is held to the exact comparison below. The Legion
+    // daemon is drawn by its words and its project's key, never by the registry, so its session
+    // is not one of them.
+    expectStatesReads(all, [PLANNER.id, TESTER.id, REVIEWER.id], "a cold load of /threads");
+    const gets = all.filter((sent) => !isStatesRead(sent));
     for (const [name, matches] of Object.entries(SIX_READS)) {
       expect(
         gets.filter((sent) => matches(new URL(sent.path, "http://dispatch"), key)).length,
@@ -2186,7 +2336,9 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `a cold load of /threads sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(reads.byRoute())}`
     ).toBeLessThanOrEqual(COLD_LOAD_AT_MOST);
 
-    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
+    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone,
+    // beside the states reads judged apart. The first row is a message to `role:planner`, and its
+    // reply box draws whether that role's holder takes a message, a value the registry answers.
     // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
     // its own refresh of the unread threads and its event's - fall before the next press.
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
@@ -2200,8 +2352,15 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      const gets = window.filter((sent) => sent.method === "GET");
+      expectOpeningStatesReads(
+        gets,
+        [PLANNER.id, TESTER.id, REVIEWER.id],
+        at === 0 ? ["planner"] : [],
+        `opening row ${at + 1}`
+      );
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
+        gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
       ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
       await cold.goBack();
@@ -2545,4 +2704,104 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
+});
+
+// The message fallback and opened record are read after Tab to the rail; see the module doc
+// of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
+test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/messages`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(threadsPath(seed.key, note));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", note);
+    await expect(recordEntry(page, note)).toHaveCount(1);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": a second tab
+// removes New thread by storing its page choice; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
+test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+  await createProject({ key: project, name: "Issue page choice" });
+  const { key } = await createIssue({ project, title: "A page identity another tab moves" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, threadsPath(key));
+    await expectThreadsDrawn(page, threadsPath(key));
+    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+    await newThread.focus();
+    await expect(newThread, "New thread took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const second = await alice.newPage();
+    await second.setViewportSize({ height: 900, width: 1440 });
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "Settings says the new issue page is off").toBeChecked();
+    await choice.uncheck();
+    await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
+
+    await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
+      "the first tab draws no not-found page at the Threads address"
+    ).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's issue page choice redrew the Threads address under the focus"
+    );
+  } finally {
+    await alice.close();
+  }
 });

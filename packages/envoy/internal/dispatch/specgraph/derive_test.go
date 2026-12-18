@@ -78,9 +78,9 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 				Leg: "", At: checkStateRun, Seq: 3, FaultAuthor: "author-b", TestAuthors: []string{"author-a"}})
 		}, want: "specgraph: result 3: it sets no test_commit, the commit of the test that ran"},
 		{name: "TestCheckState, item 19: the failing example of a program check of production names no commit of its test",
-			setup: func(s *checkCase) { s.productionProgram("docs/x.md", "") },
+			setup: func(s *checkCase) { s.productionProgram("") },
 			want:  "specgraph: result 4: it sets no test_commit, the commit of the test that ran"},
-		{name: "TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt: production, the pass names no commit of its test",
+		{name: "TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest: production, the pass names no commit of its test",
 			setup: func(s *checkCase) {
 				s.programPass(checkStateProductionProgram, "", "c2")
 				s.remove(checkStateCheck.ID)

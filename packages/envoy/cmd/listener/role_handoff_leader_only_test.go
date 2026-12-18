@@ -108,6 +108,9 @@ func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) cros
 	if crossing {
 		clock.judged = start.Add(2 * time.Millisecond)
 	}
+	// The session registry's clock answers its reads in turn (crossingClock), so the interest
+	// registry keeps the harness's own clock rather than consume them; the row's claim is written
+	// by the interest registry itself (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock.now))
 	d := harness.publishDeps(t)
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
@@ -148,7 +151,7 @@ func (crossed crossedHolderRole) requireReachedHolder(t *testing.T, holder, even
 	if heard := testwait.Receive(t, "the live holder "+holder+" to receive the role message "+eventID, crossed.heardHolder); heard.EventID != eventID {
 		t.Fatalf("the live holder %s received %s, want the role message %s", holder, heard.EventID, eventID)
 	}
-	leader, err := bucketSessionEntry(context.Background(), crossed.deps.sessions, holder, roleHolderReadTimeout)
+	leader, err := bucketSessionEntry(context.Background(), crossed.deps.clk(), crossed.deps.sessions, holder, roleHolderReadTimeout)
 	if err != nil {
 		t.Fatalf("read %s from the leader: %v", holder, err)
 	}
@@ -170,6 +173,7 @@ func (crossed crossedHolderRole) requireReachedHolder(t *testing.T, holder, even
 // finds the holder live and forwards the publish to it, 200. The publish names a source session,
 // so its first resolution reads as GET /v1/roles/<role> does (roleSend.resolve).
 func TestARolePublishReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJudgement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		crossing bool
@@ -202,15 +206,17 @@ func TestARolePublishReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJu
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, while the
 // role's holder is live and this listener's cache last saw it one registration ago. The send route
 // reads the claim from the leader before the send's target (answerRoleSend) and finds the holder,
-// and its resolution of that holder (handOffOrKeepRoleSend) reads the holder's record from the
-// session bucket stream's leader whatever the cache holds. The leader holds the holder's newer
-// registration, live, so the send is kept for the holder, 202 kept, the kept lane's handover
-// gives it to the holder, and the stopped agent's daemon is handed nothing. When the resolution
-// took the cache's answer while that read live (cachedThenLeaderHolderSessions), it looked the
-// cached registration up live and judged it lapsed, and the send was handed to the stopped agent's
-// daemon, 200: the live holder never received it. Control: with the cached registration live when
-// judged too, the same send is kept for the holder and reaches it.
+// and its resolution of that holder (resolveRoleHolderFromLeaders, in answerRoleSend) reads the
+// holder's record from the session bucket stream's leader whatever the cache holds. The leader
+// holds the holder's newer registration, live, so the send is kept for the holder, 202 kept, the
+// kept lane's handover gives it to the holder, and the stopped agent's daemon is handed nothing.
+// When the resolution took the cache's answer while that read live
+// (cachedThenLeaderHolderSessions), it looked the cached registration up live and judged it
+// lapsed, and the send was handed to the stopped agent's daemon, 200: the live holder never
+// received it. Control: with the cached registration live when judged too, the same send is kept
+// for the holder and reaches it.
 func TestAMarkedSendReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJudgement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		crossing bool
@@ -248,6 +254,7 @@ func TestAMarkedSendReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJud
 // Control: a keep false publish resolves its holder first from the cache and direct gets, and its
 // confirmation is its one leader resolution.
 func TestANoSessionPublishWithNoLiveHolderResolvesFromTheLeadersOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		claimed bool

@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import { MENTION_SIGN, mentionName } from "./dispatch-mention-sign";
 import {
   HARD_BREAK_PIECE,
   isMentionWords,
-  MENTION_SIGN,
   mentionDrawn,
-  mentionName,
   referenceReading,
   type WordsFormatting,
   wordsFormatting,
@@ -13,7 +12,6 @@ import {
 
 const AGENT = "dispatch://agent/s1";
 
-// R8's three readings, each with the case beside it that reads another way.
 test("an address on its own and a link whose words are its address read as the name", () => {
   expect(referenceReading({ address: AGENT, party: true })).toBe("name");
   expect(referenceReading({ address: AGENT, party: true, words: AGENT })).toBe("name");
@@ -29,7 +27,6 @@ test("a party's link whose words open with the mention sign is a mention", () =>
   expect(referenceReading({ address: AGENT, party: true, words: "@Old name" })).toBe("mention");
   expect(referenceReading({ address: AGENT, party: true, words: "Old name" })).toBe("words");
   expect(referenceReading({ address: AGENT, party: true, words: " @Old name" })).toBe("words");
-  // The same words to anything but a party keep their author's words.
   expect(referenceReading({ address: "dispatch://CORE-1", party: false, words: "@the fix" })).toBe(
     "words"
   );
@@ -40,7 +37,6 @@ function mark(name: string): { type: { name: string; spec: { code?: boolean } } 
   return { type: { name, spec: name === "inlineCode" ? { code: true } : {} } };
 }
 
-/** What a party's link whose words are `@x`, formatted as `formatting` says, reads as. */
 function mentionReads(formatting: WordsFormatting): string {
   return referenceReading({
     address: AGENT,
@@ -60,7 +56,6 @@ test("code anywhere in a link's words keeps the words", () => {
   expect(isMentionWords("@x", "code")).toBe(false);
   expect(mentionReads("code")).toBe("words");
   expect(mentionReads("mixed")).toBe("words");
-  // Words that are all code still name their target where they are its address.
   expect(
     referenceReading({ address: AGENT, party: true, words: AGENT, wordsFormatting: "code" })
   ).toBe("name");
@@ -80,8 +75,6 @@ test("formatting over all of a link's words is still a mention", () => {
   expect(mentionReads("plain")).toBe("mention");
 });
 
-// Its third case: formatting over some of the words is the author formatting the words, which
-// are then theirs, whatever they spell.
 test("formatting over some of a link's words makes them the author's words", () => {
   const bold = wordsPieceUnder([mark("strong"), mark("link")]);
   const plain = wordsPieceUnder([mark("link")]);
@@ -94,8 +87,6 @@ test("formatting over some of a link's words makes them the author's words", () 
   ).toBe("words");
 });
 
-// A hard break among a link's words cuts them as formatting over a part of them does, whatever
-// the runs on either side of it are: the words are the author's.
 test("a hard break among a link's words makes them the author's words", () => {
   const plain = wordsPieceUnder([mark("link")]);
   const bold = wordsPieceUnder([mark("strong"), mark("link")]);

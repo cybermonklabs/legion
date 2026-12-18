@@ -259,13 +259,10 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 	ctx := context.Background()
 	line := writeCorpusLine{File: specName}
 	for _, mode := range writeCorpusModes {
-		started := time.Now()
 		writeCorpusBlockIDs(mode)
 		artifactID := seedWriteCorpusDocument(t, service, "write-corpus-"+mode, markdown)
-		seeded := time.Since(started)
 		quotes := chooseWriteCorpusQuotes(t, persistedProofTree(t, service.store, artifactID))
 		pass := writeCorpusPass{Mode: mode}
-		timings := []string{fmt.Sprintf("seed %s", seeded.Round(time.Millisecond))}
 
 		// transaction runs write as one committed transaction named name, with the room loaded
 		// first (warm) or none holding the document (cold), and records the step it fills in with
@@ -279,14 +276,12 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 				t.Fatalf("%s %s: load the document's room: %v", mode, name, err)
 			}
 			step := writeCorpusStep{Name: name}
-			began := time.Now()
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				observe(mode + "/" + name + "/begin")
 				return write(ctx, &step, func(operation string) { observe(mode + "/" + name + "/" + operation) })
 			}); err != nil {
 				t.Fatalf("%s %s: %v", mode, name, err)
 			}
-			timings = append(timings, fmt.Sprintf("%s %s", name, time.Since(began).Round(time.Millisecond)))
 			text, token, err := service.TextWithToken(ctx, artifactID)
 			if err != nil {
 				t.Fatalf("%s %s: read the document: %v", mode, name, err)
@@ -480,9 +475,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			pass.Blocks[index] = writeCorpusBlock{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Token: block.Token}
 		}
 		line.Passes = append(line.Passes, pass)
-		// The timing is only logged, never dumped: it differs on every run and would break cmp.
-		t.Logf("%s %s (%d bytes, %d blocks): %s; total %s", specName, mode, len(markdown), len(blocks),
-			strings.Join(timings, ", "), time.Since(started).Round(time.Millisecond))
+		t.Logf("%s %s (%d bytes, %d blocks)", specName, mode, len(markdown), len(blocks))
 	}
 	return line
 }

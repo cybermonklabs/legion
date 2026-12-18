@@ -2,7 +2,7 @@
 
 ## Decisions needed
 
-None. The two candidate questions (one-level threads; resolved threads hidden by default) converge across Google Docs, GitHub, Notion, Slack, and Linear; both are decided in Design and the alternatives sit in Rejected. Sami 2026-09-10: "Study best practices and most well-loved UX's out there and do what they do."
+None. The two candidate questions (one-level threads; resolved threads hidden by default) converge across Google Docs, GitHub, Notion, Slack, and Linear; both are decided in Design and the alternatives sit in Rejected.
 
 ## Acceptance
 
@@ -34,7 +34,7 @@ None. The two candidate questions (one-level threads; resolved threads hidden by
 | Collapsed thread summary "N replies · last reply" | Slack / Linear — collapsed threads show reply count and last-reply time instead of the whole conversation. |
 | Edit own comment, "edited" marker | Google Docs / GitHub / Linear — authors edit their own comments in place; others see an edited marker. |
 | Reply to a resolved thread reopens it | Google Docs — a reply on a resolved comment re-opens it. |
-| Asks are threads with replies in both directions | Dispatch #848 (Sami: answering stays first-class) — the ask card is the thread root; Answer/Resolve are its terminal actions. |
+| Asks are threads with replies in both directions | Dispatch #848 (its review, https://github.com/cybermonklabs/legion/pull/848#pullrequestreview-5164101155: answering stays first-class) — the ask card is the thread root; Answer/Resolve are its terminal actions. |
 
 ## Design
 

@@ -14,6 +14,7 @@
       "labels": [],
       "parent": "ACME-1",
       "blocked_by": [],
+      "needs": [],
       "advances": [],
       "advances_revision": 0,
       "assignee": "alice",
@@ -29,6 +30,7 @@
       "route": null,
       "repo": null,
       "resolved_repo": null,
+      "due_date": null,
       "created_by": {
         "kind": "user",
         "id": "alice",
@@ -41,7 +43,8 @@
       "verification_artifact_id": "",
       "plan_artifact_id": "",
       "decisions_artifact_id": "",
-      "last_seq": 5
+      "last_seq": 5,
+      "rank_revision": 0
     },
     "changed": [
       {
@@ -62,6 +65,7 @@
           "labels": [],
           "parent": null,
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -77,6 +81,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -89,7 +94,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 5
+          "last_seq": 5,
+          "rank_revision": 0
         }
       },
       {
@@ -110,6 +116,7 @@
           "labels": [],
           "parent": null,
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -125,6 +132,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -137,7 +145,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 4
+          "last_seq": 4,
+          "rank_revision": 1
         }
       },
       {
@@ -158,6 +167,7 @@
           "labels": [],
           "parent": "ACME-1",
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -173,6 +183,7 @@
           "route": null,
           "repo": null,
           "resolved_repo": null,
+          "due_date": null,
           "created_by": {
             "kind": "user",
             "id": "alice",
@@ -185,9 +196,24 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 5
+          "last_seq": 5,
+          "rank_revision": 0
         }
       }
-    ]
+    ],
+    "write_recipients": {
+      "known": false,
+      "items": [],
+      "event_ids": [
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ]
+    }
   }
 }

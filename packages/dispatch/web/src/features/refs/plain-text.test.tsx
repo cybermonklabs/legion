@@ -7,12 +7,14 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { AskRead, IssueReferenceSummary } from "../../api/types";
+import type { AskRead, DisplayTree, IssueReferenceSummary } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { type PublishedReferences, ReferenceNamesProvider } from "./reference-names";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, FORMS, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -51,6 +53,7 @@ function publication({
     edited: new Set(),
     gone: new Set(),
     readings: new Map([...names].map(([reference, words]) => [reference, { words }])),
+    statuses: new Map(),
     unnamed: new Set(unnamed),
   };
 }
@@ -85,7 +88,7 @@ test("a plain line is drawn once for each change of what it reads, and never for
   const drawn: (string | undefined)[] = [];
   // One element for every draw of the page, so the line draws again only for what it reads.
   const line = (
-    <PlainText markdown={`Tied to ${reference} here.`}>
+    <PlainText taskComments={WHOLE_TEXT} markdown={`Tied to ${reference} here.`}>
       {(text) => {
         drawn.push(text);
         return <span data-testid="line">{text ?? ""}</span>;
@@ -95,14 +98,12 @@ test("a plain line is drawn once for each change of what it reads, and never for
   const queries = client();
   const view = render(page(queries, publication({ names }), line));
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 Fix the thing here.")
-    );
+    await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 here."));
     expect(drawn, "the line was drawn again for nothing it reads").toEqual([
       undefined,
       `Tied to ${reference} here.`,
       `Tied to ${reference} here.`,
-      "Tied to CORE-1 Fix the thing here.",
+      "Tied to CORE-1 here.",
     ]);
     const settled = drawn.length;
     view.rerender(page(queries, publication({ names }), line));
@@ -150,10 +151,10 @@ test("a plain line and a link name another issue's block the batch answered with
       client(),
       publication({ unnamed: [block] }),
       <>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="line">{line ?? ""}</span>}
         </PlainText>
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </>
     )
   );
@@ -173,13 +174,14 @@ const LONG_QUESTION =
   "Should the outline keep every folded branch closed after the reader reloads the page twice?";
 
 // The architect's ruling (A) on R8's one rule: a name reads as a link to its target reads it. A
-// link titles an ask, a comment, a message and a block by the first 60 characters of its own
-// text and an ellipsis (`linkTitleMax`), so the name the page's batched read publishes for one is
-// cut there too: a plain line fed by the batch, a plain line that reads the ask itself and the
-// link to it read one question in the same words.
-test("a name past a link's room reads the same from the page's batch, from its own read and in a link", async () => {
-  const words = `${[...LONG_QUESTION].slice(0, 60).join("")}…`;
-  expect(words).toBe("Should the outline keep every folded branch closed after the…");
+// link names an ask by its citation (`postCitation`) - its issue's key, "question" and its asker -
+// never by its question's first characters, so the name the page's batched read publishes for one
+// is its citation too, from the asker the read answers beside it (`ReferenceNameReading.cited`): a
+// plain line fed by the batch, a plain line that reads the ask itself and the link to it read one
+// ask in the same words.
+test("an ask's citation reads the same from the page's batch, from its own read and in a link", async () => {
+  const asker = { id: "planner", kind: "session" };
+  const citation = "CORE-1 · question by session:planner…";
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue({
       answers: [],
@@ -190,7 +192,7 @@ test("a name past a link's room reads the same from the page's batch, from its o
         asked_of: null,
         asked_of_at: null,
         asked_of_by: null,
-        author: { id: "planner", kind: "session" },
+        author: asker,
         block_id: null,
         created_at: "2026-01-01T00:00:00Z",
         edited_at: null,
@@ -224,7 +226,8 @@ test("a name past a link's room reads the same from the page's batch, from its o
     deleted: new Map(),
     edited: new Set(),
     gone: new Set(),
-    readings: new Map([[LONG_ASK, { tree }]]),
+    readings: new Map([[LONG_ASK, { cited: { author: asker }, taskComments: WHOLE_TEXT, tree }]]),
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const view = render(
@@ -232,21 +235,21 @@ test("a name past a link's room reads the same from the page's batch, from its o
       <MemoryRouter>
         <ReferenceNamesProvider>
           <Publisher published={published} />
-          <PlainText markdown={markdown}>
+          <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
             {(line) => <span data-testid="batch">{line ?? ""}</span>}
           </PlainText>
         </ReferenceNamesProvider>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="own">{line ?? ""}</span>}
         </PlainText>
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </MemoryRouter>
     </QueryClientProvider>
   );
   try {
-    await within(view.container).findByRole("link", { name: words });
-    await waitFor(() => expect(view.getByTestId("own").textContent).toBe(`See ${words} now`));
-    expect(view.getByTestId("batch").textContent, "the batch's name").toBe(`See ${words} now`);
+    await within(view.container).findByRole("link", { name: citation });
+    await waitFor(() => expect(view.getByTestId("own").textContent).toBe(`See ${citation} now`));
+    expect(view.getByTestId("batch").textContent, "the batch's name").toBe(`See ${citation} now`);
   } finally {
     view.unmount();
   }
@@ -255,7 +258,10 @@ test("a name past a link's room reads the same from the page's batch, from its o
 /** `markdown`'s first line alone, as the projection reads it for a caller that asks for it
  *  (`usePlainHeadline`'s `firstLine`), which a node's line on the new issue page does. */
 function FirstLine({ markdown }: { markdown: string }): ReactNode {
-  const { reads, text } = usePlainHeadline(undefined, markdown, { firstLine: true });
+  const { reads, text } = usePlainHeadline(undefined, markdown, {
+    firstLine: true,
+    taskComments: WHOLE_TEXT,
+  });
   return (
     <>
       {reads}
@@ -274,11 +280,11 @@ test("an ordered item that opens a list of its own reads its number before its f
       client(),
       publication({}),
       <>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="whole">{line ?? ""}</span>}
         </PlainText>
         <FirstLine markdown={markdown} />
-        <PlainText markdown={markdown} tree={displayTree(markdown)}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown} tree={displayTree(markdown)}>
           {(line) => <span data-testid="read">{line ?? ""}</span>}
         </PlainText>
       </>
@@ -292,3 +298,49 @@ test("an ordered item that opens a list of its own reads its number before its f
     view.unmount();
   }
 });
+
+/** The line `PlainText` draws of `tree` under `taskComments`, once the projection answers, and
+ *  whether the tree reads as it did before. */
+async function plainLineOf(
+  tree: DisplayTree,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ kept: boolean; line: string | null }> {
+  const before = structuredClone(tree);
+  const view = render(
+    page(
+      client(),
+      publication({}),
+      <PlainText markdown="" taskComments={taskComments} tree={tree}>
+        {(line) => (line === undefined ? null : <output>{line}</output>)}
+      </PlainText>
+    )
+  );
+  try {
+    const output = await waitFor(() => {
+      const found = view.container.querySelector("output");
+      expect(found).not.toBeNull();
+      return found as HTMLOutputElement;
+    });
+    return { kept: Bun.deepEquals(tree, before, true), line: output.textContent };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) reads as nothing in a plain line of the whole
+// text, which reads as the same tree with only that comment taken out of its JSON; a line drawn
+// with a cut's scope that names no comment reads it as written.
+for (const { checked, name } of FORMS) {
+  test(`a plain line of ${name}, its task ${checked ? "checked" : "unchecked"}, reads the block after the comment and no comment`, async () => {
+    const drawn = await plainLineOf(formTree(name));
+    const reference = await plainLineOf(withoutFormComments(formTree(name)));
+    expect(drawn.line).toBe(reference.line);
+    expect(drawn.line).not.toContain("<!--");
+    expect(drawn.line).toContain("CHARLIE");
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+
+    const cut = await plainLineOf(formTree(name), EMPTY_CUT);
+    expect(cut.line).toBe(`${COMMENT} ${reference.line}`);
+    expect(cut.kept).toBe(true);
+  });
+}

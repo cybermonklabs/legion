@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin drives the REAL
@@ -32,6 +33,7 @@ import (
 // by ada. Every request and answer is logged, with no proof, bearer or token, as the live run's
 // transcript.
 func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
@@ -75,7 +77,7 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 				t.Fatal(err)
 			}
 		}
-		request, err := http.NewRequest(method, base+path, bytes.NewReader(payload))
+		request, err := http.NewRequestWithContext(testwait.Context(t), method, base+path, bytes.NewReader(payload))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +85,7 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		for name, value := range auth {
 			request.Header.Set(name, value)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
@@ -144,7 +146,12 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 			"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {jkt},
 			"request": {signRequest(key, host, service, loginHint)},
 		}
-		response, err := http.Post(base+"/v1/oauth/device_authorization", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/oauth/device_authorization", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}

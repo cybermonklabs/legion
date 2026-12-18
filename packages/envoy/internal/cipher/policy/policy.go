@@ -68,7 +68,9 @@ const (
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
-	// TypeAzureLogin releases the broker's projected token with the stored Entra identity ids.
+	// TypeAzureLogin releases a federated token with the stored Entra identity ids: the broker's
+	// projected token for the one secret BROKER_AZURE_LOGIN_SECRET names, and a token of the
+	// secret's own Kubernetes ServiceAccount for every other (secrets.AzureLogin).
 	TypeAzureLogin = "azure-login"
 	// TypeGoogleServiceAccount mints a Google access token for the one service account its stored
 	// value names, {"service_account": "<id>@<project>.iam.gserviceaccount.com"}. The token acts
@@ -109,18 +111,22 @@ const (
 	// is the business of TagAdmin and of the google-service-account and anthropic-federation
 	// types, each of which demands one (TagRules).
 	TagRequesters = "requesters"
-	// TagScopes lists the OAuth scope names of the token a google-service-account secret mints,
-	// separated by white space, each the part of a Google scope that follows
-	// https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix back). A
-	// google-service-account secret without it mints the cloud-platform scope alone, which is
-	// what every such secret minted before the tag existed. The names are short because the
-	// broker's AWS store keeps its annotations as AWS tags, an AWS tag value holds at most 256
-	// characters, and five full scope URLs are longer than that. The tag on a secret of any
-	// other type is refused (ReasonScopesType), since no other minter reads it. It is in the
-	// fingerprint of every name that mints at it (Secret.ProfileDigest): the secret by its own name
-	// and each profile of it with no google block of its own; so a change of it, the tag added or
-	// taken off among them, ends each grant decided under the old one, which would otherwise mint at
-	// the new scopes at its next release.
+	// TagScopes lists OAuth scope names, separated by white space, each the part of a Google scope
+	// that follows https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix
+	// back). On a google-service-account secret they are the scopes its token is minted with; one
+	// without the tag mints the cloud-platform scope alone, which is what every such secret minted
+	// before the tag existed. On a google-login secret a person owns they are the scopes that
+	// person's login was consented for: the minter reads the scopes and the account of each token
+	// it mints and refuses one whose scopes are not exactly these or whose account is not the
+	// owner (secrets.GoogleLogin.Mint), since a refresh token can carry more than its consent
+	// screen showed. The names are short because the broker's AWS store keeps its annotations as
+	// AWS tags, an AWS tag value holds at most 256 characters, and five full scope URLs are longer
+	// than that. The tag on a secret of any other type, or on a google-login secret no person owns,
+	// is refused (ReasonScopesType), since no minter would read it there. It is in the fingerprint
+	// of every name that mints at it (Secret.ProfileDigest): the secret by its own name and each
+	// profile of it with no google block of its own; so a change of it, the tag added or taken off
+	// among them, ends each grant decided under the old one, which would otherwise mint at the new
+	// scopes at its next release.
 	TagScopes = "scopes"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
@@ -456,13 +462,14 @@ var googleScopeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 const googleScopePrefix = "https://www.googleapis.com/auth/"
 
 // ParseScopes reads a scopes tag: the names of the OAuth scopes a google-service-account secret's
-// token carries, separated by white space, each the part of a Google scope that follows
-// googleScopePrefix. It refuses a comma anywhere (ErrScopesComma), a list that names no scope
-// (ErrScopesMissing), an entry that is not a scope name (ErrScopesEntry, which a whole scope URL
-// and an upper-case name each land on), and a name given twice (ErrScopesDuplicate). It answers
-// them sorted and joined by single spaces, so a Secret holding them stays comparable, two
-// spellings of one list are one policy, and the value is one that both stores hold: an AWS tag
-// value and a Secret Manager annotation both take a space, which a scope name never holds.
+// token carries, or that a person's google-login secret was consented for (TagScopes), separated
+// by white space, each the part of a Google scope that follows googleScopePrefix. It refuses a
+// comma anywhere (ErrScopesComma), a list that names no scope (ErrScopesMissing), an entry that
+// is not a scope name (ErrScopesEntry, which a whole scope URL and an upper-case name each land
+// on), and a name given twice (ErrScopesDuplicate). It answers them sorted and joined by single
+// spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,
+// and the value is one that both stores hold: an AWS tag value and a Secret Manager annotation
+// both take a space, which a scope name never holds.
 func ParseScopes(raw string) (string, error) {
 	if strings.Contains(raw, ",") {
 		return "", ErrScopesComma
@@ -518,8 +525,9 @@ type TagSet struct {
 // account — which no caller could pass in order without mistaking one for another. It answers
 // "" for a secret the rules allow, and otherwise the load reason that refuses it:
 //
-//   - ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag.
-//     No other minter reads it, so the tag would narrow nothing and say that it had.
+//   - ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+//     nor a google-login one a person owns. No minter reads the tag there, so it would narrow
+//     nothing and say that it had.
 //   - ReasonAdminTier: an admin secret is not human tier. An administrator's credential is
 //     released only by a person's approval, which agent tier does not ask for.
 //   - ReasonAdminRequesters: an admin secret carries no requesters tag. Who may ask for an
@@ -543,7 +551,7 @@ type TagSet struct {
 // The rules above are weighed in the order they are written, so a secret several of them refuse
 // is refused by the first.
 func TagRules(t TagSet) string {
-	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount {
+	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount && (t.Type != TypeGoogleLogin || !ValidPersonOwner(t.Owner)) {
 		return ReasonScopesType
 	}
 	if t.Admin && t.Tier != TierHuman {
@@ -664,9 +672,9 @@ var ErrPendingValue = errors.New("exists and awaits its first value; ask again a
 var ErrServedOnlyAsProfiles = errors.New("is served only through its profiles")
 
 // ErrProfileRefused is a request for a name the profiles file decides and the policy refuses: a
-// profile that failed against its source, or a github-app or github-installations secret no
-// profile names (ReasonGitHubAppNoProfile, ReasonGitHubInstallationsNoProfile). Evaluate's error
-// gives the reason and its detail.
+// profile that failed against its source, a dotted github-app secret asked for by its own name, or
+// an uppercase github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+// ReasonGitHubInstallationsNoProfile). Evaluate's error gives the reason and its detail.
 var ErrProfileRefused = errors.New("is refused by the profiles file")
 
 // ReasonAbsent is LoadOne's answer for a name no secret carries: none exists under the prefix, or
@@ -687,8 +695,10 @@ const (
 
 // Secret is one namespace secret the policy serves.
 type Secret struct {
-	// Name is what a session asks for: the secret's name under the prefix, uppercased, each hyphen
-	// an underscore (<prefix>deel-api-key is DEEL_API_KEY).
+	// Name is what a session asks for, the name the secret's name under the prefix gives back
+	// (SlugToName): an uppercase name, uppercased with each hyphen an underscore
+	// (<prefix>deel-api-key is DEEL_API_KEY), or a dotted name, each underscore a dot
+	// (<prefix>github_legion is github.legion).
 	Name string
 	// Source is what the secret's value is read by: its ARN in Secrets Manager, or its resource
 	// name in Secret Manager. A type secret's is TypeSource of its type and that store source, so
@@ -711,9 +721,11 @@ type Secret struct {
 	// that carries none, which every session and pod may ask for. A string, not a slice, for the
 	// same reason as MaxGrant.
 	Requesters string
-	// Scopes is a google-service-account secret's scopes tag as ParseScopes answers it, and "" for
-	// a secret that carries none, whose token the minter asks for with the cloud-platform scope
-	// alone (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same reason as MaxGrant.
+	// Scopes is the secret's scopes tag as ParseScopes answers it, and "" for a secret that
+	// carries none: a google-service-account secret's token scopes, for which "" mints the
+	// cloud-platform scope alone, and a person's google-login secret's consented scopes, for which
+	// "" checks no minted token (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same
+	// reason as MaxGrant.
 	Scopes string
 	// Project is the secret's dispatch-project tag as ParseProject answers it, and "" for a
 	// secret carrying none, which belongs to no project and is decided by owner and tier alone.
@@ -886,11 +898,11 @@ type Set struct {
 	// is its (Profiles.SourceOf, Profiles.Of), built once as the file was read.
 	profiles Profiles
 	// profileRefused is, for each name a request may ask for that the set refuses because of the
-	// profiles file, its refusal as Refused holds it: each failed profile's name, and each
-	// github-app or github-installations secret no profile names (ReasonGitHubAppNoProfile,
-	// ReasonGitHubInstallationsNoProfile). Evaluate answers it
-	// ErrProfileRefused. Refused itself is keyed by store id, which Evaluate, holding no prefix,
-	// cannot form.
+	// profiles file or the access-word rule, its refusal: each failed profile's name, each
+	// github-app secret that gets access words by its own name (naming them, not in Refused), and
+	// each other github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
+	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
 	// groups is the group reader of the Current that published the set (Loader.Groups), which
 	// every decision on the set asks who is a member of a group, and nil for a set no Current
@@ -900,6 +912,9 @@ type Set struct {
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
 	rules proxyrules.Rules
+	// kinds is Kinds, the profiles file's declared kinds (Profiles.Kinds), held with the set as
+	// rules is (setOf), so a set the profiles' apply answers as it was holds them too.
+	kinds []proxyrules.Kind
 	// redundantProxy is each profile the set serves whose proxy string names the kind its source's
 	// proxy tag names too, in the file's order: Current's reload writes ProxyKindRedundantMessage
 	// for each, once per load. It goes with the proxy string, once every source a profile names
@@ -925,6 +940,16 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 // accepted. The answer is the set's own and is never changed. A set NewSet builds, outside a
 // load, has none.
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
+
+// Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It holds
+// neither the kind a file that declares none serves each transitional proxy block behind
+// (readsBlocks) nor a dpop block's inline rule, which ProxyRules holds beside them, so it is empty
+// for a set of a file that declares no kind. It is built once with the set, as ProxyRules is, so a
+// set of a file that holds kinds and no profile, which the profiles' apply answers as it was, names
+// them too; a set NewSet builds, outside a load, has none. The answer is the set's own and is
+// never changed.
+func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
 // lists no type secret's value for: what a mint the decoder refuses hands Current.RefuseValue, so
@@ -967,11 +992,12 @@ type Pending struct {
 }
 
 // setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, and the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules).
+// out, the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules), and
+// the kinds the profiles file declares (Profiles.Kinds).
 func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
 	set := NewSet(secrets)
 	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules = profiles.proxyRules(secrets)
+	set.rules, set.kinds = profiles.proxyRules(secrets), profiles.Kinds()
 	return set
 }
 

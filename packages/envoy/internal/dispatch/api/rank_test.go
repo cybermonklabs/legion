@@ -245,6 +245,211 @@ func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
 	}
 }
 
+// TestNewChildRanksBelowItsParent: a new issue under a same-project parent takes the rank right
+// after that parent's lowest-ranked open descendant in the project, or right below the parent
+// when none is open. The subtree walk includes open descendants below done issues.
+// Creation leaves existing ranks unchanged, including manual board moves.
+// A parent at the end of the board takes its child at the end. A child under another project's
+// parent goes after its own project's last issue, as an issue with no parent does.
+func TestNewChildRanksBelowItsParent(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, project := range []string{"TEST", "OTHER"} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": project, "name": project + " project",
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
+		}
+	}
+	create := func(project, title, parent string) rankedIssue {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[rankedIssue](t, response)
+	}
+	parent := create("TEST", "Parent", "")
+	follower := create("TEST", "Follower", "")
+	last := create("TEST", "Last", "")
+
+	child := create("TEST", "Child", parent.Key)
+	if !(parent.Rank < child.Rank && child.Rank < follower.Rank) {
+		t.Fatalf("child rank %q, want between its parent %q and the follower %q", child.Rank, parent.Rank, follower.Rank)
+	}
+	grandchild := create("TEST", "Grandchild", child.Key)
+	if !(child.Rank < grandchild.Rank && grandchild.Rank < follower.Rank) {
+		t.Fatalf("grandchild rank %q, want between its parent %q and the follower %q", grandchild.Rank, child.Rank, follower.Rank)
+	}
+	second := create("TEST", "Second child", parent.Key)
+	if !(grandchild.Rank < second.Rank && second.Rank < follower.Rank) {
+		t.Fatalf("second child rank %q, want between the first child's subtree, last %q, and the follower %q", second.Rank, grandchild.Rank, follower.Rank)
+	}
+	underLast := create("TEST", "Under the last", last.Key)
+	if !(last.Rank < underLast.Rank) {
+		t.Fatalf("child of the last issue rank %q, want after its parent %q", underLast.Rank, last.Rank)
+	}
+
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	issues := decodeBody[[]rankedIssue](t, listed)
+	want := []string{parent.Key, child.Key, grandchild.Key, second.Key, follower.Key, last.Key, underLast.Key}
+	if len(issues) != len(want) {
+		t.Fatalf("listed issues = %#v, want %d rows", issues, len(want))
+	}
+	for index, key := range want {
+		if issues[index].Key != key {
+			t.Fatalf("listed issue %d = %s, want %s (%#v)", index, issues[index].Key, key, issues)
+		}
+	}
+
+	other := create("OTHER", "Other", "")
+	foreign := create("OTHER", "Under TEST's parent", parent.Key)
+	if !(other.Rank < foreign.Rank) {
+		t.Fatalf("child of another project's parent rank %q, want after its own project's last issue %q", foreign.Rank, other.Rank)
+	}
+	afterForeign := create("TEST", "After the foreign child", parent.Key)
+	if !(second.Rank < afterForeign.Rank && afterForeign.Rank < follower.Rank) {
+		t.Fatalf("child after a foreign descendant rank %q, want between the last local descendant %q and follower %q", afterForeign.Rank, second.Rank, follower.Rank)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+		"rank": map[string]string{"after": afterForeign.Key, "before": follower.Key},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("move the older child: status=%d body=%s", response.Code, response.Body.String())
+	}
+	child = decodeBody[rankedIssue](t, response)
+	if !(afterForeign.Rank < child.Rank && child.Rank < follower.Rank) {
+		t.Fatalf("moved child rank %q, want between the newest child %q and follower %q", child.Rank, afterForeign.Rank, follower.Rank)
+	}
+	afterMove := create("TEST", "After the moved child", parent.Key)
+	if !(child.Rank < afterMove.Rank && afterMove.Rank < follower.Rank) {
+		t.Fatalf("child after a rank move %q, want between the lowest-ranked descendant %q and follower %q", afterMove.Rank, child.Rank, follower.Rank)
+	}
+}
+
+// TestNewChildPlaceSkipsDoneIssues checks placement around done descendants, traversal through
+// them, parent fallback, and preservation of existing ranks after manual board moves.
+// It compares stored rank strings because the list orders issues by status before rank.
+func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "TEST", "OTHER")
+	readBoard := func() map[string]string {
+		t.Helper()
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		ranks := map[string]string{}
+		for _, issue := range decodeBody[[]rankedIssue](t, listed) {
+			ranks[issue.Key] = issue.Rank
+		}
+		return ranks
+	}
+	// board is each issue's rank as the board held it right after the last create.
+	var board map[string]string
+	// create files an issue in project, under parent when one is named, and fails when the create
+	// changed the rank of any issue already on the board.
+	create := func(project, title, parent string) string {
+		t.Helper()
+		before := readBoard()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		created := decodeBody[rankedIssue](t, response)
+		board = readBoard()
+		if board[created.Key] != created.Rank {
+			t.Fatalf("board after creating %s at %q = %#v, want the board before it %#v and the new issue", created.Key, created.Rank, board, before)
+		}
+		for key, rank := range before {
+			if board[key] != rank {
+				t.Fatalf("creating %s moved %s from rank %q to %q", created.Key, key, rank, board[key])
+			}
+		}
+		return created.Key
+	}
+	placed := func(key, above, below string) {
+		t.Helper()
+		if !(board[above] < board[key] && board[key] < board[below]) {
+			t.Fatalf("%s rank %q, want between %s %q and %s %q", key, board[key], above, board[above], below, board[below])
+		}
+	}
+
+	// A done issue at the bottom of the subtree anchors nothing: the child goes after the
+	// lowest-ranked open one, above the done one.
+	lastDoneParent := create("TEST", "Parent of a done last child", "")
+	lastDoneFollower := create("TEST", "After the parent of a done last child", "")
+	openChild := create("TEST", "Open child", lastDoneParent)
+	doneLast := create("TEST", "Done last child", lastDoneParent)
+	placed(doneLast, openChild, lastDoneFollower)
+	closeIssue(t, handler, doneLast)
+	aboveDone := create("TEST", "Child after the open child", lastDoneParent)
+	placed(aboveDone, openChild, doneLast)
+
+	// The walk goes through a done child to the open issues under it: an open grandchild under a
+	// done child, at the bottom of the subtree, anchors.
+	throughParent := create("TEST", "Parent of a done child with an open child", "")
+	throughFollower := create("TEST", "After the parent of a done child with an open child", "")
+	firstChild := create("TEST", "Open first child", throughParent)
+	doneChild := create("TEST", "Done child with an open child", throughParent)
+	openGrandchild := create("TEST", "Open grandchild under the done child", doneChild)
+	placed(doneChild, firstChild, openGrandchild)
+	placed(openGrandchild, doneChild, throughFollower)
+	closeIssue(t, handler, doneChild)
+	belowGrandchild := create("TEST", "Child after the open grandchild", throughParent)
+	placed(belowGrandchild, openGrandchild, throughFollower)
+
+	// With every issue under the parent in the project done, the child goes right below its
+	// parent, above the done ones; an open child of it in another project changes nothing.
+	allDoneParent := create("TEST", "Parent whose issues in the project are all done", "")
+	allDoneFollower := create("TEST", "After the parent whose issues are all done", "")
+	doneFirst := create("TEST", "Done child", allDoneParent)
+	doneGrandchild := create("TEST", "Done grandchild", doneFirst)
+	create("OTHER", "Open child in another project", allDoneParent)
+	placed(doneGrandchild, doneFirst, allDoneFollower)
+	closeIssue(t, handler, doneGrandchild)
+	closeIssue(t, handler, doneFirst)
+	belowParent := create("TEST", "Child right below its parent", allDoneParent)
+	placed(belowParent, allDoneParent, doneFirst)
+
+	// A create keeps a board move a person made: the child goes after the open child the person
+	// moved to the bottom of the open ones, not after the child made last, and the moved child
+	// keeps the rank the move gave it.
+	movedParent := create("TEST", "Parent of a moved child", "")
+	movedFollower := create("TEST", "After the parent of a moved child", "")
+	moved := create("TEST", "Child a person moves down", movedParent)
+	staying := create("TEST", "Child that stays", movedParent)
+	doneBelow := create("TEST", "Done child below the moved one", movedParent)
+	placed(doneBelow, staying, movedFollower)
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{
+		"rank": map[string]string{"after": staying, "before": doneBelow},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("move %s: status=%d body=%s", moved, response.Code, response.Body.String())
+	}
+	movedRank := decodeBody[rankedIssue](t, response).Rank
+	closeIssue(t, handler, doneBelow)
+	afterMoved := create("TEST", "Child after the moved child", movedParent)
+	if board[moved] != movedRank {
+		t.Fatalf("moved child %s rank %q after the create, want %q, the rank the move gave it", moved, board[moved], movedRank)
+	}
+	placed(moved, staying, doneBelow)
+	placed(afterMoved, moved, doneBelow)
+}
+
 func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

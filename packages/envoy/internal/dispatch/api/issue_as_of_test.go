@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,6 +65,7 @@ func listedRow(rows []model.IssueSummary, key string) (model.IssueSummary, bool)
 // the cut is the priority's newest state tuple at the cut (prioritiesLiveAtCutTerm), not the
 // state that priority_nodes holds now.
 func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
+	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, priority = "ASPD", "asof-deleted-after-the-cut"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A priority deleted later"}, "alice")
@@ -73,7 +73,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "Advance a priority", "advances": []string{priority}})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+priority, nil, "alice")
 	settle()
 
@@ -117,6 +117,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 //     its ids and its unknown ids and names both absent: the members and the project's component
 //     model keep no history (reason M).
 func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) {
+	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project = "ASCM"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Components read at a cut"}, "alice")
@@ -146,7 +147,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	ownExplicit := create("Its own attachment is explicit at the cut", map[string]any{"components": platform})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	for _, key := range []string{ownNone, noneParent, explicitParent, ownExplicit} {
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
 			map[string]any{"components": map[string]any{"mode": "explicit", "ids": []string{"api"}}}, "alice")

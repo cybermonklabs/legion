@@ -437,7 +437,10 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 		if set.Type != "" {
 			holder = withArticle(set.Type) + " secret"
 		}
-		return usageErr{fmt.Errorf("--scopes narrows the token a %s secret mints, and no other type's minter reads it, so %s holds none: remove the scopes tag with --scopes none, in a retag of its own, or write --type %s, or the broker refuses it as %s", policy.TypeGoogleServiceAccount, holder, policy.TypeGoogleServiceAccount, policy.ReasonScopesType)}
+		if set.Type == policy.TypeGoogleLogin {
+			holder = "a " + policy.TypeGoogleLogin + " secret no person owns"
+		}
+		return usageErr{fmt.Errorf("--scopes narrows the token a %s secret mints, or declares what a person's %s secret was consented for, and no other secret's minter reads it, so %s holds none: remove the scopes tag with --scopes none, in a retag of its own, or write --type %s, or the broker refuses it as %s", policy.TypeGoogleServiceAccount, policy.TypeGoogleLogin, holder, policy.TypeGoogleServiceAccount, policy.ReasonScopesType)}
 	case policy.ReasonAdminTier:
 		return usageErr{fmt.Errorf("an admin secret releases an administrator's credential, which a person approves each release of, so it is human tier, not %q: write --tier %s, or the broker refuses it as %s", set.Tier, policy.TierHuman, policy.ReasonAdminTier)}
 	case policy.ReasonAdminRequesters:
@@ -595,10 +598,10 @@ func retagFlagsRequired() error {
 }
 
 // createCommand is the `secret create` command line a create prints for piping its value in
-// (pipeCommand): the name, the owner and tier as the command named them, and each flag of
-// tagFlagTable it named, with its value, in the table's order. A flag left out of it would be
-// left out of the secret the printed command creates, and a dropped --proxy releases that secret
-// as its value.
+// (readSecretValue's pipeTo, quoted by shellword.Command): the name, the owner and tier as the
+// command named them, and each flag of tagFlagTable it named, with its value, in the table's order.
+// A flag left out of it would be left out of the secret the printed command creates, and a dropped
+// --proxy releases that secret as its value.
 func createCommand(name, owner, tier string, f tagFlags) []string {
 	command := []string{"secret", "create", name, "--owner", owner, "--tier", tier}
 	for _, t := range tagFlagTable {

@@ -2,18 +2,17 @@
 
 // A session consumer's own messages, in both forms of its agent subject, behind other sessions'
 // traffic, against a real nats-server image; and the listener's refusal of a server that can skip
-// them. The module links nats-server v2.15.1 in process, whose scan of a consumer's stored
+// them. The module links nats-server v2.15.4 in process, whose scan of a consumer's stored
 // messages sees every filter, so only an image can run a server whose scan does not: nats-server
-// v2.10.29, the copy of nats:2.10 in envoy's natslive matrix (natsversion says why, and which
-// servers).
+// v2.10.29, the copy of nats:2.10 CI's test-arm64 job pulls (testnats.LegacyImage; natsversion
+// says why, and which servers).
 //
 // The file sits behind the natslive tag for the reason stream_max_consumers_live_test.go gives, and
-// the envoy-go CI job runs it in the same step.
+// //packages/envoy/internal/bus:bus_natslive_test runs it with that file's tests.
 
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -35,9 +35,9 @@ const otherSessionsTraffic = 24
 
 // The consumer a session gets from the listener is handed every message stored on its own agent
 // subject, in the old form and under a project, however much other sessions' traffic stands
-// between its position and that message, on the server the hub runs (nats-server v2.15.1). Each
-// case drives the calls cmd/listener makes, in its order: a registration's Ensure, the relay's
-// RestartAtFloor and Pull; a release's Delete; and a registration again.
+// between its position and that message, on the server the clustered hub runs (nats-server
+// v2.15.3). Each case drives the calls cmd/listener makes, in its order: a registration's Ensure,
+// the relay's RestartAtFloor and Pull; a release's Delete; and a registration again.
 //
 //   - "stored while the session was released" is the Legion daemon's idle release: the
 //     registration's create starts the consumer at the session's resume record, below the
@@ -48,6 +48,7 @@ const otherSessionsTraffic = 24
 // Its control is TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage, the same
 // first case on nats-server v2.10.29 with the refusal stepped past.
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
+	t.Parallel()
 	t.Run("stored while the session was released", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
@@ -55,12 +56,18 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		publishOthers(t, owner, 2)
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			return err
+		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
 		}
 		pull := pullSession(t, consumers, scanSession)
@@ -76,9 +83,10 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 // filtering on a wildcard and a literal at the same token: its start connects its session
 // consumers (cmd/listener connectSessionDelivery, ConnectSessionConsumers) and ends the process on
 // the error, which names the server's version and the fixed releases (natsversion.Refusal). The
-// control is the hub's v2.15.1, which it connects to.
+// control is the clustered hub's v2.15.3, which it connects to.
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
-	_, refused := testnats.StartImageConfig(t, testnats.Image, "jetstream {}\n", liveServerArgs, true)
+	t.Parallel()
+	_, refused := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
 	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
 	if err == nil {
 		consumers.Close()
@@ -103,7 +111,8 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 // consumer past it (server/consumer.go:3700-3708, getNextMsg). If this stops failing that way on
 // the pinned image, the refusal's reason has to be measured again.
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
-	_, uri := testnats.StartImageConfig(t, testnats.Image, "jetstream {}\n", liveServerArgs, true)
+	t.Parallel()
+	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
 	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
@@ -140,22 +149,36 @@ var scanSubjects = []string{contracts.LegacyAgentSubject(scanSession)}
 // (Ensure, RestartAtFloor, Pull), a release (Delete), other sessions' traffic and one message on
 // the session's agent subject in each form stored while it had no consumer, more traffic, and a
 // registration again. It returns the new pull and the session's own messages, in stream order.
+// Each call is made under the shared wait's context (testwait.Context), not under the bound the
+// code under it arms for a caller with no deadline, and a call that sent nothing because the
+// session consumers' client read its connection down (connForRequest), which a loaded runner can
+// read for a connection that is up, is made again once the connection is back
+// (madeAgainOnceBack), as the listener makes it.
 func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionConsumers) (*SessionPull, []ownMessage) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	register := func() *SessionPull {
 		t.Helper()
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			return err
+		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
 		}
 		return pullSession(t, consumers, scanSession)
 	}
 	publishOthers(t, owner, 2)
 	register().Stop()
-	if _, err := consumers.Delete(ctx, scanSession, nil); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Delete(ctx, scanSession, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("delete the consumer of %s at its release: %v", scanSession, err)
 	}
 	publishOthers(t, owner, otherSessionsTraffic)

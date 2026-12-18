@@ -2,7 +2,7 @@
 
 ## Decisions needed
 
-None. Settled 2026-09-10 15:20Z by Sami on LEGION-2 asks 092d6fa7 and da653f4c: project documents appear only on the project page's Documents tab (no top-level Documents page); a cross-project `dispatch://B/artifact/x` link is recorded like any reference and shows in References, Referenced by, and the closure.
+None. Project documents appear only on the project page's Documents tab. There is no top-level Documents page. A cross-project `dispatch://B/artifact/x` link is recorded like any reference and shows in References, Referenced by, and the closure.
 
 ## Acceptance
 
@@ -30,7 +30,7 @@ None. Settled 2026-09-10 15:20Z by Sami on LEGION-2 asks 092d6fa7 and da653f4c: 
 | Navigation is projects → issues and documents, in the shape of Linear and GitHub, not one list of every issue. | verbatim: "It looks like it's going to turn into just an infinite ever-scrolling list of issues ... We should probably take some inspiration from Linear and GitHub's UIs for how to organize projects and issues." |
 | The artifacts an issue reaches, directly or through its artifacts, are one cheap query. | verbatim: "make it cheap to compute all of the artifacts that are referenced by this issue or by artifacts in this issue." |
 | The issue body is the only primary artifact, fixed at creation; nothing toggles it. | verbatim: "there has always been and only ever is one primary artifact for the issue, and that is the issue body itself, the issue spec" |
-| References are graph edges, readable in both directions. | inferred: to "The aim is not a graph database" Sami answered "I'm not sure that's true, honestly." |
+| References are graph edges, readable in both directions. | inferred |
 
 ## Design
 

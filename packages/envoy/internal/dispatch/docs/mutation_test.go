@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A write outside Join would reach no transaction to weigh it in and no ledger to record it, so
@@ -72,8 +73,9 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		}},
 		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
 		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
-		{"SetBlockAttributes", func() error {
-			return service.SetBlockAttributes(unjoined, artifactID, "ask-1", map[string]any{"state": "answered", "answer": "Yes."}, alice)
+		{"KeepAskBlockInStep", func() error {
+			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
+			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice)
@@ -378,6 +380,41 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
+// A live write's fork read takes the issue's state from the read beside the document owner's
+// lock rather than reading it again (allowWriteInject), and still refuses what an injection into
+// the room refuses: a room whose record reads its issue closed (roomClosed). Here a browser opens
+// the document once its issue has closed, so the room's load records the issue closed, and the
+// issue reopens without this process hearing it: the owner's read finds the issue open while the
+// room's record still reads it closed, and the edit is refused for the closed issue. Once the
+// room hears the reopen, the same edit is taken.
+func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newTestServiceInstance(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatalf("evict the room the seed loaded: %v", err)
+	}
+	writeIssueClosed(t, database, "DOC-1", true)
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+	requireRecordClosed(t, service, artifactID)
+	writeIssueClosed(t, database, "DOC-1", false)
+
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
+	}
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
+		t.Fatalf("edit once the room heard the reopen: %v", err)
+	}
+	waitForDocumentText(t, service, artifactID, "after\n")
+}
+
 // A closed issue still takes a comment, so its document still takes the comment's anchor under
 // WithCommentMarks - the comment mark, its margin record and the version the anchor is pinned
 // to - and nothing else under it: a suggestion's mark and a content edit are refused as they are
@@ -571,7 +608,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 	}
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 
@@ -923,10 +960,12 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 // transaction's fork for the transaction's next write. That holds for an ask-state write naming
 // the state the block already holds and for any rewrite whose edit changes nothing. The write
 // that first resolved the block changed the document, and appended its update and marked the
-// settlement owed.
+// settlement owed. The ask-state writes are made while another build serves (serveTwoBuilds):
+// on a fleet of one build an issue's close writes no ask's state into a document at all.
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1042,7 +1081,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}),
+		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -53,6 +54,7 @@ func guardWith(t *testing.T, check string, visibility Visibility, extra ...strin
 	return New(Options{
 		Check:      check,
 		Visibility: answers(visibility, nil),
+		RoleState:  t.TempDir(),
 		Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), extra...)),
 	})
 }
@@ -128,6 +130,7 @@ func setupFailure(t *testing.T, err error) *SetupFailure {
 // and every one of them refuses a record of its own that names something private. A write with no
 // repository behind it runs no entry point and no check (TestARuleSetChecksRecordsWithNoGuard).
 func TestEachEntryPointRefusesWhatTheCheckRefusesAndWhatTheRulesMatch(t *testing.T) {
+	t.Parallel()
 	cleanPush := PushRequest{
 		Dir:     t.TempDir(),
 		Remote:  "origin",
@@ -218,6 +221,7 @@ esac
 // would refuse fails here as a setup failure, and each call it records is the whole of what the
 // guard handed it.
 func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
+	t.Parallel()
 	const url = "https://github.com/invented-org/invented-repo.git"
 	gh := func(args ...string) func(context.Context, *Guard) error {
 		return func(ctx context.Context, guard *Guard) error {
@@ -276,6 +280,7 @@ func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
 // buffers that input to a regular file it hands over as a descriptor, the stand-in reads the file
 // twice over, and the caller gets the bytes back to hand gh in its place.
 func TestTheGhShapeBuffersStandardInputWhenTheCheckAsksForIt(t *testing.T) {
+	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
 	asksForStdin := `if [ -z "${PUBLIC_LEAK_CHECK_STDIN}" ]; then
   echo 'this call reads standard input'
@@ -316,6 +321,7 @@ exit 0
 // What the gh shape buffered is scanned as a record of its own, so a body that never reaches an
 // argument is read all the same.
 func TestTheGhShapeScansWhatItBuffered(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), leakguardtest.Reading(0, "")), Public)
 	body := "a body naming " + leakguardtest.RulesHost + "\n"
 	answer, err := guard.GhCall(bound(t), GhRequest{
@@ -334,12 +340,14 @@ func TestTheGhShapeScansWhatItBuffered(t *testing.T) {
 // than of the text: a guard that cannot tell a public repository from a private one has checked
 // nothing.
 func TestAVisibilityThatCannotBeReadRefuses(t *testing.T) {
+	t.Parallel()
 	guard := New(Options{
 		Check: leakguardtest.Write(t, t.TempDir(), passes),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			return "", errors.New("gh api exited 1")
 		},
-		Env: withRules(t, fixtureenv.Isolated(t.TempDir())),
+		RoleState: t.TempDir(),
+		Env:       withRules(t, fixtureenv.Isolated(t.TempDir())),
 	})
 	err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
 	failed := setupFailure(t, err)
@@ -352,6 +360,7 @@ func TestAVisibilityThatCannotBeReadRefuses(t *testing.T) {
 // a name of ours in a repository nobody outside the company can read is no leak, and that is the
 // same line the shared check draws for its own content scan.
 func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
+	t.Parallel()
 	for _, visibility := range []Visibility{Private, Internal} {
 		t.Run(string(visibility), func(t *testing.T) {
 			var asked []string
@@ -359,6 +368,7 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 			guard := New(Options{
 				Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)),
 				Visibility: answers(visibility, &asked),
+				RoleState:  t.TempDir(),
 				Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), "LEAK_CHECK_RECORD="+record)),
 			})
 			text := "a title naming " + leakguardtest.RulesHost + "\n"
@@ -375,19 +385,21 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 	}
 }
 
-// Public answers remain for a role's pod life. Private and internal answers are read for every
-// guarded call, and a failed read leaves no answer behind for a later call to mistake for a
-// completed check.
+// Public answers remain for a role's pod life. Private and internal answers stay in the role's
+// own state volume for PrivateVisibilityBound, and a failed read leaves no answer behind for a
+// later call to mistake for a completed check.
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("public", func(t *testing.T) {
 		var reads int
+		roleState := t.TempDir()
 		env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
 		read := func(context.Context, string) (Visibility, error) {
 			reads++
 			return Public, nil
 		}
 		for range 2 {
-			visibility, err := New(Options{Visibility: read, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
+			visibility, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
 			if err != nil || visibility != Public {
 				t.Fatalf("read visibility = %q, %v; want public", visibility, err)
 			}
@@ -401,19 +413,21 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 		for _, expected := range []Visibility{Private, Internal} {
 			t.Run(string(expected), func(t *testing.T) {
 				var reads int
+				roleState := t.TempDir()
+				clock := &visibilityTestClock{now: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
 				env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
 				read := func(context.Context, string) (Visibility, error) {
 					reads++
 					return expected, nil
 				}
 				for range 2 {
-					visibility, err := New(Options{Visibility: read, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
+					visibility, err := New(Options{Visibility: read, Clock: clock, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
 					if err != nil || visibility != expected {
 						t.Fatalf("read visibility = %q, %v; want %q", visibility, err, expected)
 					}
 				}
-				if reads != 2 {
-					t.Errorf("the %s visibility was read %d times, want twice", expected, reads)
+				if reads != 1 {
+					t.Errorf("the %s visibility was read %d times, want once", expected, reads)
 				}
 			})
 		}
@@ -421,6 +435,7 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 
 	t.Run("failed", func(t *testing.T) {
 		var reads int
+		roleState := t.TempDir()
 		env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
 		read := func(context.Context, string) (Visibility, error) {
 			reads++
@@ -429,10 +444,10 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 			}
 			return Public, nil
 		}
-		if _, err := New(Options{Visibility: read, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err == nil {
+		if _, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err == nil {
 			t.Fatal("the first visibility read passed, want its failure")
 		}
-		if visibility, err := New(Options{Visibility: read, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Public {
+		if visibility, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Public {
 			t.Fatalf("the second visibility read = %q, %v; want public", visibility, err)
 		}
 		if reads != 2 {
@@ -441,33 +456,50 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 	})
 }
 
-// A push reads a private destination again after a preceding guarded call: only public answers
-// are kept, so a repository made public cannot skip the rule pass.
+// A push reuses the role's kept private visibility answer within its 2-minute bound, and reads
+// GitHub again once that bound has passed, so a repository made public is read fresh after it.
 func TestPushUsesTheRoleKeptVisibility(t *testing.T) {
-	state := t.TempDir()
-	env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+state)
-	var reads int
-	read := func(context.Context, string) (Visibility, error) {
-		reads++
-		return Private, nil
-	}
-	if visibility, err := New(Options{Visibility: read, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Private {
-		t.Fatalf("read visibility = %q, %v; want private", visibility, err)
-	}
-	err := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
-		Visibility: read,
-		Env:        withRules(t, env),
-	}).Push(bound(t), PushRequest{
-		Dir:    t.TempDir(),
-		Remote: "origin",
-		URL:    "https://github.com/invented-org/invented-repo.git",
-	})
-	if err != nil {
-		t.Fatalf("push after the visibility read: %v", err)
-	}
-	if reads != 2 {
-		t.Errorf("the visibility was read %d times, want twice", reads)
+	t.Parallel()
+	t0 := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		advance   time.Duration
+		wantReads int
+	}{
+		{name: "within the bound", advance: 30 * time.Second, wantReads: 1},
+		{name: "past the bound", advance: 2*time.Minute + 1*time.Second, wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, roleState := t.TempDir(), t.TempDir()
+			env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+state)
+			clock := &visibilityTestClock{now: t0}
+			var reads int
+			read := func(context.Context, string) (Visibility, error) {
+				reads++
+				return Private, nil
+			}
+			if visibility, err := New(Options{Visibility: read, Clock: clock, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Private {
+				t.Fatalf("read visibility = %q, %v; want private", visibility, err)
+			}
+			clock.now = t0.Add(tc.advance)
+			err := New(Options{
+				Check:      leakguardtest.Write(t, t.TempDir(), passes),
+				Visibility: read,
+				Clock:      clock,
+				RoleState:  roleState,
+				Env:        withRules(t, env),
+			}).Push(bound(t), PushRequest{
+				Dir:    t.TempDir(),
+				Remote: "origin",
+				URL:    "https://github.com/invented-org/invented-repo.git",
+			})
+			if err != nil {
+				t.Fatalf("push after the visibility read: %v", err)
+			}
+			if reads != tc.wantReads {
+				t.Errorf("the visibility was read %d times, want %d", reads, tc.wantReads)
+			}
+		})
 	}
 }
 
@@ -475,6 +507,7 @@ func TestPushUsesTheRoleKeptVisibility(t *testing.T) {
 // checker, CheckerVar, in the environment), and a check that exits 2. Each refuses the write, and
 // each says it is a failure of setup rather than of the text.
 func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("no check resolves", func(t *testing.T) {
 		// An environment with no PUBLIC_LEAK_CHECK, a PATH with no check on it, and a
 		// configuration home holding no pointer file: the three places Resolve looks.
@@ -484,7 +517,7 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 		})
 		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
 		failed := setupFailure(t, err)
-		if failed.Why != WhyNoCheck {
+		if failed.Why != whyNoCheck {
 			t.Errorf("the setup failure is %q, want the missing check", failed.Error())
 		}
 	})
@@ -506,6 +539,7 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 // bounded, as a report shows a label (shownText): a newline is written as Go writes it in a
 // quoted string, and a slug of a kilobyte is shown as its first 60 bytes and its last 140.
 func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	passing := func(t *testing.T) string { return leakguardtest.Write(t, t.TempDir(), passes) }
 	long := strings.Repeat("r", 1024)
@@ -552,14 +586,14 @@ func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
 			says: "the destination invented-org/" + long[:47] + "…" + long[:140] + " is no repository GitHub serves",
 		},
 		{
-			// A deployment that names its checker (CheckerVar) refuses a write where no check
-			// resolves: a deployment that names none would run the write with no shared check.
+			// A guard under a deployment that names its checker (CheckerVar) refuses a write where
+			// no check resolves; under one that names none it runs the write with no shared check.
 			name: "a push's remote",
 			write: func(t *testing.T) error {
 				guard := New(Options{Visibility: answers(Public, nil), Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker)})
 				return guard.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "a\nremote", URL: "https://github.com/invented-org/invented-repo.git"})
 			},
-			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + WhyNoCheck,
+			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + whyNoCheck,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,12 +613,13 @@ var theChecker = strings.Repeat("5e", 32)
 // write for the check's absence: with no check named anywhere, a push, a text and a gh call each
 // pass the guard with no shared check run, and the deployment's private-name rules (here the
 // fixture rule file, withRules) still read each — the gh call's body on standard input among
-// them, which the guard reads itself (GhRequest.Sent) and hands back for gh. A broken setup is
-// refused whatever the deployment runs, naming the path it is broken at
+// them, which the guard reads itself (GhRequest.Sent) and hands back for gh. Under a broken setup
+// the guard refuses a write whatever the deployment runs, naming the path it is broken at
 // (BrokenAt): a check named and not there, a file of the check's name on PATH that is no
 // executable (a dangling link, no execute bit), and a pointer file that names nothing or cannot be
 // read as a file.
 func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
+	t.Parallel()
 	noCheck := func(t *testing.T, extra ...string) *Guard {
 		t.Helper()
 		return New(Options{
@@ -647,10 +682,11 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", message)
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			return noCheck(t, "PATH="+filepath.Dir(git)).Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 		}
@@ -768,21 +804,22 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 				t.Fatalf("Resolve = %v, want a broken setup at %s", resolveErr, at)
 			}
 			err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
-			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
+			if failed := setupFailure(t, err); failed.Why != whyNoCheck || !strings.Contains(failed.Error(), at) {
 				t.Fatalf("the text's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
 			}
-			// A push runs the check through bash, which would run a file the other shapes cannot:
-			// it is refused alike, before any record is read.
+			// A push the guard checks runs the check through bash, which would run a file the
+			// other shapes cannot: it is refused alike, before any record is read.
 			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", "a commit of nothing in particular")
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			err = guard.Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
-			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
+			if failed := setupFailure(t, err); failed.Why != whyNoCheck || !strings.Contains(failed.Error(), at) {
 				t.Fatalf("the push's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
 			}
 		})
@@ -818,6 +855,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 // of the manifest are each refused as whyOtherCheck naming the digest and what is there, and the
 // check is never run. With no digest told, the same checks run, as they did before the setting.
 func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
+	t.Parallel()
 	const otherProgram = "# a check of another version\n"
 	launcher := leakguardtest.Recording(leakguardtest.Passes)
 	install := func(t *testing.T, launcher, program string, drop string) string {
@@ -927,7 +965,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			pass := filepath.Join(copies, "pass.sh")
-			if err := os.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), checkName)
@@ -941,7 +979,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			other := filepath.Join(copies, "other.sh")
-			if err := os.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return other
@@ -967,6 +1005,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 // documented formula; a reordering of the files, a missing file and an edit of any one of them
 // each change the digest or refuse it.
 func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	check := leakguardtest.Write(t, dir, leakguardtest.Passes)
 	leakguardtest.Companions(t, dir, leakguardtest.Program)
@@ -1027,6 +1066,13 @@ func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
 	return fmt.Sprintf("%x", sum)
 }
 
+// manifestSHA256 is the manifest digest (Manifest) of the check that runs at check: of the four
+// files in its directory (runningCheckDir), each read as readManifestFile reads it.
+func manifestSHA256(check string) (string, error) {
+	held, err := readHeldCheck(check)
+	return held.digest, err
+}
+
 // A refusal written to a log or a terminal writes no character of a path that a terminal could act
 // on or show as something else: a path is the push author's choice, and an escape sequence in it
 // (C0 or C1) would act on the terminal that shows the refusal, erasing the line that names the
@@ -1037,6 +1083,7 @@ func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
 // still raw (termsafe.Escaped), none here, and writes a backslash as it is, so those lines, and
 // the shared check's already escaped ones, pass unchanged.
 func TestARefusalWritesNoControlByteOfAPathRaw(t *testing.T) {
+	t.Parallel()
 	const text = "the runner answers at " + leakguardtest.RulesHost
 	labels := []struct{ label, shown string }{
 		{"a b\x1b[2Kx.md", `a b\x1b[2Kx.md`},

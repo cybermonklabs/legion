@@ -3,12 +3,18 @@ import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
   legacyDispatchIssueSubject,
+  uncapturedTopicWarning,
 } from "@legion/contracts"
-import { EnvoyApiError } from "@legion/envoy-client/transport"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import {
+  type ChannelSession,
+  executeEnvoyTool,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
   directSubject,
+  type FakeClient,
   FakeNats,
   noInterest,
   recordingClient,
@@ -21,10 +27,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-/**
- * A person's removal of this session's subscriptions, as its own consumer's relay delivers it:
- * every frame, a live removal included, reaches the session that way now.
- */
 function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], seq = 1): void {
   nats.emitRelay("ses_claude", {
     subject: directSubject,
@@ -47,6 +49,55 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
 }
 
 const scratchState = useScratchState()
+
+test("a shared owner handoff retains the listener route until the thread unloads", async () => {
+  const stateDirectory = scratchState()
+  const oldConnection = new FakeNats()
+  const newConnection = new FakeNats()
+  const id = "codex-shared-thread"
+  let registeredInstance: string | undefined
+  const deletedBy: (string | undefined)[] = []
+  const client = recordingClient([], {
+    subscribe: async ({ clientInstanceID }) => {
+      registeredInstance = clientInstanceID
+      return noInterest()
+    },
+    unregisterSession: async ({ clientInstanceID }) => {
+      deletedBy.push(clientInstanceID)
+      if (registeredInstance === clientInstanceID) registeredInstance = undefined
+    },
+  })
+  const start = (connection: FakeNats, clientInstanceID: string) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(id, "/tmp"), stateDirectory, {
+        client,
+        clientInstanceID,
+        connection,
+      }),
+    )
+
+  const owner = await start(oldConnection, "old-owner")
+  try {
+    expect(registeredInstance).toBe("old-owner")
+    await owner.shutdown(async () => true)
+    expect(oldConnection.subscriptions.size).toBe(0)
+    expect(registeredInstance).toBe("old-owner")
+    expect(deletedBy).toEqual([])
+
+    const successor = await start(newConnection, "new-owner")
+    try {
+      expect(registeredInstance).toBe("new-owner")
+      await successor.shutdown(async () => false)
+      expect(newConnection.subscriptions.size).toBe(0)
+      expect(registeredInstance).toBeUndefined()
+      expect(deletedBy).toEqual(["new-owner"])
+    } finally {
+      await successor.shutdown()
+    }
+  } finally {
+    await owner.shutdown()
+  }
+})
 
 test("drops local topics named by a human Dispatch subscription removal", async () => {
   const calls: string[] = []
@@ -112,7 +163,7 @@ test("a resumed server rebuilds the interests its session id already registered 
     // The relay subject (consumer delivery) is the whole subscription set: a registered topic is
     // what the session's consumer is filtered on, never a subscription of its own.
     expect([...nats.subscriptions.keys()]).toEqual(["notifications.envoy.deliver.ses_claude"])
-    expect(await session.follow([issueTopic])).toEqual([])
+    expect(await session.follow([issueTopic])).toEqual({ added: [], warnings: [] })
   } finally {
     await session.shutdown()
   }
@@ -120,7 +171,6 @@ test("a resumed server rebuilds the interests its session id already registered 
 
 test("a registration in flight when a topic is unsubscribed cannot write it back into the entry", async () => {
   const stateDirectory = scratchState()
-  // The listener merges registered topics into the entry and only an unsubscribe removes one.
   const entry = new Set<string>()
   let held: PromiseWithResolvers<void> | undefined
   let registrationHeld = false
@@ -149,14 +199,13 @@ test("a registration in flight when a topic is unsubscribed cannot write it back
     expect(entry.has(dropped)).toBe(true)
     const release = Promise.withResolvers<void>()
     held = release
-    // This registration reads its topics, `dropped` among them, then waits on the listener.
     const following = session.follow([kept])
     await waitFor(async () => registrationHeld, "the registration to reach the listener")
     held = undefined
     const unfollowing = session.unfollow([dropped])
     await settled()
     release.resolve()
-    expect(await unfollowing).toEqual([dropped])
+    expect(await unfollowing).toEqual({ removed: [dropped] })
     await following
     expect([...entry].sort()).toEqual([directSubject, kept])
   } finally {
@@ -200,7 +249,6 @@ test("a registration in flight when Dispatch removes a subscription cannot write
     const following = session.follow([kept])
     await waitFor(async () => registrationHeld, "the registration to reach the listener")
     held = undefined
-    // Dispatch removes the topic from the entry itself, then tells the session.
     entry.delete(removed)
     relayRemoval(nats, "remove-2", [removed])
     await waitFor(async () => !session.topics().includes(removed), "the removal to be taken")
@@ -419,8 +467,6 @@ test("a registration that times out is retried once inside forty seconds, and a 
   )
 
   try {
-    // Startup registers, and so does the tick its handoff pid asks for: the ticks this test
-    // drives come after both.
     await waitFor(
       async () => registered >= 2,
       "the registrations startup and the tick it asks for make",
@@ -438,15 +484,12 @@ test("a registration that times out is retried once inside forty seconds, and a 
     expect(delayMs).toBeGreaterThanOrEqual(20_000)
     expect(delayMs).toBeLessThanOrEqual(40_000)
 
-    // It is a registration of its own, and the only one: a retry that fails waits for the next
-    // heartbeat rather than asking again.
     const beforeRetry = attempted
     scheduled[0]?.run()
     await waitFor(async () => attempted > beforeRetry, "the extra call to reach the listener")
     await settled()
     expect(scheduled).toHaveLength(1)
 
-    // The next heartbeat lands...
     registryDown = false
     const beforeHealthy = registered
     await writeSessionHandoff(handoff, "ses_claude")
@@ -455,7 +498,6 @@ test("a registration that times out is retried once inside forty seconds, and a 
       "the next heartbeat to register the session",
     )
 
-    // ...and the success restored the budget: the failure after it buys an extra call of its own.
     registryDown = true
     await writeSessionHandoff(handoff, "ses_claude")
     await waitFor(async () => scheduled.length === 2, "a fresh extra call after the success")
@@ -606,9 +648,6 @@ test("a shutdown landing before the heartbeat's registry read leaves the registr
     holdRegistration = true
     await waitFor(async () => registrationHeld, "a heartbeat to reach the listener")
     holdRegistration = false
-    // The tick is held in `register()`, so shutdown lands before the sync is
-    // entered at all: this pins the window the entry check covers. The window
-    // after the read is the test below.
     const shuttingDown = session.shutdown()
     await waitFor(async () => session.topics().length === 0, "the forwarder to close")
     release.resolve()
@@ -707,6 +746,337 @@ test("a Dispatch subscription removal that names no topics removes nothing", asy
     )
     expect(calls.filter((call) => call.includes("unsubscribe"))).toEqual([])
     expect(session.topics()).toEqual([directSubject, topic])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+// No topic is judged uncaptured here on the stream subjects this build was compiled with: the
+// listener judges that on the deployed stream's, which during a roll hold a newer build's too, so
+// every followed topic is registered (`registrationTopics`). The caller of the `envoy_subscribe`
+// tool is shown the listener's uncaptured-topic warning only for a topic it named in this call: not
+// for the base an `X.>` adds (`expandSubscriptionTopics`), nor for another topic the session
+// follows (`warningsForNamedTopics`). `notifications.x.y` stands for a topic only a newer build's
+// subject captures (`notifications.x.>`, which this build does not compile).
+test("registers a topic no compiled stream subject captures, however it was followed, and shows the listener's warning only for a topic the caller named", async () => {
+  const calls: string[] = []
+  const nats = new FakeNats(calls)
+  const stateDirectory = scratchState()
+  // What the listener, reading the deployed stream, finds nothing captures yet.
+  const uncaptured = new Set([
+    "notifications.team",
+    "notifications.lxspec.probe",
+    "notifications.y.z",
+  ])
+  const subscribes: Array<readonly string[]> = []
+  const client = recordingClient(calls, {
+    getInterest: async () => ({
+      ...noInterest(),
+      // The row an earlier build left: it expanded `notifications.team.>` to the bare base
+      // beside it, which no stream subject captures.
+      topics: [directSubject, "notifications.team", "notifications.team.deploys"],
+    }),
+    subscribe: async (input) => {
+      subscribes.push(input.topics)
+      return {
+        ...noInterest(),
+        warnings: input.topics
+          .filter((topic) => uncaptured.has(topic))
+          .map((topic) => uncapturedTopicWarning(topic, input.sessionID)),
+      }
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { connection: nats, client }),
+  )
+
+  try {
+    // The bare base came back with the row, is followed, and every registration carries it.
+    expect(session.topics()).toEqual([
+      directSubject,
+      "notifications.team",
+      "notifications.team.deploys",
+    ])
+    expect(subscribes).toEqual([
+      [directSubject, "notifications.team", "notifications.team.deploys"],
+    ])
+
+    const subscribe = (topics: readonly string[]) =>
+      executeEnvoyTool(
+        { identity, client: client as unknown as EnvoyClient, session, clientInstanceID: "x" },
+        "envoy_subscribe",
+        { topics },
+      )
+
+    // A wildcard whose base no stream subject captures: the base is registered, and its warning,
+    // like the restored `notifications.team`'s, is not shown, since the caller named neither.
+    expect(await subscribe(["notifications.y.z.>"])).not.toHaveProperty("warnings")
+    expect(subscribes.at(-1)).toEqual([
+      directSubject,
+      "notifications.team",
+      "notifications.team.deploys",
+      "notifications.y.z",
+      "notifications.y.z.>",
+    ])
+
+    // A topic the caller named itself still has its warning shown, and that one alone.
+    expect(await subscribe(["notifications.x.y", "notifications.lxspec.probe"])).toMatchObject({
+      warnings: [uncapturedTopicWarning("notifications.lxspec.probe", "ses_claude")],
+    })
+    expect(session.topics()).toEqual(
+      expect.arrayContaining(["notifications.x.y", "notifications.lxspec.probe"]),
+    )
+    expect(subscribes.at(-1)).toEqual(
+      expect.arrayContaining([
+        "notifications.team",
+        "notifications.x.y",
+        "notifications.lxspec.probe",
+      ]),
+    )
+
+    // `follow` answers the same: the base's warning is left out, a named topic's kept.
+    expect(await session.follow(["notifications.w.v.>", "notifications.lxspec.probe"])).toEqual({
+      added: ["notifications.w.v", "notifications.w.v.>"],
+      warnings: [uncapturedTopicWarning("notifications.lxspec.probe", "ses_claude")],
+    })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+/** The tools' runtime over `session`, as `runEnvoyChannelServer` builds it. */
+function toolRuntime(identity: SessionIdentity, client: FakeClient, session: ChannelSession) {
+  return { identity, client: client as unknown as EnvoyClient, session, clientInstanceID: "x" }
+}
+
+// pi-envoy's `envoy_subscribe` answers a registration that failed as a success that names the
+// error, and records the follow (`packages/pi-envoy/extensions/envoy.ts`, the subscribe case). A
+// tool that throws there records nothing, so a restart forgets the topic.
+test("a subscribe whose registration fails answers its error, and a restart follows the topic again", async () => {
+  const stateDirectory = scratchState()
+  let refusing = false
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      if (refusing) throw new Error("the listener is down")
+      return noInterest(input.sessionID)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const start = () => startChannelSession(sessionOptions(identity, stateDirectory, { client }))
+  const topic = "notifications.dispatch.issue.DSP-4.>"
+
+  const first = await start()
+  try {
+    refusing = true
+    const answer = await executeEnvoyTool(toolRuntime(identity, client, first), "envoy_subscribe", {
+      topics: [topic],
+    })
+    expect(answer).toEqual({
+      added: ["notifications.dispatch.issue.DSP-4", topic],
+      registrationError: "the listener is down",
+    })
+    expect(first.topics()).toContain(topic)
+  } finally {
+    await first.shutdown()
+  }
+
+  refusing = false
+  const second = await start()
+  try {
+    expect(second.topics()).toContain(topic)
+  } finally {
+    await second.shutdown()
+  }
+})
+
+// pi-envoy's `envoy_unsubscribe` sends the listener no role's topic: the listener's release of one
+// frees this process's role claim, and the role claim holds that topic, not the follow. The topic
+// still leaves the follows. The answer carries an empty `kept`, which pi-envoy leaves out.
+test("an unsubscribe of a role's topic drops the follow and sends the listener no release of it", async () => {
+  const stateDirectory = scratchState()
+  const releases: Array<readonly string[]> = []
+  const client = recordingClient([], {
+    unsubscribe: async (input) => {
+      releases.push(input.topics)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(sessionOptions(identity, stateDirectory, { client }))
+  const runtime = toolRuntime(identity, client, session)
+  const roleTopic = "notifications.role.reviewer"
+  const issueTopic = "notifications.dispatch.issue.DSP-6"
+
+  try {
+    await session.follow([roleTopic, issueTopic])
+    const named = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [roleTopic] })
+    expect(releases).toEqual([])
+    expect(named).toEqual({ removed: [roleTopic], kept: [] })
+    expect(session.topics()).not.toContain(roleTopic)
+
+    // Every other topic is still released, and the role's topic is never in the release.
+    await session.follow([roleTopic])
+    const all = await executeEnvoyTool(runtime, "envoy_unsubscribe", {})
+    expect(releases).toEqual([[issueTopic]])
+    expect(all).toEqual({ removed: [issueTopic, roleTopic], kept: [] })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+// pi-envoy's `envoy_unsubscribe` answers a release that failed as a success that names the error.
+// The topics stay unfollowed and recorded, and the heartbeat's interest reconciliation takes them
+// out of the entry.
+test("an unsubscribe whose release fails answers its error, and a restart does not follow the topic again", async () => {
+  const stateDirectory = scratchState()
+  let refusing = false
+  const client = recordingClient([], {
+    unsubscribe: async () => {
+      if (refusing) throw new Error("the listener is down")
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const start = () => startChannelSession(sessionOptions(identity, stateDirectory, { client }))
+  const topic = "notifications.dispatch.issue.DSP-8"
+
+  const first = await start()
+  try {
+    await first.follow([topic])
+    refusing = true
+    const answer = await executeEnvoyTool(
+      toolRuntime(identity, client, first),
+      "envoy_unsubscribe",
+      { topics: [topic] },
+    )
+    expect(answer).toEqual({
+      removed: [topic],
+      kept: [],
+      registrationError: "the listener is down",
+    })
+    expect(first.topics()).not.toContain(topic)
+  } finally {
+    await first.shutdown()
+  }
+
+  const second = await start()
+  try {
+    expect(second.topics()).not.toContain(topic)
+  } finally {
+    await second.shutdown()
+  }
+})
+
+// The first read of the interests that succeeds adopts the entry's topics, because before it the
+// followed set holds only the direct subject. A topic the session unfollowed while no read had
+// succeeded - the startup read failed with anything but a 404 - is still in the entry when its
+// release failed too, and that adopt must not follow it again: the person unsubscribed.
+// pi-envoy's resume follows the entry's topics too, and both clients release such a topic by one
+// rule, `releasedOnResume` in @legion/envoy-client/delivery-ledger, which states when it holds.
+test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
+  const stateDirectory = scratchState()
+  const topic = "notifications.dispatch.issue.DSP-9"
+  // The listener's entry: a registration merges its topics in, and only a release takes one out.
+  const entry = new Set<string>([directSubject])
+  let listenerUp = false
+  let releasing = true
+  let reads = 0
+  const registered: Array<readonly string[]> = []
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => {
+      reads++
+      if (!listenerUp) throw new Error("listener degraded")
+      return { ...noInterest(sessionID), topics: [...entry] }
+    },
+    subscribe: async (input) => {
+      registered.push([...input.topics])
+      for (const subscribed of input.topics) entry.add(subscribed)
+      return noInterest(input.sessionID)
+    },
+    unsubscribe: async (input) => {
+      if (!releasing) throw new Error("the listener is down")
+      for (const released of input.topics) entry.delete(released)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  // The reconciliation's one extra call after a failed read, fired by hand.
+  const scheduled: Array<() => void> = []
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      client,
+      heartbeatMs: 10_000,
+      handoffPid: 991,
+      scheduleRetry: (run) => {
+        scheduled.push(run)
+        return () => undefined
+      },
+    }),
+  )
+
+  try {
+    // The startup read and the read of the heartbeat the handoff pid requests both fail: no read
+    // of the interests has succeeded yet.
+    await waitFor(
+      async () => reads >= 2 && scheduled.length === 1,
+      "two failed reads of the interests",
+    )
+    await session.follow([topic])
+    expect(entry.has(topic)).toBe(true)
+    releasing = false
+    const answer = await executeEnvoyTool(
+      toolRuntime(identity, client, session),
+      "envoy_unsubscribe",
+      {
+        topics: [topic],
+      },
+    )
+    expect(answer).toEqual({
+      removed: [topic],
+      kept: [],
+      registrationError: "the listener is down",
+    })
+    expect(session.topics()).not.toContain(topic)
+    // The release failed, so the entry still holds the topic when the listener answers again.
+    expect(entry.has(topic)).toBe(true)
+    const registrationsBefore = registered.length
+
+    listenerUp = true
+    scheduled[0]?.()
+    await waitFor(async () => reads >= 3, "the first read of the interests that succeeds")
+    await settled()
+
+    expect(session.topics()).not.toContain(topic)
+    expect(registered.slice(registrationsBefore).flat()).not.toContain(topic)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+// pi-envoy's `envoy_unsubscribe` reads an explicit empty `topics` as no topic named, so it removes
+// nothing, and an absent `topics` as every topic the session follows (`topicsFor`).
+test("an unsubscribe of an explicit empty topic list removes nothing, and one with no list removes every followed topic", async () => {
+  const stateDirectory = scratchState()
+  const releases: Array<readonly string[]> = []
+  const client = recordingClient([], {
+    unsubscribe: async (input) => {
+      releases.push(input.topics)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(sessionOptions(identity, stateDirectory, { client }))
+  const runtime = toolRuntime(identity, client, session)
+  const followed = ["notifications.dispatch.issue.DSP-2", "notifications.team.deploy"]
+
+  try {
+    await session.follow(followed)
+    const none = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [] })
+    expect(none).toEqual({ removed: [], kept: [] })
+    expect(releases).toEqual([])
+    expect(session.topics()).toEqual([directSubject, ...followed])
+
+    const all = await executeEnvoyTool(runtime, "envoy_unsubscribe", {})
+    expect(all).toEqual({ removed: followed, kept: [] })
+    expect(releases).toEqual([followed])
+    expect(session.topics()).toEqual([directSubject])
   } finally {
     await session.shutdown()
   }

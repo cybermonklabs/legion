@@ -20,16 +20,11 @@ type Layout struct {
 	Uncounted map[string]string
 }
 
-// Document is one YAML document of a file: its node (nil for a document that gives none) and its
-// text, as Print writes it for a node that Place wrote and as the file holds it for a document
-// that ReadLayout read.
 type Document struct {
 	Node Node
 	Text string
 }
 
-// The refusals of Place. Each *PlaceError wraps one, and names the node and the places or the node
-// that the case needs.
 var (
 	ErrHeldTwice   = errors.New("held two times")
 	ErrNoStatement = errors.New("no statement")
@@ -37,11 +32,6 @@ var (
 	ErrTooLarge    = errors.New("too large")
 )
 
-// PlaceError is one refusal of Place: Err is ErrHeldTwice, ErrNoStatement, ErrNoParent or
-// ErrTooLarge; Node and Kind are the id and the kind of the node it refuses ("statement", "check",
-// "component", "interface" or "term"). Needs is the statement or the parent that the directory does
-// not hold, Places the first two places of a node held two times ("<file>:<line>"), and Size and
-// Limit the bytes of a block that no file holds and the bound.
 type PlaceError struct {
 	Err         error
 	Node, Kind  string
@@ -65,7 +55,6 @@ func (e *PlaceError) Error() string {
 	}
 }
 
-// Bytes is the content of each file of l: the texts of its documents, joined.
 func (l Layout) Bytes() map[string][]byte {
 	files := make(map[string][]byte, len(l.Files))
 	for name, documents := range l.Files {
@@ -157,13 +146,11 @@ func (l *Layout) Place(node Node, limit int64) (string, error) {
 	return target, nil
 }
 
-// place is where one document stands: its file and its index in the file.
 type place struct {
 	file  string
 	index int
 }
 
-// placesOf is each place of l whose node matches, in file then index order.
 func (l Layout) placesOf(match func(node Node) bool) []place {
 	var places []place
 	for _, name := range slices.Sorted(maps.Keys(l.Files)) {
@@ -185,8 +172,6 @@ func (l Layout) line(p place) int {
 	return line
 }
 
-// home is the file and the index where a node that l does not hold goes, or the refusal of a check
-// or a statement whose statement or parent l does not hold.
 func (l Layout) home(node Node) (string, int, error) {
 	statement := func(id string) []place {
 		return l.placesOf(func(n Node) bool { s, ok := n.(Statement); return ok && s.ID == id })
@@ -218,9 +203,6 @@ func (l Layout) home(node Node) (string, int, error) {
 	}
 }
 
-// blockOf is the block of the document at of documents, as [start, end): a statement and the
-// checks that directly follow it, or a node alone. A check that follows its statement is in that
-// statement's block.
 func blockOf(documents []Document, at int) (int, int) {
 	serves := func(i int, statement string) bool {
 		c, ok := documents[i].Node.(Check)
@@ -273,7 +255,6 @@ func (l Layout) nextInSeries(home string, n, limit int64) string {
 	}
 }
 
-// size is the bytes of documents.
 func size(documents []Document) int64 {
 	var n int64
 	for _, d := range documents {

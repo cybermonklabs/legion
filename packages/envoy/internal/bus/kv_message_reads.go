@@ -32,18 +32,43 @@ import (
 // none of the copy lag a direct get carries (GetFromLeader) applies.
 type streamMessageReads struct {
 	nats.KeyValue
-	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, which
-	// the reads go through.
+	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, or by
+	// the request wait of the client that owns the connection (WithRequestWait), which the reads go
+	// through.
 	js nats.JetStreamContext
 }
 
-// newStreamMessageReads wraps kv, a legacy handle on conn, to read with stream message gets.
-func newStreamMessageReads(conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+// newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
+// stream message gets.
+func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
+	js, err := JetStreamOn(conn, nats.MaxWait(owner.jetStreamWait()))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return streamMessageReads{KeyValue: kv, js: js}, nil
+}
+
+// ReadingFromLeader is kv with every read of a key sent to the bucket's stream leader, as a handle
+// of a client that asked for stream message reads reads (WithStreamMessageReads): its Get and
+// GetRevision (streamMessageReads), and so CreateWithin's read of a key's delete marker
+// (readsFromLeader, createFromLeader). It is for one bucket whose create over a marker a copy
+// behind the leader would answer wrongly, without moving the rest of its client's reads to the
+// leader: a copy that has not applied a delete made moments before answers the value deleted, so a
+// create over that delete's marker would be refused as a write over a live key. The rest of kv's
+// calls are kv's own. A handle that already reads from the leader is answered as it is.
+func (kv KeyValue) ReadingFromLeader() (KeyValue, error) {
+	if kv.readsFromLeader() {
+		return kv, nil
+	}
+	if kv.streams == nil {
+		return KeyValue{}, fmt.Errorf("KV bucket %s has no connection to read its stream's leader on", kv.Bucket())
+	}
+	legacy, err := newStreamMessageReads(kv.owner, kv.streams.Conn(), kv.legacy)
+	if err != nil {
+		return KeyValue{}, err
+	}
+	kv.legacy = legacy
+	return kv, nil
 }
 
 // Get reads key's newest value with a stream message get.

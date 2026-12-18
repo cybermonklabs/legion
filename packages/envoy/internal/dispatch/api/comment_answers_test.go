@@ -82,6 +82,15 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	read := readCommentThread(t, handler, leaf.ID)
 	requireReplyTo(t, "GET the leaf", read.Comment.ReplyTo, root.ID)
 	requireAnswers(t, "GET the leaf", read.Comment.Answers, &middle.ID)
+	if len(read.Replies) != 0 {
+		t.Fatalf("the leaf's replies = %#v, want none", read.Replies)
+	}
+	focused := readCommentThread(t, handler, middle.ID)
+	if len(focused.Replies) != 1 || focused.Replies[0].ID != leaf.ID {
+		t.Fatalf("the focused reply's chain = %#v, want the leaf %s", focused.Replies, leaf.ID)
+	}
+	requireAnswers(t, "the leaf in the focused read", focused.Replies[0].Answers, &middle.ID)
+	requireReplyTo(t, "the leaf in the focused read", focused.Replies[0].ReplyTo, root.ID)
 	thread := readCommentThread(t, handler, root.ID)
 	if len(thread.Replies) != 2 {
 		t.Fatalf("the root's replies = %#v, want the two replies", thread.Replies)
@@ -110,6 +119,17 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 		case leaf.ID:
 			requireAnswers(t, "the leaf in the issue's comment list", comment.Answers, &middle.ID)
 		}
+	}
+
+	descendant := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Below the leaf.", "reply_to": leaf.ID,
+	}, "bob")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On the root, not the middle comment.", "reply_to": root.ID,
+	}, "alice")
+	focused = readCommentThread(t, handler, middle.ID)
+	if len(focused.Replies) != 2 || focused.Replies[0].ID != leaf.ID || focused.Replies[1].ID != descendant.ID {
+		t.Fatalf("the focused reply's chain = %#v, want %s then %s", focused.Replies, leaf.ID, descendant.ID)
 	}
 }
 
@@ -147,6 +167,10 @@ func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 		t.Fatalf("the nested reply's ask_id = %v, want the thread's ask %s", under.AskID, ask.ID)
 	}
 	requireAnswers(t, "a reply under the ask's thread", under.Answers, &onAsk.ID)
+	focused := readCommentThread(t, handler, onAsk.ID)
+	if len(focused.Replies) != 1 || focused.Replies[0].ID != under.ID {
+		t.Fatalf("the focused ask comment's chain = %#v, want %s", focused.Replies, under.ID)
+	}
 }
 
 // A reply that names a block of a comment keeps both pointers: replies_to_block for the block

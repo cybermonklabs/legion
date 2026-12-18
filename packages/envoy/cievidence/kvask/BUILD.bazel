@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kvask",
+    srcs = ["kvask.go"],
+    importpath = "github.com/sjawhar/envoy/cievidence/kvask",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "kvask_test",
+    srcs = ["kvask_test.go"],
+    deps = [
+        ":kvask",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

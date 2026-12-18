@@ -49,6 +49,10 @@ type Dispatch struct {
 	Account ciphertoken.Account
 	// HTTP is the client every call is made with; a nil client is http.DefaultClient.
 	HTTP *http.Client
+	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
+	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
+	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
+	Commit string
 }
 
 // Issue is what the judge reads of one issue: enough to tell whether the reason's issue is open
@@ -154,7 +158,7 @@ func (d Dispatch) readIssue(ctx context.Context, endpoint, token, key string, in
 // since an answer's meaning is in the question it answers.
 type Ask struct {
 	// ID, IssueKey and State are the ask as Dispatch shows it. State is one of open,
-	// answered and resolved (model.SearchAsk.State); the model reads it with the rest, and
+	// answered and resolved (displaymodel.SearchAsk.State); the model reads it with the rest, and
 	// a key's guidance says which it needs.
 	ID, IssueKey, State string
 	// Question is the ask's text, Options the labels it offered, AnsweredBy the login of
@@ -232,6 +236,11 @@ func (d Dispatch) get(ctx context.Context, endpoint, token string, into any) (in
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
+	commit := d.Commit
+	if commit == "" {
+		commit = "(devel)"
+	}
+	request.Header.Set("User-Agent", "envoy-broker-judge/"+commit)
 	client := d.HTTP
 	if client == nil {
 		client = http.DefaultClient

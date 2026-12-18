@@ -1,3 +1,5 @@
+/** @stack real its claim is a wall-clock time, so it runs one row at a time in chromium-alone and
+ *  in no other */
 import { createComment, createIssue, createProject } from "./api";
 import { directiveOpenersThenClosers, directiveOpenersThenLongLine } from "./heavy-bodies";
 import { expectSettled } from "./heavy-bodies-page";

@@ -54,6 +54,7 @@ func (h *harness) wantRegistered(want RegisteredPods, when string) {
 // its session and started a fresh agent in a third pod still holds both, since an agent of it
 // registered in each, and what that agent's worker did not push was on that pod's disk.
 func TestARegistrationAddsItsPodToTheSetAndNothingTakesItOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.wantRegistered(RegisteredPods{}, "before any launch,")
 	h.rt.OnSpawn = refusedFor(refusedPod)
@@ -101,6 +102,7 @@ func TestARegistrationAddsItsPodToTheSetAndNothingTakesItOut(t *testing.T) {
 // leaves the set Unknown: where an earlier agent registered stays unknown. And a registration
 // through a process in no pod adds nothing.
 func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
+	t.Parallel()
 	inPod := podProcess(refusedPod, 4)
 	pane := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:1",
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
@@ -173,9 +175,10 @@ func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
 // holds in its stored form, which carries none. A field current comes to overlay that StoredClaim
 // leaves set fails here once this test sets its memory.
 func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(refusedPod)
-	awaited := podProcess(replacedPod, 2)
+	awaited := podRoundWait{pod: podProcess(replacedPod, 2), since: h.clock.Now()}
 	h.m.mu.Lock()
 	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByOperator}
 	h.m.compacting = &compacting{}
@@ -186,7 +189,7 @@ func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
 	h.m.mu.Unlock()
 
 	if !reported.SuspensionHeld || reported.SuspensionHeldBy != SuspendedByOperator || !reported.Compacting || !reported.ProcessGone ||
-		reported.AwaitsPod == nil || len(reported.RegisteredPods.Pods) == 0 {
+		reported.AwaitsPod == nil || reported.AwaitsPodSince.IsZero() || len(reported.RegisteredPods.Pods) == 0 {
 		t.Fatalf("the claim the machine reports carries %+v, want every overlay set", reported)
 	}
 	if stored, want := StoredClaim(reported), StoredClaim(held); !reflect.DeepEqual(stored, want) {

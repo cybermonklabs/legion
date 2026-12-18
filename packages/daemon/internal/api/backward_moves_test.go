@@ -123,7 +123,7 @@ func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 // A plugin below backwardMovesContract is served no worker carrying `backwardMoves`: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
 // for a key it does not name, and one built after strips the key, so the strip is what keeps the
-// counts from a caller that did not ask for them. The route authenticates nobody, so it knows
+// counts from a caller that did not ask for them. A credential shapes no answer, so it knows
 // that plugin by the pod the request came from: a caller whose pod's claims record a contract
 // below this one is served no counts, and a caller whose pod records this contract is served
 // them.

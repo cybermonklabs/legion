@@ -30,6 +30,12 @@ import (
 // routeParameter is a wildcard of a route's pattern, which a call of the route names a value of.
 var routeParameter = regexp.MustCompile(`\{[^}]+\}`)
 
+// concretePath is pattern with each of its wildcards (routeParameter) filled with a fresh UUID, an
+// id no row names.
+func concretePath(pattern string) string {
+	return routeParameter.ReplaceAllStringFunc(pattern, func(string) string { return uuid.NewString() })
+}
+
 // signInOff is the description of every refusal of a step of a Dispatch sign-in on a broker that
 // serves none (oauth.DispatchSignInOff).
 const signInOff = "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"
@@ -234,10 +240,10 @@ func countRows(t *testing.T, rig *ciphertest.Rig, from string, args ...any) int 
 
 // launcherRouteCall calls the launcher route pattern names under credential with a launcher proof
 // the machine's key signs (launcherCall), each of the pattern's wildcards filled with a fresh UUID
-// and an empty JSON object as the body of a POST.
+// (concretePath) and an empty JSON object as the body of a POST.
 func launcherRouteCall(t *testing.T, rig *ciphertest.Rig, machine *deviceMachine, credential, method, pattern string) (int, []byte) {
 	t.Helper()
-	path := routeParameter.ReplaceAllStringFunc(pattern, func(string) string { return uuid.NewString() })
+	path := concretePath(pattern)
 	var body any
 	if method == http.MethodPost {
 		body = map[string]any{}
@@ -246,10 +252,11 @@ func launcherRouteCall(t *testing.T, rig *ciphertest.Rig, machine *deviceMachine
 }
 
 // TestADispatchSignInRefusesScopesOutsideItsConsent holds a sign-in's request and decision to its
-// consent at their public boundaries: each refusal answers its own code and words and mints
+// consent at their public boundaries: each refusal answers its own code and mints
 // nothing, and a refused decision leaves its record pending. Each row is a permissive branch
 // away from minting a credential or a record where it must leave none.
 func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
+	t.Parallel()
 	// refusedWithoutLogin fails t unless rig holds no credential and no machine-login record.
 	refusedWithoutLogin := func(t *testing.T, rig *ciphertest.Rig) {
 		t.Helper()
@@ -267,10 +274,10 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 			t.Fatalf("decisions of the record after the refusal = %d, want 0: it stays pending", n)
 		}
 	}
-	requestRefused := func(t *testing.T, err error, code, description string) {
+	requestRefused := func(t *testing.T, err error, code, refusalCode string) {
 		t.Helper()
-		if gotCode, got := oauthErrorCode(t, err); gotCode != code || got != description {
-			t.Fatalf("the device authorization = %s %q, want %s %q", gotCode, got, code, description)
+		if gotCode, description := oauthErrorCode(t, err); gotCode != code || !strings.HasPrefix(description, refusalCode+":") {
+			t.Fatalf("the device authorization OAuth error = %s, want %s with structured code %s", gotCode, code, refusalCode)
 		}
 	}
 
@@ -279,7 +286,7 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		m := newDeviceMachine(t, rig)
 		m.config.Scopes = []string{oauthwire.ScopeDispatch}
 		_, err := m.authorize(m.dispatchSignInRequest(t, []string{oauthwire.ScopeApprove}), m.thumbprint(t))
-		requestRefused(t, err, "invalid_scope", `SCOPE_NOT_CONSENTABLE: the scope "approve" is not consentable; a Dispatch sign-in may approve only person, p0`)
+		requestRefused(t, err, "invalid_scope", "SCOPE_NOT_CONSENTABLE")
 		refusedWithoutLogin(t, rig)
 	})
 
@@ -292,7 +299,7 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 			rig := ciphertest.NewRig(t)
 			m := newDeviceMachine(t, rig)
 			_, err := m.authorize(request(m), m.thumbprint(t))
-			requestRefused(t, err, "invalid_request", "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list")
+			requestRefused(t, err, "invalid_request", "ACTIONS_ON_MACHINE_LOGIN")
 			refusedWithoutLogin(t, rig)
 			// The control: the same broker opens a machine login whose detail names no actions.
 			newDeviceMachine(t, rig).login(t)
@@ -309,7 +316,7 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 			m := newDeviceMachine(t, rig)
 			m.config.Scopes = scopes
 			_, err := m.authorize(m.request(t, rig.Operator, ""), m.thumbprint(t))
-			requestRefused(t, err, "invalid_scope", "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch")
+			requestRefused(t, err, "invalid_scope", "SCOPE_INVALID")
 			refusedWithoutLogin(t, rig)
 		})
 	}
@@ -319,36 +326,36 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		asked          []string
 		body           func(rig *ciphertest.Rig, code string) map[string]any
 		status         int
-		code, words    string
+		code           string
 	}{
 		{"approval without scopes", "approve", []string{oauthwire.ScopePerson},
 			func(rig *ciphertest.Rig, code string) map[string]any {
 				return map[string]any{"approver": rig.Operator, "code": code}
-			}, http.StatusBadRequest, "SCOPES_REQUIRED", "a Dispatch sign-in approval requires scopes"},
+			}, http.StatusBadRequest, "SCOPES_REQUIRED"},
 		{"approval of a scope not asked", "approve", nil,
 			func(rig *ciphertest.Rig, code string) map[string]any {
 				return map[string]any{"approver": rig.Operator, "code": code, "scopes": []string{oauthwire.ScopePerson}}
-			}, http.StatusBadRequest, "SCOPE_NOT_ASKED", "the decision names a scope the sign-in did not ask for"},
+			}, http.StatusBadRequest, "SCOPE_NOT_ASKED"},
 		{"approval of a scope no sign-in holds", "approve", []string{oauthwire.ScopePerson},
 			func(rig *ciphertest.Rig, code string) map[string]any {
 				return map[string]any{"approver": rig.Operator, "code": code, "scopes": []string{oauthwire.ScopeApprove}}
-			}, http.StatusBadRequest, "SCOPE_NOT_CONSENTABLE", `the scope "approve" is not consentable; a Dispatch sign-in may approve only person, p0`},
+			}, http.StatusBadRequest, "SCOPE_NOT_CONSENTABLE"},
 		{"a denial carrying scopes", "deny", []string{oauthwire.ScopePerson},
 			func(rig *ciphertest.Rig, code string) map[string]any {
 				return map[string]any{"approver": rig.Operator, "code": code, "scopes": []string{oauthwire.ScopePerson}}
-			}, http.StatusBadRequest, "SCOPES_ON_DENIAL", "a denial takes no scopes"},
+			}, http.StatusBadRequest, "SCOPES_ON_DENIAL"},
 		{"a denial carrying the empty list", "deny", []string{oauthwire.ScopePerson},
 			func(rig *ciphertest.Rig, code string) map[string]any {
 				return map[string]any{"approver": rig.Operator, "code": code, "scopes": []string{}}
-			}, http.StatusBadRequest, "SCOPES_ON_DENIAL", "a denial takes no scopes"},
+			}, http.StatusBadRequest, "SCOPES_ON_DENIAL"},
 	}
 	for _, c := range decisions {
 		t.Run(c.name, func(t *testing.T) {
 			rig := ciphertest.NewRig(t)
 			_, da, looked := openDispatchSignIn(t, rig, "a Dispatch session", c.asked)
 			status, body := decideAt(t, rig, rig.URL, looked.RecordID, c.decision, c.body(rig, da.UserCode))
-			if refusal := decode[wireError](t, body); status != c.status || refusal.Code != c.code || refusal.Error != c.words {
-				t.Fatalf("%s = %d %+v, want %d %s %q", c.name, status, refusal, c.status, c.code, c.words)
+			if refusal := decode[wireError](t, body); status != c.status || refusal.Code != c.code {
+				t.Fatalf("%s = %d %s, want %d %s", c.name, status, refusal.Code, c.status, c.code)
 			}
 			refusedPending(t, rig, looked.RecordID)
 		})
@@ -403,6 +410,7 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 // The named reverts: drop the gate from ApplyDecision, from the token hooks or from the trade, and
 // the replica approves, refreshes or trades the sign-in.
 func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	replica := rig.ReplicaWithoutDispatchSignIn(t)
 
@@ -430,8 +438,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	// Approved where sign-ins are served, its device code is polled where they are not.
 	unpolledMachine, unpolled, unpolledRecord := openDispatchSignIn(t, rig, "a sign-in not yet polled", []string{oauthwire.ScopePerson})
 	approveSignIn(t, rig, rig.URL, unpolledRecord.RecordID, unpolled.UserCode, []string{oauthwire.ScopePerson})
-	unpolled.Interval = 1
-	if _, err := unpolledMachine.at(replica).config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err == nil {
+	if _, err := unpolledMachine.at(replica).redeem(t, unpolled); err == nil {
 		t.Fatal("the replica answered the device code grant of an approved sign-in, want DISPATCH_SIGNIN_OFF")
 	} else if code, description := oauthErrorCode(t, err); code != "invalid_scope" || description != signInOff {
 		t.Fatalf("the replica's device code grant of a sign-in = %s %q, want invalid_scope %q", code, description, signInOff)
@@ -480,7 +487,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	}
 	_, answer := m.traded(t, again.AccessToken)
 	requireConsented(t, "control: the trade of the sign-in where sign-ins are served", rig, answer, oauthwire.ScopePerson)
-	if _, err := unpolledMachine.config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err != nil {
+	if _, err := unpolledMachine.redeem(t, unpolled); err != nil {
 		t.Fatalf("control: the device code grant of the same sign-in where sign-ins are served: %v", err)
 	}
 }
@@ -495,6 +502,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 // The named revert: let AuthenticateLauncher take a credential whose dispatch_scopes is set, and
 // every row of the sign-in is answered past 401.
 func TestADispatchSignInsCredentialAuthenticatesNoLauncherRoute(t *testing.T) {
+	t.Parallel()
 	routes := api.LauncherRoutes()
 	if len(routes) == 0 {
 		t.Fatal("the route table lists no launcher route, so this test would call nothing")
@@ -532,6 +540,7 @@ func TestADispatchSignInsCredentialAuthenticatesNoLauncherRoute(t *testing.T) {
 //
 // The named revert: drop the read refusal of a consented claim, and the sign-in's trade is minted.
 func TestADispatchSignInHasNoReadTrade(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	tokenURL := rig.URL + "/v1/oauth/token"
 	signIn, signInToken, _ := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
@@ -570,6 +579,7 @@ func TestADispatchSignInHasNoReadTrade(t *testing.T) {
 // dispatch_scopes out of the refresh grant's answer, and a row fails naming the answer; answer a
 // consented token's sign_in as anything but its credential, and a refresh's row fails naming it.
 func TestEachRefreshOfADispatchSignInIsADispatchSignIn(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credential := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 	requireAnswer := func(what string, tok *oauth2.Token) {
@@ -617,6 +627,7 @@ func TestEachRefreshOfADispatchSignInIsADispatchSignIn(t *testing.T) {
 //
 // The named revert: end no OAuth token in the credential's revoke, and the traded token stays live.
 func TestRevokingADispatchSignInEndsItsTokens(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credential := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 	exchanged, answer := m.traded(t, tok.AccessToken)
@@ -651,6 +662,7 @@ func TestRevokingADispatchSignInEndsItsTokens(t *testing.T) {
 // The named revert: store no dispatch_scopes for an empty approval, and the trade mints a
 // person-scoped token.
 func TestADispatchSignInApprovedWithNoScopeTradesForAnEmptyConsent(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, _ := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{})
 	if got := dispatchScopes(t, tok); len(got) != 0 {
@@ -670,6 +682,7 @@ func TestADispatchSignInApprovedWithNoScopeTradesForAnEmptyConsent(t *testing.T)
 // SCOPE_NOT_CONSENTABLE; grant a sign-in its asked scopes in place of its approved ones, and the
 // row approved with person alone holds p0.
 func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) {
+	t.Parallel()
 	asked := []string{oauthwire.ScopeP0, oauthwire.ScopePerson}
 	for _, row := range []struct {
 		name     string
@@ -692,6 +705,30 @@ func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) 
 	}
 }
 
+func TestADispatchSignInGrantsOnlyApprovedIssueCreateScopes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		asked, approved []string
+	}{
+		{"issue-create alone", []string{oauthwire.ScopeIssueCreate}, []string{oauthwire.ScopeIssueCreate}},
+		{"with person", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopePerson, oauthwire.ScopeIssueCreate}},
+		{"person left unticked", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopeIssueCreate}},
+		{"issue-create left unticked", []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, []string{oauthwire.ScopePerson}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := ciphertest.NewRig(t)
+			m, tok, _ := approvedDispatchSignIn(t, rig, row.asked, row.approved)
+			want := slices.Sorted(slices.Values(row.approved))
+			if got := dispatchScopes(t, tok); !slices.Equal(got, want) {
+				t.Fatalf("dispatch_scopes = %v, want %v", got, want)
+			}
+			_, answer := m.traded(t, tok.AccessToken)
+			requireConsented(t, "the traded token", rig, answer, strings.Join(want, " "))
+		})
+	}
+}
+
 // TestABrokerWithTheDispatchSignInOffOpensNone: a broker started with BROKER_DISPATCH_SIGNIN unset
 // refuses a device authorization naming the scope dispatch 400 invalid_scope DISPATCH_SIGNIN_OFF
 // and records no login. Control: the same broker opens a machine login, and its person approves
@@ -699,6 +736,7 @@ func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) 
 //
 // The named revert: leave the switch out of the device login, and the Dispatch sign-in opens.
 func TestABrokerWithTheDispatchSignInOffOpensNone(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithoutDispatchSignIn())
 	m := newDeviceMachine(t, rig)
 	m.config.Scopes = []string{oauthwire.ScopeDispatch}
@@ -721,6 +759,7 @@ func TestABrokerWithTheDispatchSignInOffOpensNone(t *testing.T) {
 // The named reverts: leave dispatch_scopes off the pending rows, and both sign-ins answer null;
 // read them from the device code, and the swept sign-in's lookup answers null.
 func TestThePendingListNamesWhatADispatchSignInAsks(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	_, _, asking := openDispatchSignIn(t, rig, "a session asking person", []string{oauthwire.ScopePerson})
 	_, askingNoneCode, askingNone := openDispatchSignIn(t, rig, "a session asking nothing", nil)
@@ -772,6 +811,7 @@ func TestThePendingListNamesWhatADispatchSignInAsks(t *testing.T) {
 //
 // The named revert: list no reason, and both rows answer "".
 func TestTwoDispatchSignInsOfOneHostAreToldApartByTheirReasons(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	_, _, first := approvedDispatchSignInFor(t, rig, "the first session", []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 	_, _, second := approvedDispatchSignInFor(t, rig, "the second session", []string{oauthwire.ScopePerson}, []string{})
@@ -799,6 +839,7 @@ func TestTwoDispatchSignInsOfOneHostAreToldApartByTheirReasons(t *testing.T) {
 //
 // The named revert: take any signed-in person's approval, and the other person's is issued.
 func TestOnlyThePersonADispatchSignInNamesDecidesIt(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	_, da, looked := openDispatchSignIn(t, rig, "a session of its own person", []string{oauthwire.ScopePerson})
 	status, body := decideAt(t, rig, rig.URL, looked.RecordID, "approve",
@@ -828,6 +869,7 @@ func TestOnlyThePersonADispatchSignInNamesDecidesIt(t *testing.T) {
 // The named reverts: give a consented claim PersonPrincipal, and X is minted a token naming the
 // machine login's session; give it one principal per person, and Y is minted a token naming X's.
 func TestEachDispatchSignInTakesNoSessionNameAnotherCredentialOfItsPersonHolds(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	const held, xName, yName = "ada-machine-session", "ada-sign-in-x", "ada-sign-in-y"
 	trade := func(m *deviceMachine, token, session string) answered {

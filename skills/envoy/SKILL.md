@@ -7,6 +7,8 @@ description: Use when you message or reply to another agent session, find a sess
 
 Envoy carries events and messages between agent sessions.
 Each Envoy tool's description holds the topic guide, the session states and what each answer means; this skill holds what they leave out.
+Envoy shows a session as the sender of its own messages, so a session starts its message with the content, without introducing itself or its role.
+A subagent's message is different (*From a subagent*).
 
 Delivery is at-least-once and can come out of order across topics: drop a repeated `id`, and of two deliveries that conflict, act on the one with the later `at`.
 
@@ -52,7 +54,7 @@ Read a session's `state` and `last_seen` from `envoy_sessions`, `envoy_role_get`
   Start no replacement for it and take no role claim from it.
 - `gone`: it last registered before the gone horizon, or the registry holds no record of it.
 - Take an issue claim from a session only when it is `gone` or its `last_seen` is more than 20 minutes old.
-  Only the role-claim reaper releases a role claim, once its holder is `gone`: no lookup, publish or delivery failure releases one.
+  No lookup, publish or delivery failure releases a role claim. The role-claim reaper releases one once its holder is `gone`.
 
 ## Subscribe to a topic
 

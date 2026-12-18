@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"runtime"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // What a room holds in memory beyond its document: the record of each update its persistence has
@@ -127,11 +129,7 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 		}()
 	}
 	for range 2 {
-		select {
-		case <-arrived:
-		case <-time.After(roomWait(t)):
-			t.Fatal("two cold sockets of one document never both offered what they loaded")
-		}
+		testwait.Receive(t, "both cold sockets of one document to offer what they loaded", arrived)
 	}
 	mu.Lock()
 	loser := losingPreload(t, service, artifactID, offered)
@@ -139,15 +137,16 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	releaseSockets()
 	var connections []*gws.Conn
 	for range 2 {
-		socket := <-sockets
+		socket := testwait.Receive(t, "a cold socket's dial to answer once the preloads were released", sockets)
 		if socket.err != nil {
 			t.Fatalf("open a cold socket: %v", socket.err)
 		}
 		connections = append(connections, socket.connection)
 		testcleanup.Add(t, func() { _ = socket.connection.Close() })
 	}
-	waitFor(t, roomWait(t), "both sockets to join the loaded room", func() bool {
-		return service.srv.GetDoc(artifactID) != nil && registeredConnections(service) == 2
+	testwait.Until(t, "both sockets to join the loaded room", func() (string, bool) {
+		resident, registered := service.srv.GetDoc(artifactID) != nil, registeredConnections(service)
+		return fmt.Sprintf("room resident %t, %d connections registered", resident, registered), resident && registered == 2
 	})
 
 	runtime.GC()
@@ -161,8 +160,9 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	for _, connection := range connections {
 		leaveDocument(connection)
 	}
-	waitFor(t, roomWait(t), "both sockets to be forgotten", func() bool {
-		return registeredConnections(service) == 0
+	testwait.Until(t, "both sockets to be forgotten", func() (int, bool) {
+		registered := registeredConnections(service)
+		return registered, registered == 0
 	})
 	runtime.GC()
 	runtime.GC()

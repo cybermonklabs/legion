@@ -10,6 +10,7 @@ import { resolve as resolvePath } from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
+  uploadExtensionOf,
   utf8Bytes,
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
@@ -25,6 +26,7 @@ import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import { dispatchAnswered } from "./failures";
 import { storedUpload } from "./stored-spelling";
+import { uploadIsDocument } from "./upload-checks";
 
 /** The two round trips the stored-text check asks, as a refusal or a warning names them: inline
  *  text's and a `--path` file's. Each writes nothing. */
@@ -160,16 +162,39 @@ export function documentFieldRefusal(field: string, text: string): Error | undef
 
 /**
  * The file `dispatch artifact --path` sends for `path`, resolved against `cwd`, the directory the
- * call runs in, under the type its upload declares, which Dispatch stores it by: an upload whose
- * file part is declared `text/markdown`, its parameters and its case aside, is a document, and any
- * other is a picture or a file (`artifactKind`, packages/envoy/internal/dispatch/api/artifacts.go).
- * It declares the type Bun reads from the path's extension, `text/markdown` for .md and .markdown
- * (PATH_KEEPS_BYTES). The call uploads this file, or the bytes read of it under its type, and the
- * CLI's check of the file, the call and its dry run read from it whether the file is Markdown
- * (`documentFileRead`), so the upload and its check take one rule of which files are Markdown.
+ * call runs in, under `name`, the name it is sent as, and under the type its upload declares,
+ * which Dispatch stores it by: an upload whose file part is declared `text/markdown`, its
+ * parameters and its case aside, is a document, and any other is a picture or a file
+ * (`artifactKind`, packages/envoy/internal/dispatch/api/artifacts.go). The type is
+ * `text/markdown` exactly when uploadIsDocument (upload-checks.ts) holds the upload as a document,
+ * from its name and the path, and never otherwise, so Dispatch stores as a document every upload
+ * that predicate holds as one and no other:
+ * a plan written to plan.txt and sent as plan.md is a document, as the plan the issue reads must
+ * be, and so is a Markdown file sent under a title (`Design notes`, `Plan v1.2`, `notes.md/`) or
+ * from `notes.md/`, which the path resolves to notes.md. Every other upload declares the type Bun
+ * gives the extension that decides in its name (`x.<extension>`, uploadExtensionOf, past trailing
+ * extensions of the digits 0 to 9 alone), whatever the path, so cases.txt sent from cases.md is a
+ * file of the bytes as written, notes.txt.1 goes up as `text/plain` and rows.jsonl.1 as
+ * `application/octet-stream`; a name with no extension, or no name, declares the type Bun reads
+ * from the resolved path. A type of those that is still `text/markdown` goes up as
+ * `application/octet-stream`. The call uploads this file, or the bytes read of it under its type,
+ * and the CLI's check of the file, the call and its dry run read from it whether the file is
+ * Markdown (`documentFileRead`), so the upload and its check take one rule of which files are
+ * Markdown.
  */
-export function uploadedFile(cwd: string, path: string): BunFile {
-  return Bun.file(resolvePath(cwd, path));
+export function uploadedFile(cwd: string, path: string, name: string | undefined): BunFile {
+  const local = resolvePath(cwd, path);
+  if (uploadIsDocument({ name, path }, cwd)) return Bun.file(local, { type: "text/markdown" });
+  const extension = name === undefined ? undefined : uploadExtensionOf(name);
+  return Bun.file(local, {
+    type: notMarkdown(Bun.file(extension === undefined ? local : `x.${extension}`).type),
+  });
+}
+
+function notMarkdown(type: string): string {
+  return type.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown"
+    ? "application/octet-stream"
+    : type;
 }
 
 /**
@@ -202,10 +227,8 @@ export type DocumentFileRead =
  * document holds (`documentTooLarge`) is refused before it is read, and the bytes in hand by
  * `documentBytesRefusal`, which refuses bytes past that size, from a file whose size could not be
  * read or that grew since, and then the first U+0000 or byte that is not UTF-8 in them.
- * `runDispatchCli` checks the file with this once the flags are read, and the dry run's step
- * (`documentFileBytes`) checks the bytes it read. The call checks those bytes too, save where
- * AskGate, which reviews the call, read the file a second time for its digest: the call then
- * checks and sends the bytes that read took in their place.
+ * `runDispatchCli` checks the file with this once the flags are read, and the dry run's step and
+ * the call (`documentFileBytes`) check the bytes it read.
  */
 export async function documentFileRead(
   file: BunFile,

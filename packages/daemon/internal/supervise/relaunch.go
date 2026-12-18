@@ -232,7 +232,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // sentence in front of it (Delivery.message).
 //
 // The delivery has no phase, no run, no entry and no look, so nothing holds it back
-// (phaseHolds, asksRoot), no working copy is adopted for it (adopts), and its confirmation and
+// (stepStands, asksRoot), no working copy is adopted for it (adopts), and its confirmation and
 // retirement leave what the claim is serving alone and end no phase (serving, settle). Its id is
 // relaunchTaskID's. The record is told when a turn confirms a prompt of it (confirmCarrying), as a
 // task's would be, and its text is the record as it stands when the prompt goes (Delivery.message).
@@ -251,7 +251,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // queued here would make the start procedure wait behind a sentence; the start message is a
 // delivery, which carries the sentence in front of it instead. A claim whose fresh session has not
 // yet told the session it abandoned (Claim.Abandoned) is given one as any other is: a record that
-// tells here is one of the fresh session's own processes (forgetSession), and the delivery carries
+// tells here is one of the fresh session's own processes (forgetStored), and the delivery carries
 // the abandoned session's sentence and then the record's (Delivery.message).
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork

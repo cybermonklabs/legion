@@ -78,9 +78,7 @@ test("an ask span nested inside another reads back from markdown as both asks", 
 
 /** The opening tag of reader `id`'s ask. */
 const ask = (id: string) => `<span data-dispatch="ask" data-id="${id}" data-by="user:${id}">`;
-/** Markdown of `lines`, each a block of its own. */
 const blocks = (...lines: string[]) => `${lines.join("\n\n")}\n`;
-/** A document of the top-level `nodes`, each the JSON main printed for it. */
 const docJson = (...nodes: string[]) => `{"type":"doc","content":[${nodes.join(",")}]}`;
 
 // Asks nested inline and across blocks. An ask's opening and closing tags each on a line of their
@@ -203,7 +201,6 @@ for (const [shape, markdown, main] of nestedAsks) {
   });
 }
 
-/** How many ask marks the nodes of `doc` hold, together. */
 function askMarksOf(doc: ProseMirrorNode): number {
   let count = 0;
   doc.descendants((node) => {
@@ -212,8 +209,6 @@ function askMarksOf(doc: ProseMirrorNode): number {
   return count;
 }
 
-/** Block asks nested `depth` deep, A{P(x1), B{P(x2), ... Z{P(xD)} ..., AFTER}, AFTER}, with the
- *  block `after` builds after each inner ask, at the depth of the ask that holds it. */
 function nestedBlockAsks(depth: number, after: (level: number) => string): string {
   const lines: string[] = [];
   for (let level = 1; level <= depth; level++) lines.push(ask(`a${level}`), `x${level}`);

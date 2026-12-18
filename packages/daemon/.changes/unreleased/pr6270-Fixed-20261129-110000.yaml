@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon holds a phase task's working-copy adoption while any live claim of the issue reports background work, including the task's own claim. The receiving agent can also hold adoption by reporting an active turn. A long background hold notifies the architect. If a report never arrives, for example after Claude Code's StopFailure, adoption can resume after the bounded report wait.
+time: 2026-11-29T11:00:00Z
+custom:
+  Issue: pr6270

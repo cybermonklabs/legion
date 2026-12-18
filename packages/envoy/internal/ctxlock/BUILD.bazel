@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ctxlock",
+    srcs = ["ctxlock.go"],
+    importpath = "github.com/sjawhar/envoy/internal/ctxlock",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "ctxlock_test",
+    srcs = ["ctxlock_test.go"],
+    deps = [":ctxlock"],
+)

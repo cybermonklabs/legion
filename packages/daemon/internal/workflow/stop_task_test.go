@@ -37,10 +37,11 @@ const stopsBy = "task a of LEGION-208 was stopped by its owner"
 // is answered by its own call, and the architect the issue's notices reach is told in a
 // task-stopped notice that names who stopped the task (the daemon's notice executor publishes it
 // only to an architect that is not the one that stopped it). A merge GitHub still lands on a task
-// stopped at its merge closes the issue, as it closes an issue with no plan rows held from
-// merging. A stopped task whose issue then leaves the workflow is left, and keeps why it was
-// stopped. An issue with no plan rows has no task to stop, and a stop of a member of a
-// lingering tree, whose phase and running task the linger keeps, changes nothing.
+// stopped at its merge puts the issue in `verifying`, where its close waits for its checks, as it
+// does an upgraded default task held from merging. A stopped task whose issue then leaves the
+// workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
+// only the default task, so a stop of another task changes nothing. A stop of a member of a
+// lingering tree, whose phase and running task the linger keeps, also changes nothing.
 func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at testing", func(t *testing.T) {
@@ -48,8 +49,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		statuses := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus)))
 		stop := ownersStop(t, root, "a")
 
@@ -58,8 +59,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 
 		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if !record.KeepsSlot(issue) {
 			t.Fatalf("%s held from testing keeps no slot, want the slot of testing kept", root.Key)
@@ -127,16 +128,16 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "acceptance:owner")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from accepting for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from accepting for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 0 {
 			t.Fatalf("the step stops = %+v, want none: the owner's own step runs no process of Legion's", stops)
@@ -161,8 +162,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s stands in %s with hold %+v, want held from admitted for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{}) {
 			t.Fatalf("task a is %s (%q) at %+v, want stopped at no act with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
@@ -180,14 +181,14 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	t.Run("at merging the merger stops, and a merge GitHub still lands closes the issue, as it closes a hold of no plan rows", func(t *testing.T) {
+	t.Run("at merging the merger stops, and a merge GitHub still lands takes the issue into verifying, as it takes an upgraded default plan's hold", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerRetroCompleted, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 		apply := applyFacts(t, pool, engine)
 
@@ -201,13 +202,13 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if result := apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
 			t.Fatalf("the merge was refused: %+v", result.Refusal)
 		}
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Done || issue.Hold != nil {
-			t.Fatalf("%s stands in %s (hold %+v) after its merge, want done", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
+			t.Fatalf("%s stands in %s (hold %+v) after its merge, want verifying: its close waits for its checks", root.Key, issue.Phase, issue.Hold)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskDone {
 			t.Fatalf("task a is %s after its issue's merge, want done", task.State)
 		}
-		// The stop ended the merger's run; the merge that closes the issue ends it no second time.
+		// The stop ended the merger's run; the merge ends it no second time.
 		var ends []string
 		for _, write := range stepWrites(t, pool, root.Key) {
 			if isEnd(write) && write.Role == "merger" {
@@ -218,32 +219,32 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the merger's step record ends %v, want the one end of the stop, stopped", ends)
 		}
 
-		// The twin: an issue with no plan rows held from merging, by a failed merger's claim,
-		// is closed by its merge too: a hold from merging awaits that merge (awaitsMerge), as the
-		// close and the boot's sweep read it, so the architect is told no "not merging". Its
-		// record is seeded as a store the daemon boots over holds it, before any fact.
+		// The twin: an older issue held from merging by a failed merger receives the default
+		// plan at the upgrade. Its merge takes it into verifying too: a hold from merging awaits
+		// that merge (awaitsMerge), so the architect is told no "not merging".
 		unplanned := migratedPool(t)
 		held := stepRoot(t, unplanned, phase.Held)
 		held.Hold = &record.Hold{From: phase.Merging}
-		seedIssue(t, unplanned, held)
+		seedAt(t, unplanned, held, phase.Held)
+		rollForwardWithoutPlan(t, unplanned, held.Key)
 
 		if result := applyFacts(t, unplanned, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-			t.Fatalf("the merge of the issue with no plan rows was refused: %+v", result.Refusal)
+			t.Fatalf("the merge of the upgraded issue's default task was refused: %+v", result.Refusal)
 		}
-		if issue := issueOf(t, unplanned, engine, held.Key); issue.Phase != phase.Done || issue.Hold != nil {
-			t.Fatalf("%s with no plan rows stands in %s (hold %+v) after its merge, want done", held.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, unplanned, engine, held.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
+			t.Fatalf("%s on the upgraded default plan stands in %s (hold %+v) after its merge, want verifying", held.Key, issue.Phase, issue.Hold)
 		}
 		if notices := noticesOf(t, unplanned, held.Key, "pr-merged"); len(notices) != 0 {
-			t.Fatalf("the pr-merged notices = %+v, want none: the merge closed the issue it held from merging", notices)
+			t.Fatalf("the pr-merged notices = %+v, want none: the merge was taken from the hold from merging", notices)
 		}
 	})
 
-	t.Run("a task the plan does not hold, and an issue with no plan rows, change nothing", func(t *testing.T) {
+	t.Run("a task the owner's plan or the upgraded default plan does not hold changes nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		planned := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, planned.Key, planned.Generation, "implementer", "tester")
-		move(t, pool, engine, planned.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, planned.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		apply := applyFacts(t, pool, engine)
 		for _, tc := range []struct {
 			name    string
@@ -265,12 +266,14 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 
 		unplanned := migratedPool(t)
 		root := stepRoot(t, unplanned, phase.Testing)
-		before := standingOf(t, unplanned, engine, root.Key, false)
+		seedAt(t, unplanned, root, phase.Testing)
+		rollForwardWithoutPlan(t, unplanned, root.Key)
+		before := standingOf(t, unplanned, engine, root.Key, true)
 		result := applyFacts(t, unplanned, engine)("stop", ownersStop(t, root, "a"))
-		if want := intake.TaskNotFound(root.Key, "a", nil); result.Refusal == nil || result.Refusal.Code != want.Code || result.Refusal.Message != want.Message {
-			t.Fatalf("the stop of a task of an issue with no plan rows = %+v, want %+v", result.Refusal, want)
+		if want := intake.TaskNotFound(root.Key, "a", []string{"default"}); result.Refusal == nil || result.Refusal.Code != want.Code || result.Refusal.Message != want.Message {
+			t.Fatalf("the stop of an absent task on the upgraded default plan = %+v, want %+v", result.Refusal, want)
 		}
-		if after := standingOf(t, unplanned, engine, root.Key, false); after.outbox != before.outbox || after.issue.Phase != phase.Testing || after.issue.Hold != nil {
+		if after := standingOf(t, unplanned, engine, root.Key, true); after.outbox != before.outbox || after.issue.Phase != phase.Testing || after.issue.Hold != nil || !reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the refused stop changed %s:\n before %+v\n after  %+v", root.Key, before, after)
 		}
 	})
@@ -301,7 +304,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
@@ -312,7 +315,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.leave(ctx, tx, *issue, "backlog")
+				return engine.leave(ctx, tx, *issue, "backlog", "a test")
 			})
 
 		}
@@ -322,20 +325,23 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 1 with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 		}
 
-		// The twin: an issue with no plan rows leaves as today, and has no task rows after it.
+		// The twin: an older issue receives the default plan at the upgrade, and its task leaves
+		// the workflow with it.
 		unplanned := migratedPool(t)
 		bare := stepRoot(t, unplanned, phase.Implementing)
+		seedAt(t, unplanned, bare, phase.Implementing)
+		rollForwardWithoutPlan(t, unplanned, bare.Key)
 		leave(unplanned, bare.Key)
 		applyInTx(t, unplanned, engine, func(ctx context.Context, tx pgx.Tx) error {
 			stored, err := engine.store.Plan(ctx, tx, bare.Key, bare.Generation)
-			if err == nil && stored != nil {
-				t.Errorf("the issue with no plan rows has the plan %+v after it left, want none", stored)
+			if err == nil && (stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].State != record.TaskLeft) {
+				t.Errorf("the upgraded issue has the plan %+v after it left, want its default task left", stored)
 			}
 			return err
 		})
 
 		if issue := issueOf(t, unplanned, engine, bare.Key); issue.Phase != phase.Done || issue.LingerUntil == nil {
-			t.Fatalf("%s with no plan rows stands in %s (linger %v) after it left, want done and lingering, as today", bare.Key, issue.Phase, issue.LingerUntil)
+			t.Fatalf("%s on the upgraded default plan stands in %s (linger %v) after it left, want done and lingering", bare.Key, issue.Phase, issue.LingerUntil)
 		}
 	})
 
@@ -352,7 +358,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.leave(ctx, tx, *issue, status)
+				return engine.leave(ctx, tx, *issue, status, "a test")
 			})
 
 		}
@@ -376,7 +382,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 					issue = stepChild(t, pool, tc.key, phase.Admitted, nil)
 				}
 				seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer")
-				move(t, pool, engine, issue.Key, TriggerGateOpened, "", record.PhaseRow{})
+				move(t, pool, engine, issue.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				leave(t, pool, engine, issue.Key, tc.status)
 				if task := taskOf(t, pool, engine, issue.Key); task.State != tc.state {
 					t.Fatalf("task a of %s is %s before the stop, want %s", issue.Key, task.State, tc.state)

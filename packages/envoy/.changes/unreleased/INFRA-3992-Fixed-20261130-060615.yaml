@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    An edit that adds a bare `#N` to a pull request's body no longer moves the pull request to
+    nobody when the issue that links that number resolves to no repository or to another one.
+    Such a citation is no candidate: the walk goes on to the branch and the trailers, which still
+    name the pull request's own issue. A full URL of another repository's GitHub issue, linked by
+    an issue of that repository, now also falls through to the branch or the trailer, where rule
+    10 credited the pull request to nobody. A cited GitHub issue whose linking issue holds the pull
+    request's repository still ranks above the branch, as before. `AttributionRuleVersion` is 12,
+    so the reconcile judges each stored merged row once more, and a merged row that rule 10
+    credited to nobody for such a citation gets its issue back; an open row is judged again at its
+    next read.
+time: 2026-11-30T06:06:15.000000000Z
+custom:
+    Issue: INFRA-3992

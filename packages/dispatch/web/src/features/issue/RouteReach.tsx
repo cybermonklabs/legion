@@ -2,16 +2,15 @@ import type { ReactNode } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
+import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  pageStateText,
-  pageWaitingChip,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { sessionOfAddress } from "../refs/routes";
+import { sessionOfAddress } from "../refs/party-mention";
 
 // Inside `NoTooltips` every marker here is the new issue page's warning, the waiting orange of
 // what needs a person's eye: a route that reaches nobody is the page's waiting chip, and a reach
@@ -103,7 +102,7 @@ export function UnresponsiveRouteMarker({
   issue: RoutedIssue;
   showRoute?: boolean;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(issue.route_holder, issue.route, issue.route_status);
   const tooltips = useTooltips();
   if (issue.route === null || issue.route_status !== "holder_unresponsive") {
     return null;
@@ -150,7 +149,7 @@ function UnreachableRoute({
   showRoute: boolean;
   testId: string;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(route);
   const tooltips = useTooltips();
   const sessionId = sessionOfAddress(route);
   // The words name the session as `AgentName` draws it on this surface.

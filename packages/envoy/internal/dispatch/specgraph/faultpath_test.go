@@ -57,10 +57,10 @@ func TestAFaultPathIsASourceFileAndNoFileOfATest(t *testing.T) {
 // is a source file, one that ends in .go, .ts or .tsx, and no file of a test (isFaultPath), and the
 // check's tie at the commit that the fault was planted on, where that tie is known, covers it; a
 // path of only white space is no path, so a record of such paths alone reads as one with none, and
-// one beside a real path has a reason of its own. Each row is TestCheckState's base, whose caught
-// failing example planted on c1 is the newest, with the row's fault paths, at the subject c1 and at
-// c2, whose tree is c1's with docs/x.md changed, a file that no tie covers, and which holds a pass
-// of C; sender is a source file outside C's tie, which a row adds to the tie at the commits that it
+// one beside a real path has a reason of its own. Each row runs at the subject c1 and at c2, whose
+// tree is c1's with docs/x.md changed, a file that no tie covers, and which holds a pass of C; at
+// each subject the step planted C's fault there, since no failing example counts at another commit
+// (R9). sender is a source file outside C's tie, which a row adds to the tie at the commits that it
 // names, so the tie at c1 and the tie at c2 can differ.
 func TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers(t *testing.T) {
 	t.Parallel()
@@ -89,7 +89,7 @@ func TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers(t *testing.T) {
 		{"the fault path is a .tsx source file of the tie", []string{"packages/envoy/cmd/listener/view.tsx"}, nil, counts},
 		{"the fault path is a .ts source file of the tie", []string{"packages/envoy/cmd/listener/client.ts"}, nil, counts},
 		{"two fault paths, each a source file of the tie", []string{checkStateFaultPath, "packages/envoy/cmd/listener/store.go"}, nil, counts},
-		{"the tie at c1, where the fault was planted, does not cover its path, and the tie at c2 does", []string{sender}, []string{"c2"}, [2]CheckState{none, none}},
+		{"the tie of the commit that the fault was planted on decides, not the tie of another commit", []string{sender}, []string{"c2"}, [2]CheckState{none, counts[1]}},
 		{"control: the ties at c1 and at c2 cover the fault's path", []string{sender}, []string{"c1", "c2"}, counts},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -104,6 +104,8 @@ func TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers(t *testing.T) {
 				for _, commit := range row.tiedAt {
 					s.Ties[commit][s.check] = wide
 				}
+				// The step plants the fault again at each commit, and none counts at another (R9).
+				s.Results[1] = plantedOn(s.Results[1], subject)
 				s.Results[1].FaultPaths = row.paths
 				if subject == "c2" {
 					s.Results = append(s.Results, checkRun("c2", OutcomePass, checkStateRun.Add(time.Hour)))

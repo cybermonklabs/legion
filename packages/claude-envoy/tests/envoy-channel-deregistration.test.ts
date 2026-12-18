@@ -1,5 +1,3 @@
-// The shutdown's deregistration of a channel session: it waits for a registration the listener
-// stalled on, then goes out anyway, and that wait is one bound over the whole shutdown path.
 import { expect, test } from "bun:test"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -34,7 +32,6 @@ test("the shutdown deregistration waits for a stalled registration, then goes ou
         subscribe: async (input) => {
           calls.push(`subscribe ${input.sessionID}`)
           registrations += 1
-          // The first registration answers; every later one never does.
           if (registrations > 1) await wedged.promise
           return noInterest()
         },

@@ -20,9 +20,14 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { buildIssuePath, buildProjectPath, parseIssuePath, unknownToShell } from "../refs/routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  documentRouteOf,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { documentRouteOf } from "./bar-scope";
 
 /** How many recent items the browser keeps, which is also how many the bar lists: enough to hold
  *  a morning's work, short enough that the list a person opens is still one glance. */

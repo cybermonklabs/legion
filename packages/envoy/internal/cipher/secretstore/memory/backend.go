@@ -29,6 +29,7 @@ type Backend struct{}
 
 func (Backend) Name() string                  { return Name }
 func (Backend) ID() string                    { return "memory" }
+func (Backend) ServiceSDKs() []string         { return nil }
 func (Backend) Development() bool             { return true }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{fileVariable} }
@@ -70,11 +71,11 @@ func (Backend) ParseConfig(prefix string, getenv func(string) string) (secretsto
 	return config{prefix: prefix, second: getenv(secretstore.SecondPrefixVariable), file: path}, nil
 }
 
-// OpenStore opens the file cfg names (Open).
-func (Backend) OpenStore(_ context.Context, cfg secretstore.Config) (secretstore.Opened, error) {
+// OpenStore opens the file cfg names (Open), and the writer the broker writes it with (NewWriter).
+func (Backend) OpenStore(_ context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	store, err := Open(cfg.(config).file)
 	if err != nil {
 		return secretstore.Opened{}, err
 	}
-	return secretstore.Opened{Store: store, Credentials: "memory secrets file"}, nil
+	return secretstore.Opened{Store: store, Credentials: "memory secrets file", Writer: NewWriter(store, cfg.(config).prefix)}, nil
 }

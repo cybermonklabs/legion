@@ -1,4 +1,7 @@
-import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
+import {
+  DISPATCH_SIGN_IN_SCOPES,
+  type DispatchSignInScope,
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { DispatchTokenScope } from "../../api/types";
 
@@ -23,6 +26,14 @@ export const APPROVE: DispatchScopeChoice<"approve"> = {
   label: "Approve and control credentials",
 };
 
+/** A box sign-in may act on approvals, but its token cannot create or approve credentials. */
+export const BOX_SIGN_IN_APPROVE: DispatchScopeChoice<"approve"> = {
+  allows:
+    "Reviews documents, answers approval asks, settles decision blocks and keeps blocks for you. Revokes your credential grants, machine logins, sign-ins and personal tokens. Creates and approves no credential.",
+  id: "approve",
+  label: "Approve as you",
+};
+
 export const READ_ONLY: DispatchScopeChoice<"read"> = {
   allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
   id: "read",
@@ -35,12 +46,19 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+export const ISSUE_CREATE: DispatchScopeChoice<"issue-create"> = {
+  allows:
+    "Creates Dispatch issues within your existing project access, without acting as you on other routes.",
+  id: "issue-create",
+  label: "Create issues",
+};
+
 /** What each scope a Dispatch sign-in may ask for is called where a person decides it: the words
  *  Settings gives the same scope on a personal token. Keyed by contracts' own type, so a scope
  *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
-> = { p0: SET_P0, person: ACT_AS_YOU };
+> = { "issue-create": ISSUE_CREATE, p0: SET_P0, person: ACT_AS_YOU };
 
 /** The scopes a Dispatch sign-in may ask a person to approve, in contracts' order
  *  (`DISPATCH_SIGN_IN_SCOPES`, the list the broker and the clients read too), as the consent page

@@ -17,8 +17,9 @@ import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   awaitReady,
-  buildGoBinaries,
+  checkoutBinaries,
   ENVOY_MODULE,
+  prebuiltStackBin,
   type ReadyBudget,
   stopProcess,
 } from "./envoy-stack";
@@ -56,20 +57,23 @@ import {
 // signed by a key no real issuer holds, so a broker that verifies GitHub's tokens refuses it on
 // its signature.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The project the stack's result entry writes, whose default repository is {@link REPOSITORY}. */
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production. */
-const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
+ *  Dispatch reads at a run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
+ *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
+ *  that copy (its token's `job_workflow_ref`). */
+const WORKFLOW_REF = "refs/heads/main";
 /** The workflow file at each commit {@link CIResultsStack.setFiles} sets: the jobs go-checks and
  *  lint, which the probe checks name, each with no matrix, so a check run named exactly the job
- *  is that job's (Dispatch reads the file to know which job makes a check run, spec_results.go
- *  `jobOfCheckRun`). */
+ *  is that job's (Dispatch reads the file to know which job makes a check run, `JobOfCheckRun` in
+ *  packages/envoy/internal/dispatch/specresults). */
 const WORKFLOW_FILE = `name: ci-results
 on: push
 jobs:
@@ -84,7 +88,7 @@ jobs:
 `;
 /** The refs the entry takes: every branch of two segments, such as `refs/heads/topic/one`. */
 const REF_PATTERN = "refs/heads/*/*";
-/** The person the entry acts for, which a result entry needs (`exchange.checkGrant`) and which no
+/** The person the entry acts for, which a result entry needs (`exchange.CheckGrant`) and which no
  *  stored result, no answer of Dispatch and no output of `dispatch result --project` names. */
 const PERSON = "ada@example.com";
 /** The audience a job asks its runner to mint its token for, which the broker requires. */
@@ -193,11 +197,20 @@ export interface StoredResult {
   readonly id: string;
   readonly seq: number;
   readonly attestation: {
+    readonly subject: readonly { readonly digest: { readonly gitCommit: string } }[];
     readonly predicate: {
       readonly check: string;
+      readonly procedure_digest: string;
       readonly verdict: string;
       readonly observed: string;
-      readonly run: { readonly check_run_id: string };
+      readonly job: string;
+      readonly leg: string;
+      readonly recorded_at: string;
+      readonly run: {
+        readonly run_id: string;
+        readonly attempt: number;
+        readonly check_run_id: string;
+      };
     };
   };
 }
@@ -297,12 +310,12 @@ export interface CIResultsStackOptions {
 /**
  * Reserves the directory one stack works in, as dispatch-stack.ts's `useDispatchStackDirectory`
  * does: call it once, at a test file's module scope, and hand the path to
- * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, and its
- * `afterAll` hands it to a removal it does not wait for, for the reason `useEnvoyStackDirectory`
- * states.
+ * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, when no
+ * LEGION_ENVOY_STACK_BIN gives them, and its `afterAll` waits for its removal, for the reason
+ * `useEnvoyStackDirectory` states.
  */
 export function useCIResultsStackDirectory(): string {
-  return temporaryDirectory("ci-results-stack", { removeInBackground: true });
+  return temporaryDirectory("ci-results-stack");
 }
 
 // The broker migrates a database of its own as it boots, after a cold build of four commands.
@@ -364,9 +377,11 @@ function spawnLogged(
   }
 }
 
-/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step runs it by, and answers
- *  its path. */
+/** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step runs it by:
+ *  the one in the directory LEGION_ENVOY_STACK_BIN names, else one built into `bin` here. */
 async function buildAgentSecrets(bin: string): Promise<string> {
+  const prebuilt = prebuiltStackBin(["agent-secrets"]);
+  if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");
   const binary = path.join(bin, "agent-secrets");
   const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {
     cwd: ENVOY_MODULE,
@@ -451,14 +466,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     await admin.close();
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
       packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
       stack: "CI results",
       binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
     });
-    const agentSecrets = await buildAgentSecrets(bin);
+    const agentSecrets = await buildAgentSecrets(path.join(work, "bin"));
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and
@@ -613,7 +627,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       BROKER_SIGNIN_DOMAIN: PERSON.split("@")[1] ?? "",
       BROKER_EXCHANGE_GITHUB_ISSUER: github.url,
       BROKER_EXCHANGE_GITHUB_AUDIENCE: ACTIONS_AUDIENCE,
-      BROKER_EXCHANGE_RESULT_WORKFLOWS: `${REPOSITORY}=${WORKFLOW}=${REF_PATTERN}=${PROJECT}=${PERSON}`,
+      BROKER_EXCHANGE_RESULT_WORKFLOWS: `${REPOSITORY}=${WORKFLOW}=${WORKFLOW_REF}=${REF_PATTERN}=${PROJECT}=${PERSON}`,
       ...(options.grantSeconds === undefined
         ? {}
         : { BROKER_RESULT_GRANT_TEST_SECONDS: String(options.grantSeconds) }),
@@ -697,6 +711,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const request = github.addRun({
           repository: REPOSITORY,
           workflow: WORKFLOW,
+          jobWorkflowRef: `${REPOSITORY}/${WORKFLOW}@${WORKFLOW_REF}`,
           ref: run.ref,
           sha: run.sha,
           runId,
@@ -801,6 +816,7 @@ async function forgeOnly(): Promise<void> {
   const request = github.addRun({
     repository: "cybermonklabs/legion",
     workflow: WORKFLOW,
+    jobWorkflowRef: `cybermonklabs/legion/${WORKFLOW}@${WORKFLOW_REF}`,
     ref: "refs/heads/probe/forge",
     sha: "f0".repeat(20),
     runId: 1,

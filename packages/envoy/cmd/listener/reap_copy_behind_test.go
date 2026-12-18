@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -40,7 +41,7 @@ func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	if _, err := observer.sessions.Get(sessionID); err == nil {
 		t.Fatalf("the observer's session cache holds %s, so the reaper's bucket read is not under test", sessionID)
 	}
-	swapSessionBucket(t, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, observer.consumers, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return absentSessionCopyKV{KeyValue: kv, key: sessionID}
 	})
 	if _, err := observer.sessions.Refresh(context.Background(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -64,7 +65,11 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 		{"control: a session the bucket has no record of", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			claimant, observer := trailingListeners(t)
+			// The interest row is stamped 20 minutes back on the clock the observer's interest
+			// registry judges it by (trailingListenersOn's), past the reaper's 15 that make it a
+			// candidate whatever the row's own wall time.
+			clock := clocktest.New(time.Now())
+			claimant, observer := trailingListenersOn(t, clock, nil)
 			const sessionID = "ses_reap_interest_copy_behind"
 			interests, err := claimant.client.JS().KeyValue(bus.InterestBucket)
 			if err != nil {
@@ -75,7 +80,7 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 					t.Fatalf("register %s: %v", sessionID, err)
 				}
 			}
-			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: time.Now().Add(-20 * time.Minute).UnixMilli()})
+			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: clock.Now().Add(-20 * time.Minute).UnixMilli()})
 			if err != nil {
 				t.Fatalf("encode %s's interest: %v", sessionID, err)
 			}
@@ -88,10 +93,17 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			})
 			behindForSession(t, observer, sessionID)
 
-			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(observer.sessions, id) }, 10*time.Minute)
-			want := map[bool]int{true: 0, false: 1}[tc.registered]
-			if err != nil || reaped != want {
-				t.Errorf("reap interests = %d, %v; want %d", reaped, err, want)
+			// The reaper's read of the session from the stream's leader keeps its bound
+			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
+			// leader, never ended by that bound: in the control row an ended read keeps the interest.
+			bounds := clocktest.New(time.Now())
+			sweep, err := observer.registry.Reap(t.Context(), func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, interestLastWrite(observer.registry), 10*time.Minute)
+			var want store.InterestSweep
+			if !tc.registered {
+				want.Reaped = 1
+			}
+			if err != nil || sweep != want {
+				t.Errorf("Reap = %+v, %v; want %+v", sweep, err, want)
 			}
 			_, err = interests.Get(sessionID)
 			switch {
@@ -135,8 +147,12 @@ func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.
 			ageRoleClaim(t, claimant, role, 2*observer.sessions.TTL())
 			behindForSession(t, observer, holder)
 
+			// The reaper's read of the holder's session from the stream's leader keeps its bound
+			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
+			// leader, never ended by that bound: in the control row an ended read keeps the claim.
+			bounds := clocktest.New(time.Now())
 			live := func(sessionID string) bool {
-				return roleHolderMayBeLive(logging.New("test"), observer.sessions, sessionID)
+				return roleHolderMayBeLive(logging.New("test"), bounds, observer.sessions, sessionID)
 			}
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), observer.sessions.TTL())
 			want := map[bool]int{true: 0, false: 1}[tc.registered]

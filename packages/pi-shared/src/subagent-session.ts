@@ -126,6 +126,42 @@ function registeredSubagent(context: SessionIdentityContext): boolean | undefine
   return own.some((ref) => ref.kind !== "main");
 }
 
+/** The host's live `AgentSession`, as far as these plugins read it. */
+export type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+
+/**
+ * The live `AgentSession` under `session`, its live id, found in the host's roster
+ * (`AgentRegistry`) at every call, since the host keeps one `AgentSession` across `/new`, `/resume`
+ * and a fork and changes its id. Undefined on a host without the registry export, or listing no
+ * live session under that id.
+ */
+export function liveAgentSession(session: string): LiveAgentSession | undefined {
+  return (
+    host.AgentRegistry?.global()
+      .list()
+      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
+  );
+}
+
+/**
+ * Whether the host is compacting `session` now, read off its live `AgentSession` (18.12.2), whose
+ * getters the declared host surface leaves out:
+ * `get isCompacting() { return this.#C.isCompacting; }` and
+ * `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction controller's
+ * `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined` (an automatic or
+ * manual compaction, or a handoff) and `e.armed ? "armed" : "running"` for a speculative one. A
+ * session the roster does not list (`liveAgentSession`) reads as not compacting. pi-envoy reads it
+ * for people's answers, and pi-legion for the controller's re-read.
+ */
+export function liveSessionCompacting(session: string): boolean {
+  const live = liveAgentSession(session);
+  return (
+    live !== undefined &&
+    (("isCompacting" in live && live.isCompacting === true) ||
+      ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
+  );
+}
+
 /**
  * `isSubagentSession` for one extension instance, which gates several of its hooks: a settled
  * answer is kept for the instance's life, since a session's kind and transcript path never

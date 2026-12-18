@@ -33,8 +33,11 @@ import (
 // change whatever skipped runs stand beside it, and wakes the implementer, as does a settlement
 // whose only change is newer runs that keep their word, with no skipped run among them, and one in
 // which no run changed. A change of unit's word, or a name new to the head that is not skipped, is
-// told and wakes. A row marked "line unchanged" keeps every word and adds no name, so its line is
-// the one told already and tellChecks queues nothing, whatever its wake.
+// told and wakes. A newer run of unit that GitHub skipped changes no word of a unit told failed or
+// cancelled: a skipped run says nothing of its check, so unit stays as told (classify's
+// ranNothing), and the newer run of a check told cancelled still wakes. A row marked "line
+// unchanged" keeps every word and adds no name, so its line is the one told already and
+// tellChecks queues nothing, whatever its wake.
 //
 // In each row the settlement standing before is applied first, and wakes the implementer; the pod
 // then comes back and is released again, as in TestWakeOnSettlementOfAnOldHeadWakesNobody, which
@@ -98,31 +101,31 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 		{"failure", newerRun, "cancelled", alone, true, true},    // unit's word changed
 		{"cancelled", sameRun, "cancelled", alone, false, true},  // line unchanged; no run changed
 		{"cancelled", newerRun, "cancelled", alone, false, true}, // line unchanged; a newer cancelled run
-		{"cancelled", newerRun, "skipped", alone, true, true},    // a skipped run replaces a run told by another word
+		{"cancelled", newerRun, "skipped", alone, false, true},   // line unchanged: unit stays cancelled under its skipped run, a newer run of a told cancelled check
 		{"skipped", sameRun, "skipped", alone, false, true},      // line unchanged; no run changed
 		{"skipped", newerRun, "skipped", alone, false, false},    // line unchanged; its only change is a skipped run
-		{"skipped", newerRun, "success", alone, true, true},      // unit's word changed
-		{"", newRun, "success", alone, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "failure", alone, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "cancelled", alone, true, true},             // a name new to the head that is not skipped
-		{"", newRun, "skipped", alone, false, false},             // its only change is a skipped name new to the head
+		{"skipped", newerRun, "success", alone, true, true},
+		{"", newRun, "success", alone, true, true},
+		{"", newRun, "failure", alone, true, true},
+		{"", newRun, "cancelled", alone, true, true},
+		{"", newRun, "skipped", alone, false, false},
 
-		{"success", sameRun, "success", besideNew, false, false},     // its only change is a skipped name new to the head
-		{"success", newerRun, "success", besideNew, false, false},    // skipped beside a newer run that stays success
-		{"success", newerRun, "failure", besideNew, true, true},      // unit's word changed
-		{"failure", sameRun, "failure", besideNew, false, false},     // its only change is a skipped name new to the head
-		{"failure", newerRun, "failure", besideNew, true, true},      // a newer failed run is a change
-		{"failure", newerRun, "cancelled", besideNew, true, true},    // unit's word changed
-		{"cancelled", sameRun, "cancelled", besideNew, false, false}, // its only change is a skipped name new to the head
-		{"cancelled", newerRun, "cancelled", besideNew, true, true},  // a newer cancelled run is a change
-		{"cancelled", newerRun, "skipped", besideNew, true, true},    // a skipped run replaces a run told by another word
-		{"skipped", sameRun, "skipped", besideNew, false, false},     // its only change is a skipped name new to the head
-		{"skipped", newerRun, "skipped", besideNew, false, false},    // its only changes are skipped runs
-		{"skipped", newerRun, "success", besideNew, true, true},      // unit's word changed
-		{"", newRun, "success", besideNew, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "failure", besideNew, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "cancelled", besideNew, true, true},             // a name new to the head that is not skipped
-		{"", newRun, "skipped", besideNew, false, false},             // its only changes are skipped names new to the head
+		{"success", sameRun, "success", besideNew, false, false},
+		{"success", newerRun, "success", besideNew, false, false},
+		{"success", newerRun, "failure", besideNew, true, true},
+		{"failure", sameRun, "failure", besideNew, false, false},
+		{"failure", newerRun, "failure", besideNew, true, true},
+		{"failure", newerRun, "cancelled", besideNew, true, true},
+		{"cancelled", sameRun, "cancelled", besideNew, false, false},
+		{"cancelled", newerRun, "cancelled", besideNew, true, true},
+		{"cancelled", newerRun, "skipped", besideNew, true, true},
+		{"skipped", sameRun, "skipped", besideNew, false, false},
+		{"skipped", newerRun, "skipped", besideNew, false, false},
+		{"skipped", newerRun, "success", besideNew, true, true},
+		{"", newRun, "success", besideNew, true, true},
+		{"", newRun, "failure", besideNew, true, true},
+		{"", newRun, "cancelled", besideNew, true, true},
+		{"", newRun, "skipped", besideNew, false, false},
 
 		{"success", sameRun, "success", besideNewer, false, false},     // line unchanged; its only change is a skipped run
 		{"success", newerRun, "success", besideNewer, false, false},    // line unchanged; skipped beside a newer run that stays success
@@ -132,14 +135,14 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 		{"failure", newerRun, "cancelled", besideNewer, true, true},    // unit's word changed
 		{"cancelled", sameRun, "cancelled", besideNewer, false, false}, // line unchanged; its only change is a skipped run
 		{"cancelled", newerRun, "cancelled", besideNewer, false, true}, // line unchanged; a newer cancelled run is a change
-		{"cancelled", newerRun, "skipped", besideNewer, true, true},    // a skipped run replaces a run told by another word
+		{"cancelled", newerRun, "skipped", besideNewer, false, true},   // line unchanged: unit stays cancelled under its skipped run, a newer run of a told cancelled check
 		{"skipped", sameRun, "skipped", besideNewer, false, false},     // line unchanged; its only change is a skipped run
 		{"skipped", newerRun, "skipped", besideNewer, false, false},    // line unchanged; its only changes are skipped runs
-		{"skipped", newerRun, "success", besideNewer, true, true},      // unit's word changed
-		{"", newRun, "success", besideNewer, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "failure", besideNewer, true, true},               // a name new to the head that is not skipped
-		{"", newRun, "cancelled", besideNewer, true, true},             // a name new to the head that is not skipped
-		{"", newRun, "skipped", besideNewer, false, false},             // its only changes are skipped runs
+		{"skipped", newerRun, "success", besideNewer, true, true},
+		{"", newRun, "success", besideNewer, true, true},
+		{"", newRun, "failure", besideNewer, true, true},
+		{"", newRun, "cancelled", besideNewer, true, true},
+		{"", newRun, "skipped", besideNewer, false, false},
 	} {
 		before := "told " + row.before
 		if row.before == "" {

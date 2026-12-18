@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The approve capability's host in these rows, the line the boot names it in, and the route a
@@ -86,6 +86,7 @@ func postThroughProxy(t *testing.T, client *http.Client, path, held string) (int
 // person and the session, bound to the key the boot logged as the proxy's; and the broker logged
 // the token's SHA-256 and that key's thumbprint, never the token.
 func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")
@@ -166,10 +167,11 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	// its line before the refusal's, through the one logger, so once the refusal's line is there
 	// the log holds every mint line the request made.
 	db := connectToBroker(t, databaseURL)
+	ctx := testwait.Context(t)
 	accessTokens := func() int {
 		t.Helper()
 		var n int
-		if err := db.QueryRow(context.Background(), `select count(*) from oauth_access_tokens`).Scan(&n); err != nil {
+		if err := db.QueryRow(ctx, `select count(*) from oauth_access_tokens`).Scan(&n); err != nil {
 			t.Fatalf("count the broker's access tokens: %v", err)
 		}
 		return n
@@ -234,6 +236,7 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 // same broker with no profiles file logs the capability off and refuses the same trade
 // invalid_request, so the placeholder comes from the DISPATCH_APPROVE_TOKEN block.
 func TestABrokerWithoutTheApproveBlockRefusesThePlaceholder(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")

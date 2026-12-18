@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // stubSecrets is a `secrets` stand-in: it answers `get <NAME> --no-request` with a status and
@@ -44,7 +47,7 @@ esac
 func secretsStub(t *testing.T) (environ []string, stubDir string) {
 	t.Helper()
 	stubDir = t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return []string{
@@ -88,7 +91,7 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	dir, err := MaterializeProviderKeys([]ProviderKey{
 		{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 		{Env: "HUMAN_ENV", Secret: "HUMAN_KEY"},
-	}, stateDir, environ, log)
+	}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -151,11 +154,11 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
 	agent := ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, log); err != nil {
+	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, paneuser.Modes{}, log); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HUMAN_ENV")); !os.IsNotExist(err) {
@@ -165,7 +168,7 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 		t.Errorf("a configured key is gone: %v", err)
 	}
 
-	none, err := MaterializeProviderKeys(nil, stateDir, environ, log)
+	none, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil || none != "" {
 		t.Fatalf("no provider keys = (%q, %v), want no directory", none, err)
 	}
@@ -213,7 +216,7 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 			_, err := MaterializeProviderKeys([]ProviderKey{
 				{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 				{Env: tc.env, Secret: tc.key},
-			}, stateDir, environ, log)
+			}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -263,14 +266,17 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 }
 
 // A provider key under tmux named for a variable that runtime.PaneVariableRefusal refuses with no
-// value, which the tmux runtime also refuses at boot (tmux's readProviderKeyNames), as
-// LEGION_ROLE_IDENTITIES, a variable a resumed Oh My Pi pane is told after the operator's, and a
-// launch secret's pointer, is refused by the loader with that function's reason, a secretsd key
-// and a file alike, so `legion config check` refuses the file rather than the daemon at boot.
+// value, which the daemon's boot also refuses (tmux's CheckOperatorNames), as
+// LEGION_ROLE_IDENTITIES, LEGION_ROLE_PROFILE, a variable a resumed Oh My Pi pane is told after
+// the operator's, and a launch secret's pointer, is refused by the loader with that function's
+// reason, a secretsd key and a file alike, so `legion config check` refuses the file rather than
+// the daemon at boot.
 func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	for _, tc := range []struct{ name, how, value string }{
 		{runtime.RoleIdentitiesVariable, "a secretsd key", runtime.RoleIdentitiesVariable + "_TESTS"},
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
+		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
+		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
 		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
 		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
 	} {
@@ -316,7 +322,7 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -367,7 +373,7 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 			environ, _ := secretsStub(t)
 			stateDir := filepath.Join(t.TempDir(), "state")
 			log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, log)
+			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -375,5 +381,124 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 				t.Errorf("a refused boot still wrote AGENT_ENV (stat: %v)", statErr)
 			}
 		})
+	}
+}
+
+// A provider_keys variable that holds a token's run in any case is printed by no refusal or log
+// line of boot. providerVarName takes capitals, so an upper-case token pasted where the variable
+// goes, such as an access key's id, passes the loader and reaches boot. Such a variable is named
+// by its entry (`provider_keys entry 2`), and a file named for it as `[the variable name]`, in the
+// error of its write or removal too, which quotes the file's path. Each row runs three times: with
+// two made-up access key ids as the second entry's variable (the stale file's name in the last row),
+// one whose base32 suffix holds no digit, which neither the refusal nor the log holds in any case,
+// and once with an ordinary variable, which both name as written.
+func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T) {
+	// Joined so that no scanner of this file reads an access key id in them.
+	const pasted, pasted32 = "AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"
+	const ordinary = "OPENAI_API_KEY"
+	for _, tc := range []struct {
+		name string
+		// entry is the second entry, which names the variable env; it can change environ and the
+		// state's provider-env directory, providerDir, first.
+		entry func(t *testing.T, env string, environ []string, providerDir string) ProviderKey
+		// want is how the refusal starts, or the log line where logged, and holds what the refusal
+		// also holds: in each, {entry} is the entry's name and {name} the variable's file's.
+		want, holds string
+		logged      bool
+	}{
+		{"the status fails", secretEntry("MISSING_KEY"), "{entry}: secrets get [the key name] --no-request failed (exit 3): AGENT NOTICE: secret '[the key name]' not found", "", false},
+		{"the status is not a status", secretEntry("GARBLED_KEY"), `{entry}: secrets get [the key name] --no-request printed an unparsable status (expected {"key","tier"})`, "", false},
+		{"the tier is neither", secretEntry("ODD_TIER_KEY"), `{entry}: secrets get [the key name] --no-request reported tier "admin", which is neither agent nor human`, "", false},
+		{"the value is empty", secretEntry("EMPTY_KEY"), "{entry}: secrets get [the key name] --value printed no value", "", false},
+		{"a human-tier key is announced", secretEntry("HUMAN_KEY"), "requesting the secretsd key {entry} names (human tier; a YubiKey tap may be needed)", "", true},
+		{"no secrets command", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
+			environ[0] = "PATH=" + t.TempDir()
+			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
+		}, "{entry}: the secrets command is not on PATH, so the secretsd key it names cannot be read", "", false},
+		{"a secrets command that cannot start", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
+			bin := t.TempDir()
+			if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			environ[0] = "PATH=" + bin
+			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
+		}, "{entry}: could not run secrets get [the key name] --no-request: ", "", false},
+		{"a file key that cannot be read", func(t *testing.T, env string, _ []string, _ string) ProviderKey {
+			return ProviderKey{Env: env, File: filepath.Join(t.TempDir(), "missing")}
+		}, "{entry} names a file that could not be read: it does not exist", "", false},
+		{"its file cannot be written", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
+			// A directory stands where the variable's file goes.
+			if err := os.MkdirAll(filepath.Join(providerDir, env), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
+		}, "{entry}: write its file: rename ", "provider-env/{name}: ", false},
+		{"a stale file cannot be removed", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
+			if os.Geteuid() == 0 {
+				t.Skip("root removes a file from a directory it may not write")
+			}
+			// A file of a variable no longer configured, in a directory its owner may not write.
+			locked := filepath.Join(providerDir, env, "locked")
+			if err := os.MkdirAll(locked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(locked, "value"), []byte("stale-value"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o700) })
+			return ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
+		}, "provider_keys: remove {name}, which no configured variable names: ", "provider-env/{name}/locked", false},
+	} {
+		// The run's label names the subtest, never env: t.TempDir names its directories for the
+		// subtest, and a refusal that quotes a path would quote the token in the directory's name.
+		for _, run := range []struct{ label, env, entry, name string }{
+			{"a token", pasted, "provider_keys entry 2", "[the variable name]"},
+			{"a base32 token with no digit", pasted32, "provider_keys entry 2", "[the variable name]"},
+			{"an ordinary name", ordinary, "provider_keys." + ordinary, ordinary},
+		} {
+			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
+				environ, _ := secretsStub(t)
+				keyFile := filepath.Join(t.TempDir(), "key")
+				if err := os.WriteFile(keyFile, []byte("file-value\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stateDir := filepath.Join(t.TempDir(), "state")
+				providerDir := ProviderEnvDir(stateDir)
+				second := tc.entry(t, run.env, environ, providerDir)
+				var logged testlog.Buffer
+				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, paneuser.Modes{}, slog.New(slog.NewTextHandler(&logged, nil)))
+
+				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)
+				want, holds := shown.Replace(tc.want), shown.Replace(tc.holds)
+				printed := logged.String()
+				if tc.logged {
+					if err != nil {
+						t.Fatalf("MaterializeProviderKeys: %v", err)
+					}
+					if !strings.Contains(printed, want) {
+						t.Errorf("the log holds no %q:\n%s", want, printed)
+					}
+				} else {
+					if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), holds) {
+						t.Fatalf("err = %v, want one that starts %q and holds %q", err, want, holds)
+					}
+					printed += err.Error()
+				}
+				if run.env != ordinary && strings.Contains(strings.ToLower(printed), strings.ToLower(run.env)) {
+					t.Errorf("the variable pasted from a token is printed:\n%s", printed)
+				}
+			})
+		}
+	}
+}
+
+// secretEntry is a row's second entry for TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry:
+// env, held in the stub's secretsd key secret.
+func secretEntry(secret string) func(*testing.T, string, []string, string) ProviderKey {
+	return func(_ *testing.T, env string, _ []string, _ string) ProviderKey {
+		return ProviderKey{Env: env, Secret: secret}
 	}
 }

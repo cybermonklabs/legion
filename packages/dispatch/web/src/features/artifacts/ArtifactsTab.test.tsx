@@ -4,11 +4,13 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
+import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -21,7 +23,7 @@ import type {
   ReferenceLink,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { ArtifactsTab } from "./ArtifactsTab";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -150,9 +152,9 @@ test("renders one row per artifact with no compare controls", async () => {
 
 // W41. A closed issue takes neither a new document nor an upload, and Dispatch would refuse an
 // upload only after its whole body went up: the tab refuses both before a file is picked, with
-// the reason on each control - and on the one line beside them, for a reader with no pointer -
-// and a file dropped on it is not staged. W46. The hidden file input is disabled too, so no
-// keyboard path opens a chooser whose file is ignored.
+// the reason on each action of the control bar - and on the one line under the bar, outside it,
+// for a reader with no pointer - and a file dropped on it is not staged. W46. The hidden file
+// input is disabled too, so no keyboard path opens a chooser whose file is ignored.
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
@@ -173,6 +175,12 @@ test("a closed issue's Artifacts tab refuses a new document and an upload before
     const line = screen.getByText(refusal);
     expect(upload.getAttribute("aria-describedby")).toBe(line.id);
     expect(create.getAttribute("aria-describedby")).toBe(line.id);
+    // Both are actions of the control bar, and the line that says why stands under it.
+    for (const action of [create, upload]) {
+      expect(action).toHaveAttribute("data-control", "bar-action");
+      expect(bar().contains(action)).toBe(true);
+    }
+    expect(bar().contains(line)).toBe(false);
     await user.click(create);
     expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
     await user.click(upload);
@@ -287,6 +295,93 @@ test("New document puts the focus in Title, and Cancel gives it back to New docu
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
+  }
+});
+
+/** The tab's control bar itself. */
+function bar(): HTMLElement {
+  return controlBar("the Artifacts tab");
+}
+
+// R8. The bar holds the search box and the actions New document and Upload, and what each action
+// opens stands under it, outside it: the New document form, and a staged file with its summary,
+// its own Upload and Cancel. While a file is staged the bar offers no Upload of its own, so one
+// button named Upload is drawn, the one that stores the file; Cancel brings the bar's back.
+test("New document's form and a staged file stand under the bar, and the bar offers no Upload while a file is staged", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    expectSameElements(within(bar()).getAllByRole("button"), [
+      within(bar()).getByRole("button", { name: "New document" }),
+      within(bar()).getByRole("button", { name: "Upload" }),
+    ]);
+
+    await user.click(within(bar()).getByRole("button", { name: "New document" }));
+    const form = screen.getByRole("form", { name: "New document" });
+    expect(bar().contains(form)).toBe(false);
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["notes"], "notes.md", { type: "text/markdown" })
+    );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    expect(bar().contains(summary)).toBe(false);
+    expect(screen.getAllByRole("button", { name: "Upload" })).toHaveLength(1);
+    expect(within(bar()).queryByRole("button", { name: "Upload" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "New document" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox", { name: "Summary (optional)" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+// The staged file sits outside the bar, so its own line must transfer focus when it disappears.
+// The bar's focus handling cannot see that removal.
+test("a staged file's Upload and Cancel hand the focus to the bar's Upload as the line goes", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  // The issue holds no notes.md yet, so this upload has no base to name.
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  const stage = async () => {
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["notes"], "notes.md", { type: "text/markdown" })
+    );
+    return screen.findByRole("textbox", { name: "Summary (optional)" });
+  };
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    const summary = await stage();
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    screen.getByRole("button", { name: "Upload" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(summary).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
+
+    await stage();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("textbox", { name: "Summary (optional)" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
   }
 });
 
@@ -817,8 +912,8 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     truncated: false,
   };
   // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
-  // by CORE-1's summary: the read is answered here, and the row waits for the name it gives, so no
-  // read is left out when the row ends.
+  // once CORE-1's summary answers, as its key alone: the same words as written, so the row waits
+  // for the read itself, which is answered here, and no read is left out when the row ends.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -836,10 +931,8 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
       return closed === null || (closed.querySelector("summary")?.contains(element) ?? false);
     });
     expect(shown).not.toHaveLength(0);
-    await screen.findByRole("link", {
-      hidden: true,
-      name: "This links to CORE-1 Ship the parser.",
-    });
+    await screen.findByRole("link", { hidden: true, name: "This links to CORE-1." });
+    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -904,7 +997,7 @@ async function withAddressedRow(
     check(
       await screen.findByRole("link", {
         hidden: true,
-        name: "Decided in CORE-2 Cut the release on Friday.",
+        name: "Decided in CORE-2 on Friday.",
       })
     );
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-2");
@@ -918,10 +1011,10 @@ async function withAddressedRow(
 
 // The reading list's `artifacts-reference-name`: a row's name is the words of a link, which hold
 // no markup, so the tab draws its plain-text projection from the tree the read sent of it. The
-// bold goes, and the bare issue address reads as its target's name, CORE-2's key and title, which
-// its own read answers. Drawn as the characters it is, the link would read
+// bold goes, and the bare issue address reads, once CORE-2's own read answers, as its key alone,
+// with no status and no title. Drawn as the characters it is, the link would read
 // `Decided in dispatch://CORE-2 on **Friday**.`.
-test("a references row reads a reference in its name as its target's name", async () => {
+test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
@@ -930,8 +1023,8 @@ test("a references row reads a reference in its name as its target's name", asyn
 
 // A Dispatch from before `name_tree` sends a row's name with no tree: the tab reads the name's
 // parse on the page in its place, never the characters as written, so the address still reads as
-// its target's name.
-test("a references row with no name_tree reads its name's parse, a reference in it as its target's name", async () => {
+// its key alone.
+test("a references row with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
   await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
@@ -940,8 +1033,8 @@ test("a references row with no name_tree reads its name's parse, a reference in 
 
 // An ask's name and a message's are the head of a record's text as a comment's is (`nameSource`),
 // so each is drawn as its plain-text projection too: the bold goes, and the bare issue address
-// reads as CORE-2's key and title.
-test("a references row named by an ask's text reads a reference in it as its target's name", async () => {
+// reads as CORE-2's key alone.
+test("a references row named by an ask's text reads an issue reference in it as its key alone", async () => {
   await withAddressedRow(
     addressedAnswer(displayTree(addressedName), "ask", addressedAsk),
     (link) => {
@@ -951,7 +1044,7 @@ test("a references row named by an ask's text reads a reference in it as its tar
   );
 });
 
-test("a references row named by a message's text reads a reference in it as its target's name", async () => {
+test("a references row named by a message's text reads an issue reference in it as its key alone", async () => {
   await withAddressedRow(
     addressedAnswer(displayTree(addressedName), "message", addressedMessage),
     (link) => {
@@ -1155,21 +1248,23 @@ test("a references read cut at its bound says References unavailable with a Retr
 // names that agent through `AgentName`, a link to its live conversation. The answer has no
 // `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
 test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "host",
-      last_activity: null,
-      last_seen: 1,
-      machine_id: "host",
-      open_asks: 0,
-      roles: [],
-      session_id: "planner-session",
-      state: "live",
-      title: "Planner",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "host",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "host",
+        open_asks: 0,
+        roles: [],
+        session_id: "planner-session",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
   const picture: Artifact = {
     ...artifact,
     id: "artifact-shot",
@@ -1193,19 +1288,24 @@ test("From an answer without links, References names the agent that owns a conve
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
-// The removal asks for nothing first: Dispatch removes only a document that holds nothing, so
-// the press goes straight out and the row the person pressed on goes with it.
-test("Remove on a document's row sends the delete and the row goes", async () => {
+// The delete asks first, in a dialog that names the document and says the removal is permanent,
+// and Cancel there sends nothing. Once it lands, the row the person pressed on goes with it.
+test("Delete on a document's row asks first, says the removal is permanent, and the row goes", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {
     ...madeDocument,
     versions: artifact.versions.slice(0, 1),
   };
-  const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
+    queryClient,
+  });
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
     return Promise.resolve();
@@ -1213,39 +1313,57 @@ test("Remove on a document's row sends the delete and the row goes", async () =>
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const asked = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    expect(asked).toHaveTextContent(
+      "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
+    );
+    expect(asked.textContent).not.toContain("Restore");
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
+
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>
       expect(deleteArtifact).toHaveBeenCalledWith("artifact-design-notes", keyedAttempt)
     );
     await waitFor(() => expect(screen.queryByTestId("artifact-design-notes")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("No artifacts yet.")).not.toBeNull();
   } finally {
     view.unmount();
+    queryClient.clear();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
     deleteArtifact.mockRestore();
   }
 });
 
-// A refusal is the server's own sentence, shown on the row where the person pressed, and the
-// document stays.
-test("a refused removal shows the server's sentence on the row", async () => {
+// A refusal is the server's own sentence - here a document someone has written in, which Dispatch
+// does not remove (`409 ARTIFACT_NOT_UNTOUCHED`) - shown in the dialog where the person pressed,
+// and the document stays; once the dialog closes, the row says it beside Delete.
+test("a refused delete shows the server's sentence in its dialog and on the row, and the row stays", async () => {
   const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
-  const refusal =
-    "Design notes is not untouched: it holds writing; a document is removed only while it holds nothing";
+  const refusal = "artifact design-notes (Design notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
   );
 
   try {
     const row = await screen.findByTestId("artifact-design-notes");
-    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
-    expect(await within(row).findByRole("alert")).toHaveTextContent(refusal);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByTestId("artifact-design-notes")).not.toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("alert")).toHaveTextContent(refusal);
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1254,13 +1372,13 @@ test("a refused removal shows the server's sentence on the row", async () => {
   }
 });
 
-// `DispatchQueryClient` answers the invalidation of the idle document list after a removal with
+// `DispatchQueryClient` answers the invalidation of the idle document list after a delete with
 // the list's own fetch, which TanStack pauses while the browser is offline, and no request
-// deadline runs while a fetch is paused. So Remove's hold through that read has a timer of its
-// own, the request deadline (`REQUEST_DEADLINE_MS`): a row's Remove whose removal landed offline
-// is free again then, and the row says the list is not read yet and why. Once the network
-// returns, the list is read and the row goes.
-test("offline, a row's Remove whose removal landed is free again at the request deadline, and the row says why", async () => {
+// deadline runs while a fetch is paused. So the delete's hold through that read has a timer of
+// its own, the request deadline (`REQUEST_DEADLINE_MS`): a delete that landed offline lets its
+// dialog go then, and the row says the list is not read yet and why. Once the network returns,
+// the list is read and the row goes.
+test("offline, a row's delete that landed lets its dialog go at the request deadline, and the row says why", async () => {
   const online = onlineManager.isOnline();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const queryClient = new DispatchQueryClient({
@@ -1269,40 +1387,44 @@ test("offline, a row's Remove whose removal landed is free again at the request 
   const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
     queryClient,
   });
-  // The removal's answer, held until the case moves the clock, so what it sets off runs in `act`.
+  // The delete's answer, held until the case moves the clock, so what it sets off runs in `act`.
   const removal = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
     return removal.promise;
   });
   const row = await screen.findByTestId("artifact-design-notes");
-  const remove = within(row).getByRole("button", { name: "Remove" });
+  const remove = within(row).getByRole("button", { name: "Delete" });
   const reads = listArtifacts.mock.calls.length;
   jest.useFakeTimers();
   try {
     const user = userOnFakeClock();
     onlineManager.setOnline(false);
     await user.click(remove);
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
+    await user.click(confirm);
     await tick(0);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
     removal.resolve();
     await tick(1_000);
     expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
-    expect(remove.textContent).toBe("Removing…");
-    // Held, never disabled, so a Remove pressed by keyboard keeps the focus: a press of it does
+    expect(confirm.textContent).toBe("Deleting…");
+    expect(remove.textContent).toBe("Deleting…");
+    // Held, never disabled, so a Delete pressed by keyboard keeps the focus: a press of it does
     // nothing.
-    expect(remove).toHaveAttribute("aria-disabled", "true");
-    expect(remove).not.toBeDisabled();
-    await user.click(remove);
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).not.toBeDisabled();
+    await user.click(confirm);
     await tick(0);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
 
-    // The removal landed within the second before, which is when the hold's timer started.
+    // The delete landed within the second before, which is when the hold's timer started.
     await tick(REQUEST_DEADLINE_MS - 2_000);
-    expect(remove.textContent).toBe("Removing…");
+    expect(confirm.textContent).toBe("Deleting…");
 
     await tick(2_000);
-    expect(remove.textContent).toBe("Remove");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(remove.textContent).toBe("Delete");
     expect(remove).not.toHaveAttribute("aria-disabled");
     expect(listArtifacts.mock.calls.length).toBe(reads);
     expect(within(row).getByRole("alert").textContent).toBe(
@@ -1324,27 +1446,34 @@ test("offline, a row's Remove whose removal landed is free again at the request 
   }
 });
 
-// A file artifact is refused by the same test a document that holds writing is refused by, so
-// its row offers no press that is always refused; a closed issue says why before the press.
-test("a file's row offers no removal, and a closed issue refuses the document's", async () => {
+// A file artifact is refused by its kind whatever state it is in, so its row offers no press
+// that is always refused. A closed issue's document is drawn refused: Dispatch refuses its delete
+// (`409 ISSUE_CLOSED`), so the row says why before it is pressed, and a press sends nothing.
+test("a file's row offers no delete, and a closed issue's document refuses one", async () => {
+  const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes], noReferences, {
     isClosed: true,
   });
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
 
   try {
     const picture = await screen.findByTestId("artifact-diagram-png");
-    expect(within(picture).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(within(picture).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
     const row = screen.getByTestId("artifact-design-notes");
-    const remove = within(row).getByRole("button", { name: "Remove" });
+    const remove = within(row).getByRole("button", { name: "Delete" });
     expect(remove).toHaveAttribute("aria-disabled", "true");
     expect(remove).toHaveAttribute(
       "title",
-      "This issue is closed. Reopen it to remove this document."
+      "This issue is closed. Reopen it to delete this document."
     );
+    await user.click(remove);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
+    deleteArtifact.mockRestore();
   }
 });

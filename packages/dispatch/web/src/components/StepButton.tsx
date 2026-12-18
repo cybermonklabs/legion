@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { borderDefault, surfaceMutedHoverBg } from "../theme/classes";
+import { surfaceMutedHoverBg } from "../theme/classes";
+import { borderDefault } from "../theme/shell-classes";
 import { type ControlSize, controlPadding } from "./control-names";
 import { heldPress } from "./held-press";
 
