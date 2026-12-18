@@ -537,7 +537,7 @@ func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Contex
 	}
 	// On the batch's context, as a fill batch rolls back (filler.batch).
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, sweepBoundsQuery, f.statementTimeout(0)); err != nil {
+	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: bound the batch: %w", err)
 	}
 	cursor, err := f.lockCursor(ctx, tx)
@@ -597,7 +597,7 @@ func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Contex
 // and writes the mark of each row it decides, with token, the cursor row's (sweepNarrowQuery), and
 // counts them into result.
 func (f *filler) narrow(ctx context.Context, tx pgx.Tx, token uuid.UUID, taken []sweepRow, result *sweepResult) error {
-	if _, err := tx.Exec(ctx, batchStatementQuery, f.statementTimeout(result.bytesRead)); err != nil {
+	if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(result.bytesRead)); err != nil {
 		return fmt.Errorf("keyword spec vector pass: bound the batch's statements: %w", err)
 	}
 	ids, seqs := make([]string, len(taken)), make([]int32, len(taken))

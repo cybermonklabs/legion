@@ -235,7 +235,7 @@ func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResul
 		if len(ids) == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, batchStatementQuery, f.statementTimeout(bytesRead)); err != nil {
+		if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(bytesRead)); err != nil {
 			return fmt.Errorf("keyword spec vector restore: bound the batch's statements: %w", err)
 		}
 		var failedIDs []string
@@ -272,7 +272,7 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 	}
 	// On the batch's context, as a fill batch rolls back (filler.batch).
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, sweepBoundsQuery, f.statementTimeout(0)); err != nil {
+	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return fmt.Errorf("keyword spec vector restore: bound the batch: %w", err)
 	}
 	if err := lockCursorRow(ctx, tx); err != nil {
