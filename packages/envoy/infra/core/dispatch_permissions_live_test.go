@@ -153,6 +153,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				for _, violation := range violationsOnceLogged(t, live.server, want) {
 					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
 				}
+				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
 		})
 	}
