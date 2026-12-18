@@ -303,7 +303,7 @@ def job_url_inherit(env_inherit, tags):
     """An external test that runs no Go test program inherits the job's server URLs and its PATH
     (EXTERNAL_INHERIT); any other test inherits neither. A test whose program is a Go test takes
     go_program_inherit's env_inherit instead."""
-    return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
+    return env_inherit or []
 
 def go_program_inherit(target, env_inherit, external):
     """The env_inherit of target (its macro and label), a test whose program is a Go test: its own,
