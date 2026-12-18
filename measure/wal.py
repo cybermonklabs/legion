@@ -8,10 +8,10 @@ steps (wal.tsv's positions, from the last sample at or before the tests' start t
 after their end), and for each target that ran, its window (the BEP's test attempt start and
 duration) with the shared server's WAL over it, interpolated between samples, and the number of
 other targets whose windows overlap it. The shared server counts every binary's WAL, so a window's
-figure is the server's over that window, not bytes the binary owns. A target's own server is read
-from its log's checkpoint lines in test.outputs: the sum of their `distance` is the WAL from the
-checkpoint initdb left to the last checkpoint the server logged, its shutdown checkpoint when the
-server stopped cleanly.
+figure is the server's over that window, not bytes the binary owns. A target's own server serves
+that binary alone and is read from its log's checkpoint lines (own_wal): the WAL from the first
+logged checkpoint's redo position to the last checkpoint's position, its shutdown checkpoint when
+the server stopped cleanly; WAL written before the first checkpoint is not in it.
 """
 
 import bisect
@@ -22,8 +22,8 @@ import sys
 import zipfile
 from datetime import datetime, timezone
 
-DISTANCE = re.compile(rb"checkpoint complete:.*?distance=(\d+) kB")
-SHUTDOWN = re.compile(rb"shutting down|database system is shut down")
+CHECKPOINT = re.compile(rb"checkpoint complete:.*?distance=(\d+) kB.*?lsn=([0-9A-F]+)/([0-9A-F]+), redo lsn=([0-9A-F]+)/([0-9A-F]+)")
+SHUTDOWN = re.compile(rb"database system is shut down")
 
 
 def parse(stamp):
@@ -55,14 +55,23 @@ def position(samples, when):
 
 
 def own_wal(target_dir):
+    """The target's own server's WAL, from its log beside test.log (Bazel's --config=ci leaves the
+    undeclared outputs unzipped) or in outputs.zip: from the first checkpoint's redo position to the
+    last checkpoint's position, with the sum of the checkpoints' distances beside it."""
+    logs = [(p.name, p.read_bytes()) for p in sorted(target_dir.glob("postgres-*.log"))]
     for archive in sorted(target_dir.glob("outputs.zip")):
         with zipfile.ZipFile(archive) as z:
-            for name in z.namelist():
-                if re.search(r"postgres-\d+\.log$", name):
-                    text = z.read(name)
-                    kb = sum(int(m) for m in DISTANCE.findall(text))
-                    return {"log": name, "checkpoints": len(DISTANCE.findall(text)),
-                            "wal_mib": round(kb / 1024, 1), "shut_down": bool(SHUTDOWN.search(text))}
+            logs += [(n, z.read(n)) for n in z.namelist() if re.search(r"postgres-\d+\.log$", n)]
+    for name, text in logs:
+        found = CHECKPOINT.findall(text)
+        if not found:
+            continue
+        lsns = [(int(a, 16) << 32) + int(b, 16) for _, a, b, _, _ in found]
+        redos = [(int(c, 16) << 32) + int(d, 16) for _, _, _, c, d in found]
+        return {"log": name, "checkpoints": len(found),
+                "wal_mib": round((max(lsns) - min(redos)) / 2**20, 1),
+                "distance_sum_mib": round(sum(int(k) for k, *_ in found) / 1024, 1),
+                "shut_down": bool(SHUTDOWN.search(text))}
     return None
 
 
