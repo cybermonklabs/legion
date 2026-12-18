@@ -495,10 +495,11 @@ func (c *claudeResume) held(uuid string) (int, bool) {
 // parents reach it, unless the last-prompt row is explicit and no main row follows it; with no
 // last-prompt row, the file's last main row, moved on to the newest main row whose parents reach
 // it; then the nearest user or assistant row at or above that. It is "" where a withdrawn
-// checkpoint ends the file or the climb finds no such row: the loader then falls back to rules
-// this does not follow, and a repair that needs to know names the leaf itself.
+// checkpoint ends the file, where the climb finds no such row, and where the walk from that row
+// holds nothing (walk).
 func (c *claudeResume) leaf() string {
-	var last, newest, newestAt, checkpoint string
+	var last, newest, checkpoint string
+	var newestMs int64
 	var named, explicit, withdrawn bool
 	next := 0
 	prompts := func(upTo int) {
@@ -520,8 +521,8 @@ func (c *claudeResume) leaf() string {
 			continue
 		}
 		last = r.UUID
-		if r.Timestamp > newestAt {
-			newest, newestAt = r.UUID, r.Timestamp
+		if c.timed[i] && (newest == "" || c.ms[i] > newestMs) {
+			newest, newestMs = r.UUID, c.ms[i]
 		}
 		explicit, withdrawn = false, false
 	}
@@ -547,6 +548,9 @@ func (c *claudeResume) leaf() string {
 		}
 		seen[r.UUID] = true
 		if r.Type == "user" || r.Type == "assistant" {
+			if c.walk(r.UUID) == nil {
+				return ""
+			}
 			return r.UUID
 		}
 	}
@@ -570,8 +574,8 @@ func (c *claudeResume) reaches(from, to string) bool {
 	return false
 }
 
-// newestReaching is the main row of the newest time, the later in the map on a tie, other than to,
-// whose parents reach to; to where none does.
+// newestReaching is the main row of the newest time that parses, the later in the map on a tie,
+// other than to, whose parents reach to; to where none does.
 func (c *claudeResume) newestReaching(to string) string {
 	known := map[string]bool{to: true}
 	reach := func(u string) bool {
@@ -595,11 +599,12 @@ func (c *claudeResume) newestReaching(to string) string {
 		}
 		return got
 	}
-	best, bestAt := to, ""
+	best, bestMs, found := to, int64(0), false
 	for _, first := range c.order {
-		r := c.rows[c.at[c.rows[first].UUID]]
-		if !r.IsSidechain && r.UUID != to && r.Timestamp != "" && r.Timestamp >= bestAt && reach(r.UUID) {
-			best, bestAt = r.UUID, r.Timestamp
+		i := c.at[c.rows[first].UUID]
+		r := c.rows[i]
+		if !r.IsSidechain && r.UUID != to && c.timed[i] && (!found || c.ms[i] >= bestMs) && reach(r.UUID) {
+			best, bestMs, found = r.UUID, c.ms[i], true
 		}
 	}
 	return best
@@ -608,7 +613,9 @@ func (c *claudeResume) newestReaching(to string) string {
 // walk is the rows a resume from leaf holds, leaf first, as Claude Code's chain walk takes them
 // (w$t in 2.1.310, dBt in 2.1.311): each row's parent, or, where the map lacks the parent or the
 // walk has taken it already, the row stepBack finds within claudeResumeStep; the walk ends at a
-// row with no parent, a row it took already, or where no row is found.
+// row with no parent, a row it took already, or where no row is found. It is nil where that step
+// would start from a row whose time does not parse: there Claude Code finds no conversation to
+// resume, and exits.
 func (c *claudeResume) walk(leaf string) []string {
 	var held []string
 	walked := make(map[string]bool)
@@ -625,6 +632,9 @@ func (c *claudeResume) walk(leaf string) []string {
 		}
 		next, found := c.held(p)
 		if !found || walked[p] {
+			if !c.timed[at] {
+				return nil
+			}
 			next, found = c.stepBack(at, walked, claudeResumeStep)
 		}
 		at, ok = next, found

@@ -1,5 +1,5 @@
 {
-  "description": "The row Claude Code 2.1.310 and 2.1.311 resume a session from, and the rows the conversation they resume holds, for transcripts of the shape a lost-row repair leaves (their loaders, GMt in 2.1.310 and RAt in 2.1.311). claude-envoy's live view copies their rules by hand to draw the resumed conversation (resumedLeaf, chainTo, rowBeforeMissingParent and MISSING_PARENT_WINDOW_MS in packages/claude-envoy/src/claude-transcript.ts), and the daemon's Claude Code bridge copies them into Go to choose the gap and last-prompt rows its repair writes (claudeResume's leaf, walk, stepBack and claudeResumeStep in packages/daemon/internal/claudebridge/repair.go). A test on each side reads this file, claude-envoy's src/claude-transcript.test.ts and TestClaudeResumeReadsTheContractsFixture in the bridge, so a change to one copy's rules that the other does not follow is red on the side that did not move. step_ms is how far before a row whose parent the transcript lacks, or the walk took already, Claude Code looks for the row its chain goes on from. Each case's rows are the lines of the transcript, less the fields neither copy's rules read, such as the session and the message bodies, which a test adds where its reader needs them. leaf is the row Claude Code resumes from; chain is the rows its walk holds, from the first to the leaf, a gap row it walks through among them, which the resumed request leaves out. measured_on names the releases whose resumed request held the chain's user and assistant rows, in order: the transcripts are those of the bridge's TestTheResumeRuleHoldsTheConversationClaudeCodeResumed and of TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks, which CI's coverage run reads against each listed release.",
+  "description": "The row Claude Code 2.1.310 and 2.1.311 resume a session from, and the rows the conversation they resume holds, for transcripts of the shape a lost-row repair leaves (their loaders, GMt in 2.1.310 and RAt in 2.1.311). claude-envoy's live view copies their rules by hand to draw the resumed conversation (resumedLeaf, chainTo, rowBeforeMissingParent and MISSING_PARENT_WINDOW_MS in packages/claude-envoy/src/claude-transcript.ts), and the daemon's Claude Code bridge copies them into Go to choose the gap and last-prompt rows its repair writes (claudeResume's leaf, walk, stepBack and claudeResumeStep in packages/daemon/internal/claudebridge/repair.go). A test on each side reads this file, claude-envoy's src/claude-transcript.test.ts and TestClaudeResumeReadsTheContractsFixture in the bridge, so a change to one copy's rules that the other does not follow is red on the side that did not move. step_ms is how far before a row whose parent the transcript lacks, or the walk took already, Claude Code looks for the row its chain goes on from. Each case's rows are the lines of the transcript, less the fields neither copy's rules read, such as the session and the message bodies, which a test adds where its reader needs them. leaf is the row Claude Code resumes from; chain is the rows its walk holds, from the first to the leaf, a gap row it walks through among them, which the resumed request leaves out. Where Claude Code finds no conversation to resume and exits, leaf is null and chain is empty. measured_on names the releases whose resumed request held the chain's user and assistant rows, in order, or that exited: the transcripts are those of the bridge's TestTheResumeRuleHoldsTheConversationClaudeCodeResumed and of TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks, which CI's coverage run reads against each listed release.",
   "step_ms": 5000,
   "cases": [
     {
@@ -470,6 +470,83 @@
       ],
       "leaf": "later-send",
       "chain": ["question", "answer", "lost-send", "later-send"]
+    },
+    {
+      "name": "the later Send with no time, past a parent the transcript lacks: Claude Code resumes nothing",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "user", "uuid": "later-send", "parentUuid": "closing-row" },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "the later Send with a time that does not parse, past a parent the transcript lacks: Claude Code resumes nothing",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "not-a-time"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": null,
+      "chain": []
     },
     {
       "name": "a row whose parent the walk took already goes on from the closest row before it",

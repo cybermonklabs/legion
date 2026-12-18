@@ -962,12 +962,12 @@ function rowsAfterLeaf(
 const MISSING_PARENT_WINDOW_MS = 5_000
 
 /**
- * The row the active chain goes on from where `row`'s parent is missing from the transcript or is
- * a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the conversation they
- * resume: of the rows the chain has not walked and that have a time, the one closest before `row`
- * in time, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of two of one
- * time; none where `row` has no time or no row is in that window. Claude Code passes over a row of
- * another chain than `row`'s, and a side chain's row is not in this index. A write Claude Code
+ * The row the active chain goes on from past a row of time `time` whose parent is missing from the
+ * transcript or is a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the
+ * conversation they resume: of the rows the chain has not walked and that have a time, the one
+ * closest before `time`, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of
+ * two of one time; none where no row is in that window. Claude Code passes over a row of another
+ * chain than the stepping row's, and a side chain's row is not in this index. A write Claude Code
  * lost can take a row it never printed, such as a turn's closing `stop_hook_summary`, which the
  * Legion bridge's repair has no copy of, so a later row names a parent no source keeps: stepping
  * past it as Claude Code does draws the rows the resumed conversation holds, the repaired ones
@@ -975,15 +975,14 @@ const MISSING_PARENT_WINDOW_MS = 5_000
  */
 function rowBeforeMissingParent(
   native: JsonlIndex<NativeRow>,
-  row: NativeRow,
+  time: number,
   walked: ReadonlySet<string>,
 ): NativeRow | undefined {
-  if (row.time === undefined) return undefined
   let closest: NativeRow | undefined
   let gap = Number.POSITIVE_INFINITY
   for (const candidate of native.rows.values()) {
     if (walked.has(candidate.uuid) || candidate.time === undefined) continue
-    const before = row.time - candidate.time
+    const before = time - candidate.time
     if (before < 0 || before > MISSING_PARENT_WINDOW_MS || before >= gap) continue
     closest = candidate
     gap = before
@@ -1002,12 +1001,14 @@ function activeRows(
   if (leaf === undefined) return []
   const visited = new Set<string>()
   const chain = chainTo(native, leaf, visited, identityOf)
+  if (chain.length === 0) return []
   return chain.concat(rowsAfterLeaf(native, leaf, visited))
 }
 
 /** The chain that ends at `leaf`, by parent links and Claude Code's step past a missing parent
  *  (`rowBeforeMissingParent`), with the results of a parallel batch it continued from. `visited`
- *  takes each row walked. */
+ *  takes each row walked. It is empty where that step would start from a row with no time: there
+ *  Claude Code 2.1.310 and 2.1.311 find no conversation to resume, and exit. */
 function chainTo(
   native: JsonlIndex<NativeRow>,
   leaf: NativeRow,
@@ -1023,10 +1024,13 @@ function chainTo(
     for (const result of step.append?.results ?? []) seenResults.add(result.toolCallId)
     if (step.parent === undefined) break
     const parent = native.rows.get(step.parent)
-    step =
-      parent === undefined || visited.has(parent.uuid)
-        ? rowBeforeMissingParent(native, step, visited)
-        : parent
+    if (parent !== undefined && !visited.has(parent.uuid)) {
+      step = parent
+    } else if (step.time === undefined) {
+      return []
+    } else {
+      step = rowBeforeMissingParent(native, step.time, visited)
+    }
   }
   // Only results the active chain continued from can close a parallel batch.
   const lastBatchResult = new Map<string, number>()

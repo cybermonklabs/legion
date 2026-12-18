@@ -193,11 +193,14 @@ func coverageResumeCases() []coverageResumeCase {
 		{"unreadable child time", nil},
 		{"missing candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"unreadable candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
+		{"parent with no time", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"already walked parent", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"no checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"latest descendant", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"unreadable descendant time", []string{"Q", "A", "LOST", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
+		{"withdrawn checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"Legion leaf", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 		{"Legion gap", []string{"Q", "A", "LOST", "REPAIRED", "LATER", "SEND"}},
 	}
@@ -282,6 +285,10 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		delete(repaired, "timestamp")
 	case "unreadable candidate time":
 		repaired["timestamp"] = "not-a-time"
+	case "parent with no time":
+		delete(a, "timestamp")
+		checkpoint["leafUuid"] = ids["REPAIRED"]
+		rows = []map[string]any{q, a, lost, repaired, checkpoint}
 	case "already walked parent":
 		later["parentUuid"], repaired["parentUuid"] = ids["MISSING"], ids["LATER"]
 		rows = []map[string]any{q, a, lost, repaired, later, checkpoint}
@@ -289,11 +296,16 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		rows = slices.Delete(rows, 3, 4)
 	case "latest descendant":
 		rows = []map[string]any{q, later, lost, repaired, a}
+	case "unreadable descendant time":
+		repaired["timestamp"] = "not-a-time"
+		rows = []map[string]any{q, lost, repaired, a}
 	case "checkpoint descent":
 		checkpoint["leafUuid"] = ids["A"]
 	case "explicit checkpoint":
 		checkpoint["leafUuid"], checkpoint["explicit"] = ids["A"], true
 		rows = append(slices.Delete(rows, 3, 4), checkpoint)
+	case "withdrawn checkpoint":
+		rows = []map[string]any{q, a, later, lost, repaired, {"type": "last-prompt", "leafUuid": nil, "explicit": true, "sessionId": run.session}}
 	case "Legion leaf":
 		checkpoint["leafUuid"] = ids["A"]
 		rows = append(rows, map[string]any{"type": "last-prompt", "leafUuid": ids["LATER"],

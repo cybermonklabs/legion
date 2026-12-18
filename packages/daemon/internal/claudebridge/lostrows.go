@@ -1159,8 +1159,9 @@ func (l *lostRows) reportUnanswered(b *bridge, targets []lostRowTarget) {
 
 // reportOrphans logs each row of Claude Code's own whose parent no file holds and no repair wrote:
 // a row Claude Code writes and never shows on its stdout, a reminder, an attachment, a notice or a
-// marker, was lost, and no source keeps it. A resume goes on past it through the gap row a repair
-// wrote before it, or to a row at most claudeResumeStep before it, and otherwise stops there.
+// marker, was lost, and no source keeps it. A resume that reaches a row with no time holds no
+// conversation; past any other it goes on through the gap row a repair wrote before it, or to a
+// row at most claudeResumeStep before it, and otherwise stops there.
 func (l *lostRows) reportOrphans(b *bridge) {
 	for _, f := range l.files {
 		var c *claudeResume
@@ -1172,17 +1173,20 @@ func (l *lostRows) reportOrphans(b *bridge) {
 			if _, ok := l.present[parent]; ok {
 				continue
 			}
+			if c == nil {
+				c = newClaudeResume(f, nil)
+			}
+			i, held := c.held(r.UUID)
+			gap, gapped := l.rowOf[gapRowOf(r.UUID)]
 			consequence := "a resume and the view stop at row " + r.UUID + " and lose the conversation before it"
-			if gap, ok := l.rowOf[gapRowOf(r.UUID)]; ok && gap.gap() {
+			switch {
+			case held && !c.timed[i]:
+				consequence = "row " + r.UUID + " holds no time to step back from, so a resume that reaches it holds no conversation: Claude Code exits, and the view draws none"
+			case gapped && gap.gap():
 				consequence = "the row is lost, and a resume and the view go on past it through Legion's gap row " + gap.UUID + " to row " + gap.parent()
-			} else {
-				if c == nil {
-					c = newClaudeResume(f, nil)
-				}
-				if i, ok := c.held(r.UUID); ok {
-					if j, ok := c.stepBack(i, map[string]bool{r.UUID: true}, claudeResumeStep); ok {
-						consequence = "the row is lost, and a resume and the view go on past it to row " + c.rows[j].UUID + ", at most 5s before it"
-					}
+			case held:
+				if j, ok := c.stepBack(i, map[string]bool{r.UUID: true}, claudeResumeStep); ok {
+					consequence = "the row is lost, and a resume and the view go on past it to row " + c.rows[j].UUID + ", at most 5s before it"
 				}
 			}
 			b.log.Printf("row %s of %s names parent %s, which no source keeps; producer: Claude Code, which writes such a row, a reminder, an attachment, a notice or a marker, and never shows it on its stdout; sources inspected: the restored transcript and the journal's observed rows; consequence: %s, and that row fails until it is reviewed", r.UUID, f.path, parent, consequence)
