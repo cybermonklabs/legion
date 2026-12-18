@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -110,7 +110,7 @@ func newW1ContactProxy(t *testing.T, upstream, evidence string) *w1ContactProxy 
 		upstream: upstream, transport: &http.Transport{}, closed: make(chan struct{}),
 		rules: map[string]*w1APIRule{}, file: file, encoder: json.NewEncoder(file),
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		_ = file.Close()
 		t.Fatal(err)

@@ -51,11 +51,15 @@ The overlay retains `startRig`'s provisioning branch, `rigNATS.provisionBuckets`
 The frozen base already supplies `testbuild.EnvoyBinary`, which the head-listener branch uses, so provisioning needs no further helper files.
 The test-only adaptations remove the rig's Claude-bound assignment, the runtime field and launch assignment, and its final idle-environment merge/import.
 They also remove the `appauth.RoleApps` parameter from the rig and local-runtime hooks and from the rig's forwarded call, because the base's runtime hook has no such parameter.
+The base keeps the loopback helpers in `testnats`, so the rig, its front, its NATS server and the daemon API proxy call `testnats.ListenLoopback` and `testnats.LoopbackIP` in place of `testport`'s.
+The base's `testenvoy.Options` has no `Env` field, so the rig's listener start drops `opts.listenerEnv`, which no base control sets.
+The base has no `seedIssueAt`, so the rig seeds each issue with the base's own `PutIssue`, as the base's rig does.
+The base's other live tests call the local runtime's one-argument `workDir`, so the overlaid runtime keeps the base's `workspaces/<issue>` directory under its state directory for every pane, and the W1 driver's two reads of that directory take the same one argument.
 No base production source, plugin source or contract fixture is overlaid.
 The manifest retains `source_head`, `base_head`, each file's source/base/final SHA-256 values (`source_sha256`, `base_sha256`, `overlay_sha256`) and the exact overlay diff.
 Its separate `production_identity` list compares the destination's critical production inputs with Git bytes from the frozen base.
-The bounded list covers the retry client, claim startup, periodic contact, plugin, daemon assembly, supervisor, contact-health assembly, claim API, owed API, request types, supervision machine, transition table, rebuild, owed decisions, contact leases, health accounting, runtime interface and spawn specification.
+The bounded list covers the retry client, claim startup, periodic contact, plugin, daemon assembly (`daemon.go`, `daemon_launch.go` and `daemon_supervision.go`), supervisor, contact-health assembly, claim API, owed API, request types, supervision machine, transition table, rebuild, owed decisions, contact leases, health accounting, runtime interface and spawn specification.
 Each entry records `base_sha256` and `final_sha256`.
-Files absent from the base, including its missing contact-lease and health-accounting implementations, must remain absent and record `null` hashes.
+Files absent from the base, including its missing contact-lease and health-accounting implementations and the two later assembly files, must remain absent and record `null` hashes.
 A production mismatch fails before any overlay file is written.
 The `stage` source inventory, its sibling location and the `mutate` manifest schema are unchanged.

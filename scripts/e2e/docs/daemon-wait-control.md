@@ -3,7 +3,7 @@
 This dispatch-only hosted entry runs the physical and response-matrix controls against frozen base `49c6a355c8d3758573cd917e23fd7599fdb0198b`.
 It fetches that exact commit from the checkout when available, otherwise from the public repository, into private scratch.
 The base installs its own locked dependencies with `bun install --frozen-lockfile --ignore-scripts`.
-Only the six test files documented by [the overlay helper](lib/daemon-wait-mutate.md#frozen-base-overlay) are copied, with three test-only Claude-bound adaptations.
+Only the eight files that [the overlay helper](lib/daemon-wait-mutate.md#frozen-base-overlay) lists are copied: seven test files and the listener-pin helper, with the test-only adaptations it lists for names the base lacks.
 No production retry, lease, plugin or contract changes are overlaid.
 
 ```sh

@@ -104,7 +104,7 @@ func w1PortRun(t *testing.T, mode w1CoreMode, port rigAPIPortMode, point string,
 	r.legionClaims("deliver", "--claim", string(merger), "--task", marker+": report the merge using handoff_complete.")
 	call.awaitReached(t, paneReady)
 	controlMarker := "W1-PORT-STUCK-" + randomSuffix(t)
-	pidFile := filepath.Join(r.rt.workDir(controlKey), "stuck.pid")
+	pidFile := filepath.Join(r.rt.workDir(liveRepo, controlKey), "stuck.pid")
 	stuck.callTool(promptCarrying(controlMarker), "bash", map[string]any{"command": "sh -c 'echo $$ > \"$1\"; exec sleep 14400' w1-stuck " + strconv.Quote(pidFile), "pty": true, "timeout": 0})
 	r.legionClaims("deliver", "--claim", string(control), "--task", controlMarker+": run the check in the foreground.")
 	var stuckPID int
@@ -336,7 +336,7 @@ func w1PortWorkspace(t *testing.T, r *rig, issue string) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	workspace, home := r.rt.workDir(issue), t.TempDir()
+	workspace, home := r.rt.workDir(liveRepo, issue), t.TempDir()
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}

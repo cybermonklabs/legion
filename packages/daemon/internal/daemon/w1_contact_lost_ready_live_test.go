@@ -297,7 +297,7 @@ func TestR1LostReadyHealthyIdleLive(t *testing.T) {
 	apply := <-appliers
 	result, err := apply(context.Background(), "api", "healthy-idle-completion-"+randomSuffix(t), intake.HandoffComplete{
 		Issue: stored.Issue, Role: stored.Role, Claim: x.target,
-		Generation: stored.ServingRun(), Entry: stored.ServingEntry(),
+		Generation: stored.ServingRun(), Entry: stored.ServingEntry(stored.Role),
 		Summary: "The initial reply is complete.", HandoffRecord: handoff, HandoffVersion: 1,
 	})
 	if err != nil || result.Refusal != nil {
@@ -310,7 +310,11 @@ func TestR1LostReadyHealthyIdleLive(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		row = record.PhaseRowOf(rows, stored.Role)
+		runs, err := x.rig.records.EntryRuns(ctx, tx, []string{stored.Issue})
+		if err != nil {
+			return err
+		}
+		row, _, _ = record.RoleRowNowRun(rows, runs, stored.Issue, stored.Role)
 		issue, err := x.rig.records.Issue(ctx, tx, stored.Issue)
 		if err != nil {
 			return err
@@ -318,7 +322,7 @@ func TestR1LostReadyHealthyIdleLive(t *testing.T) {
 		if issue == nil {
 			return fmt.Errorf("the fourth claim's issue %s is not recorded", stored.Issue)
 		}
-		owed, err = workflow.PhaseWorkerOwedTurn(ctx, x.rig.records, x.cfg.RepositoryRenames, tx, *issue, row)
+		owed, err = workflow.PhaseWorkerOwedTurn(ctx, x.rig.records, x.cfg.RepositoryRenames, tx, *issue, issue.Phase, row)
 		return err
 	}); err != nil {
 		t.Fatal(err)

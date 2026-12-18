@@ -26,6 +26,8 @@ FROZEN_PRODUCTION = (
     "packages/pi-shared/src/daemon-wait.ts",
     PLUGIN,
     "packages/daemon/internal/daemon/daemon.go",
+    "packages/daemon/internal/daemon/daemon_launch.go",
+    "packages/daemon/internal/daemon/daemon_supervision.go",
     "packages/daemon/internal/daemon/supervisor.go",
     "packages/daemon/internal/daemon/apihealth.go",
     "packages/daemon/internal/api/claims.go",
@@ -332,29 +334,49 @@ def stage_checkout(source, destination, excluded=None):
     })
 
 
-def overlay_changes(source):
-    changes = {file: (source / file).read_text(encoding="utf-8") for file in OVERLAY}
-    rig = "packages/daemon/internal/daemon/rig_live_test.go"
-    text = changes[rig]
-    for old, new in (
+# The frozen base's names for what each overlaid test file reaches outside the overlay, each edit
+# one exact source anchor. The base has no RoleApps parameter and no Claude idle bound in its
+# runtime hook, keeps the loopback helpers in testnats rather than testport, has no Env option on
+# its listener and no seedIssueAt, and its other live tests call the one-argument workDir of its
+# own workspace layout, which the overlaid runtime and the W1 driver keep with them.
+BASE_ADAPTATIONS = (
+    ("packages/daemon/internal/daemon/rig_live_test.go", (
         ('\tlocal.claudeMCPIdleBoundFor = func(role claim.Role) time.Duration { return r.cfg.StallLadderFor(role) }\n', ""),
         ("address string, apps appauth.Source, roleApps appauth.RoleApps,\n", "address string, apps appauth.Source,\n"),
         ("build(ctx, listener, address, apps, roleApps, repository, st, cached)",
          "build(ctx, listener, address, apps, repository, st, cached)"),
-    ):
-        text = replace(text, old, new, rig)
-    changes[rig] = text
-    runtime = "packages/daemon/internal/daemon/localruntime_live_test.go"
-    text = replace(changes[runtime], "address string, _ appauth.Source, _ appauth.RoleApps,\n",
-                   "address string, _ appauth.Source,\n", runtime)
-    for anchor in (
-        '\t"github.com/sjawhar/legion/daemon/internal/claudelaunch"\n',
-        '\tclaudeMCPIdleBoundFor func(claim.Role) time.Duration\n',
-        '''\tif r.claudeMCPIdleBoundFor != nil {
+        ('\t"github.com/sjawhar/legion/daemon/internal/testport"\n',
+         '\t"github.com/sjawhar/legion/daemon/internal/testnats"\n'),
+        ("held, err := testport.ListenLoopback()", "held, err := testnats.ListenLoopback()"),
+        ("\t\t\tEnv: opts.listenerEnv,\n", ""),
+        ("\t\t\tif _, err := seedIssueAt(ctx, tx, r.records, record.Issue{\n",
+         "\t\t\tif err := r.records.PutIssue(ctx, tx, record.Issue{\n"),
+        ("\t\t\t}, s.phase); err != nil {\n", "\t\t\t}); err != nil {\n"),
+    )),
+    ("packages/daemon/internal/daemon/rig_runtime_live_test.go", (
+        ('\t"github.com/sjawhar/legion/daemon/internal/testport"\n',
+         '\t"github.com/sjawhar/legion/daemon/internal/testnats"\n'),
+        ("listener, err := testport.ListenLoopback()", "listener, err := testnats.ListenLoopback()"),
+    )),
+    ("packages/daemon/internal/daemon/w1_contact_proxy_live_test.go", (
+        ('\t"github.com/sjawhar/legion/daemon/internal/testport"\n',
+         '\t"github.com/sjawhar/legion/daemon/internal/testnats"\n'),
+        ("listener, err := testport.ListenLoopback()", "listener, err := testnats.ListenLoopback()"),
+    )),
+    ("packages/daemon/internal/daemon/rig_nats_live_test.go", (
+        ('\t"github.com/sjawhar/legion/daemon/internal/testnkeys"\n\t"github.com/sjawhar/legion/daemon/internal/testport"\n',
+         '\t"github.com/sjawhar/legion/daemon/internal/testnats"\n\t"github.com/sjawhar/legion/daemon/internal/testnkeys"\n'),
+        ("host: testport.LoopbackIP().String()", "host: testnats.LoopbackIP().String()"),
+    )),
+    ("packages/daemon/internal/daemon/localruntime_live_test.go", (
+        ("address string, _ appauth.Source, _ appauth.RoleApps,\n", "address string, _ appauth.Source,\n"),
+        ('\t"github.com/sjawhar/legion/daemon/internal/claudelaunch"\n', ""),
+        ('\tclaudeMCPIdleBoundFor func(claim.Role) time.Duration\n', ""),
+        ('''\tif r.claudeMCPIdleBoundFor != nil {
 \t\tspec.ClaudeMCPIdleBound = r.claudeMCPIdleBoundFor(spec.Role)
 \t}
-''',
-        '''\tif runtime.Of(spec.Backend) == runtime.BackendClaude {
+''', ""),
+        ('''\tif runtime.Of(spec.Backend) == runtime.BackendClaude {
 \t\tidle := claudelaunch.IdleTimeout(spec.ClaudeMCPIdleBound)
 \t\tenvironment := cmd.Env[:0]
 \t\tfor _, pair := range cmd.Env {
@@ -367,10 +389,60 @@ def overlay_changes(source):
 \t\t}
 \t\tcmd.Env = append(environment, claudelaunch.IdleTimeoutVariable+"="+idle)
 \t}
-''',
-    ):
-        text = replace(text, anchor, "", runtime)
-    changes[runtime] = text
+''', ""),
+        ('''read back. Every other pane runs in the
+\t// issue's workspace that the tmux runtime gives it (tmux.WorkspaceDir).
+\twindow, workDir := "controller", filepath.Join(r.stateDir, "controller")
+\tif spec.Role != claim.RoleController {
+\t\tdir, err := tmux.WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
+\t\tif err != nil {
+\t\t\treturn runtime.Locator{}, fmt.Errorf("spawn %s: its working directory: %w", spec.Claim, err)
+\t\t}
+\t\twindow, workDir = strings.ToLower(spec.Issue), dir
+\t}
+''', '''read back.
+\twindow, workDir := strings.ToLower(spec.Issue), r.workDir(spec.Issue)
+\tif spec.Role == claim.RoleController {
+\t\twindow, workDir = "controller", filepath.Join(r.stateDir, "controller")
+\t}
+'''),
+        ('''// workDir is the working directory launch gives every pane of issue in repository (owner/name),
+// the issue's workspace that the tmux runtime starts each of its panes in (tmux.WorkspaceDir): the
+// roles of one issue share it, as they share the issue's jj workspace in a pod. A proof makes it
+// ready before the first launch.
+func (r *localRuntime) workDir(repository, issue string) string {
+\tr.t.Helper()
+\trepo, err := ghrepo.Parse("the proof's repository", repository)
+\tif err != nil {
+\t\tr.t.Fatal(err)
+\t}
+\tdir, err := tmux.WorkspaceDir(r.stateDir, repo, issue)
+\tif err != nil {
+\t\tr.t.Fatalf("the workspace of %s in %s: %v", issue, repository, err)
+\t}
+\treturn dir
+}
+''', '''// workDir is the working directory of every pane of issue, which launch makes: the roles of one
+// issue share it, as they share the issue's jj workspace in a pod.
+func (r *localRuntime) workDir(issue string) string {
+\treturn filepath.Join(r.stateDir, "workspaces", issue)
+}
+'''),
+    )),
+    ("packages/daemon/internal/daemon/w1_daemon_wait_live_test.go", (
+        ("r.rt.workDir(liveRepo, controlKey)", "r.rt.workDir(controlKey)"),
+        ("r.rt.workDir(liveRepo, issue)", "r.rt.workDir(issue)"),
+    )),
+)
+
+
+def overlay_changes(source):
+    changes = {file: (source / file).read_text(encoding="utf-8") for file in OVERLAY}
+    for file, edits in BASE_ADAPTATIONS:
+        text = changes[file]
+        for old, new in edits:
+            text = replace(text, old, new, file)
+        changes[file] = text
     return changes
 
 
