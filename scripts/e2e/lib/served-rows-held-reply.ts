@@ -14,10 +14,8 @@ import {
   HELD_REPORT_ROUTE,
   type HeldReport,
   heldReports,
-  killPluginBeforeAck,
   openCard,
   openInboxThread,
-  type PluginKill,
   type PluginRestart,
   promptHook,
   proxyOf,
@@ -29,7 +27,7 @@ import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import { NOT_YET_KNOWN } from "./served-rows-seams";
 import type { Session } from "./served-rows-session";
-import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
+import { check, field, jsonLines, PERSON, sleep, token, waitFor } from "./served-rows-stack";
 import type { Delivery, SentMessage } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
@@ -78,11 +76,27 @@ function writeReceiptPosts(session: Session): Map<string, DispatchExchange[]> {
   return posts;
 }
 
-/** Whether `posts` is one write receipt that Dispatch took, from the process `by`. */
+/** Holds claude-envoy's posts of the write receipts of `messages` at the session's Dispatch
+ *  proxy, so a row can kill the server that posts them and drop what it posted. */
+function holdWriteReceipts(session: Session, messages: string[]): DispatchRule {
+  return proxyOf(session).rule(
+    {
+      method: "POST",
+      path: new RegExp(
+        `^/api/v2/messages/(?:${messages.join("|")})/deliveries/\\d+/write-receipts$`
+      ),
+      caller: "plugin",
+    },
+    { kind: "hold", at: "request" }
+  );
+}
+
+/** Whether exactly one of `posts` reached Dispatch, which took it, sent by the process `by`. */
 function postedOnceBy(posts: DispatchExchange[], by: OwnedProcess | undefined): boolean {
-  const [post] = posts;
+  const reached = posts.filter((post) => post.outcome === "forwarded");
+  const [post] = reached;
   return (
-    posts.length === 1 &&
+    reached.length === 1 &&
     post !== undefined &&
     (post.status ?? 0) >= 200 &&
     (post.status ?? 0) < 300 &&
@@ -138,15 +152,17 @@ async function cardTexts(page: Page, ids: string[]): Promise<Record<string, stri
 
 /**
  * Coded-gone and Inbox-thread: a fresh session's transcript is unreadable before its first Send,
- * so the bridge's first read of it fails, and F, the first Send, waits in the bridge's queue until
- * its 30 s bound, where the bridge answers it transcript_unread without ever handing it over; its
- * client posts the cannot-be-told reply with that reason code. F's live row, card and Inbox
- * thread show the not-yet-known outcome and text, the thread the lines the row shows. Then the
- * session is killed whole: Dispatch's gone-deadline pass still reaches F, whose handoff was never
- * recorded, and expires it, keeping its reply's reason, and F's row, card and Inbox thread keep
- * the reply's text above the expiry, never "Not delivered", with no Retry, also after a reload.
- * (A Send handed over has its handoff recorded, and the pass keeps such a Send unexpired: an
- * undecided Send's coded reply past the deadline is gone-replied's.)
+ * so the bridge's first read of it fails, and each Send waits in the bridge's queue until its
+ * 30 s bound, where the bridge answers it transcript_unread without ever handing it over; its
+ * client posts the cannot-be-told reply with that reason code. The Inbox lists an agent thread
+ * only for a message the session replied to, so the first Send, M0, gets the session's reply
+ * after its coded one, posted as an agent's reply is; F then goes in M0's thread. F's live row,
+ * card and the thread show F's not-yet-known outcome and text, the thread the lines the row
+ * shows. Then the session is killed whole: Dispatch's gone-deadline pass still reaches F, whose
+ * handoff was never recorded, and expires it, keeping its reply's reason, and F's row, card and
+ * Inbox thread keep the reply's text above the expiry, never "Not delivered", with no Retry, also
+ * after a reload. (A Send handed over has its handoff recorded, and the pass keeps such a Send
+ * unexpired: an undecided Send's coded reply past the deadline is gone-replied's.)
  */
 export async function codedGone(ctx: RowContext): Promise<void> {
   const session = await ctx.session();
@@ -158,25 +174,58 @@ export async function codedGone(ctx: RowContext): Promise<void> {
   );
   const readable = session.unreadableTranscript();
   try {
-    const f = token("F");
-    const sent = await view.send(`Coded-gone row F: reply with ${f}.`);
-    const coded = await waitFor(
-      "Dispatch to store F's cannot-be-told reply",
-      async () => {
-        const attempt = await ctx.dispatch.latest(sent.id);
-        return attempt?.reply_reason === "transcript_unread" ? attempt : undefined;
+    const coded = (message: string) =>
+      waitFor(
+        "Dispatch to store the Send's cannot-be-told reply",
+        async () => {
+          const attempt = await ctx.dispatch.latest(message);
+          return attempt?.reply_reason === "transcript_unread" ? attempt : undefined;
+        },
+        90_000,
+        500
+      ).catch(() => undefined);
+    const m0 = await view.send(`Coded-gone row M0: reply with ${token("M0")}.`);
+    const codedM0 = await coded(m0.id);
+    const replied = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${m0.id}/reply`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${readFileSync(ctx.stack.agentTokenFile, "utf8").trim()}`,
+        "content-type": "application/json",
       },
-      90_000,
-      500
-    ).catch(() => undefined);
+      body: JSON.stringify({
+        actor: { kind: "session", id: session.id },
+        attempt: codedM0?.attempt ?? 1,
+        body: "Served rows: the session's reply to M0.",
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    ctx.facts.m0 = { sent: m0, coded: codedM0, replyStatus: replied.status };
+    check(
+      codedM0 !== undefined && replied.ok,
+      "M0 gets the cannot-be-told reply, then the session's reply, so the person's Inbox lists its thread",
+      { coded: codedM0, replyStatus: replied.status, reply: await replied.text() }
+    );
+    const f = token("F");
+    const posted = await fetch(`${ctx.stack.dispatch}/api/v1/agents/${session.id}/messages`, {
+      method: "POST",
+      headers: { "X-Dispatch-User": PERSON, "content-type": "application/json" },
+      body: JSON.stringify({
+        body: `Coded-gone row F, in M0's thread: reply with ${f}.`,
+        delivery: "steer",
+        in_reply_to: m0.id,
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const sent = { id: String(field(await posted.json(), "id")), postedAt: Date.now() };
+    const codedF = await coded(sent.id);
     const handed = handovers(session, sent.id);
     ctx.facts.sent = sent;
-    ctx.facts.coded = coded;
+    ctx.facts.coded = codedF;
     ctx.facts.handovers = handed;
     check(
-      coded !== undefined && coded.handed_over_at == null && handed.length === 0,
+      codedF !== undefined && codedF.handed_over_at == null && handed.length === 0,
       "F, queued before any read of the transcript succeeded, gets the cannot-be-told reply with its reason code and is never handed over",
-      { attempt: coded ?? (await ctx.dispatch.latest(sent.id)), handed }
+      { attempt: codedF ?? (await ctx.dispatch.latest(sent.id)), handed }
     );
     const row = await view
       .until(
@@ -190,7 +239,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       .catch(() => view.rowOf(sent.id));
     const card = await openCard(ctx, session, sent.id);
     const cardBefore = await readUntil(card, (shown) => shown.text.includes(NOT_YET_KNOWN), 30_000);
-    const thread = await openInboxThread(ctx, sent.id);
+    const thread = await openInboxThread(ctx, m0.id);
     const threadBefore = await readUntil(
       thread,
       (shown) => shown.text.includes(NOT_YET_KNOWN),
@@ -537,9 +586,11 @@ function savedWatches(session: Session): string[] | undefined {
  * Watch-65: Claude Code is frozen with its transcript unreadable, and 65 Sends go: each goes past
  * the one ahead at that one's 30 s bound, is undecided at its own, and gets the cannot-be-told
  * reply with its reason code, so claude-envoy watches all 65 at once, each named in its saved
- * state. Then claude-envoy is killed and restarted, the transcript is readable and Claude Code
- * continues, so every outcome comes after the restart: the restarted claude-envoy posts each
- * Send's written receipt once, the oldest's included, and no card keeps the cannot-be-told text
+ * state. Then the session's Dispatch proxy holds claude-envoy's write receipts, the transcript is
+ * readable, Claude Code continues, and claude-envoy is killed at once and restarted, the receipts
+ * the old server posted dropped, so every outcome comes after the restart: the restarted
+ * claude-envoy posts each Send's written receipt once, the oldest's included, and no card keeps
+ * the cannot-be-told text
  * after its outcome.
  */
 export async function watch65(ctx: RowContext): Promise<void> {
@@ -597,10 +648,16 @@ export async function watch65(ctx: RowContext): Promise<void> {
       `claude-envoy watches all ${WATCHED} Sends at once: its saved state names each, the oldest among them`,
       { savedWatches: keys?.length, unwatched }
     );
+    const hold = holdWriteReceipts(
+      session,
+      sends.map(({ sent }) => sent.id)
+    );
     readable();
-    const restarting = restartPlugin(ctx, session, { kill: true });
     session.thaw(claude);
     claude = undefined;
+    const restarting = restartPlugin(ctx, session, { kill: true });
+    hold.release("drop");
+    hold.end();
     restart = await restarting;
   } finally {
     if (claude) session.thaw(claude);
@@ -689,12 +746,13 @@ function foldedSends<T>(
 /**
  * Merged-row: Claude Code is frozen with its transcript unreadable, and F, G and H go: G goes past
  * F at F's 30 s bound and H past G at G's, so all three wait on Claude Code's stdin, F and G
- * answered with the cannot-be-told reply. claude-envoy is stopped, the transcript readable, and
- * Claude Code continues: it runs F, and takes the inputs queued behind it in one later turn whose
- * user row names the earlier ones in mergedSendUuids. Once the bridge holds the take of each
- * Send that row names, read from that row, claude-envoy is killed and restarted. The restarted
- * claude-envoy, from its saved state, posts each such Send's written receipt once; the Send is
- * handed over once, and its card reads delivered.
+ * answered with the cannot-be-told reply. The session's Dispatch proxy holds claude-envoy's
+ * write receipts of the three, the transcript is readable, and Claude Code continues: it runs F,
+ * and takes the inputs queued behind it in one later turn whose user row names the earlier ones
+ * in mergedSendUuids. Once the bridge holds the take of each Send that row names, read from that
+ * row, claude-envoy is killed and restarted, and the receipts the old server posted are dropped.
+ * The restarted claude-envoy posts each such Send's written receipt once; the Send is handed
+ * over once, and its card reads delivered.
  */
 export async function mergedRow(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -702,7 +760,7 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
   let claude: OwnedProcess | undefined = session.freeze();
   const sends: { label: string; token: string; sent: SentMessage }[] = [];
   let uuids: string[] = [];
-  let kill: PluginKill | undefined;
+  let restart: PluginRestart | undefined;
   try {
     for (const label of ["F", "G", "H"]) {
       const t = token(label);
@@ -730,10 +788,15 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
       30_000,
       500
     ).catch(() => {});
-    readable();
-    const killing = killPluginBeforeAck(
-      ctx,
+    const hold = holdWriteReceipts(
       session,
+      sends.map(({ sent }) => sent.id)
+    );
+    readable();
+    session.thaw(claude);
+    claude = undefined;
+    const takenFromFold = await waitFor(
+      "a fold's row and the bridge's take of each Send it names",
       () => {
         const folded = foldedSends(session, sends, uuids);
         const takes = session.journalFile().filter((record) => record.kind === "take");
@@ -741,14 +804,15 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
           folded.length > 0 && folded.every(({ uuid }) => takes.some((take) => take.uuid === uuid))
         );
       },
-      180_000
-    );
-    session.thaw(claude);
-    claude = undefined;
-    kill = await killing.catch((error: unknown) => {
-      ctx.facts.killError = String(error).split("\n")[0];
-      return undefined;
-    });
+      180_000,
+      100
+    ).catch(() => false);
+    if (takenFromFold) {
+      const restarting = restartPlugin(ctx, session, { kill: true });
+      hold.release("drop");
+      hold.end();
+      restart = await restarting;
+    } else hold.end();
   } finally {
     if (claude) session.thaw(claude);
     try {
@@ -762,15 +826,20 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
     uuid,
     row: { uuid: row.uuid, mergedSendUuids: row.mergedSendUuids },
   }));
-  ctx.facts.kill = kill;
+  ctx.facts.restart = restart;
   check(
     folded.length > 0,
     "Claude Code takes an earlier Send into a later user row that names it only in mergedSendUuids",
     {
       rows: session
         .transcript()
-        .filter((row) => row.type === "user")
-        .map((row) => ({ uuid: row.uuid, mergedSendUuids: row.mergedSendUuids })),
+        .filter((row) => row.type === "user" || row.type === "queue-operation")
+        .map((row) => ({
+          type: row.type,
+          uuid: row.uuid,
+          operation: row.operation,
+          mergedSendUuids: row.mergedSendUuids,
+        })),
     }
   );
   check(
@@ -781,9 +850,9 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
     ctx.facts.folded
   );
   check(
-    kill?.ackedWhileFrozen.length === 0,
-    "claude-envoy, stopped before the fold, acknowledges nothing, and is killed and restarted after the bridge's take of each folded Send",
-    { kill, error: ctx.facts.killError }
+    restart !== undefined,
+    "claude-envoy is killed and restarted after the bridge's take of each folded Send",
+    {}
   );
   const ids = folded.map(({ send }) => send.sent.id);
   const written = await waitFor(
@@ -814,9 +883,9 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
     await Promise.all(ids.map((id) => ctx.dispatch.latest(id)))
   );
   check(
-    ids.every((id) => postedOnceBy(posts[id] ?? [], kill?.fresh)),
+    ids.every((id) => postedOnceBy(posts[id] ?? [], restart?.fresh)),
     "Merged-row: the restarted claude-envoy posts each folded Send's written receipt once",
-    { posts, fresh: kill?.fresh }
+    { posts, fresh: restart?.fresh }
   );
   check(
     ids.every((id) => handed[id] === 1),

@@ -571,13 +571,24 @@ export class Session {
     );
     const rpc = join(this.evidence, `rpc-${this.id.slice(0, 8)}-${generation}.jsonl`);
     const pausable = this.options.pausableShim === true;
-    const child = Bun.spawn(["setsid", ...command], {
-      cwd: this.cwd,
-      env,
-      stdin: "pipe",
-      stdout: pausable ? "pipe" : Bun.file(rpc),
-      stderr: "pipe",
-    });
+    // A process group of the driver's session, not a session of its own: under gVisor a group
+    // with no parent in its session is orphaned, and any exit then hangs up a group with a member
+    // stopped (a frozen Claude Code, a stopped claude-envoy).
+    const child = Bun.spawn(
+      [
+        "python3",
+        "-c",
+        "import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])",
+        ...command,
+      ],
+      {
+        cwd: this.cwd,
+        env,
+        stdin: "pipe",
+        stdout: pausable ? "pipe" : Bun.file(rpc),
+        stderr: "pipe",
+      }
+    );
     if (pausable && child.stdout instanceof ReadableStream) void this.pumpShim(child.stdout, rpc);
     this.stdin = child.stdin;
     this.exited = child.exited;
