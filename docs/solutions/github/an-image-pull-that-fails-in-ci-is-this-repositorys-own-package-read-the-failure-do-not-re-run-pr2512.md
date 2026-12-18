@@ -83,7 +83,7 @@ own fault.
    no retry. One case is fixed by a re-run: a consumer that pulled before the copy landed. The
    commit under test adds a row, the consumer job waits on `changes` alone, and it reached
    ghcr.io while the `ci-images` job of the same run was still copying. Wait for that job to
-   finish, then re-run the failed consumer job alone (`gh run rerun <run-id> --failed`), on a
+   finish, then re-run the failed consumer job alone (`gh run rerun --job <job-id>`), on a
    `pull_request` run or on a merge-group run the queue still holds. A version bump
    that lands its row in an earlier commit never reaches this case. In every other case the
    answer came from this repository's own package, and a second request gets the same answer.

@@ -9,7 +9,8 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, a merge
-# group's re-run attempt is held to run its checks as attempt 1 does, ci-ok's refusal of the merge bot's re-run attempt is evaluated over
+# group's re-run attempt is held to run its checks as attempt 1 does, ci-ok's refusal of the merge
+# bot's re-run attempt is evaluated over
 # every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
 # failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
 # with why. The same
@@ -741,7 +742,7 @@ class QualityReport(unittest.TestCase):
             expected = []
         elif case.event == "pull_request":
             expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
-        elif case.event == "merge_group" or case.event == "push" and case.attempt == "1":
+        elif case.event == "merge_group" or (case.event == "push" and case.attempt == "1"):
             expected = ["history", "title"]
         else:
             expected = []
@@ -1607,6 +1608,12 @@ class Verdict(unittest.TestCase):
         self.assertEqual(attempt_steps(broken, group), [f"ci-ok: {refusal}"])
         broken = mutate((bot_only, "github.event_name == 'merge_group' && github.run_attempt != '1'"))
         self.assertEqual(attempt_steps(broken, bot), [])
+        # And pr-title's refusal of a group's re-run attempt, as main held it, is seen.
+        broken = load(CI_TEXT)
+        broken["jobs"]["pr-title"]["steps"].insert(0, {
+            "name": "Refuse a re-run attempt of a merge-group run", "run": "exit 1",
+            "if": "${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}"})
+        self.assertEqual(attempt_steps(broken, group), ["pr-title: Refuse a re-run attempt of a merge-group run"])
 
 
 def gate_module():

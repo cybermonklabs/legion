@@ -24,7 +24,7 @@ Before each take-out, post a comment on the issue that names the cause. Its firs
 
 ## A merge group that failed
 
-Nothing reruns a merge group's job. Outside the queue, a job that failed outside the repository keeps its one more run.
+The merger reruns no merge group's job. Outside the queue, a job that failed outside the repository keeps its one more run.
 
 1. **Read the issue's comments once for each removal message.** A comment of step 4 or 5 that names this removal's `id` means you handled it. Then do nothing more.
 2. **Find the deciding job.** List the required checks that failed on the group's commit, and when each ended. Before you read any log, leave out a check that the removal itself ended. It ended `cancelled` at or after the removal's `createdAt`. Leave out also a check that its own run's cancel ended. The deciding job is the job whose failure is not such a cancel. A verdict check that only reports another job's failure, such as `ci-ok`, is decided by that job.
