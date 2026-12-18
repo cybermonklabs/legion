@@ -161,8 +161,17 @@ func xminPast(t *testing.T, db *Store, past uint64) uint64 {
 // on the graph's OID and file node as they stand. It answers the horizon.
 func recordUpkeepRebuild(t *testing.T, db *Store, project string, past uint64) uint64 {
 	t.Helper()
+	return recordUpkeepRebuildAt(t, db, project, xminPast(t, db, past))
+}
+
+// recordUpkeepRebuildAt writes, as recordUpkeepRebuild does, the record of a rebuild of project's
+// graph whose horizon is horizon: the snapshot xmin a rebuild reads while the transaction of that ID
+// is the oldest one running. The held tests record it at their in-flight transaction's ID, the
+// highest horizon a rebuild can read while it runs, so another test's transaction in the cluster,
+// which can hold the cluster's xmin lower, cannot make a wrong mark pass.
+func recordUpkeepRebuildAt(t *testing.T, db *Store, project string, horizon uint64) uint64 {
+	t.Helper()
 	ownByUpkeep(t, db, project)
-	horizon := xminPast(t, db, past)
 	execFixture(t, context.Background(), db, "record the index upkeep's rebuild of "+project+"'s graph",
 		`insert into index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at,
 		   rebuild_horizon, rebuild_filenode)
@@ -171,6 +180,20 @@ func recordUpkeepRebuild(t *testing.T, db *Store, project string, past uint64) u
 		 on conflict (index_name) do update set index_oid = excluded.index_oid, rebuild_horizon = excluded.rebuild_horizon,
 		   rebuild_filenode = excluded.rebuild_filenode`, project, strconv.FormatUint(horizon, 10))
 	return horizon
+}
+
+// transactionIDOf is the ID tx took (inFlightOf).
+func transactionIDOf(t *testing.T, tx pgx.Tx) uint64 {
+	t.Helper()
+	var text string
+	if err := tx.QueryRow(context.Background(), `select pg_current_xact_id()::text`).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // wantsOf is the wants of a rebuild of project's partition recorded in index_upkeep_wants, each its
@@ -299,7 +322,7 @@ func TestAnOutOfSearchPartitionIsHeldThenWantedThenCleanedAtItsHorizon(t *testin
 			if wants := wantsOf(t, db, "LABL"); len(wants) != 0 {
 				t.Errorf("the held clean recorded the wants %v, want none", wants)
 			}
-			horizon := recordUpkeepRebuild(t, db, "LABL", 0)
+			horizon := recordUpkeepRebuildAt(t, db, "LABL", transactionIDOf(t, old))
 			if held, err := db.CleanMeaningVectorPartition(ctx, labelIndex(t, db)); err != nil || held.Outcome != MeaningVectorCleanHeld || held.Horizon != horizon {
 				t.Errorf("with %s's transaction in flight a rebuild at horizon %d left the clean answering %+v, %v; want MeaningVectorCleanHeld below the mark %d", login, horizon, held, err, clean.Mark)
 			}
@@ -820,7 +843,7 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 		t.Errorf("with the other login's transaction in flight, LABL (dirty rows %v through xid %d) cleaned to %+v, %v; want MeaningVectorCleanHeld",
 			index.Dirty, index.DirtyThrough, clean, err)
 	}
-	horizon := recordUpkeepRebuild(t, db, "LABL", 0)
+	horizon := recordUpkeepRebuildAt(t, db, "LABL", transactionIDOf(t, held))
 	if again, err := db.CleanMeaningVectorPartition(ctx, labelIndex(t, db)); err != nil || again.Outcome == MeaningVectorCleaned {
 		t.Errorf("with the other login's transaction in flight, a rebuild at horizon %d cleaned LABL: %+v, %v; want it held below the mark",
 			horizon, again, err)
@@ -994,7 +1017,7 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 		t.Errorf("with a transaction in flight that took its xid between the hide's and the copy delete's (%s), LABL (dirty rows %v through xid %d) cleaned to %+v, %v; want MeaningVectorCleanHeld",
 			xids, index.Dirty, index.DirtyThrough, clean, err)
 	}
-	horizon := recordUpkeepRebuild(t, db, "LABL", 0)
+	horizon := recordUpkeepRebuildAt(t, db, "LABL", transactionIDOf(t, inFlight))
 	if again, err := db.CleanMeaningVectorPartition(ctx, labelIndex(t, db)); err != nil || again.Outcome == MeaningVectorCleaned {
 		t.Errorf("with the transaction in flight (%s) a rebuild at horizon %d cleaned LABL: %+v, %v; want it held below the mark %d", xids, horizon, again, err, clean.Mark)
 	}
