@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -533,12 +534,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if assignee == nil && !input.Unassigned {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 
-	issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
+	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

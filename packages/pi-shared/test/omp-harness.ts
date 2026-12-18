@@ -756,12 +756,15 @@ const OMP_POOL_THREADS = "4";
 /** The environment `spawnRpc` and `spawnInteractive` start omp with: `home` as HOME, `bin` first
  * on PATH, Bun's transpiler cache off, since omp transpiles each extension it loads and would
  * otherwise keep every one under `home` (408 files in one run of `dispatch-first-omp.test.ts`),
- * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each
- * pool to the machine's CPU count: its natives' Tokio runtime (`TOKIO_WORKER_THREADS`), Rayon's
- * global pool (`RAYON_NUM_THREADS`), the directory walker's workers (`PI_WALK_WORKERS`) and Bun's
- * work pool (`UV_THREADPOOL_SIZE`). One omp on a 288-CPU machine held 1,333 threads, so a suite
- * that runs a few at once passed a 4,096-task limit there at any worker count. With each pool
- * fixed, the threads a test's omp starts are the same on every machine. */
+ * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each pool
+ * from the machine's CPU count: on Linux and macOS its natives' two Tokio runtimes
+ * (`TOKIO_WORKER_THREADS`) take one worker per CPU up to 64 each and Rayon's global pool
+ * (`RAYON_NUM_THREADS`) one per CPU up to 16, the directory walker lists 8 directories at once
+ * on Linux and 4 on macOS, at most one per CPU (`PI_WALK_WORKERS`), and Bun's work pool
+ * (`UV_THREADPOOL_SIZE`) takes one thread per CPU. Before the natives capped their pools, one omp
+ * on a 288-CPU machine held 1,333 threads, so a suite that runs a few at once passed a 4,096-task
+ * limit there at any worker count. With each pool fixed, the threads a test's omp starts are the
+ * same on every machine. */
 function ompEnv(options: { readonly home: string; readonly bin?: string }): Record<string, string> {
   return {
     ...bunCacheOff,

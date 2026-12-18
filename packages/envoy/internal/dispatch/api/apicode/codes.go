@@ -426,6 +426,10 @@ var (
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
+	// RankContended refuses a board move with nothing applied: one between equal neighbours while
+	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
+	// placement changed three times under it. The caller can retry.
+	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput             = both("RANK_INPUT", http.StatusBadRequest)

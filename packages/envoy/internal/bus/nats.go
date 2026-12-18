@@ -1457,6 +1457,17 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	c.clearPublishDenials()
 	c.mu.Unlock()
 	registerClient(c)
+	// The client's requests read nc's status record from here on (followStatus). It is followed
+	// once c owns nc (noteSeverable, registerClient), so its life's watch runs on c's clock
+	// (clockOwning). A background dial's first handshake can still hold nats.go's lock, which
+	// following waits for, so that client follows nc off the constructor's path; until it does, a
+	// request under a lock reads a status read that does not answer as down, and the client's
+	// first connect is awaited anyway (connForRequest).
+	if dialedUp {
+		followStatus(nc)
+	} else {
+		go followStatus(nc)
+	}
 	c.afterInstallForTest(nc)
 	return nil
 }
@@ -2836,6 +2847,7 @@ func (c *Client) Close() {
 		// The close reports itself (noteConnection), but only once nats.go has run its callback:
 		// a read right after this call answers that the client has no connection either way.
 		c.noteConnection(c.Conn, false)
+		markClosing(c.Conn)
 		c.Conn.Close()
 	}
 	c.mu.Unlock()
@@ -2883,6 +2895,7 @@ func (c *Client) Drain(timeout time.Duration) error {
 	// A draining connection is no connection to serve with
 	// (nats.Conn.Status reads DRAINING_SUBS, never CONNECTED).
 	c.noteConnection(conn, false)
+	markClosing(conn)
 	c.drainedReconnects = conn.Stats().Reconnects
 	c.mu.Unlock()
 	defer c.awaitKeeper()
@@ -3131,6 +3144,10 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.markHooksDueLocked()
 		c.connectionChangedLocked()
 		c.mu.Unlock()
+		// Followed once c owns nc (noteSeverable), so its life's watch runs on c's clock
+		// (followStatus, clockOwning), and within ctx, as the reads above are: following waits for
+		// nats.go's lock, which a reconnect of the new connection can already hold.
+		followStatusWithin(ctx, nc)
 		c.afterInstallForTest(nc)
 		return nil
 	}
