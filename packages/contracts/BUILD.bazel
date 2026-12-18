@@ -116,6 +116,7 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = [
         "fixtures/claude-mid-turn-message.json",
+        "fixtures/claude-resume-leaf.json",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/handled-send-replies.json",
@@ -386,6 +387,7 @@ exports_files(
 exports_files(
     [
         "fixtures/claude-mid-turn-message.json",
+        "fixtures/claude-resume-leaf.json",
         "fixtures/comparable-lines.json",
     ],
     visibility = [

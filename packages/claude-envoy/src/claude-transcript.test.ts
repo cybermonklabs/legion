@@ -21,6 +21,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import resumeFixture from "../../contracts/fixtures/claude-resume-leaf.json"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
@@ -827,6 +828,76 @@ function foldAfterAnswer() {
     })
   }
 }
+
+/** The uuids of the rows a read of the transcript of `rows` draws, in the order of the
+ *  conversation Claude Code resumes: each line takes the session's id, and a user or assistant row
+ *  a message of its own uuid, which the reader needs to draw it. */
+async function resumedRows(rows: readonly Record<string, unknown>[]): Promise<string[]> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const lines = rows.map((row) => {
+    const words = [text(String(row["uuid"]))]
+    const message =
+      row["type"] === "user"
+        ? { content: words, role: "user" }
+        : row["type"] === "assistant"
+          ? { content: words, model: MODEL, role: "assistant", type: "message" }
+          : undefined
+    return { ...row, sessionId: SESSION, ...(message !== undefined && { message }) }
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), linesOf(lines))
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+  const read = await createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  }).read()
+  return [...(read?.messages ?? [])].flatMap((message) =>
+    message.role === "assistant"
+      ? message.group.rows.map(({ row }) => row.uuid)
+      : [message.row.uuid],
+  )
+}
+
+// The daemon's Claude Code bridge copies the leaf rule, the chain walk and the step past a missing
+// parent into Go (claudeResume in packages/daemon/internal/claudebridge/repair.go), and its
+// TestClaudeResumeReadsTheContractsFixture reads the same transcripts: a change to either copy's
+// rules that the other does not follow is red on the side that did not move. The view draws the
+// chain's user and assistant rows, and nothing for a gap row, so what it draws ends at the leaf.
+for (const { chain, leaf, name, rows } of resumeFixture.cases) {
+  test(`the view draws the conversation Claude Code resumes from contracts' fixtures/claude-resume-leaf.json: ${name}`, async () => {
+    const types = new Map(rows.map((row) => [row.uuid, row.type]))
+    const drawn = chain.filter((uuid) => ["user", "assistant"].includes(types.get(uuid) ?? ""))
+    expect(drawn.at(-1)).toBe(leaf)
+    expect(await resumedRows(rows)).toEqual(drawn)
+  })
+}
+
+// This module keeps its step past a missing parent (MISSING_PARENT_WINDOW_MS) to itself, so the
+// fixture's step_ms is held to what the view draws: a row whose parent the transcript lacks goes on
+// from a row step_ms before it, and from none a millisecond further.
+test("a row whose parent the transcript lacks goes on from a row at most contracts' fixtures/claude-resume-leaf.json's step_ms before it", async () => {
+  for (const [after, drawn] of [
+    [resumeFixture.step_ms, ["question", "later-send"]],
+    [resumeFixture.step_ms + 1, ["later-send"]],
+  ] as const) {
+    const rows = [
+      { parentUuid: null, timestamp: new Date(AT).toISOString(), type: "user", uuid: "question" },
+      {
+        parentUuid: "closing-row",
+        timestamp: new Date(AT + after).toISOString(),
+        type: "user",
+        uuid: "later-send",
+      },
+    ]
+    expect(await resumedRows(rows)).toEqual([...drawn])
+  }
+})
 
 // The rows the bridge wrote back stand at their own times, and move no row after them: the next
 // row that takes none of its own stands just after the later Send, as it would with no repair.

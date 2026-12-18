@@ -95,6 +95,7 @@ go_test(
         "recovery_test.go",
         "repair_test.go",
         "repairplan_test.go",
+        "resume_fixture_test.go",
         "retired_outcome_test.go",
         "savegate_test.go",
         "seekrow_test.go",
@@ -111,6 +112,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
+        "//packages/contracts:fixtures/claude-resume-leaf.json",  # keep
         "//packages/contracts:fixtures/comparable-lines.json",  # keep
         "//packages/contracts:fixtures/handled-send-replies.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep

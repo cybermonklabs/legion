@@ -1,0 +1,1203 @@
+{
+  "description": "The row Claude Code 2.1.310 and 2.1.311 resume a session from, and the rows the conversation they resume holds, for transcripts of the shape a lost-row repair leaves (their loaders, GMt in 2.1.310 and RAt in 2.1.311). claude-envoy's live view copies their rules by hand to draw the resumed conversation (resumedLeaf, chainTo, rowBeforeMissingParent and MISSING_PARENT_WINDOW_MS in packages/claude-envoy/src/claude-transcript.ts), and the daemon's Claude Code bridge copies them into Go to choose the gap and last-prompt rows its repair writes (claudeResume's leaf, walk, stepBack and claudeResumeStep in packages/daemon/internal/claudebridge/repair.go). A test on each side reads this file, claude-envoy's src/claude-transcript.test.ts and TestClaudeResumeReadsTheContractsFixture in the bridge, so a change to one copy's rules that the other does not follow is red on the side that did not move. step_ms is how far before a row whose parent the transcript lacks, or the walk took already, Claude Code looks for the row its chain goes on from. Each case's rows are the lines of the transcript, less the fields neither copy's rules read, such as the session and the message bodies, which a test adds where its reader needs them. leaf is the row Claude Code resumes from; chain is the rows its walk holds, from the first to the leaf, a gap row it walks through among them, which the resumed request leaves out. measured_on names the releases whose resumed request held the chain's user and assistant rows, in order: the transcripts are those of the bridge's TestTheResumeRuleHoldsTheConversationClaudeCodeResumed and of TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks, which CI's coverage run reads against each listed release.",
+  "step_ms": 5000,
+  "cases": [
+    {
+      "name": "the later Send at the repaired answer's time, named by a last-prompt row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "the later Send 4.8 s after the repaired answer, named by a last-prompt row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "the later Send 5 s after the repaired answer, named by a last-prompt row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:10.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "the later Send 5.001 s after the repaired answer, named by a last-prompt row: the later Send alone",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:10.101Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["later-send"]
+    },
+    {
+      "name": "the later Send 30 s after the repaired answer, named by a last-prompt row, with no gap row: the later Send alone",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["later-send"]
+    },
+    {
+      "name": "the repaired turn a millisecond after the later Send: no row before it to go on from",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:09.901Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:09.902Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["later-send"]
+    },
+    {
+      "name": "of two rows of one time before the later Send, the earlier in the file",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "assistant",
+          "uuid": "tie",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "tie", "later-send"]
+    },
+    {
+      "name": "of two rows of one time before the later Send, not the later in the file",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "tie",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "a side chain's row closer before the later Send is not taken",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "side",
+          "parentUuid": "answer",
+          "isSidechain": true,
+          "timestamp": "2026-01-01T00:00:09.899Z"
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "a row with no time is not taken",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "later-send"]
+    },
+    {
+      "name": "a row whose time does not parse is not taken",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "not-a-time",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "later-send"]
+    },
+    {
+      "name": "a row whose parent the walk took already goes on from the closest row before it",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "later-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "the later Send 30 s after the repaired answer, named by a last-prompt row, behind an informational gap row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "system",
+          "subtype": "informational",
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "gap", "later-send"]
+    },
+    {
+      "name": "the later Send 30 s after the repaired answer, named by a last-prompt row, behind a stop-hook summary gap row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "system",
+          "subtype": "stop_hook_summary",
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "gap", "later-send"]
+    },
+    {
+      "name": "the later Send 30 s after the repaired answer, named by a last-prompt row, behind an attachment gap row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "attachment",
+          "attachment": { "type": "legion_gap" },
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "gap", "later-send"]
+    },
+    {
+      "name": "the later Send 30 s after the repaired answer, named by a last-prompt row, behind a gap row of a type that is no message: the later Send alone",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "later-send" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "legion-gap",
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        }
+      ],
+      "leaf": "later-send",
+      "chain": ["later-send"]
+    },
+    {
+      "name": "no last-prompt row: from the file's last row, without the later Send",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "no last-prompt row and newer rows that descend from the file's last row: from the newest of them",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a last-prompt row naming a row the file's last row descends from: from the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a stale last-prompt row and no later Send: from the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a stale explicit last-prompt row and no later Send: the rows after it end its hold",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer", "explicit": true },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a stale last-prompt row and the later Send 4.8 s after the repaired answer: from the file's last row, without the later Send",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a stale last-prompt row and the later Send 30 s after behind a gap row the file ends with: from the turn the gap row rests on",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "system",
+          "subtype": "informational",
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "an explicit last-prompt row that ends the file: from its row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "answer", "explicit": true }
+      ],
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "Legion's last-prompt row naming the later Send after a stale one: from the later Send",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "later-send", "legion": { "repair": "leaf" } }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "a stale explicit last-prompt row and Legion's naming the repaired answer: from the repaired answer",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer", "explicit": true },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "repaired-answer", "legion": { "repair": "leaf" } }
+      ],
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a stale last-prompt row, the later Send 4.8 s after the repaired answer and Legion's last-prompt row naming it: from the later Send",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "later-send", "legion": { "repair": "leaf" } }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "a stale last-prompt row, the later Send 30 s after behind a gap row and Legion's last-prompt row naming it: from the later Send, through the gap row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "closing-row",
+          "timestamp": "2026-01-01T00:00:35.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "system",
+          "subtype": "informational",
+          "uuid": "gap",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:35.099Z",
+          "legion": { "repair": "gap_row", "missing": "closing-row" }
+        },
+        { "type": "last-prompt", "leafUuid": "later-send", "legion": { "repair": "leaf" } }
+      ],
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "gap", "later-send"]
+    }
+  ]
+}
