@@ -36,7 +36,8 @@ It carries:
   On any other machine the launch fails before npm runs, with `legion claude-code: uname -m answered <machine>, and Claude Code is installed only on x86_64 and aarch64`.
   A fetch that fails or does not verify prints a `legion claude-code: …` line and fails that launch loudly, before anything execs, and the daemon charges it as a launch failure;
   there is no Claude Code in the image to fall back to.
-  And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
+
+- `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
   Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
   Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`; a role the deployment defines loads the plugins of the row of Legion's role of its type (`planning`: the planner's, `implementation`: the implementer's, `testing`: the tester's, `review`: the reviewer's), and a role of another type loads the implementer's Legion plugin alone.
   Those plugins include the helpers the skills run, with their executable paths intact.
