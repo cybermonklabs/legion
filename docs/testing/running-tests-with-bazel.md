@@ -8,7 +8,7 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
+bazel/test-inventory.sh                                            # check that a Bazel test target runs every tracked test file
 ```
 
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.

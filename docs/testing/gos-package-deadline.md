@@ -93,7 +93,7 @@ The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, ea
 
 Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
-`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
+`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that a test target runs every test file.
 `.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.

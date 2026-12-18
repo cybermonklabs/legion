@@ -5,9 +5,10 @@
 # bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
 # bazel/bazel_patterns.py. The stand-in Bazel answers the one query the script asks
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
-# attributes the script asks for, and two rules of its own: a test that holds the case's held
-# labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins,
+# attributes the script asks for, and two rules of its own: a harness test that runs the case's held
+# files, each named in its args as harness_test names its harness, and each Bun test target of the
+# case, whose direct inputs are the lock inputs but those its `missing` file names for it. It keeps
+# each call in the case's `calls`. The pins,
 # the ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
@@ -41,6 +42,18 @@
 #   data of no sh_test    a test file in the data of a test that is no sh_test fails;
 #   file in a filegroup   a test file only a filegroup holds, in the data of an sh_test, fails,
 #                         naming it;
+#   harness in a Bun      a shell harness that only a Bun test run holds in its data, as the lanes
+#     lane's data         of packages/dispatch hold every file of the package, fails, naming it;
+#   the harness as a      the same harness passes as each test that runs it names it: a test's
+#     test's entry        src, harness_test's argument, deadline.sh's argument after the runner,
+#                         deadline.sh's $(rootpath) of it, and a service_test's argument;
+#   harness pointed at    a harness test that runs another harness, with the first in its data and
+#     another file        in a Bun lane's, fails, naming the first alone;
+#   Bun file and its      a Bun test file in the data of a Bun test run passes under the run's
+#     run's directory     directory, the root's too, and fails outside it, or in the data of a Bun
+#                         step that runs no bun test;
+#   Python module         a unittest module that python-unittest.sh's arguments name passes, with a
+#                         deadline too; a module beside it in the target's data alone fails;
 #   Bun file beside one   a Bun test file in no target, beside one a Bun target holds, fails,
 #                         naming every test that directly reads the neighboring file;
 #   Go file in an inner   a Go test file only a wrapper's inner go_test holds passes; the same file
@@ -172,6 +185,7 @@ WRAPPER[tags]=$(set_attr tags '"stringListValue":["deadline:900","external","no-
 WRAPPER[target_compatible_with]=${INNER[target_compatible_with]}
 WRAPPER[env]=${INNER[env]}
 WRAPPER[env_inherit]=${INNER[env_inherit]}
+# shellcheck disable=SC2016 # Bazel's $(rootpath), written as the macro writes it
 WRAPPER[args]=$(set_attr args '"stringListValue":["900","$(rootpath :x_test_inner)","-test.run","^TestA$$"]')
 WRAPPER[data]=$(set_attr data '"stringListValue":["//pkg:x_test_inner","//pkg:all_files","//:bazel_pins"]')
 WRAPPER[size]=${INNER[size]}
@@ -209,10 +223,11 @@ inner() {
 
 # run <name> [<tree>]: runs the script in the scratch checkout (<tree>, else the shared one) with
 # the case's stand-in answer, written to $work/<name>/answer.jsonl from the case's files there:
-# rules.jsonl; held, the labels a test holds in its data (pkg/a.test.sh's unless the case writes
-# it); and bun, the Bun test targets (//pkg:a_bun_test unless the case writes it), each holding
-# every lock input but those the `<label> <target>` lines of missing name for it. Its output is in
-# $work/<name>.out and its status in $work/<name>.status.
+# rules.jsonl; held, the files a harness test runs, each named in its args by its path and held in
+# its data (pkg/a.test.sh's unless the case writes it); and bun, the Bun test targets
+# (//pkg:a_bun_test unless the case writes it), each holding every lock input but those the
+# `<label> <target>` lines of missing name for it. Its output is in $work/<name>.out and its status
+# in $work/<name>.status.
 run() {
   local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target
   [ -e "$dir/held" ] || echo '//pkg:a.test.sh' > "$dir/held"
@@ -220,7 +235,10 @@ run() {
   touch "$dir/missing"
   {
     cat "$dir/rules.jsonl"
-    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
+    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test \
+      "$(set_attr srcs '"stringListValue":["//bazel/sh:harness.sh"]')" \
+      "$(set_attr args "\"stringListValue\":$(sed 's|^//:||; s|^//||; s|:|/|' "$dir/held" | json_list)")" \
+      "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
     while read -r target; do
       graph_rule "$target" sh_test \
         "$(printf '%s\n' "${LOCK_INPUTS[@]}" | while read -r label; do grep -qxF "$label $target" "$dir/missing" || echo "$label"; done | json_list)" \
@@ -239,7 +257,7 @@ pair > "$(case_dir good)/rules.jsonl"
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
 check "it counts the inner test" "$(contains "$(cat "$work/good.out")" "each of the 1 inner tests of wrappers")"
-check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "every test file git tracks is in a Bazel test target (1 files")"
+check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "every test file git tracks is run by a Bazel test target (1 files")"
 check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun test target that installs holds the lock inputs")"
 check "it calls Bazel once" "$(is "$(wc -l < "$work/good/calls")" 1)"
 check "for one query of every rule of the main repository, with their inputs, each select() flattened and the attributes it reads" \
@@ -443,6 +461,7 @@ check "it fails" "$(is "$(cat "$work/inner_held.status")" 1)"
 check "an inner's data does not count" "$(contains "$(cat "$work/inner_held.out")" "::error:://pkg:x_test_inner is tagged ci-inner, and no test that is not ci-inner holds it in its data")"
 
 # For each attribute: the wrapper's value without the inner's, and the value the error names.
+# shellcheck disable=SC2016 # Bazel's $(rootpath), written as the macro writes it
 declare -A LEFT=(
   [tags]="$(set_attr tags '"stringListValue":["deadline:900","external","x86_64"]')|no-sandbox"
   [target_compatible_with]="|@platforms//os:linux"
@@ -485,7 +504,7 @@ pair > "$(case_dir file)/rules.jsonl"
 : > "$work/file/held"
 run file
 check "it fails" "$(is "$(cat "$work/file.status")" 1)"
-check "it names the test file" "$(contains "$(cat "$work/file.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
+check "it names the test file" "$(contains "$(cat "$work/file.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is run by no Bazel test target")"
 check "the wrappers' check still runs and passes" "$(contains "$(cat "$work/file.out")" "each of the 1 inner tests of wrappers")"
 check "the graph checks still run and pass" "$(contains "$(cat "$work/file.out")" "every Bun test target that installs holds the lock inputs")"
 
@@ -494,7 +513,7 @@ echo "data of no sh_test"
 : > "$work/py_data/held"
 run py_data
 check "it fails" "$(is "$(cat "$work/py_data.status")" 1)"
-check "it names the test file" "$(contains "$(cat "$work/py_data.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
+check "it names the test file" "$(contains "$(cat "$work/py_data.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is run by no Bazel test target")"
 
 echo "file in a filegroup"
 # The harness reaches an sh_test only through a filegroup in its data: an input of the test, not a
@@ -507,8 +526,142 @@ echo "file in a filegroup"
 : > "$work/filegroup_data/held"
 run filegroup_data
 check "it fails" "$(is "$(cat "$work/filegroup_data.status")" 1)"
-check "it names the test file" "$(contains "$(cat "$work/filegroup_data.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
+check "it names the test file" "$(contains "$(cat "$work/filegroup_data.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is run by no Bazel test target")"
 check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/filegroup_data.out")" 1)"
+
+# bun_lane <label> <directory> <option> <data label>...: the sh_test of a Bun target with no install
+# (bazel/bun/defs.bzl): the runner, whose args are the pinned Bun, - for no install, the directory
+# Bun runs in, <option> (--junit, which bun_test passes and bun_script_test does not; - for none)
+# and the command after --, and the data it holds.
+# shellcheck disable=SC2016 # Bazel's $(rlocationpath), written as the macro writes it
+bun_lane() {
+  local name=$1 directory=$2 option=$3 words
+  shift 3
+  words=('$(rlocationpath @bun//:bun)' - "$directory")
+  [ "$option" = - ] || words+=("$option")
+  words+=(-- bun run test)
+  rule "$name" sh_test \
+    "$(set_attr srcs '"stringListValue":["//bazel/bun:runner.sh"]')" \
+    "$(set_attr args "\"stringListValue\":$(printf '%s\n' "${words[@]}" | json_list)")" \
+    "$(set_attr data "\"stringListValue\":$(printf '%s\n' "$@" | json_list)")" \
+    "$(set_attr tags '"stringListValue":["bun-runner","bun-no-install"]')"
+}
+HARNESS_SRCS=$(set_attr srcs '"stringListValue":["//bazel/sh:harness.sh"]')
+DEADLINE_SRCS=$(set_attr srcs '"stringListValue":["//bazel/sh:deadline.sh"]')
+HARNESS_DATA=$(set_attr data '"stringListValue":["//pkg:a.test.sh","//bazel/sh:harness.sh"]')
+
+echo "harness in a Bun lane's data"
+# As the lanes of packages/dispatch hold every file of the package: bun test runs no shell harness,
+# so a harness that only a Bun test run holds runs nowhere.
+{ pair; bun_lane //pkg:lane_test pkg --junit //pkg:a.test.sh; } > "$(case_dir bun_lane_harness)/rules.jsonl"
+: > "$work/bun_lane_harness/held"
+run bun_lane_harness
+check "it fails" "$(is "$(cat "$work/bun_lane_harness.status")" 1)"
+check "it names the harness and the target it joins" \
+  "$(contains "$(cat "$work/bun_lane_harness.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is run by no Bazel test target: add a harness_test named a_test for it to pkg/BUILD.bazel (//pkg:a_test)")"
+check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/bun_lane_harness.out")" 1)"
+
+echo "the harness as a test's entry"
+# entry <form>: the test that runs pkg/a.test.sh, which it names as the macro of <form> does: as its
+# src (deadline_test with no deadline), as harness_test's argument, as the argument after the
+# runner deadline.sh runs (harness_test with a deadline), as deadline.sh's $(rootpath) of it
+# (deadline_test of the harness with a deadline), and as a service_test's argument (harness_test
+# with services), whose inner runs the runner.
+# shellcheck disable=SC2016 # Bazel's $(rootpath), written as the macros write it
+entry() {
+  case $1 in
+    src) rule //pkg:a_test sh_test "$(set_attr srcs '"stringListValue":["//pkg:a.test.sh"]')" ;;
+    argument) rule //pkg:a_test sh_test "$HARNESS_SRCS" "$(set_attr args '"stringListValue":["pkg/a.test.sh"]')" "$HARNESS_DATA" ;;
+    deadline)
+      rule //pkg:a_test sh_test "$DEADLINE_SRCS" "$HARNESS_DATA" \
+        "$(set_attr args '"stringListValue":["900","$(rootpath //bazel/sh:harness.sh)","pkg/a.test.sh"]')" ;;
+    rootpath)
+      rule //pkg:a_test sh_test "$DEADLINE_SRCS" "$HARNESS_DATA" \
+        "$(set_attr args '"stringListValue":["900","$(rootpath a.test.sh)"]')" ;;
+    service)
+      rule //pkg:a_test service_test "$HARNESS_DATA" \
+        "$(set_attr test '"stringValue":"//pkg:a_test_inner"')" \
+        "$(set_attr args '"stringListValue":["pkg/a.test.sh"]')"
+      rule //pkg:a_test_inner sh_test "$HARNESS_SRCS" "$HARNESS_DATA" \
+        "$(set_attr tags '"stringListValue":["manual","ci-service-inner"]')" ;;
+  esac
+}
+for form in src argument deadline rootpath service; do
+  { pair; bun_lane //pkg:lane_test pkg --junit //pkg:a.test.sh; entry "$form"; } > "$(case_dir "entry_$form")/rules.jsonl"
+  : > "$work/entry_$form/held"
+  run "entry_$form"
+  check "as the $form, it passes" "$(is "$(cat "$work/entry_$form.status")" 0)"
+done
+
+echo "harness pointed at another file"
+# The gap's control: a harness test that runs pkg/b.test.sh, with pkg/a.test.sh in its data and in
+# a Bun lane's, leaves pkg/a.test.sh run by no test.
+make_tree "$work/tree-other"
+printf '#!/usr/bin/env bash\n' > "$work/tree-other/pkg/b.test.sh"
+git -C "$work/tree-other" add -A
+{
+  pair
+  bun_lane //pkg:lane_test pkg --junit //pkg:a.test.sh //pkg:b.test.sh
+  rule //pkg:b_test sh_test "$HARNESS_SRCS" \
+    "$(set_attr args '"stringListValue":["pkg/b.test.sh"]')" \
+    "$(set_attr data '"stringListValue":["//pkg:a.test.sh","//pkg:b.test.sh","//bazel/sh:harness.sh"]')"
+} > "$(case_dir pointed_elsewhere)/rules.jsonl"
+: > "$work/pointed_elsewhere/held"
+run pointed_elsewhere "$work/tree-other"
+check "it fails" "$(is "$(cat "$work/pointed_elsewhere.status")" 1)"
+check "it names the harness no test runs" \
+  "$(contains "$(cat "$work/pointed_elsewhere.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is run by no Bazel test target")"
+check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/pointed_elsewhere.out")" 1)"
+
+echo "Bun file and its run's directory"
+# bun test runs each test file below the directory it runs in that its copy holds: pkg/a.test.ts in
+# a run from pkg, not other/c.test.ts beside it in the same data.
+make_tree "$work/tree-lane"
+mkdir -p "$work/tree-lane/other"
+: > "$work/tree-lane/pkg/a.test.ts"
+: > "$work/tree-lane/other/c.test.ts"
+git -C "$work/tree-lane" add -A
+{ pair; bun_lane //pkg:lane_test pkg --junit //pkg:a.test.ts //other:c.test.ts; } > "$(case_dir bun_lane_files)/rules.jsonl"
+run bun_lane_files "$work/tree-lane"
+check "it fails" "$(is "$(cat "$work/bun_lane_files.status")" 1)"
+check "it names the Bun test file outside the run's directory" \
+  "$(contains "$(cat "$work/bun_lane_files.out")" "::error file=other/c.test.ts::other/c.test.ts is run by no Bazel test target")"
+check "it names nothing else: the one below the directory runs" "$(is "$(grep -c '^::error file=' "$work/bun_lane_files.out")" 1)"
+{ pair; bun_lane //:lane_test . --junit //pkg:a.test.ts //other:c.test.ts; } > "$(case_dir bun_root_files)/rules.jsonl"
+run bun_root_files "$work/tree-lane"
+check "a run from the root runs both" "$(is "$(cat "$work/bun_root_files.status")" 0)"
+{ pair; bun_lane //:lane_test . - //pkg:a.test.ts //other:c.test.ts; } > "$(case_dir bun_step_files)/rules.jsonl"
+run bun_step_files "$work/tree-lane"
+check "a Bun step that runs no bun test runs neither" "$(is "$(cat "$work/bun_step_files.status")" 1)"
+check "it names both" "$(is "$(grep -cE '^::error file=(pkg/a|other/c)\.test\.ts::' "$work/bun_step_files.out")" 2)"
+
+echo "Python module"
+# python-unittest.sh runs the modules its arguments name in the directory before them: py/x_test.py,
+# not py/y_test.py beside it in the data.
+make_tree "$work/tree-py"
+mkdir -p "$work/tree-py/py"
+: > "$work/tree-py/py/x_test.py"
+: > "$work/tree-py/py/y_test.py"
+git -C "$work/tree-py" add -A
+PY_DATA=$(set_attr data '"stringListValue":["//py:x_test.py","//py:y_test.py"]')
+{
+  pair
+  rule //py:unittest_test sh_test "$(set_attr srcs '"stringListValue":["//bazel/sh:python-unittest.sh"]')" "$PY_DATA" \
+    "$(set_attr args '"stringListValue":["py","x_test"]')"
+} > "$(case_dir python)/rules.jsonl"
+run python "$work/tree-py"
+check "it fails" "$(is "$(cat "$work/python.status")" 1)"
+check "it names the module no argument names" \
+  "$(contains "$(cat "$work/python.out")" "::error file=py/y_test.py::py/y_test.py is run by no Bazel test target")"
+check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/python.out")" 1)"
+# shellcheck disable=SC2016 # Bazel's $(rootpath), written as the macro writes it
+{
+  pair
+  rule //py:unittest_test sh_test "$DEADLINE_SRCS" "$PY_DATA" \
+    "$(set_attr args '"stringListValue":["900","$(rootpath //bazel/sh:python-unittest.sh)","py","x_test","y_test"]')"
+} > "$(case_dir python_deadline)/rules.jsonl"
+run python_deadline "$work/tree-py"
+check "with a deadline, both modules named pass" "$(is "$(cat "$work/python_deadline.status")" 0)"
 
 echo "Bun file beside one"
 make_tree "$work/tree-bun"
@@ -520,7 +673,7 @@ printf '%s\n' //pkg:a.test.sh //pkg:a.test.ts > "$work/bun_beside/held"
 run bun_beside "$work/tree-bun"
 check "it fails" "$(is "$(cat "$work/bun_beside.status")" 1)"
 check "it names the file and the target that holds the one beside it" \
-  "$(contains "$(cat "$work/bun_beside.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is in no Bazel test target: add it to //pkg:held_test, the test targets that hold pkg/a.test.ts, or name it")"
+  "$(contains "$(cat "$work/bun_beside.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is run by no Bazel test target: add it to //pkg:held_test, the test targets that hold pkg/a.test.ts, or name it")"
 check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/bun_beside.out")" 1)"
 
 echo "Bun file beside one read through another test attribute"
@@ -531,7 +684,7 @@ echo "Bun file beside one read through another test attribute"
 printf '%s\n' //pkg:a.test.sh //pkg:a.test.ts > "$work/bun_beside_readers/held"
 run bun_beside_readers "$work/tree-bun"
 check "the repair names every direct test reader, as tests(rdeps(..., 1)) did" \
-  "$(contains "$(cat "$work/bun_beside_readers.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is in no Bazel test target: add it to //pkg:also_reads_test //pkg:held_test, the test targets that hold pkg/a.test.ts, or name it")"
+  "$(contains "$(cat "$work/bun_beside_readers.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is run by no Bazel test target: add it to //pkg:also_reads_test //pkg:held_test, the test targets that hold pkg/a.test.ts, or name it")"
 
 echo "Go file in an inner"
 # A Go test file that only the inner of a wrapper holds: Gazelle's go_test is the inner (tagged
@@ -544,7 +697,7 @@ inner_srcs=$(set_attr srcs '"stringListValue":["//pkg:x_test.go"]')
 run go_inner "$work/tree-go"
 check "it passes" "$(is "$(cat "$work/go_inner.status")" 0)"
 check "it counts the Go file beside the harness" \
-  "$(contains "$(cat "$work/go_inner.out")" "every test file git tracks is in a Bazel test target (2 files")"
+  "$(contains "$(cat "$work/go_inner.out")" "every test file git tracks is run by a Bazel test target (2 files")"
 { wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}"; } > "$(case_dir go_none)/rules.jsonl"
 run go_none "$work/tree-go"
 check "the same file in the srcs of no go_test fails" "$(is "$(cat "$work/go_none.status")" 1)"
@@ -576,7 +729,7 @@ pair > "$(case_dir excluded)/rules.jsonl"
 run excluded "$work/tree-excluded"
 check "it passes" "$(is "$(cat "$work/excluded.status")" 0)"
 check "it counts both as excluded and checks the harness alone" \
-  "$(contains "$(cat "$work/excluded.out")" "every test file git tracks is in a Bazel test target (1 files; 2 excluded with a reason)")"
+  "$(contains "$(cat "$work/excluded.out")" "every test file git tracks is run by a Bazel test target (1 files; 2 excluded with a reason)")"
 mkdir -p "$work/tree-excluded/scripts/nats-census-copy"
 printf 'package copy\n' > "$work/tree-excluded/scripts/nats-census-copy/a_test.go"
 git -C "$work/tree-excluded" add -A
@@ -593,7 +746,7 @@ touch "$work/query/query-fails"
 run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it says the query failed, with Bazel's error" \
-  "$(contains "$(cat "$work/query.out")" "^::error::bazel query //... failed, so this check cannot say which test files a target holds, how the wrappers hold their inner tests")"
+  "$(contains "$(cat "$work/query.out")" "^::error::bazel query //... failed, so this check cannot say which test files a target runs, how the wrappers hold their inner tests")"
 check "Bazel's error is shown" "$(contains "$(cat "$work/query.out")" "no such package 'broken'")"
 
 echo "query fails after its answer"
@@ -603,10 +756,10 @@ touch "$work/query_late/query-fails-after-answer"
 run query_late
 check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
 check "it says the query failed, with Bazel's error" \
-  "$(contains "$(cat "$work/query_late.out")" "^::error::bazel query //... failed, so this check cannot say which test files a target holds")"
+  "$(contains "$(cat "$work/query_late.out")" "^::error::bazel query //... failed, so this check cannot say which test files a target runs")"
 check "Bazel's error is shown" "$(contains "$(cat "$work/query_late.out")" "no such package 'late'")"
 check "it prints no check's summary" \
-  "$(is "$(grep -cE 'every test file git tracks is in a Bazel test target|each of the [0-9]+ inner tests|every Bun test target that installs' "$work/query_late.out" || true)" 0)"
+  "$(is "$(grep -cE 'every test file git tracks is run by a Bazel test target|each of the [0-9]+ inner tests|every Bun test target that installs' "$work/query_late.out" || true)" 0)"
 
 for input in "${LOCK_INPUTS[@]}"; do
   echo "lock input missing: $input"

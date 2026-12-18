@@ -11,17 +11,29 @@
 #   public test is an sh_test; the inner is tagged manual, which keeps a target out of a build's
 #   or a test's wildcard but not out of a query's, so the query of every go_test reads it.
 # - a Bun test file (*.test.ts, *.test.tsx), a shell harness (*.test.sh) or a Python test
-#   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
-#   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
-#   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
-#   in data (a harness of another package in srcs; with a deadline, bazel/sh/deadline.sh is the
-#   src, and the runner and the harness are both in data).
+#   (*_test.py, test_*.py). It counts when a test target runs it, which the target says in one of
+#   these ways:
+#   - the file is in the srcs of the test: its program (deadline_test with no deadline);
+#   - a word of the test's args names a file in its data, by the file's path from the root or as
+#     $(rootpath), $(rlocationpath), $(location) or $(execpath) of its label: harness_test and
+#     tool_harness_test pass their runner the harness's path (bazel/sh/defs.bzl,
+#     bazel/tools/defs.bzl), deadline_test with a deadline passes deadline.sh the $(rootpath) of
+#     the program it runs and then that program's args, and a service_test passes the runner of its
+#     inner test its own args;
+#   - a Python test is the module <directory>/<module>.py of its data that the args of
+#     //bazel/sh:python-unittest.sh name, its directory and then its modules;
+#   - a Bun test file is in the data of a Bun test run, below the directory the run starts in: a
+#     test whose args give //bazel/bun:runner.sh the pinned Bun, its manifest, that directory and
+#     the option --junit, which bazel/bun/defs.bzl's bun_test passes and its bun_script_test does
+#     not; bun test runs each test file below its directory that its copy holds.
+#   Any other file a test holds in its data does not count, since the test reads it but runs no
+#   test in it: the lanes of packages/dispatch hold every file of the package, a shell harness among
+#   them, which bun test never runs. Nor does a file a filegroup holds.
 #
 # One bazel query reads every rule of the main repository, a manual test too, with the attributes
 # all the checks below read (READ_GRAPH says which), and the checks read its answer: no check asks
 # Bazel about a single test, and none asks for the tests' dependencies, whose external repositories
-# Bazel would fetch and load first. A file a filegroup holds does not count: such a file is an
-# input of the target, not a test it runs.
+# Bazel would fetch and load first.
 #
 # It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
 # tagged ci-inner is the work of a public wrapper, which alone is selected and run. Internal
@@ -86,17 +98,22 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 bazel=${BAZEL:-bazel}
 
-# One entry a line: a pattern, a space, and the reason no target holds the files it matches.
-# The pattern is a bash pattern over the path from the repository root, and its * matches across
-# directories. Each entry says why: an entry is a test file that stops running, which only a
-# reason a reviewer can read justifies.
+# One entry a line: a pattern, a space, and the reason no target runs the files it matches, as the
+# header says a target names a file it runs. The pattern is a bash pattern over the path from the
+# repository root, and its * matches across directories. Each entry says why: an entry is a test
+# file that runs nowhere, or that another test file runs where the graph cannot show it, which only
+# a reason a reviewer can read justifies.
 EXCLUDED='
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
 docs/research/internet-of-cognition/evidence/*_test.go a research evidence file in no Go module, which no job runs
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
+bazel/testdata/coverage-list-native/* the fixture tree that coverage-list.test.sh copies into its scratch checkout for its native case, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+.github/scripts/dispatch-browser-reading-leg-exits.test.sh //.github/scripts:dispatch_browser_reading_rows_test runs it: the harness of that target, dispatch-browser-reading-rows.test.sh, ends by running it with bash from the data of the target
+.github/scripts/dispatch-browser-shard-suite.test.sh //.github/scripts:dispatch_browser_shard_record_test runs it: the harness of that target, dispatch-browser-shard-record.test.sh, ends by running it with bash from the data of the target
+packages/daemon/docker/omp-plugins/codegraph-text.test.ts //packages/daemon:codegraph_text_test runs it: the command of that target, docker/omp-plugins/codegraph-text-test.sh, runs bun test on it from the data of the target
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
@@ -104,6 +121,7 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
+packages/contracts/glob_graph_test.py no job runs it today: a check of the contracts BUILD globs that loads the real BUILD.bazel in a Bazel workspace of its own, which a developer runs by hand with python3 on a machine with Bazel
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
@@ -123,7 +141,7 @@ excluded() {
   return 1
 }
 
-# fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
+# fix_for PATH: what puts a test file that no target runs into one. A Go test file joins its
 # package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
 # harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
 # with - and . as _ (bazel/sh/defs.bzl); in .github/scripts, in the family file of
@@ -199,7 +217,7 @@ WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 # of a build's or a test's wildcard but not out of a query's, with the attributes
 # RuleGraph.ATTRIBUTES names, WRAPPER_ATTRS among them. It writes, into <scratch>:
 # - go-held: the path of each file in the srcs of a go_test;
-# - holders: "<path>\t<test>" for each file in the srcs of a test, or in the data of an sh_test;
+# - holders: "<path>\t<test>" for each file a test runs, as the header says a test names it;
 # - readers: "<path>\t<test>" for each inventoried file and every test that directly depends on it;
 # - wrappers.jsonl: the lines of the rules the check of the wrappers reads, each as Bazel printed
 #   it: the inners, each test tagged ci-inner, each test tagged manual that a test holds in its
@@ -213,6 +231,7 @@ read -r -d '' READ_GRAPH <<'PY' || true
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -225,26 +244,89 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
+# The pinned Bun, the first of the runner's args (bazel/bun/defs.bzl), and the test files bun test
+# runs.
+BUN = "@bun//:bun"
+BUN_TEST_FILE = re.compile(r"\.test\.tsx?$")
+PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
+# A label in a test's args, which Bazel expands to its file's path before it splits the args.
+EXPANSION = re.compile(r"\$\((?:rootpath|rlocationpath|location|execpath)s? ([^)\s]+)\)")
 F1 = Path("bazel/testdata/f1")
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
 except QueryFailed as error:
-    print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
+    print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target runs, "
           "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
 
+
+def label_in(package, text):
+    """The label text names, written in package's BUILD file: //<package>:<name>, or another
+    repository's label as written."""
+    if text.startswith(("@//", "@@//")):
+        text = text.lstrip("@")
+    if text.startswith("@"):
+        return text
+    if text.startswith("//"):
+        target, colon, name = text[2:].partition(":")
+        return f"//{target}:{name if colon else target.rsplit('/', 1)[-1]}"
+    return f"//{package}:{text.removeprefix(':')}"
+
+
+def words(name):
+    """The words of a test's args as its program receives them: each arg split as a Bourne shell
+    splits it, as Bazel does, with each $(rootpath <label>) and its kin as $(<the label in full>)."""
+    package = name[2:].partition(":")[0]
+    split = []
+    for arg in graph.values(name, "args"):
+        arg = EXPANSION.sub(lambda match: f"$({label_in(package, match.group(1))})", arg)
+        try:
+            split.extend(shlex.split(arg))
+        except ValueError:
+            split.extend(arg.split())
+    return split
+
+
 holders, held_labels = set(), {}
+
+
+def hold(label, name):
+    path = path_of(label)
+    if path is not None:
+        holders.add((path, name))
+        held_labels[label] = path
+
+
 for name in tests:
-    kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind == "sh_test" else ()):
-        path = path_of(label)
-        if path is not None:
-            holders.add((path, name))
-            held_labels[label] = path
+    for label in graph.values(name, "srcs"):
+        hold(label, name)
 go_held = {path for path, name in holders if graph.rules[name].kind == "go_test"}
+for name in tests:
+    data = {path_of(label): label for label in graph.values(name, "data") if path_of(label) is not None}
+    argv = words(name)
+    # Each program the test runs, with the words it receives: its src with them all, and each
+    # program a word names (the one deadline.sh runs) with the words after it.
+    calls = [(label, argv) for label in graph.values(name, "srcs")]
+    for at, word in enumerate(argv):
+        if word.startswith("$(") and word.endswith(")"):
+            hold(word[2:-1], name)
+            calls.append((word[2:-1], argv[at + 1:]))
+        elif word in data:
+            hold(data[word], name)
+    for program, given in calls:
+        if program == PYTHON_UNITTEST and given:
+            for module in given[1:]:
+                path = os.path.normpath(f"{given[0]}/{module.replace('.', '/')}.py")
+                if path in data:
+                    hold(data[path], name)
+        elif program == BUN and len(given) > 1 and "--junit" in given[2:(given + ["--"]).index("--", 2)]:
+            below = "" if given[1] in ("", ".") else given[1].rstrip("/") + "/"
+            for path, label in data.items():
+                if BUN_TEST_FILE.search(path) and path.startswith(below):
+                    hold(label, name)
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
 test_names = set(tests)
@@ -360,18 +442,18 @@ while IFS= read -r path; do
   echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  echo "::error file=$path::$path is run by no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/other-missing"
 
 failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
-  echo "::error::$missing of $checked test files are in no Bazel test target" \
+  echo "::error::$missing of $checked test files are run by no Bazel test target" \
     "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
     "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
   failed=1
 else
-  echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
+  echo "every test file git tracks is run by a Bazel test target ($checked files; $excluded_count excluded with a reason)"
 fi
 
 # Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,

@@ -51,5 +51,5 @@ database-skip count over its own log after its tests pass, as its
 `-test.run` or `-test.skip`, so a database skip that `EXPECTED_SKIPS` does not name fails it.
 
 Every `packages/envoy` package lands in a test target, and `bazel/test-inventory.sh` holds every
-test file to one, so a package added later runs where its class and the partition place it with
-no hand edit.
+test file to a target that runs it, so a package added later runs where its class and the
+partition place it with no hand edit.
