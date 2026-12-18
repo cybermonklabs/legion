@@ -274,9 +274,10 @@ const watchedPages = new WeakSet<Page>();
  *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
  *  and after each action that changes which rows the list holds, such as a filter. A pointer
  *  save keeps the page, so the row walks once after it to show the list still holds every loaded
- *  row once, in its order. An action that changes no row of the list (a pick, a press of Agree)
- *  walks nothing. Each walk is a step of the row, `walk Done's loaded list`, so the row's blob
- *  report counts its walks. */
+ *  row once, in its order; so do the presses of Agree, which mark a row and keep the page, with
+ *  one walk after the last of them. A pick, which changes no row of the list, walks nothing. Each
+ *  walk is a step of the row, `walk Done's loaded list`, so the row's blob report counts its
+ *  walks. */
 async function walkDone(page: Page, expected?: number): Promise<string[]> {
   if (!watchedPages.has(page)) {
     watchedPages.add(page);
@@ -642,6 +643,14 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [{ change: null, current: true, event: proxyEvent }],
       `${at}: the approve-token answer: the route returns the mark on that answer's event_id`
     );
+    // The presses of Agree since the last load (Enter, then the a key on each answer) mark rows
+    // and keep the page: walk again, so a press that changes the list's rows, their order or the
+    // positions it announces fails here, as the walk after the pointer save does for that save.
+    const beforeAgree = walkedRows.get(page) ?? [];
+    expect(
+      await walkDone(page, beforeAgree.length),
+      `${at}: after the presses of Agree Done lists every loaded row once, in its order`
+    ).toEqual(beforeAgree);
     await changeAndKeepPlace(page, seed, seed.proxy, proxyEvent, at, {
       prepare: () => takeInHand(page, seed.proxy),
       press: () => page.keyboard.press("r"),
