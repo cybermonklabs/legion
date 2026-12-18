@@ -33,7 +33,9 @@ name: Image Publish
 #                              accepts the digest as attested by this repository's
 #                              ci-image-build.yaml on a GitHub-hosted runner, at any ref of this
 #                              repository for those two rows and at main for the tar-build row
-#                              (ci_images.BUILT_IMAGES' source_ref). Rule 10 refuses the pull
+#                              (ci_images.BUILT_IMAGES' source_ref). So a browser or
+#                              pgvector-textsearch pin's provenance names the ref and commit that
+#                              built it, which need not be on main. Rule 10 refuses the pull
 #                              request until then, and this repository has no workflow that pushes
 #                              the row for it. tar-build is built on main alone: a change that
 #                              moves its recipe keeps the row's digest, which rule 10 admits at

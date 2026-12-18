@@ -939,6 +939,25 @@ run_check package "$root"
 check "refuses a tar stage when no tar-build row exists" "$(is "$status" 1)"
 check "and says so" "$(contains "$out" "(and .github/ci-images.yaml holds no such row)")"
 
+# The same copy from a stage renamed past the rule: no stage is named tar while the tar-build
+# row exists, so the package mode refuses the Dockerfile, whatever image the renamed stage is on.
+root=$(fixture tar-stage-renamed)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+cat >> "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
+FROM $REGISTRY@$BROWSER AS tarx
+RUN echo the tar this image builds
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=tarx /out/tar /usr/bin/tar
+YAML
+run_check tree "$root"
+check "the tree mode passes the renamed stage" "$(is "$status" 0)"
+LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" \
+  run_check package "$root"
+check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$status" 1)"
+check "naming the tar-build row it must build on" \
+  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
+
 echo "case: the build's prepare step builds the tar-build image on main alone"
 # ci_images.py's build_outputs, which .github/workflows/ci-image-build.yaml's prepare job runs,
 # refuses the tar-build image on any other ref before the build, so neither a dispatch of

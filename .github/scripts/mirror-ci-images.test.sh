@@ -335,11 +335,15 @@ chmod +x "$work/pin-bin/crane"
 # neither, the identity must be a workflow of the --repo repository; --deny-self-hosted-runners
 # refuses a self-hosted record; and --source-ref must be the record's ref. A digest passes when
 # one of its records satisfies every flag given. It refuses a flag it does not know, so what
-# decides a run is what the flags pin-built passes restrict. Its refusals are gh 2.98's own words:
-# a 404 of the attestations API where --repo holds no record of the digest, and, where a record
-# fails a flag, `verifying with issuer "sigstore.dev"`, which names no field. With
-# `--format json` it prints each passing record's certificate, as gh does. Each call appends its
-# arguments, as a JSON list, to `gh-calls`.
+# decides a run is what the flags pin-built passes restrict. Its refusals are gh 2.98's own words,
+# in gh's order: a 404 of the attestations API where --repo holds no record of the digest; then
+# the signature check, whose certificate identity holds the identity flags and the runner, and
+# which refuses with `verifying with issuer "sigstore.dev"`, naming no field
+# (pkg/cmd/attestation/verify/policy.go, verification/sigstore.go); then the certificate's
+# extensions, which name a source ref that is not --source-ref (`expected SourceRepositoryRef to
+# be <ref>, got <ref>`, verification/extensions.go). With `--format json` it prints each passing
+# record's certificate, as gh does. Each call appends its arguments, as a JSON list, to
+# `gh-calls`.
 cat > "$work/pin-bin/gh" <<'PY'
 #!/usr/bin/env python3
 import json
@@ -403,7 +407,9 @@ if not records:
     )
 
 
-def passes(record):
+def signature_holds(record):
+    """gh's signature check: the identity flags and the runner, which its certificate identity
+    holds."""
     identity = record["identity"]
     # A record whose certificate holds every field the policy asks for, and which gh still
     # refuses under that policy, as it refuses a signature that does not verify.
@@ -415,16 +421,18 @@ def passes(record):
         holds = identity.startswith(f"https://github.com/{flags['--signer-workflow']}")
     else:
         holds = identity.startswith(f"https://github.com/{repository}/")
-    return (
-        holds
-        and ("--deny-self-hosted-runners" not in flags or record["runner"] == "github-hosted")
-        and ("--source-ref" not in flags or record["source_ref"] == flags["--source-ref"])
-    )
+    return holds and ("--deny-self-hosted-runners" not in flags or record["runner"] == "github-hosted")
 
 
-passing = [record for record in records if passes(record)]
-if not passing:
+signed = [record for record in records if signature_holds(record)]
+if not signed:
     fail('verifying with issuer "sigstore.dev"')
+passing = [
+    record for record in signed
+    if "--source-ref" not in flags or record["source_ref"] == flags["--source-ref"]
+]
+if not passing:
+    fail(f"expected SourceRepositoryRef to be {flags['--source-ref']}, got {signed[0]['source_ref']}")
 if "--format" in flags:
     print(json.dumps([
         {"verificationResult": {"signature": {"certificate": {
@@ -1078,7 +1086,9 @@ run_pin "$root" pin-built "$TAR_DOCKERFILE" "$TAR_NEXT"
 check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$TAR_NEXT .*exited 1")"
-check "for the ref the run was for" \
+check "for the ref the run was for, as gh names it" \
+  "$(contains "$out" "exited 1: Error: expected SourceRepositoryRef to be refs/heads/main, got refs/heads/feature\.")"
+check "and the signer its certificate names" \
   "$(contains "$out" "names signer workflow $SIGNER@refs/heads/main, source ref refs/heads/feature, runner github-hosted")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
@@ -1273,6 +1283,80 @@ check "names the write that failed" "$(contains "$out" "the write of scripts/e2e
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 check "leaves the whole checkout as it was" "$(is "$after" "$before")"
 check "and no staged file behind" "$(is "$staged" "")"
+
+# replace_fault <root>: puts in that checkout's .github/scripts, which pin-built's PYTHONPATH
+# names, a sitecustomize.py that Python loads at start: where PIN_REPLACE_FAIL_AT is N, the Nth
+# os.replace of the run fails, and where PIN_RESTORE_FAILS names a path, Path.write_bytes of that
+# path fails. Either fails with EPERM, as a replace onto an immutable target does. Nothing else of
+# the run changes, so the failure lands in the replace phase, after earlier targets moved.
+replace_fault() {
+  cat > "$1/.github/scripts/sitecustomize.py" <<'PY'
+import os
+import pathlib
+
+fail_at = int(os.environ.get("PIN_REPLACE_FAIL_AT") or 0)
+restore_fails = os.environ.get("PIN_RESTORE_FAILS", "")
+if fail_at:
+    replace = os.replace
+    calls = []
+
+    def failing_replace(source, target, *args, **kwargs):
+        calls.append(target)
+        if len(calls) == fail_at:
+            raise PermissionError(1, "Operation not permitted", os.fspath(target))
+        return replace(source, target, *args, **kwargs)
+
+    os.replace = failing_replace
+if restore_fails:
+    write_bytes = pathlib.Path.write_bytes
+
+    def failing_write_bytes(self, data):
+        if self.as_posix() == restore_fails:
+            raise PermissionError(1, "Operation not permitted", os.fspath(self))
+        return write_bytes(self, data)
+
+    pathlib.Path.write_bytes = failing_write_bytes
+PY
+}
+
+echo "case: pin-built puts back the files it replaced when a later replace fails"
+# The image list is replaced first, then the second replace fails: the image list goes back to
+# its own bytes, every staged file is removed, and the checkout is as it was.
+root=$(move_fixture pin-replace-fails "$BROWSER_DOCKERFILE")
+attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
+  github-hosted
+replace_fault "$root"
+before=$(snapshot "$root")
+export PIN_REPLACE_FAIL_AT=2
+run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
+unset PIN_REPLACE_FAIL_AT
+check_refused 1 "$root" "$before"
+check "names the replace that failed" \
+  "$(contains "$out" "the replace of ${MOVED[1]} failed: \[Errno 1\] Operation not permitted")"
+check "says the files replaced before it were put back" \
+  "$(contains "$out" 'the files replaced before it were put back\. No file was written\.')"
+
+echo "case: pin-built names each file it could not put back"
+# The same failure, and putting back the image list fails too: the run says that file holds the
+# new digest and tag rather than that nothing was written, removes every staged file, and leaves
+# every other path as it was.
+root=$(move_fixture pin-restore-fails "$BROWSER_DOCKERFILE")
+attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
+  github-hosted
+replace_fault "$root"
+before=$(snapshot "$root")
+export PIN_REPLACE_FAIL_AT=2 PIN_RESTORE_FAILS=.github/ci-images.yaml
+run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
+unset PIN_REPLACE_FAIL_AT PIN_RESTORE_FAILS
+after=$(snapshot "$root")
+check "exits 1" "$(is "$status" 1)"
+check "names the file it could not put back" \
+  "$(contains "$out" "putting back .github/ci-images.yaml (\[Errno 1\] Operation not permitted.*) failed too, so those files hold the new digest or tag")"
+check "and does not say that no file was written" "$(is "$(contains "$out" 'No file was written')" false)"
+check "leaves that file as the move writes it" \
+  "$(cmp -s "$root/.github/ci-images.yaml" "${root%/repo}/expected/.github/ci-images.yaml" && echo true || echo false)"
+check "and every other path, with no staged file, as it was" \
+  "$(is "$(without_paths "$after" .github/ci-images.yaml)" "$(without_paths "$before" .github/ci-images.yaml)")"
 
 echo "case: the gate's rule 9 before the copy, and after it"
 # The copy (image-publish.yaml's ci-images job) runs before the gate's package mode reads the package,

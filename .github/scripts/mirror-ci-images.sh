@@ -79,10 +79,12 @@
 # stage of packages/daemon/docker/worker.Dockerfile, onto the new ones. A record keeps its
 # bytes: a file under a testdata directory, which a test compares as it was recorded, the history
 # under docs/plans and docs/solutions, and a CHANGELOG.md, which only a release writes. It writes
-# every file or none: a refusal or a write that fails leaves the tree as it was. It adds no row: a
-# Dockerfile's first row is written by hand. gh's refusal of an identity, a source ref or a runner
-# names no field, so a refusal of the attestation adds the signer workflow, source ref and runner
-# of each attestation gh finds for the digest with --repo alone, a read that decides nothing.
+# every file or none: a refusal or a write that fails leaves the tree as it was, and where putting
+# back a replaced file fails too, the refusal names each file left holding the new digest or tag.
+# It adds no row: a Dockerfile's first row is written by hand. gh 2.98 refuses a certificate
+# identity or a self-hosted runner with only `verifying with issuer`, which names no field, so a
+# refusal of the attestation adds the signer workflow, source ref and runner of each attestation gh
+# finds for the digest with --repo alone, a read that decides nothing.
 # A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
 # dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
@@ -210,8 +212,8 @@ for platform in image.platforms:
 def signers(reference):
     """What the certificate of each attestation gh finds for `reference` in REPOSITORY states:
     its signer workflow and ref, its source ref and its runner. gh's refusal of a certificate
-    identity, a source ref or a runner names none of them, so a refusal names them from this read;
-    it verifies with --repo alone, and decides nothing."""
+    identity or a runner names none of them, so a refusal names them from this read; it verifies
+    with --repo alone, and decides nothing."""
     done = subprocess.run(
         ("gh", "attestation", "verify", f"oci://{reference}", "--repo", REPOSITORY, "--format", "json"),
         capture_output=True, text=True, check=False,
@@ -299,6 +301,18 @@ for name in sorted(filter(None, found.stdout.split(b"\0"))):
         originals[path] = content
         changed[path] = after.encode()
 
+
+def discard(staged):
+    """Removes each staged file, and names the ones it could not remove."""
+    left = []
+    for _, temporary in staged:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as error:
+            left.append(f"{temporary} ({error})")
+    return f" These staged files could not be removed: {', '.join(left)}." if left else ""
+
+
 # Write every new file beside its target first, then replace the targets, so a write that
 # fails stops before any target changes; a replace that fails puts back the ones before it.
 staged = []
@@ -310,9 +324,7 @@ try:
             stream.write(content)
         os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
 except OSError as error:
-    for _, temporary in staged:
-        temporary.unlink(missing_ok=True)
-    refuse(f"the write of {path} failed: {error}.")
+    refuse(f"the write of {path} failed: {error}.{discard(staged)}")
 replaced = []
 try:
     for path, temporary in staged:
@@ -320,11 +332,20 @@ try:
         replaced.append(path)
 except OSError as error:
     failed = path
+    unrestored = []
     for path in replaced:
-        path.write_bytes(originals[path])
-    for _, temporary in staged:
-        temporary.unlink(missing_ok=True)
-    refuse(f"the replace of {failed} failed: {error}; the files replaced before it were put back.")
+        try:
+            path.write_bytes(originals[path])
+        except OSError as restore_error:
+            unrestored.append(f"{path} ({restore_error})")
+    leftovers = discard(staged)
+    if unrestored:
+        raise SystemExit(
+            f"::error file={IMAGES}::pin-built: the replace of {failed} failed: {error}, and "
+            f"putting back {', '.join(unrestored)} failed too, so those files hold the new digest "
+            f"or tag: restore them with `git checkout -- <path>`.{leftovers}"
+        )
+    refuse(f"the replace of {failed} failed: {error}; the files replaced before it were put back.{leftovers}")
 for path in sorted(changed, key=lambda path: path.as_posix()):
     print(f"changed {path.as_posix()}")
 print(f"pinned {dockerfile} {old_digest} -> {digest}, tag {old_tag} -> {new_tag}")

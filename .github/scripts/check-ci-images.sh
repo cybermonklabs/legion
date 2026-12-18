@@ -197,7 +197,9 @@
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
 #      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
 #      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
-#      change that added a row could point the stage at it.
+#      change that added a row could point the stage at it. While that row exists, a worker
+#      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
+#      the copy past this rule.
 #
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two
@@ -1852,6 +1854,11 @@ if MODE == PACKAGE:
                     f"printed the digest of this recipe's image, run `{MIRROR_SCRIPT} pin-built "
                     f"{one_line(source)} <that digest>` in a change of its own"
                 )
+            provenance = (
+                " at any ref of this repository, so the pin's provenance names the ref and "
+                "commit that built it, which need not be on main"
+                if image.source_ref is None else f" at {image.source_ref}"
+            )
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
@@ -1864,8 +1871,7 @@ if MODE == PACKAGE:
                 f"image built before it. {remedy}: it moves this row and every tracked file "
                 f"pinning its digest or tag only once each registered platform carries this "
                 f"recipe and `gh attestation verify` accepts the digest as signed by "
-                f"{image.signer} of this repository on a GitHub-hosted runner"
-                f"{f' at {image.source_ref}' if image.source_ref else ''}."
+                f"{image.signer} of this repository on a GitHub-hosted runner{provenance}."
             )
         for digest, (path, line, how) in pins.items():
             read = reads.get(digest)
@@ -1889,12 +1895,15 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
-    # The production tar stage builds on the tar-build row's digest alone.
+    # The production tar stage builds on the tar-build row's digest alone, and while that row
+    # exists, the worker Dockerfile holds such a stage: a stage renamed past this rule could carry
+    # the copy from any row's image.
     tar_digests = {
         row.digest for row in readable
         if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
     }
-    for line, text in worker_stages.get(TAR_STAGE, []):
+    tar_stages = worker_stages.get(TAR_STAGE, [])
+    for line, text in tar_stages:
         parts = split_reference(text)
         if parts and package_of(parts[0], parts[1]) == REGISTRY and parts[3] in tar_digests:
             bound += 1
@@ -1908,6 +1917,15 @@ if MODE == PACKAGE:
             f"worker image copies, builds FROM {one_line(text)}, and only the digest of the row "
             f"built from {TAR_BUILD} may feed it ({tar_row}), because only that row's image is "
             f"built and attested on main alone. Name {REGISTRY}@<that row's digest>."
+        )
+    if tar_digests and not tar_stages:
+        problems.append(
+            f"{WORKER_DOCKERFILE}:1: this Dockerfile names no stage {TAR_STAGE}, and {CI_IMAGES} "
+            f"holds the row built from {TAR_BUILD} ({', '.join(sorted(tar_digests))}), whose image "
+            f"alone may feed the /usr/bin/tar production's worker image copies, because only that "
+            f"row's image is built and attested on main alone. Build that copy in a stage named "
+            f"{TAR_STAGE}, FROM {REGISTRY}@<that row's digest>, so this rule holds the stage to the "
+            f"row."
         )
     verdict(
         f"between {CI_IMAGES}, CI's reach and the package",
