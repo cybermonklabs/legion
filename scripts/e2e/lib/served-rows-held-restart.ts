@@ -47,6 +47,10 @@ type Rec = Record<string, unknown>;
 const LATE_WITHDRAWAL =
   /^Claude Code did not run this message: the Legion bridge withdrew it \(withdrawn by a stop of turn \S+\)\. Send it again to run it\.$/;
 
+/** The card's words of a Send a Stop's answer named (TargetedMessageCard), and the live row's. */
+const WITHDRAWN_CARD = "A stop withdrew this message before it ran.";
+const NOT_RUN = "Not run";
+
 /** The card's headline of a Send whose write Dispatch holds (TargetedMessageCard, deliveryHeadline). */
 const DELIVERED = "Delivered to";
 
@@ -330,6 +334,19 @@ function showsLateWithdrawal(shown: Shown): boolean {
   );
 }
 
+/** Dispatch holds the Send withdrawn and not failed, the card reads the Stop's withdrawal once and
+ *  the live row "Not run". */
+function showsStopWithdrawal(shown: Shown): boolean {
+  const row = shown.row;
+  return (
+    shown.attempt?.withdrawn_at != null &&
+    shown.attempt.state !== "failed" &&
+    (shown.card?.text ?? "").split(WITHDRAWN_CARD).length === 2 &&
+    row !== undefined &&
+    (row.text.includes(NOT_RUN) || row.notices.some((notice) => notice.includes(NOT_RUN)))
+  );
+}
+
 /** The card shows the written receipt, and neither surface reads the cannot-be-told text or a
  *  held line. The live row of a Send whose turn ran is drawn from that turn's frame, which carries
  *  no notice of the write (AgentRuntimeThread.tsx, STREAMED_ROW_OUTCOMES). */
@@ -369,6 +386,19 @@ function lateWithdrawn(ctx: RowContext, id: string, capMs = 120_000): Promise<nu
       return attempt?.state === "failed" && LATE_WITHDRAWAL.test(attempt.error ?? "")
         ? Date.now()
         : undefined;
+    },
+    capMs,
+    500
+  ).catch(() => undefined);
+}
+
+/** Waits until Dispatch holds the Send `id` withdrawn and not failed, and gives when. */
+function stopWithdrawn(ctx: RowContext, id: string, capMs = 30_000): Promise<number | undefined> {
+  return waitFor(
+    "Dispatch to hold the Send withdrawn",
+    async () => {
+      const attempt = await ctx.dispatch.latest(id);
+      return attempt?.withdrawn_at != null && attempt.state !== "failed" ? Date.now() : undefined;
     },
     capMs,
     500
@@ -2432,9 +2462,13 @@ async function absentStaysOwed(ctx: RowContext, facts: Rec): Promise<void> {
  * so the bridge sends F's transcript_unread line at F's 30 s bound while the Stop waits; Claude
  * Code is let go then, within the Stop's bound, and reads F's line, the cancel and the interrupt,
  * and drops F at the cancel. The bridge records F's withdrawal and its refusal with the Stop's
- * words and sends one refused line with withdrawn: true; the plugin posts the bridge's withdrawal
- * reply; a restart does not hand F over. With `kill`, the plugin is killed while that reply's post
- * runs, at the request or after Dispatch took it, and the restarted plugin posts it once.
+ * words and sends one refused line with withdrawn: true. F's watched attempt is the plugin's one
+ * candidate for that withdrawal, so the Stop's answer names F once: Dispatch holds F withdrawn and
+ * not failed, the card reads the Stop's withdrawal once and the row "Not run", no process posts a
+ * withdrawal reply, and a restart does not hand F over. With `kill`, the plugin is killed while
+ * the post of its one reply, the cannot-tell reply, runs, at the request or after Dispatch took
+ * it, which is after the Stop's answer: the Stop's naming stands, and the restarted plugin posts
+ * no withdrawal reply.
  */
 async function absentCancelDrop(
   ctx: RowContext,
@@ -2475,7 +2509,7 @@ async function absentCancelDrop(
     const stop = await pressed;
     const cancel = session.lines(new RegExp(`stop \\S+ cancels ${uuidOf(f)}`), pressedAt)[0]?.line;
     const killed = reply ? await reply.kill(180_000) : undefined;
-    const withdrawnAt = await lateWithdrawn(ctx, f.id);
+    const withdrawnAt = await stopWithdrawn(ctx, f.id);
     const records = (await session.journalStore()).filter(
       (record) =>
         (record.kind === "withdrawn" || record.kind === "refused") &&
@@ -2484,10 +2518,12 @@ async function absentCancelDrop(
     const refusedAcks = session.lines(
       new RegExp(`the refused line of Envoy delivery ${String(f.handover.id)} is acknowledged`)
     ).length;
-    const posts = withdrawalPosts(session, f.id);
     await view.reload();
     await sleep(3_000);
     const shown = await shownOf(ctx, session, view, f.id);
+    const posts = withdrawalPosts(session, f.id);
+    const listed = field(stop.body, "withdrawn");
+    const named = Array.isArray(listed) ? listed.filter((id) => id === f.id).length : 0;
     Object.assign(facts, {
       f,
       pressedAt,
@@ -2520,23 +2556,17 @@ async function absentCancelDrop(
       { records, refusedAcks }
     );
     check(
-      withdrawnAt !== undefined && showsLateWithdrawal(shown),
-      `${part}: the plugin posts the bridge's withdrawal reply, which the card and row show once`,
-      shown
+      named === 1 && withdrawnAt !== undefined && showsStopWithdrawal(shown) && posts.length === 0,
+      `${part}: the Stop's answer names F once; Dispatch holds F withdrawn and not failed, the card reads "${WITHDRAWN_CARD}" once and the row "${NOT_RUN}"; and no process posts a withdrawal reply`,
+      { stop, withdrawnAt, shown, posts }
     );
     if (kill) {
-      const accepted = posts.filter(
-        (post) =>
-          post.caller.pid === killed?.fresh.pid &&
-          (post.status ?? 0) >= 200 &&
-          (post.status ?? 0) < 300
-      );
       check(
-        kill === "request"
-          ? accepted.length === 1
-          : accepted.length <= 1 && posts.some((post) => post.status !== undefined),
-        `${part}: the restarted plugin posts the withdrawal reply once`,
-        { posts, fresh: killed?.fresh }
+        killed !== undefined &&
+          showsStopWithdrawal(shown) &&
+          !posts.some((post) => post.caller.pid === killed.fresh.pid),
+        `${part}: across the kill, the Stop's naming stands and the restarted plugin posts no withdrawal reply`,
+        { killed, shown, posts }
       );
     }
     const restartedAt = await crashAndStart(session);
