@@ -287,25 +287,19 @@ func checkKey(c requiredCheck) string {
 	return fmt.Sprintf("%s@%d", c.Context, *c.IntegrationID)
 }
 
-func sameChecks(a, b []requiredCheck) bool {
-	keys := func(checks []requiredCheck) []string {
-		out := make([]string, len(checks))
-		for i, c := range checks {
-			out[i] = checkKey(c)
-		}
-		slices.Sort(out)
-		return out
+func checkKeys(checks []requiredCheck) []string {
+	out := make([]string, len(checks))
+	for i, c := range checks {
+		out[i] = checkKey(c)
 	}
-	return slices.Equal(keys(a), keys(b))
+	slices.Sort(out)
+	return out
 }
 
+func sameChecks(a, b []requiredCheck) bool { return slices.Equal(checkKeys(a), checkKeys(b)) }
+
 func checksText(checks []requiredCheck) string {
-	parts := make([]string, len(checks))
-	for i, c := range checks {
-		parts[i] = checkKey(c)
-	}
-	slices.Sort(parts)
-	return "[" + strings.Join(parts, " ") + "]"
+	return "[" + strings.Join(checkKeys(checks), " ") + "]"
 }
 
 func numbers(entries []queuedEntry) []int {
