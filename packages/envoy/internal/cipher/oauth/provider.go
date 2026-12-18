@@ -708,7 +708,8 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 	}
 	switch refused := oauth2.ErrorToRFC6749Error(err); {
 	case refused.CodeField < http.StatusInternalServerError:
-		answer.FromContext(ctx).NoteHint(refused.HintField)
+		// Spelled as the caller reads it: the library's error_description writes each '"' as "'".
+		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refused.HintField, `"`, "'"))
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
 	default:
