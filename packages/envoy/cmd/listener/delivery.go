@@ -1255,12 +1255,10 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	if message.cancelled() {
 		// The receiver cut this message's handling short on a shutdown: no wait to start and no
-		// report to make, but a retry for whichever pod holds the lease next. Any attempt recorded
-		// for it is given up.
+		// report to make, but a retry, at once, for whichever pod holds the lease next
+		// (sendAgentMessageBack).
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent delivery cancelled at shutdown", sessionID, item.Topic, item.EventID, "retry")
-		cfg.attemptCache.Clear(item.DedupeKey, sessionID)
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		sendAgentMessageBack(cfg, message, item, sessionID)
 		return
 	}
 	if outcome == session.AgentNoRecord {
