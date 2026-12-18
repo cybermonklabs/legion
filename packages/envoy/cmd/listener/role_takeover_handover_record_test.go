@@ -20,7 +20,7 @@ import (
 // (bus.HandoverSubject).
 func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor string) int {
 	t.Helper()
-	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
+	records, _, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read role %s's takeover records: %v", role, err)
 	}

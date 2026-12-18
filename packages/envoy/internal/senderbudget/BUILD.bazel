@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "budget_live_test.go",
         "budget_proof_live_test.go",
+        "budget_ttl_test.go",
         "export_test.go",
     ],
     embed = [":senderbudget"],

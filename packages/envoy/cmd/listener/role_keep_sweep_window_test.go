@@ -257,7 +257,7 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	}
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
-	records, err := rig.client().TakeoverRecords(ctx, role)
+	records, _, err := rig.client().TakeoverRecords(ctx, role)
 	if err != nil || len(records) != 1 || records[0].Record.Finished {
 		t.Fatalf("the takeover records of %s after the first pass are %+v (%v), want the one record, not finished", role, records, err)
 	}

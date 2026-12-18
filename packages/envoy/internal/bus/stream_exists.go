@@ -13,8 +13,8 @@ import (
 // Only a not-found answer means absence; a denied read, a lost connection or a server without
 // JetStream leaves presence unknown and returns an error.
 //
-// Both JS and the request can wait for locks, so they run off the caller's goroutine. If ctx ends
-// before the caller takes the answer, the caller returns its error without waiting for the locks.
+// Both the native handle lookup and the request can wait for locks, so they run off the caller's
+// goroutine. If ctx ends before the caller takes the answer, it returns without waiting for locks.
 func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -24,13 +24,15 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 		if hook := streamReadStepHook.Load(); hook != nil {
 			(*hook)(c, beforeStreamJS)
 		}
-		js := c.JS()
+		conn, js := c.jetStreamHandle()
 		if err := ctx.Err(); err != nil {
 			answer <- err
 			return
 		}
-		// The client's context reads its own publish refusals (readsOwnRefusals).
-		_, err := js.StreamInfo(Stream, nats.Context(ctx))
+		_, err := refusedBy(c, []string{streamInfoSubject}, func() (jetstream.Stream, error) {
+			stream, _, err := Bounded(ctx, nil, func() (jetstream.Stream, error) { return js.Stream(ctx, Stream) })
+			return stream, namedOn(ctx, conn, legacyPublishAnswer(err, nats.ErrNoResponders))
+		})
 		answer <- err
 	}()
 	select {

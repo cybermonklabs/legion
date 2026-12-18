@@ -232,13 +232,36 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 // ENVOY_NOTIFICATIONS. The expected-stream header makes the other stream refuse it instead.
 func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
 	t.Parallel()
-	client, js := windowWithAnotherStream(t, orderedStreamTopic)
-	answer := client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
-	err := testwait.Receive(t, "the publish to another stream to be answered", answer)
-	if !errors.Is(err, bus.ErrNotAcknowledged) || !strings.Contains(err.Error(), bus.Stream) {
-		t.Errorf("publish to another stream answered %v, want ErrNotAcknowledged naming %s", err, bus.Stream)
+	for _, row := range []struct {
+		name string
+		send func(bus.Sender) <-chan error
+	}{
+		{"publish with a message ID", func(sender bus.Sender) <-chan error {
+			return sender.PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
+		}},
+		{"publish without a message ID", func(sender bus.Sender) <-chan error {
+			item := numberedEnvelope(orderedStreamTopic, 0)
+			item.Source = "test"
+			return sender.PublishAsync(item)
+		}},
+		{"stored with a message ID", func(sender bus.Sender) <-chan error {
+			return sender.PublishStoredAsync(orderedStreamTopic, numberedEnvelope(uncapturedTopic, 0), "window-to-another-stream")
+		}},
+		{"stored without a message ID", func(sender bus.Sender) <-chan error {
+			return sender.PublishStoredAsync(orderedStreamTopic, numberedEnvelope(uncapturedTopic, 0), "")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, js := windowWithAnotherStream(t, orderedStreamTopic)
+			answer := row.send(client.WindowUntil(nil))
+			err := testwait.Receive(t, "the publish to another stream to be answered", answer)
+			if !errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, bus.ErrUnavailable) || !strings.Contains(err.Error(), bus.Stream) {
+				t.Errorf("publish to another stream answered %v, want ErrNotAcknowledged naming %s, not ErrUnavailable", err, bus.Stream)
+			}
+			checkWindowStreamRefusal(t, js, err)
+		})
 	}
-	checkWindowStreamRefusal(t, js, err)
 }
 
 // A role forward sent as a core request must also be refused before another stream stores it.
@@ -250,8 +273,8 @@ func TestAWindowRequestAnotherStreamWouldStoreAnswersAnError(t *testing.T) {
 		MsgID: "window-request-to-another-stream",
 	})
 	err := testwait.Receive(t, "the request to another stream to be answered", answer)
-	if err == nil || !strings.Contains(err.Error(), bus.Stream) {
-		t.Errorf("request to another stream answered %v, want an error naming %s", err, bus.Stream)
+	if err == nil || errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, bus.ErrUnavailable) || !strings.Contains(err.Error(), bus.Stream) {
+		t.Errorf("request to another stream answered %v, want an error naming %s, neither ErrNotAcknowledged nor ErrUnavailable", err, bus.Stream)
 	}
 	checkWindowStreamRefusal(t, js, err)
 }

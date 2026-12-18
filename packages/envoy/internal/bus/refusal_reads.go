@@ -39,13 +39,12 @@ func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStre
 // refusal (ErrPublishDenied) rather than at the end of its own wait as a request nothing answered:
 // the requests of a start, a raise or a repair, a durable consumer's create and delete (the
 // listener's start, Dispatch's take-over of a held durable), and a health check's read of a
-// consumer. It is the one path for those: the client's own JetStream context is one (install,
-// ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue, the stream's ensure
-// and the stream's subject read take one over the context their caller hands them. A context
-// already wrapped is returned as it is. Every other method is js's own: ConsumerNames, since its
-// list reports no error a refusal could answer; Publish and the asynchronous publishes, which the
-// bus makes for every message it stores and whose refusal they read off the same record
-// themselves, as the refusal arrives (sendStored, window.acknowledged);
+// consumer. It is the one path for those through a legacy context: the client's own JetStream
+// context is one (install, ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge,
+// OpenKeyValue and the stream's ensure take one over the context their caller hands them; the read
+// of the stream's subjects through a jetstream handle sends through refusedBy itself
+// (readStreamSubjects). A context already wrapped is returned as it is. Every other method is js's
+// own: ConsumerNames, since its list reports no error a refusal could answer;
 // GetLastMsg, a read of one key that GetFromLeader reads the record for after the read
 // (refusedAfter); and CreateKeyValue, whose requests EnsureKeyValue makes one at a time through
 // the methods below (createBucketStream), since nats.go makes them in one call that no single

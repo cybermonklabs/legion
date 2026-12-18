@@ -1,0 +1,22 @@
+{
+  "head_commit": "7c8dae165d8a384233690945f87106337dfe5f6c",
+  "server_version": "2.15.1",
+  "stream": "ENVOY_NOTIFICATIONS",
+  "reads": [
+    {
+      "request": {
+        "seq": 17
+      },
+      "response": {
+        "type": "io.nats.jetstream.api.v1.stream_msg_get_response",
+        "message": {
+          "subject": "notifications.dispatch.server.started",
+          "seq": 17,
+          "hdrs": "TkFUUy8xLjANCk5hdHMtTXNnLUlkOiBkaXNwYXRjaC1zZXJ2ZXItc3RhcnRlZC03YzhkYWUxNjVkOGEzODQyMzM2OTA5NDVmODcxMDYzMzdkZmU1ZjZjLTI6bm90aWZpY2F0aW9ucy5kaXNwYXRjaC5zZXJ2ZXIuc3RhcnRlZA0KDQo=",
+          "data": "eyJldmVudF9pZCI6ImRpc3BhdGNoLXNlcnZlci1zdGFydGVkLTdjOGRhZTE2NWQ4YTM4NDIzMzY5MDk0NWY4NzEwNjMzN2RmZTVmNmMtMiIsInNvdXJjZSI6ImRpc3BhdGNoIiwic291cmNlX2V2ZW50X2lkIjoiZGlzcGF0Y2gtc2VydmVyLXN0YXJ0ZWQtN2M4ZGFlMTY1ZDhhMzg0MjMzNjkwOTQ1Zjg3MTA2MzM3ZGZlNWY2Yy0yIiwidG9waWMiOiJub3RpZmljYXRpb25zLmRpc3BhdGNoLnNlcnZlci5zdGFydGVkIiwiZGVkdXBlX2tleSI6ImRpc3BhdGNoLXNlcnZlci1zdGFydGVkLTdjOGRhZTE2NWQ4YTM4NDIzMzY5MDk0NWY4NzEwNjMzN2RmZTVmNmMtMiIsImlzc3VlZF9hdCI6MTc5NzE0ODQ4ODAwMCwicGF5bG9hZF9zdW1tYXJ5IjoiZGlzcGF0Y2ggc2VydmVzIDdjOGRhZTEgb24gZXZlcnkgc2VydmVyIHByb2Nlc3MiLCJwYXlsb2FkIjoie1wiY29tbWl0XCI6XCI3YzhkYWUxNjVkOGEzODQyMzM2OTA5NDVmODcxMDYzMzdkZmU1ZjZjXCIsXCJzdGFydGVkX2F0XCI6XCIyMDI2LTEyLTEzVDA3OjU0OjQ4WlwifSIsInRyYWNlX2lkIjoiZGlzcGF0Y2gtc2VydmVyLXN0YXJ0ZWQtN2M4ZGFlMTY1ZDhhMzg0MjMzNjkwOTQ1Zjg3MTA2MzM3ZGZlNWY2Yy0yIn0=",
+          "time": "2026-12-13T07:54:48.190491833Z"
+        }
+      }
+    }
+  ]
+}

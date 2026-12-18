@@ -22,6 +22,7 @@ import (
 // while it reconnects the connection is ErrReconnecting, and nothing of it is sent later. msg is
 // left as it came.
 func (c *Client) Send(msg SubjectWrite) error {
+	c.reportPublishAttempt(msg.Subject)
 	if err := checkSubject(msg.Subject); err != nil {
 		return fmt.Errorf("bus: send on %s: %w", msg.Subject, err)
 	}

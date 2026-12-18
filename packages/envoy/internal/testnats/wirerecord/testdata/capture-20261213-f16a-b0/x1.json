@@ -1,0 +1,1312 @@
+{
+  "envoy": {
+    "streams": [
+      {
+        "name": "ENVOY_NOTIFICATIONS",
+        "info": {
+          "config": {
+            "name": "ENVOY_NOTIFICATIONS",
+            "subjects": [
+              "notifications.agent.\u003e",
+              "notifications.dispatch.\u003e",
+              "notifications.github.\u003e",
+              "notifications.slack.\u003e",
+              "notifications.legion.\u003e",
+              "notifications.ghostwispr.\u003e",
+              "notifications.whatsapp.\u003e",
+              "notifications.team.\u003e",
+              "notifications.envoy.exceptions.notifications.agent.\u003e",
+              "notifications.envoy.exceptions.notifications.team.\u003e",
+              "notifications.envoy.kept.\u003e",
+              "notifications.envoy.resume.\u003e",
+              "notifications.envoy.takeover.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": 24000,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 259200000000000,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 259200000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1",
+              "dispatch.stream-generation": "5",
+              "envoy_stream_id": "47242dcf5ed56f3d0139330cbf776a13"
+            }
+          },
+          "created": "2026-12-13T11:59:37.98834684Z",
+          "state": {
+            "messages": 18,
+            "bytes": 11585,
+            "first_seq": 1,
+            "first_ts": "2026-12-13T11:59:38.35814497Z",
+            "last_seq": 18,
+            "last_ts": "2026-12-13T12:09:39.307311963Z",
+            "consumer_count": 6,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 10,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.518917029Z"
+        },
+        "consumers": [
+          {
+            "name": "delivery-events",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "delivery-events",
+              "created": "2026-12-13T12:09:38.922303995Z",
+              "config": {
+                "name": "delivery-events",
+                "durable_name": "delivery-events",
+                "deliver_policy": "by_start_sequence",
+                "opt_start_seq": 14,
+                "ack_policy": "explicit",
+                "ack_wait": 300000000000,
+                "max_deliver": -1,
+                "filter_subject": "notifications.github.\u003e",
+                "replay_policy": "instant",
+                "max_ack_pending": 4,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0",
+                  "dispatch.consumer-generation": "2"
+                },
+                "deliver_subject": "_INBOX.3MMtlvlaCIcbRWberlkz5Y"
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 13
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 13
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "push_bound": true,
+              "ts": "2026-12-13T12:09:40.520361229Z"
+            }
+          },
+          {
+            "name": "delivery-jobs",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "delivery-jobs",
+              "created": "2026-12-13T12:09:38.927373214Z",
+              "config": {
+                "name": "delivery-jobs",
+                "durable_name": "delivery-jobs",
+                "deliver_policy": "by_start_sequence",
+                "opt_start_seq": 2,
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "filter_subject": "notifications.github.*.*.job.\u003e",
+                "replay_policy": "instant",
+                "max_ack_pending": 64,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0",
+                  "dispatch.consumer-generation": "2"
+                },
+                "deliver_subject": "_INBOX.3MMtlvlaCIcbRWberlkz6w"
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 1
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 1
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "push_bound": true,
+              "ts": "2026-12-13T12:09:40.520368759Z"
+            }
+          },
+          {
+            "name": "legion-state-events",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "legion-state-events",
+              "created": "2026-12-13T12:09:38.928112535Z",
+              "config": {
+                "name": "legion-state-events",
+                "durable_name": "legion-state-events",
+                "deliver_policy": "by_start_sequence",
+                "opt_start_seq": 2,
+                "ack_policy": "explicit",
+                "ack_wait": 120000000000,
+                "max_deliver": -1,
+                "filter_subject": "notifications.legion.*.state",
+                "replay_policy": "instant",
+                "max_ack_pending": 256,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                },
+                "deliver_subject": "_INBOX.3MMtlvlaCIcbRWberlkz8K"
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 1
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 1
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "push_bound": true,
+              "ts": "2026-12-13T12:09:40.520370879Z"
+            }
+          },
+          {
+            "name": "listener-wire-capture",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "listener-wire-capture",
+              "created": "2026-12-13T11:59:38.35280499Z",
+              "config": {
+                "name": "listener-wire-capture",
+                "durable_name": "listener-wire-capture",
+                "deliver_policy": "new",
+                "ack_policy": "explicit",
+                "ack_wait": 60000000000,
+                "max_deliver": 20,
+                "replay_policy": "instant",
+                "max_ack_pending": 256,
+                "inactive_threshold": 604800000000000,
+                "num_replicas": 0,
+                "filter_subjects": [
+                  "notifications.agent.\u003e",
+                  "notifications.dispatch.\u003e",
+                  "notifications.github.\u003e",
+                  "notifications.slack.\u003e",
+                  "notifications.legion.\u003e",
+                  "notifications.ghostwispr.\u003e",
+                  "notifications.whatsapp.\u003e",
+                  "notifications.team.\u003e",
+                  "notifications.envoy.exceptions.notifications.agent.\u003e",
+                  "notifications.envoy.exceptions.notifications.team.\u003e"
+                ],
+                "metadata": {
+                  "_nats.req.level": "0"
+                },
+                "deliver_subject": "_INBOX.nrqK9w1WwySe2cvILieqhF"
+              },
+              "delivered": {
+                "consumer_seq": 14,
+                "stream_seq": 18,
+                "last_active": "2026-12-13T12:09:39.307522103Z"
+              },
+              "ack_floor": {
+                "consumer_seq": 14,
+                "stream_seq": 18,
+                "last_active": "2026-12-13T12:09:39.308591163Z"
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "push_bound": true,
+              "ts": "2026-12-13T12:09:40.520373269Z"
+            }
+          },
+          {
+            "name": "s-ses_wire_holder",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "s-ses_wire_holder",
+              "created": "2026-12-13T11:59:52.062725257Z",
+              "config": {
+                "name": "s-ses_wire_holder",
+                "durable_name": "s-ses_wire_holder",
+                "deliver_policy": "by_start_sequence",
+                "opt_start_seq": 3,
+                "ack_policy": "explicit",
+                "ack_wait": 60000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 1024,
+                "inactive_threshold": 12000000000000,
+                "num_replicas": 0,
+                "filter_subjects": [
+                  "notifications.agent.*.ses_wire_holder",
+                  "notifications.agent.ses_wire_holder"
+                ],
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 3,
+                "stream_seq": 15
+              },
+              "ack_floor": {
+                "consumer_seq": 3,
+                "stream_seq": 15
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "ts": "2026-12-13T12:09:40.520375059Z"
+            }
+          },
+          {
+            "name": "s-ses_wire_successor",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "s-ses_wire_successor",
+              "created": "2026-12-13T11:59:53.213869385Z",
+              "config": {
+                "name": "s-ses_wire_successor",
+                "durable_name": "s-ses_wire_successor",
+                "deliver_policy": "by_start_sequence",
+                "opt_start_seq": 3,
+                "ack_policy": "explicit",
+                "ack_wait": 60000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 1024,
+                "inactive_threshold": 12000000000000,
+                "num_replicas": 0,
+                "filter_subjects": [
+                  "notifications.agent.*.ses_wire_successor",
+                  "notifications.agent.ses_wire_successor"
+                ],
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 2
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 2
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "ts": "2026-12-13T12:09:40.520376609Z"
+            }
+          }
+        ]
+      },
+      {
+        "name": "KV_envoy_ci_state",
+        "info": {
+          "config": {
+            "name": "KV_envoy_ci_state",
+            "subjects": [
+              "$KV.envoy_ci_state.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 604800000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.013612339Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 2,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.521885569Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_dpop_proofs",
+        "info": {
+          "config": {
+            "name": "KV_envoy_dpop_proofs",
+            "subjects": [
+              "$KV.envoy_dpop_proofs.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 181000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.003067519Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.524181999Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_interests",
+        "info": {
+          "config": {
+            "name": "KV_envoy_interests",
+            "subjects": [
+              "$KV.envoy_interests.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.023395609Z",
+          "state": {
+            "messages": 2,
+            "bytes": 635,
+            "first_seq": 4,
+            "first_ts": "2026-12-13T12:00:03.14109997Z",
+            "last_seq": 5,
+            "last_ts": "2026-12-13T12:00:03.15027371Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 2,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.526084849Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_known_sessions",
+        "info": {
+          "config": {
+            "name": "KV_envoy_known_sessions",
+            "subjects": [
+              "$KV.envoy_known_sessions.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 2592000000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.318010841Z",
+          "state": {
+            "messages": 2,
+            "bytes": 648,
+            "first_seq": 1,
+            "first_ts": "2026-12-13T11:59:52.076703187Z",
+            "last_seq": 2,
+            "last_ts": "2026-12-13T11:59:53.226734135Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 2,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.527794759Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_roles",
+        "info": {
+          "config": {
+            "name": "KV_envoy_roles",
+            "subjects": [
+              "$KV.envoy_roles.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.030829798Z",
+          "state": {
+            "messages": 1,
+            "bytes": 280,
+            "first_seq": 2,
+            "first_ts": "2026-12-13T12:00:03.14655771Z",
+            "last_seq": 2,
+            "last_ts": "2026-12-13T12:00:03.14655771Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 1,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.529485809Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_sessions",
+        "info": {
+          "config": {
+            "name": "KV_envoy_sessions",
+            "subjects": [
+              "$KV.envoy_sessions.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 7200000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.294788912Z",
+          "state": {
+            "messages": 2,
+            "bytes": 853,
+            "first_seq": 3,
+            "first_ts": "2026-12-13T11:59:58.644177955Z",
+            "last_seq": 4,
+            "last_ts": "2026-12-13T12:00:03.1366884Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 2,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.531553719Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_webhook_redelivery",
+        "info": {
+          "config": {
+            "name": "KV_envoy_webhook_redelivery",
+            "subjects": [
+              "$KV.envoy_webhook_redelivery.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 259200000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:50.031302549Z",
+          "state": {
+            "messages": 2,
+            "bytes": 278,
+            "first_seq": 1,
+            "first_ts": "2026-12-13T11:59:50.645213673Z",
+            "last_seq": 3,
+            "last_ts": "2026-12-13T12:09:38.935901104Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 1,
+            "num_subjects": 2,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.533541609Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_legion_agents",
+        "info": {
+          "config": {
+            "name": "KV_legion_agents",
+            "subjects": [
+              "$KV.legion_agents.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:59:38.306565442Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "leader": "NDYOCKZHA7RDV7LOPDW3B534GKDYQNHIKKJ3FTOV7GXG7XNL2VZYM7CB"
+          },
+          "ts": "2026-12-13T12:09:40.535850939Z"
+        },
+        "consumers": []
+      }
+    ]
+  },
+  "catchup": {
+    "streams": [
+      {
+        "name": "ENVOY_CATCHUP_REQUESTS",
+        "info": {
+          "config": {
+            "name": "ENVOY_CATCHUP_REQUESTS",
+            "subjects": [
+              "envoy.catchup-queue.v1.session.*.*"
+            ],
+            "retention": "workqueue",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "discard_new_per_subject": true,
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 1500000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:54:44.191072162Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-fDS7plWW",
+            "leader": "n2",
+            "leader_since": "2026-12-13T12:01:44.98958311Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 551881915,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n3",
+                "current": true,
+                "active": 552035185,
+                "peer": "BXScrY9i"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.542809379Z"
+        },
+        "consumers": [
+          {
+            "name": "envoy-catchup",
+            "info": {
+              "stream_name": "ENVOY_CATCHUP_REQUESTS",
+              "name": "envoy-catchup",
+              "created": "2026-12-13T11:54:44.252190072Z",
+              "config": {
+                "name": "envoy-catchup",
+                "durable_name": "envoy-catchup",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 10000000000,
+                "max_deliver": -1,
+                "filter_subject": "envoy.catchup-queue.v1.session.*.*",
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 64,
+                "num_replicas": 3,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 1,
+              "num_pending": 0,
+              "cluster": {
+                "name": "envoy-test",
+                "raft_group": "C-R3F-1ryYACv7",
+                "leader": "n3",
+                "leader_since": "2026-12-13T12:01:43.129329391Z",
+                "system_account": true,
+                "traffic_account": "$SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": true,
+                    "active": 1091793700,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 1092069169,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "ts": "2026-12-13T12:09:40.545228658Z"
+            }
+          }
+        ]
+      },
+      {
+        "name": "ENVOY_MAILBOXES",
+        "info": {
+          "config": {
+            "name": "ENVOY_MAILBOXES",
+            "subjects": [
+              "notifications.envoy.mailbox.session.\u003e",
+              "notifications.envoy.mailbox.role.\u003e",
+              "notifications.envoy.mailbox.fence.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "old",
+            "max_age": 0,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "1",
+              "_nats.ver": "2.15.1",
+              "envoy_stream_id": "1a02474531afbd369a6ec64eb16f81d3"
+            },
+            "allow_msg_ttl": true
+          },
+          "created": "2026-12-13T11:54:43.998786794Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-cPt2hX5K",
+            "leader": "n3",
+            "leader_since": "2026-12-13T12:01:44.155184696Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 391946019,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 392118189,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.548031719Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "ENVOY_NOTIFICATIONS",
+        "info": {
+          "config": {
+            "name": "ENVOY_NOTIFICATIONS",
+            "subjects": [
+              "notifications.agent.\u003e",
+              "notifications.dispatch.\u003e",
+              "notifications.github.\u003e",
+              "notifications.slack.\u003e",
+              "notifications.legion.\u003e",
+              "notifications.ghostwispr.\u003e",
+              "notifications.whatsapp.\u003e",
+              "notifications.team.\u003e",
+              "notifications.envoy.exceptions.notifications.agent.\u003e",
+              "notifications.envoy.exceptions.notifications.team.\u003e",
+              "notifications.envoy.kept.\u003e",
+              "notifications.envoy.resume.\u003e",
+              "notifications.envoy.takeover.\u003e",
+              "notifications.envoy.context.\u003e",
+              "notifications.envoy.authority.repository.\u003e",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.fanout.owner.\u003e",
+              "notifications.envoy.deadletter.\u003e",
+              "notifications.envoy.agentinput.cut",
+              "notifications.envoy.retire.*"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "old",
+            "max_age": 0,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1",
+              "envoy_stream_id": "c21ca9e2f31c511b53210377f5d43095"
+            }
+          },
+          "created": "2026-12-13T11:54:44.062188173Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 1,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-P4FfdVFJ",
+            "leader": "n2",
+            "leader_since": "2026-12-13T12:01:45.218943484Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 333001381,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n3",
+                "current": true,
+                "active": 333061071,
+                "peer": "BXScrY9i"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.552221968Z"
+        },
+        "consumers": [
+          {
+            "name": "catchup-retirements",
+            "info": {
+              "stream_name": "ENVOY_NOTIFICATIONS",
+              "name": "catchup-retirements",
+              "created": "2026-12-13T11:54:44.127124683Z",
+              "config": {
+                "name": "catchup-retirements",
+                "durable_name": "catchup-retirements",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "filter_subject": "notifications.envoy.retire.*",
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 1000,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "cluster": {
+                "name": "envoy-test",
+                "raft_group": "C-R3F-lCpZRZz1",
+                "leader": "n3",
+                "leader_since": "2026-12-13T12:01:43.246869548Z",
+                "system_account": true,
+                "traffic_account": "$SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": true,
+                    "active": 307983712,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 307805662,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "ts": "2026-12-13T12:09:40.554978978Z"
+            }
+          }
+        ]
+      },
+      {
+        "name": "KV_envoy_sender_budget",
+        "info": {
+          "config": {
+            "name": "KV_envoy_sender_budget",
+            "subjects": [
+              "$KV.envoy_sender_budget.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "1",
+              "_nats.ver": "2.15.1"
+            },
+            "allow_msg_ttl": true
+          },
+          "created": "2026-12-13T11:54:44.443223742Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-LP7f3jiR",
+            "leader": "n3",
+            "leader_since": "2026-12-13T12:01:44.791982535Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 765151969,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 765148059,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.557570368Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_session_positions",
+        "info": {
+          "config": {
+            "name": "KV_envoy_session_positions",
+            "subjects": [
+              "$KV.envoy_session_positions.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 259200000000000,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:54:44.379291932Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-DhzrSVcy",
+            "leader": "n1",
+            "leader_since": "2026-12-13T12:01:43.841272889Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n2",
+                "current": true,
+                "active": 717958971,
+                "peer": "44jzkV9D"
+              },
+              {
+                "name": "n3",
+                "current": true,
+                "active": 718084221,
+                "peer": "BXScrY9i"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.560608068Z"
+        },
+        "consumers": []
+      },
+      {
+        "name": "KV_envoy_transfers",
+        "info": {
+          "config": {
+            "name": "KV_envoy_transfers",
+            "subjects": [
+              "$KV.envoy_transfers.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "discard": "new",
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "deny_delete": true,
+            "allow_rollup_hdrs": true,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "consumer_limits": {},
+            "metadata": {
+              "_nats.level": "5",
+              "_nats.req.level": "0",
+              "_nats.ver": "2.15.1"
+            }
+          },
+          "created": "2026-12-13T11:54:44.314602471Z",
+          "state": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 0,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 0,
+            "last_ts": "0001-01-01T00:00:00Z",
+            "consumer_count": 0,
+            "deleted": null,
+            "num_deleted": 0,
+            "num_subjects": 0,
+            "subjects": null
+          },
+          "cluster": {
+            "name": "envoy-test",
+            "raft_group": "S-R3F-p05MfUPe",
+            "leader": "n3",
+            "leader_since": "2026-12-13T12:01:42.805802519Z",
+            "system_account": true,
+            "traffic_account": "$SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 758508039,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 758352309,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "ts": "2026-12-13T12:09:40.563795748Z"
+        },
+        "consumers": []
+      }
+    ]
+  }
+}
+

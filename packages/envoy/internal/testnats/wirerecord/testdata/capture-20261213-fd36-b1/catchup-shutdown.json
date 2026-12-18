@@ -1,0 +1,980 @@
+{
+  "base": [
+    {
+      "step": "startup",
+      "connection": 2,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.nknI0CdWHBTvOEwgiArXgT.*",
+      "sid": "1"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO",
+      "sid": "1"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO.envoy-catchup",
+      "sid": "2"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO.envoy-catchup.nknI0CdWHBTvOEwgiArXjh",
+      "sid": "3"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING",
+      "sid": "4"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING.envoy-catchup",
+      "sid": "5"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING.envoy-catchup.nknI0CdWHBTvOEwgiArXjh",
+      "sid": "6"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS",
+      "sid": "7"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS.envoy-catchup",
+      "sid": "8"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS.envoy-catchup.nknI0CdWHBTvOEwgiArXjh",
+      "sid": "9"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.tail.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "10"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.catchup.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "11"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.register.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "12"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.follow.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "13"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.unfollow.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "14"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.retire.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "15"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.deadletter.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "16"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.reserve.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "17"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.settle.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "18"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "19"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.daemon.*",
+      "queue": "envoy-catchup",
+      "sid": "20"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.>",
+      "queue": "envoy-catchup",
+      "sid": "21"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.replay.operator.*",
+      "queue": "envoy-catchup",
+      "sid": "22"
+    },
+    {
+      "step": "step 20 catchup_endpoints",
+      "connection": 2,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.nknI0CdWHBTvOEwgiArXzp",
+      "sid": "6"
+    },
+    {
+      "step": "step 20 catchup_endpoints",
+      "connection": 2,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
+      "reply": "_INBOX.nknI0CdWHBTvOEwgiArXzp",
+      "payload": "{\"expires\":30000000000,\"batch\":1,\"idle_heartbeat\":5000000000}"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "10"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "11"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "12"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "13"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "14"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "15"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "16"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "17"
+    },
+    {
+      "step": "shutdown",
+      "connection": 2,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "6"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "18"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "19"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "20"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "21"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "22"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "7"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "8"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "2"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "3"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "5"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "6"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "9"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "4"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "8"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "10"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "14"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "4"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "5"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "17"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "20"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "2"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "6"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "7"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "12"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "16"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "18"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "21"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "3"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "9"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "11"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "13"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "15"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "19"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "22"
+    },
+    {
+      "step": "shutdown",
+      "connection": 2,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    }
+  ],
+  "head": [
+    {
+      "step": "startup",
+      "connection": 2,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.p843QvZX8HnHYOT621ttjF.*",
+      "sid": "1"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS",
+      "sid": "1"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS.envoy-catchup",
+      "sid": "2"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.STATS.envoy-catchup.p843QvZX8HnHYOT621ttnB",
+      "sid": "3"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO",
+      "sid": "4"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO.envoy-catchup",
+      "sid": "5"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.INFO.envoy-catchup.p843QvZX8HnHYOT621ttnB",
+      "sid": "6"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING",
+      "sid": "7"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING.envoy-catchup",
+      "sid": "8"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "$SRV.PING.envoy-catchup.p843QvZX8HnHYOT621ttnB",
+      "sid": "9"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.tail.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "10"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.catchup.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "11"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.register.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "12"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.follow.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "13"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.unfollow.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "14"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.retire.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "15"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.deadletter.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "16"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.reserve.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "17"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.settle.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "18"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.session.*.*",
+      "queue": "envoy-catchup",
+      "sid": "19"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.daemon.*",
+      "queue": "envoy-catchup",
+      "sid": "20"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.read.>",
+      "queue": "envoy-catchup",
+      "sid": "21"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "envoy.catchup.v1.replay.operator.*",
+      "queue": "envoy-catchup",
+      "sid": "22"
+    },
+    {
+      "step": "step 20 catchup_endpoints",
+      "connection": 2,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.p843QvZX8HnHYOT621tu6r",
+      "sid": "6"
+    },
+    {
+      "step": "step 20 catchup_endpoints",
+      "connection": 2,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
+      "reply": "_INBOX.p843QvZX8HnHYOT621tu6r",
+      "payload": "{\"expires\":30000000000,\"batch\":1,\"idle_heartbeat\":5000000000}"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "10"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "11"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "12"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "13"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "14"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "15"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "16"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "17"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "18"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "19"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "20"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "21"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "22"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "2"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "3"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "4"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "6"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "9"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "5"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "7"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "8"
+    },
+    {
+      "step": "shutdown",
+      "connection": 2,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "6"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "22"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "4"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "9"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "2"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "3"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "17"
+    },
+    {
+      "step": "shutdown",
+      "connection": 1,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "5"
+    },
+    {
+      "step": "shutdown",
+      "connection": 2,
+      "direction": "client",
+      "verb": "UNSUB",
+      "sid": "1"
+    }
+  ]
+}

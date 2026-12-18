@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -40,6 +41,17 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 			t.Fatalf("read without JetStream = (%t, %v), want (false, nats.ErrJetStreamNotEnabled)", exists, err)
 		}
 	})
+	t.Run("account has no JetStream", func(t *testing.T) {
+		_, public := testnats.User(t)
+		config := fmt.Sprintf("accounts { APP { users: [{nkey: %q}] } }\nno_auth_user: %q\n", public, public)
+		_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
+		client := connectForStreamRead(t, url)
+		exists, err := client.StreamExists(testwait.Context(t))
+		var refusal *nats.APIError
+		if exists || !errors.Is(err, nats.ErrJetStreamNotEnabledForAccount) || !errors.As(err, &refusal) {
+			t.Fatalf("read in an account without JetStream = (%t, %v), want the legacy account-disabled API error", exists, err)
+		}
+	})
 	t.Run("info request denied", func(t *testing.T) {
 		seed, user := testnats.User(t)
 		grant := testnats.StartNkeyGranted(t, user, "_INBOX.>", jsAPI("INFO"))
@@ -74,8 +86,8 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 	})
 }
 
-// The read hands back the context's error before JS() can take the client's mutex. It can still
-// read the stream after the mutex is released and a fresh call has a live context.
+// The read returns the context's error before the native handle lookup can take the client's
+// mutex. Once the lock is released a fresh call can still read the stream.
 func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testing.T) {
 	// Not parallel: it sets streamReadStepHook, which both bounded bus reads call.
 	_, url := testnats.Start(t)
@@ -97,7 +109,7 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 		exists, err := client.StreamExists(ctx)
 		answer <- result{exists, err}
 	}()
-	testwait.Receive(t, "StreamExists to reach the JS lookup with a live context", atLookup)
+	testwait.Receive(t, "StreamExists to reach the native handle lookup with a live context", atLookup)
 	cancel()
 	got := testwait.Receive(t, "StreamExists to answer before the client's mutex is released", answer)
 	if got.exists || !errors.Is(got.err, context.Canceled) {
@@ -107,6 +119,42 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 	release()
 	if exists, err := client.StreamExists(testwait.Context(t)); !exists || err != nil {
 		t.Fatalf("read after unlocking = (%t, %v), want (true, nil)", exists, err)
+	}
+}
+
+func TestStreamExistsAnswersAtItsContextsEndWhileTheConnectionMutexIsHeld(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, url)
+	client := connectForStreamRead(t, hold.URL())
+	provisionStreamForRead(t, client)
+	request := hold.Withhold(streamInfoSubject, "")
+	defer request.Release()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	type result struct {
+		exists bool
+		err    error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		exists, err := client.StreamExists(ctx)
+		answer <- result{exists, err}
+	}()
+	testwait.Receive(t, "the stream info request to be in flight", request.Held())
+	// nats.go removes the pending reply under this lock when the request's context ends.
+	release := hold.HoldWriteLockUnfrozen(t, client.Connection())
+	defer release()
+	cancel()
+	got := testwait.Receive(t, "StreamExists to answer before the connection's mutex is released", answer)
+	if got.exists || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("read with the connection's mutex held = (%t, %v), want (false, context.Canceled)", got.exists, got.err)
+	}
+
+	release()
+	request.Release()
+	if exists, err := client.StreamExists(testwait.Context(t)); !exists || err != nil {
+		t.Fatalf("read after releasing the connection's mutex = (%t, %v), want (true, nil)", exists, err)
 	}
 }
 

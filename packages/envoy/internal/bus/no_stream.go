@@ -19,9 +19,10 @@ import (
 // publish path (sendStored).
 //
 // That answer is nats.go's for a publish the server answered "no responders":
-// nats.ErrNoStreamResponse from the legacy handle and the stored path (nats.go v1.55.0
-// js.go:597-623), and jetstream.ErrNoStreamResponse from the jetstream handle a write under its
-// caller's context goes through (jetstream/publish.go:280-291). No subscription in the account
+// nats.ErrNoStreamResponse from the legacy handle (nats.go v1.55.0 js.go:597-623) and from the
+// stored path, which names its jetstream handle's answer so (storedSendAnswer), and
+// jetstream.ErrNoStreamResponse from the jetstream handle a write under its caller's context goes
+// through (jetstream/publish.go:280-291). No subscription in the account
 // took the message, so no stream stored it, and sending it again cannot store it twice. A stream
 // that is there answers so for a moment after its leader takes the lead. A start waits until the
 // stream's leader reports the moment it took the lead, a read's Cluster.LeaderSince
@@ -129,10 +130,11 @@ func streamGone(ctx context.Context, owner *Client, read func() error, listed fu
 	return !streamAssigned(ctx, limit, owner, listed)
 }
 
-// streamWillNotTake reports whether read, one read of the notification stream's info, made within
-// ctx and its run's read limit (limitedRead), says a publish to subject that no stream took will
-// not be taken by sending it again (sentAgainWhileNoStream): the read is answered with the
-// stream's configuration, none of whose subjects captures subject (subjectsCapture), or with
+// streamWillNotTake reports whether read, one read of the subjects the notification stream's
+// configuration carries (readStreamSubjects), made within ctx and its run's read limit
+// (limitedRead), says a publish to subject that no stream took will not be taken by sending it
+// again (sentAgainWhileNoStream): the read is answered with the stream's subjects, none of which
+// captures subject (subjectsCapture), or with
 // "stream not found" (streamNotFound) and the meta leader's $JS.API.STREAM.NAMES read (listed,
 // streamAssigned) does not list the stream. A lagging member that has the assignment but has not
 // built its local copy yet can answer STREAM.INFO with "stream not found", so listed tells an
@@ -145,9 +147,9 @@ func streamGone(ctx context.Context, owner *Client, read func() error, listed fu
 // subjects it reads answer this one question: the deployed subjects the client holds
 // (Client.deployedSubjects, DeployedStreamCaptures) stay as they were, so the publish still fails
 // with its own send's answer, nats.ErrNoStreamResponse.
-func streamWillNotTake(ctx context.Context, subject string, owner *Client, read func() (*nats.StreamInfo, error), listed func(context.Context) (bool, error)) bool {
+func streamWillNotTake(ctx context.Context, subject string, owner *Client, read func() ([]string, error), listed func(context.Context) (bool, error)) bool {
 	limit := readLimitOf(ctx)
-	info, _, answered, err := limitedRead(ctx, limit, read)
+	subjects, _, answered, err := limitedRead(ctx, limit, read)
 	if !answered {
 		return false
 	}
@@ -157,7 +159,7 @@ func streamWillNotTake(ctx context.Context, subject string, owner *Client, read 
 		}
 		return !streamAssigned(ctx, limit, owner, listed)
 	}
-	return !subjectsCapture(info.Config.Subjects, subject)
+	return !subjectsCapture(subjects, subject)
 }
 
 // streamAssigned reports whether listed, one read of the meta leader's $JS.API.STREAM.NAMES

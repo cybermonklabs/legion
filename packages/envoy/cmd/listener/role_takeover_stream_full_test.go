@@ -49,7 +49,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 	}
 	records := func(role string) int {
 		t.Helper()
-		stored, err := rig.harness.client.TakeoverRecords(context.Background(), role)
+		stored, _, err := rig.harness.client.TakeoverRecords(context.Background(), role)
 		if err != nil {
 			t.Fatalf("read the takeover records of %s: %v", role, err)
 		}

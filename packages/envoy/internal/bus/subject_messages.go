@@ -247,6 +247,7 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // one carrying no deadline is bounded by the client's request wait (jetStreamWait). Each error
 // names the subject, the stream and the condition.
 func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64) (uint64, error) {
+	c.reportPublishAttempt(msg.Subject)
 	named := func(err error) error {
 		fenced := msg.Subject
 		if filter != "" {
@@ -267,6 +268,7 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 // streamLast as its other conditions do. Its other refusals, its lost acknowledgement and its
 // single send are PublishIfLastSubjectSequence's.
 func (c *Client) PublishIfLastSubjectAndStreamSequence(ctx context.Context, stream string, msg SubjectWrite, last, streamLast uint64) (uint64, error) {
+	c.reportPublishAttempt(msg.Subject)
 	named := func(err error) error {
 		return fmt.Errorf("bus: store on %s of stream %s at the last sequence %d of its subject and %d of the stream: %w", msg.Subject, stream, last, streamLast, err)
 	}

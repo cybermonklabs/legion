@@ -133,6 +133,7 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // PublishAckWithinKeptFor publishes on item's own topic like PublishAckWithin. On the stored
 // path a positive keep time writes both keep headers from keep.
 func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
+	c.reportPublishAttempt(item.Topic)
 	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header())
 }
 
@@ -152,6 +153,7 @@ func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Env
 // (undeployedOnFreshRead): the subjects the client holds can be a minute old, and a refusal on
 // them alone would reject, during a roll, a message the newer build's stream stores.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	c.reportPublishAttempt(item.Topic)
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
@@ -160,7 +162,7 @@ func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetS
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return StoredAck{}, c.publishCore(ctx, item.Topic, item)
 	}
 	return c.publishJetStream(ctx, item, header)
 }

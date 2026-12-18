@@ -559,14 +559,14 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	relay, client := streamInfoThroughRelay(t)
 	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of the takeover records", lostReadBound, func(ctx context.Context) error {
-		_, err := client.TakeoverRecords(ctx, "")
+		_, _, err := client.TakeoverRecords(ctx, "")
 		return err
 	})
 
 	// The read made again on the connection that came back is answered.
 	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
 	defer cancel()
-	if _, err := client.TakeoverRecords(ctx, ""); err != nil {
+	if _, _, err := client.TakeoverRecords(ctx, ""); err != nil {
 		t.Fatalf("the read of the takeover records again after the reconnect = %v, want an answer", err)
 	}
 }

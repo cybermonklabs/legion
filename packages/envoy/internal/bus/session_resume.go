@@ -20,6 +20,7 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/id"
 )
@@ -117,7 +118,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nats.MsgId(id.New())); err != nil {
+	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, jetstream.WithMsgID(id.New())); err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {

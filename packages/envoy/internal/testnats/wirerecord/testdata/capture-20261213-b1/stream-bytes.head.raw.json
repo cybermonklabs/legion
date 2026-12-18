@@ -1,0 +1,428 @@
+{
+  "programs": {
+    "natstail": [
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "_INBOX.eFxgDaLL6TDL29r1f1ie1I.*",
+        "sid": "1"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+        "reply": "_INBOX.eFxgDaLL6TDL29r1f1ie1I.6sdXYhtM"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.eFxgDaLL6TDL29r1f1ie1I.6sdXYhtM",
+        "sid": "1",
+        "payload": "{\"type\":\"io.nats.jetstream.api.v1.stream_info_response\",\"total\":0,\"offset\":0,\"limit\":0,\"config\":{\"name\":\"ENVOY_NOTIFICATIONS\",\"subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\",\"notifications.envoy.kept.\\u003e\",\"notifications.envoy.resume.\\u003e\",\"notifications.envoy.takeover.\\u003e\"],\"retention\":\"limits\",\"max_consumers\":24000,\"max_msgs\":-1,\"max_bytes\":-1,\"max_age\":259200000000000,\"max_msgs_per_subject\":-1,\"max_msg_size\":-1,\"discard\":\"new\",\"storage\":\"file\",\"num_replicas\":1,\"duplicate_window\":259200000000000,\"compression\":\"none\",\"allow_direct\":false,\"mirror_direct\":false,\"sealed\":false,\"deny_delete\":false,\"deny_purge\":false,\"allow_rollup_hdrs\":false,\"consumer_limits\":{},\"allow_msg_ttl\":false,\"metadata\":{\"_nats.level\":\"5\",\"_nats.req.level\":\"0\",\"_nats.ver\":\"2.15.1\",\"dispatch.stream-generation\":\"5\",\"envoy_stream_id\":\"3ab5e07af7c30e631a7d0ef3312e86e2\"}},\"created\":\"2026-12-13T07:54:50.693076834Z\",\"state\":{\"messages\":13,\"bytes\":9279,\"first_seq\":1,\"first_ts\":\"2026-12-13T07:54:51.03514195Z\",\"last_seq\":13,\"last_ts\":\"2026-12-13T07:55:17.303324856Z\",\"num_subjects\":9,\"consumer_count\":6},\"cluster\":{\"leader\":\"NDNGWIUUKPPKDX2HLLXZ4YUDOSLWMVC5GIFWLFU7QZQ4SRPNDPGBCATZ\"},\"ts\":\"2026-12-13T07:55:28.437848935Z\"}"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "notifications.team.wire-capture-tail",
+        "sid": "2"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "notifications.team.wire-capture-tail",
+        "sid": "2",
+        "payload": "{\"event_id\":\"wire-capture-tail-0001\",\"source\":\"envoy\",\"source_event_id\":\"wire-capture-tail-0001\",\"topic\":\"notifications.team.wire-capture-tail\",\"dedupe_key\":\"wire-capture-tail-0001\",\"issued_at\":1797000002000,\"payload_summary\":\"Wire capture tail.\",\"payload\":\"{\\\"text\\\":\\\"Wire capture tail.\\\"}\",\"trace_id\":\"wire-capture-trace-0003\",\"session_id\":\"\"}"
+      },
+      {
+        "step": "step 16 natstail",
+        "connection": 1,
+        "direction": "client",
+        "verb": "UNSUB",
+        "sid": "2"
+      }
+    ],
+    "envoy-listener": [
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy-listener wire-capture-host legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 2,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy-role-lane legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 3,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy-session-consumers legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.legion.wake",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.AbvBVhQy",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: legion.wake.a4325f9377b237f087186e8afe54eec8"
+        ],
+        "payload": "{\"event_id\":\"31dfc3488a9f9923e62cf8aac588a459\",\"source\":\"envoy\",\"source_event_id\":\"31dfc3488a9f9923e62cf8aac588a459\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.a4325f9377b237f087186e8afe54eec8\",\"issued_at\":1797148491034,\"payload_summary\":\"legion wake: listener_ready\",\"payload\":\"{\\\"kind\\\":\\\"listener_ready\\\",\\\"at\\\":1797148491034}\",\"trace_id\":\"7230affae0cf796acc36e25c7080695d\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.AbvBVhQy",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":1}"
+      },
+      {
+        "step": "step 04 github_webhook",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.github.example-org.example-repo.pr.42",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Uxm6e2pu",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: github.wire-capture-delivery-0001:notifications.github.example-org.example-repo.pr.42"
+        ],
+        "payload": "{\"event_id\":\"3d6f3410cbfefd71cac42e059f611b79\",\"source\":\"github\",\"source_event_id\":\"wire-capture-delivery-0001\",\"topic\":\"notifications.github.example-org.example-repo.pr.42\",\"dedupe_key\":\"github.wire-capture-delivery-0001\",\"issued_at\":1797148505277,\"payload_summary\":\"pr opened: example-org/example-repo#42 Add local acceptance driver\",\"payload\":\"{\\\"action\\\":\\\"opened\\\",\\\"author\\\":\\\"octocat\\\",\\\"base_ref\\\":\\\"main\\\",\\\"body\\\":\\\"Exercise the listener with public fixture data.\\\",\\\"draft\\\":\\\"false\\\",\\\"head_ref\\\":\\\"acceptance-driver\\\",\\\"head_repo\\\":\\\"example-org/example-repo\\\",\\\"head_sha\\\":\\\"1111111111111111111111111111111111111111\\\",\\\"kind\\\":\\\"pr\\\",\\\"merged\\\":\\\"false\\\",\\\"number\\\":\\\"42\\\",\\\"repo\\\":\\\"example-org/example-repo\\\",\\\"sender\\\":\\\"octocat\\\",\\\"stack_read\\\":\\\"true\\\",\\\"state\\\":\\\"open\\\",\\\"title\\\":\\\"Add local acceptance driver\\\",\\\"updated_at\\\":\\\"2026-09-07T03:00:00Z\\\",\\\"url\\\":\\\"https://example.invalid/example-org/example-repo/pull/42\\\"}\",\"trace_id\":\"82aec4afb137bcc928f76c77f20dfdf8\"}"
+      },
+      {
+        "step": "step 04 github_webhook",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Uxm6e2pu",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":3}"
+      },
+      {
+        "step": "step 06 send",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.agent.ses_wire_holder",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.aIQnu3eI",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: agent.ses_wire_holder.5a1c0d3e9b7f42688e0f6a2b4c1d3e5f:notifications.agent.ses_wire_holder"
+        ],
+        "payload": "{\"event_id\":\"190de7c1847e417c68e1e0aa923f6e0a\",\"source\":\"agent\",\"source_event_id\":\"b8892ef9166f2d779a59f974215da6a1\",\"source_session\":\"ses_wire_sender\",\"topic\":\"notifications.agent.ses_wire_holder\",\"dedupe_key\":\"agent.ses_wire_holder.5a1c0d3e9b7f42688e0f6a2b4c1d3e5f\",\"issued_at\":1797148507414,\"payload_summary\":\"Wire capture send.\",\"trace_id\":\"e5898d3375b7ab6fe89d079b98ea7e1b\",\"sender\":{\"session_id\":\"ses_wire_sender\"}}"
+      },
+      {
+        "step": "step 06 send",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.aIQnu3eI",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":4}"
+      },
+      {
+        "step": "step 07 publish",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "notifications.team.wire-capture",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Bb4yJQpc",
+        "payload": "{\"event_id\":\"dabb400b4f0d3ace04640f97684ea1ed\",\"source\":\"agent\",\"source_event_id\":\"7daaf86bb87772e8be2557bd45fe7785\",\"source_session\":\"ses_wire_sender\",\"topic\":\"notifications.team.wire-capture\",\"dedupe_key\":\"wire-capture-publish-0001\",\"issued_at\":1797148508531,\"payload_summary\":\"Wire capture publish.\",\"trace_id\":\"7010cac51437272951ec303a60f22a5f\",\"sender\":{\"session_id\":\"ses_wire_sender\"}}"
+      },
+      {
+        "step": "step 07 publish",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Bb4yJQpc",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":5}"
+      },
+      {
+        "step": "step 09 role_lane_forward",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.agent.ses_wire_holder",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzgY8",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: wire-capture-role-0001:notifications.agent.ses_wire_holder"
+        ],
+        "payload": "{\"event_id\":\"wire-capture-role-0001\",\"source\":\"envoy\",\"source_event_id\":\"wire-capture-role-0001\",\"topic\":\"notifications.role.wire-reader\",\"dedupe_key\":\"envoy.role.forward.wire-capture-role-0001\",\"issued_at\":1797000000000,\"payload_summary\":\"Wire capture role message.\",\"payload\":\"{\\\"text\\\":\\\"Wire capture role message.\\\"}\",\"trace_id\":\"wire-capture-trace-0001\"}"
+      },
+      {
+        "step": "step 09 role_lane_forward",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzgY8",
+        "sid": "13",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":6}"
+      },
+      {
+        "step": "step 10 role_lane_refused",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.legion.wake",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.mYwBJNBR",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: legion.wake.66d721ff0bfd7890887a14ac305fe592"
+        ],
+        "payload": "{\"event_id\":\"b341cbfc23598e26da244d5dc2139dc0\",\"source\":\"envoy\",\"source_event_id\":\"b341cbfc23598e26da244d5dc2139dc0\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.66d721ff0bfd7890887a14ac305fe592\",\"issued_at\":1797148511804,\"payload_summary\":\"legion wake: role_message wire-unheld\",\"payload\":\"{\\\"kind\\\":\\\"role_message\\\",\\\"role\\\":\\\"wire-unheld\\\",\\\"at\\\":1797148511804}\",\"trace_id\":\"e546764afcdad8b313896e03c9398ac6\"}"
+      },
+      {
+        "step": "step 10 role_lane_refused",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.mYwBJNBR",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":7}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.envoy.takeover.wire-reader.ses_wire_holder.63586fad82116226c861043f5b3e7028",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.vMXLmLYV",
+        "header": [
+          "NATS/1.0",
+          "Nats-Expected-Last-Subject-Sequence: 0"
+        ],
+        "payload": "{\"role\":\"wire-reader\",\"previous\":\"ses_wire_holder\",\"claimed_at\":1797148513946}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.vMXLmLYV",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":8}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.envoy.takeover.wire-reader.ses_wire_holder.handover-ses_wire_successor",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.bc42Sc4K",
+        "header": [
+          "NATS/1.0",
+          "Nats-Expected-Last-Subject-Sequence: 0"
+        ],
+        "payload": "{\"role\":\"\",\"previous\":\"\",\"claimed_at\":1797148513953}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.bc42Sc4K",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":9}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.envoy.takeover.wire-reader.ses_wire_holder.63586fad82116226c861043f5b3e7028",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.KxI3WuC0",
+        "header": [
+          "NATS/1.0",
+          "Nats-Expected-Last-Subject-Sequence: 8"
+        ],
+        "payload": "{\"role\":\"wire-reader\",\"previous\":\"ses_wire_holder\",\"claimed_at\":1797148513946,\"next\":7}"
+      },
+      {
+        "step": "step 12 takeover_claim",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.KxI3WuC0",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":10}"
+      },
+      {
+        "step": "step 15 intake_handback",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.github.example-org.example-repo.pr.42",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.vn8dksyW",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: github.wire-capture-delivery-0002:notifications.github.example-org.example-repo.pr.42"
+        ],
+        "payload": "{\"event_id\":\"52b9e672474e2f57d5815956b238a4d2\",\"source\":\"github\",\"source_event_id\":\"wire-capture-delivery-0002\",\"topic\":\"notifications.github.example-org.example-repo.pr.42\",\"dedupe_key\":\"github.wire-capture-delivery-0002\",\"issued_at\":1797148517302,\"payload_summary\":\"pr synchronize: example-org/example-repo#42 Add local acceptance driver\",\"payload\":\"{\\\"action\\\":\\\"synchronize\\\",\\\"author\\\":\\\"octocat\\\",\\\"base_ref\\\":\\\"main\\\",\\\"before\\\":\\\"1111111111111111111111111111111111111111\\\",\\\"body\\\":\\\"Exercise the listener with a new head.\\\",\\\"draft\\\":\\\"false\\\",\\\"head_ref\\\":\\\"acceptance-driver\\\",\\\"head_repo\\\":\\\"example-org/example-repo\\\",\\\"head_sha\\\":\\\"2222222222222222222222222222222222222222\\\",\\\"kind\\\":\\\"pr\\\",\\\"merged\\\":\\\"false\\\",\\\"number\\\":\\\"42\\\",\\\"repo\\\":\\\"example-org/example-repo\\\",\\\"sender\\\":\\\"octocat\\\",\\\"stack_read\\\":\\\"true\\\",\\\"state\\\":\\\"open\\\",\\\"title\\\":\\\"Add local acceptance driver\\\",\\\"updated_at\\\":\\\"2026-09-07T03:05:00Z\\\",\\\"url\\\":\\\"https://example.invalid/example-org/example-repo/pull/42\\\"}\",\"trace_id\":\"e621ce20c519087ff4b57dcb042ad42e\"}"
+      },
+      {
+        "step": "step 15 intake_handback",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.vn8dksyW",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":13}"
+      },
+      {
+        "step": "step 18 send_unacknowledged",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.agent.ses_wire_holder",
+        "reply": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Sd6CNE44",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: agent.ses_wire_holder.6b2d1e4f0c8a53799f1a7b3c5d2e4f60:notifications.agent.ses_wire_holder"
+        ],
+        "payload": "{\"event_id\":\"4718120c03c69cc0ca1580b1e024363c\",\"source\":\"agent\",\"source_event_id\":\"8464467baac4bab89a7dcb40bc48a2d3\",\"source_session\":\"ses_wire_sender\",\"topic\":\"notifications.agent.ses_wire_holder\",\"dedupe_key\":\"agent.ses_wire_holder.6b2d1e4f0c8a53799f1a7b3c5d2e4f60\",\"issued_at\":1797148530639,\"payload_summary\":\"Wire capture unacknowledged send.\",\"trace_id\":\"183780990671ea4166c3d28834d6f340\",\"sender\":{\"session_id\":\"ses_wire_sender\"}}"
+      },
+      {
+        "step": "step 18 send_unacknowledged",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.NgM8rgGKf6xW0x251GzcxY.Sd6CNE44",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":15}"
+      }
+    ],
+    "envoy-dispatch": [
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"dispatch legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 2,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"dispatch-agent-stream legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 3,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"dispatch-intake legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 4,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"dispatch-job-intake legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 5,
+        "direction": "client",
+        "verb": "CONNECT",
+        "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"dispatch-legion-intake legion@7c8dae165d8a384233690945f87106337dfe5f6c\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.dispatch.server.started",
+        "reply": "_INBOX.BP83ZCuwOpX1AXq3i78bb5.xUFNAZwE",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: dispatch-server-started-7c8dae165d8a384233690945f87106337dfe5f6c-1:notifications.dispatch.server.started"
+        ],
+        "payload": "{\"event_id\":\"dispatch-server-started-7c8dae165d8a384233690945f87106337dfe5f6c-1\",\"source\":\"dispatch\",\"source_event_id\":\"dispatch-server-started-7c8dae165d8a384233690945f87106337dfe5f6c-1\",\"topic\":\"notifications.dispatch.server.started\",\"dedupe_key\":\"dispatch-server-started-7c8dae165d8a384233690945f87106337dfe5f6c-1\",\"issued_at\":1797148501000,\"payload_summary\":\"dispatch serves 7c8dae1 on every server process\",\"payload\":\"{\\\"commit\\\":\\\"7c8dae165d8a384233690945f87106337dfe5f6c\\\",\\\"started_at\\\":\\\"2026-12-13T07:55:01Z\\\"}\",\"trace_id\":\"dispatch-server-started-7c8dae165d8a384233690945f87106337dfe5f6c-1\"}"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.BP83ZCuwOpX1AXq3i78bb5.xUFNAZwE",
+        "sid": "1",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":2}"
+      },
+      {
+        "step": "step 13 dispatch_write",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.dispatch.project.WIRE.project.created",
+        "reply": "_INBOX.kbdbxi.VkwGwA",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: dispatch-1:notifications.dispatch.project.WIRE.project.created",
+          "Nats-Expected-Stream: ENVOY_NOTIFICATIONS"
+        ],
+        "payload": "{\"event_id\":\"dispatch-1\",\"source\":\"dispatch\",\"source_event_id\":\"1\",\"topic\":\"notifications.dispatch.project.WIRE.project.created\",\"dedupe_key\":\"dispatch-1\",\"issued_at\":1797148515080,\"payload_summary\":\"project created\",\"payload\":\"{\\\"id\\\":1,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"WIRE\\\",\\\"seq\\\":1,\\\"type\\\":\\\"project.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"wire-operator\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"2026-12-13T07:55:15.08039Z\\\",\\\"payload\\\":{\\\"created_at\\\":\\\"2026-12-13T07:55:15.08039Z\\\",\\\"gated_steps\\\":[],\\\"key\\\":\\\"WIRE\\\",\\\"name\\\":\\\"Wire capture issue\\\",\\\"open_asks\\\":0,\\\"proven_sessions\\\":false,\\\"rank_order\\\":\\\"priority_first\\\"},\\\"quiet\\\":true}\",\"trace_id\":\"dispatch-1\"}"
+      },
+      {
+        "step": "step 13 dispatch_write",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.kbdbxi.VkwGwA",
+        "sid": "8",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":11}"
+      },
+      {
+        "step": "step 13 dispatch_write",
+        "connection": 1,
+        "direction": "client",
+        "verb": "HPUB",
+        "subject": "notifications.dispatch.issue.WIRE-1.issue.created",
+        "reply": "_INBOX.kbdbxi.fXqz7Z",
+        "header": [
+          "NATS/1.0",
+          "Nats-Msg-Id: dispatch-2:notifications.dispatch.issue.WIRE-1.issue.created",
+          "Nats-Expected-Stream: ENVOY_NOTIFICATIONS"
+        ],
+        "payload": "{\"event_id\":\"dispatch-2\",\"source\":\"dispatch\",\"source_event_id\":\"2\",\"topic\":\"notifications.dispatch.issue.WIRE-1.issue.created\",\"dedupe_key\":\"dispatch-2\",\"issued_at\":1797148515128,\"payload_summary\":\"WIRE-1 issue created\",\"payload\":\"{\\\"id\\\":2,\\\"issue_key\\\":\\\"WIRE-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"WIRE\\\",\\\"seq\\\":1,\\\"type\\\":\\\"issue.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"wire-operator\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-13T07:55:15.128985Z\\\",\\\"payload\\\":{\\\"advances\\\":[],\\\"advances_revision\\\":0,\\\"ancestors\\\":[],\\\"assignee\\\":\\\"wire-operator\\\",\\\"blocked_by\\\":[],\\\"changed\\\":[\\\"title\\\",\\\"status\\\",\\\"rank\\\",\\\"assignee\\\"],\\\"claim\\\":null,\\\"closed_at\\\":null,\\\"components\\\":{\\\"ids\\\":[],\\\"inherited_from\\\":null,\\\"mode\\\":\\\"inherit\\\",\\\"reason\\\":null,\\\"unknown\\\":[]},\\\"created_at\\\":\\\"2026-12-13T07:55:15.128985Z\\\",\\\"created_by\\\":{\\\"id\\\":\\\"wire-operator\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"decisions_artifact_id\\\":\\\"\\\",\\\"due_date\\\":null,\\\"external_links\\\":[],\\\"key\\\":\\\"WIRE-1\\\",\\\"labels\\\":[],\\\"last_seq\\\":1,\\\"needs\\\":[],\\\"number\\\":1,\\\"parent\\\":null,\\\"plan_artifact_id\\\":\\\"\\\",\\\"primary_artifact_id\\\":\\\"9f5286ba-7080-4a8c-bcc9-e0d9f2408135\\\",\\\"priority\\\":null,\\\"priority_from\\\":null,\\\"project\\\":\\\"WIRE\\\",\\\"rank\\\":\\\"U\\\",\\\"repo\\\":null,\\\"resolved_priority\\\":null,\\\"resolved_repo\\\":null,\\\"route\\\":null,\\\"status\\\":\\\"triage\\\",\\\"title\\\":\\\"Wire capture issue\\\",\\\"updated_at\\\":\\\"2026-12-13T07:55:15.128985Z\\\",\\\"verification_artifact_id\\\":\\\"\\\"},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-2\"}"
+      },
+      {
+        "step": "step 13 dispatch_write",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.kbdbxi.fXqz7Z",
+        "sid": "8",
+        "payload": "{\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":12}"
+      }
+    ]
+  }
+}

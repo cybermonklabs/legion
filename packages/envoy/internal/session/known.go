@@ -410,6 +410,8 @@ type KnownSessions struct {
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// Stores constructed without starting a sweep have nothing for EndWatch to join.
+	sweepDone chan struct{}
 }
 
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
@@ -1236,11 +1238,20 @@ func (s *KnownSessions) StopWatch() {
 // EndWatch ends the cache's watcher and the sweep at shutdown, within ctx, while the connection
 // still carries requests (kvwatch.Watcher.End), and stops the background repair
 // (repairUntilStopped). The listener adds it as a drain hook.
+// The sweep sends stream reads outside the watcher, so EndWatch joins it before watcher.End:
+// any request the sweep already buffered before its context was cancelled then crosses ahead of
+// the watcher's consumer delete on the same connection.
 func (s *KnownSessions) EndWatch(ctx context.Context) {
 	if s == nil {
 		return
 	}
 	s.stopSweep()
+	if s.sweepDone != nil {
+		select {
+		case <-s.sweepDone:
+		case <-ctx.Done():
+		}
+	}
 	if watcher := s.watch(); watcher != nil {
 		watcher.End(ctx)
 	}

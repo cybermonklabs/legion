@@ -934,9 +934,10 @@ func TestTheWaitRechecksStoredStateAfterALostNotification(t *testing.T) {
 		t.Errorf("the read whose notification was lost read %v, want the message stored during its setup, %d", seqs, stored.seq)
 	}
 
+	before := rc.r.cluster.AccountSubscriptions(t, testnats.CatchupStoreAccount, betaTopic)
 	answers = c.storedReadLater(waiting(readAfter(betaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
 	testwait.Receive(t, "the second read to read the store again after its settle delay", settled)
-	rc.r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, betaTopic)
+	rc.r.cluster.AwaitAccountSubscriptionsAbove(t, testnats.CatchupStoreAccount, betaTopic, before)
 	notified := time.Now()
 	woken := rc.r.writer.Notification(betaTopic, []byte(`{"woken":1}`))
 	got = testwait.Receive(t, "the answer of the read woken by its notification", answers)

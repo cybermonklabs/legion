@@ -58,17 +58,16 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
 }
 
-// observedSessionLeaderRead delegates to the real bucket through the frozen relay.
-// That read can make its own deadline when it receives no deadline from the route.
+// A leader read can make its own deadline when it receives none from the route.
 // The 503 alone cannot distinguish those two DeadlineExceeded errors.
-type observedSessionLeaderRead struct {
+type observedLeaderRead struct {
 	nats.KeyValue
 	leader  bus.KeyValue
 	key     string
 	started chan<- context.Context
 }
 
-func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+func (kv observedLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if key == kv.key {
 		select {
 		case kv.started <- ctx:
@@ -85,7 +84,7 @@ func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions 
 	t.Helper()
 	started := make(chan context.Context, 1)
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+		return bus.NewKeyValue(observedLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
 	})
 	return started
 }
@@ -325,10 +324,11 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	for _, freeze := range []struct {
 		name, trigger, body string
 		callerEndsWrite     bool
+		leaderRead          bool
 	}{
-		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
-		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
-		{"the claim's write", writeTrigger, writeBody, true},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, true},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false, false},
+		{"the claim's write", writeTrigger, writeBody, true, false},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
@@ -343,14 +343,23 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 				clk = clock.Real()
 			}
 			rig := newRig(t, clk)
+			var leaderRead <-chan context.Context
+			if freeze.leaderRead {
+				started := make(chan context.Context, 1)
+				swapRegistryRoleHandle(t, rig.registry, func(old bus.KeyValue) bus.KeyValue {
+					return bus.NewKeyValue(observedLeaderRead{old.Legacy(), old, freeze.trigger, started}, old.WatchHandle(), old.Streams())
+				})
+				leaderRead = started
+			}
 			rig.relay.arm(freeze.trigger, 1)
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
-				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen role leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen role leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
 				}
 				return
 			}

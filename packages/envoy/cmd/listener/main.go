@@ -115,6 +115,9 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// retirementCounts counts the takeover lane's reads the successors route makes
+	// (handoverSuccessors), the role retirement counts main.go registers; nil counts nothing.
+	retirementCounts *roleRetirementCounts
 	// wakesWithoutProject counts the wake reports the routes decide that name no project the
 	// listener knows (wakesWithoutProjectMetric): a role wake of a role that is no Legion role
 	// token, and an agent wake of a session whose registry entry is missing or unread. It is the
@@ -1664,6 +1667,17 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The role retirement counts are on /metrics at 0 from here, and their first line is written
+	// here, before /metrics serves and before the role lane subscribes, so a reader holds this
+	// lifetime covered from its start. The line goes on every minute until the shutdown ends it
+	// and writes the last one (listenerParts.logLastCounts).
+	retirementCounts := newRoleRetirementCounts(met)
+	countsLog, stopCountsLog := context.WithCancel(context.Background())
+	startMetricsLog(countsLog, logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, roleRetirementCountsLogInterval)
+	// The session-consumer connection publishes relay frames on bus.DeliverSubject, resume-floor
+	// records on bus.SessionResumeSubject, and JetStream protocol traffic, never on a counted lane.
+	// Keep this option off its shared start.extra and on the three publishing clients below.
+	publishAttempts := bus.WithPublishAttempt(retirementCounts.publishAttempt)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
 	// names and this gauge counts: no listener creates one, so it stays above 0 until the operator
 	// recreates the bucket.
@@ -1753,7 +1767,7 @@ func main() {
 	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
 	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
 	// so the line is the process's last and the process exits 1 at it.
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, publishAttempts)
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
@@ -2133,6 +2147,7 @@ func main() {
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
 		logger:                logger,
+		retirementCounts:      retirementCounts,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
 		messagesNAKed:         messagesNAKed,
@@ -2191,7 +2206,7 @@ func main() {
 	roleForwards := deliveryConfig.roleForwards
 
 	// The role lane (startRoleLane), the start's second connect; an edge listener opens none.
-	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
+	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start, publishAttempts)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
 		client.Conn.Close()
@@ -2249,7 +2264,7 @@ func main() {
 	// connection's last error (confirmPublished reads it); every other listener serves none.
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
+		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection(), publishAttempts)
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
@@ -2290,6 +2305,10 @@ func main() {
 		known:     known,
 		stopWakes: stopWakeReports,
 		handovers: deliveryConfig.roleKeepDrains,
+		logLastCounts: func() {
+			stopCountsLog()
+			logMetrics(logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, slog.Bool("final", true))
+		},
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2320,6 +2339,7 @@ func main() {
 		delivery:     &deliveryConfig,
 		confirmed:    dedupe.New(10 * time.Minute),
 
+		retirementCounts:    retirementCounts,
 		sendsToUnresponsive: sendsToUnresponsive,
 		wakesWithoutProject: wakesWithoutProject,
 		senderLimit:         senderMessageLimit,
@@ -2718,6 +2738,9 @@ type listenerParts struct {
 	// clients they write through drain: end cancels those startHandover started, and
 	// listenerLoops.stop the sweep's.
 	handovers *roleKeepGuards
+	// logLastCounts writes the role retirement counts' last line (roleRetirementCountsLogLine) and
+	// ends their minute's line; nil in a test's parts, which logs none.
+	logLastCounts func()
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2846,6 +2869,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.known.StopWatch()
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
+	}
+	// The last line of the role retirement counts comes after the role lane's drain and the main
+	// client's, the last steps that run deliveries and their publishes, so no count rises after it.
+	if parts.logLastCounts != nil {
+		parts.logLastCounts()
 	}
 
 	logger.Info("envoy-listener shutdown complete")

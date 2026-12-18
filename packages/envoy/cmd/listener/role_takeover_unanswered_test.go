@@ -55,7 +55,7 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	const recorded = "unanswered-record-control"
 	grantRoleClaim(t, rig.mux, previous, recorded, "", false)
 	grantRoleClaim(t, rig.mux, claimant, recorded, "", false)
-	if records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), recorded); err != nil || len(records) != 1 {
+	if records, _, err := rig.harness.client.TakeoverRecords(testwait.Context(t), recorded); err != nil || len(records) != 1 {
 		t.Fatalf("control: the stream holds %d takeover records of %s (%v), want the one its takeover through the relay wrote", len(records), recorded, err)
 	}
 
@@ -86,7 +86,7 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != previous {
 		t.Fatalf("role %s is held by %q (%v), want %q: the claim wrote nothing", role, got, err, previous)
 	}
-	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
+	records, _, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read the takeover records of %s: %v", role, err)
 	}

@@ -451,16 +451,19 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 }
 
 // passRecords is the takeover records this listener runs passes of, for role or for every role
-// when role is empty (bus.Client.TakeoverRecords). A listener whose NATS user holds none of the
-// session consumers' calls (holdsConsumerGrant), Dispatch's and a host's, reads none and runs no
-// pass: it cannot run a record's first copy, or the first after the previous holder came back,
-// since each begins with a read of the previous holder's consumer floor (takeoverStart), which
-// such a user may not make. So it leaves every pass to the listeners whose users may.
+// when role is empty (bus.Client.TakeoverRecords), each stored record the read reached counted on
+// the role retirement counts. A listener whose NATS user holds none of the session consumers'
+// calls (holdsConsumerGrant), Dispatch's and a host's, reads none and runs no pass: it cannot run
+// a record's first copy, or the first after the previous holder came back, since each begins with
+// a read of the previous holder's consumer floor (takeoverStart), which such a user may not make.
+// So it leaves every pass to the listeners whose users may.
 func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]bus.StoredTakeoverRecord, error) {
 	if !cfg.holdsConsumerGrant(ctx) {
 		return nil, nil
 	}
-	return cfg.client.TakeoverRecords(ctx, role)
+	records, read, err := cfg.client.TakeoverRecords(ctx, role)
+	cfg.retirementCounts.takeoverRead(read)
+	return records, err
 }
 
 // runTakeoverPasses runs passes of each of records that is not finished, each record's until one

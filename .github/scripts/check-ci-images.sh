@@ -464,7 +464,10 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 # driver (legacy-subjects-purge.sh), whose legacy-subjects-gate.test.sh and
 # legacy-subjects-purge.test.sh the envoy-go-checks job runs with a fake `kubectl` on PATH, so the
 # nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
-# the cluster an operator runs the gate against.
+# the cluster an operator runs the gate against; and the captured production snapshot
+# (packages/envoy/scripts/testdata/consumer-snapshot/snapshot.json), whose deployment read names
+# the images the cluster runs, which consumer-snapshot.test.sh, run by the envoy-go-checks job,
+# reads as text and never pulls.
 EXCEPTIONS = {
     "docs/kubernetes.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,
@@ -486,6 +489,7 @@ EXCEPTIONS = {
     "packages/envoy/scripts/legacy-subjects-gate.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/legacy-subjects-gate.test.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/legacy-subjects-purge.sh": FETCHES_NOTHING,
+    "packages/envoy/scripts/testdata/consumer-snapshot/snapshot.json": FETCHES_NOTHING,
 }
 
 # ---------------------------------------------------------------- reference grammar

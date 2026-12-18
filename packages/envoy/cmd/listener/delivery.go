@@ -134,6 +134,9 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
+	// retirementCounts counts the role lane's arrivals (coreNATSDeliveryHandler) and the takeover
+	// lane's reads (passRecords), the role retirement counts main.go registers; nil counts nothing.
+	retirementCounts *roleRetirementCounts
 	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
@@ -481,9 +484,13 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 	}
 }
 
+// coreNATSDeliveryHandler is the role lane's handler. It counts each message the lane hands it
+// before the message is decoded, a malformed one included, since the count is evidence of the
+// lane's use and a sender whose bytes no listener can read still uses it.
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
+		cfg.retirementCounts.laneArrival(msg.Subject)
 		handler(deliveryMessage{data: msg.Data, mode: coreDelivery})
 	}
 }
