@@ -588,6 +588,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"component_depends": {
+		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
+		rows:  []map[string]string{{"kind": "'build'"}, {}},
+	},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
