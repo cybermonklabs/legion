@@ -151,12 +151,12 @@ Dispatch then invalidates every repository.
 Events can only end authority.
 A `publicized` event does not grant public source.
 
-The type `github_repository.invalidated` is the browser event that would tell a page a repository event ended authority; the current Dispatch release appends none, because the release a rollback reaches does not know the type.
+The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository or installation event that names repositories, or every repository.
 Its payload is `{repository_ids: string[], every_repository: boolean}`.
 The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
 When `every_repository` is true, the array is empty and every repository is affected.
 This ownerless event wakes no agent, changes no document and grants no access.
-Older readers ignore the new event type.
+A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
 
 ### CI check settlement
